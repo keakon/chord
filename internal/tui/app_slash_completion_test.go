@@ -60,11 +60,11 @@ func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
 	m.mode = ModeInsert
 	m.input.SetValue("/workflow")
 	key := func(code rune) tea.Cmd { return m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: code})) }
-	if got := m.getSlashCompletions("/workflow"); len(got) != 2 || got[0].Scope != "global" || got[1].Scope != "project" || !strings.Contains(slashCompletionLine(got[1]), "待审阅") {
-		t.Fatalf("scope choices: %v", got)
+	if got := m.getSlashCompletions("/workf"); len(got) != 1 || got[0].Desc != "select a saved workflow" {
+		t.Fatalf("workflow command: %v", got)
 	}
-	if cmd := key(tea.KeyEnter); cmd != nil {
-		t.Fatal("bare enter executed")
+	if got := m.getSlashCompletions("/workflow"); len(got) != 2 || strings.TrimSpace(slashCompletionLine(got[0])) != "/workflow global:review" || strings.TrimSpace(slashCompletionLine(got[1])) != "/workflow project:review  pending review" {
+		t.Fatalf("scope choices: %v", got)
 	}
 	m.input.SetValue("/workflow rev")
 	key(tea.KeyDown)
@@ -79,6 +79,36 @@ func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
 	execWorkflowTestCmd(cmd)
 	if len(a.started) != 1 || a.started[0] != "project:review" {
 		t.Fatalf("starts: %v", a.started)
+	}
+}
+
+func TestWorkflowEnterRunsHighlightedChoice(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		selected int
+		want     string
+	}{
+		{"/workflow", 0, "global:review"},
+		{"/workflow", 1, "project:review"},
+		{"/workflow rev", 1, "project:review"},
+		{"/workflow project:r", 1, "project:review"},
+		{"/workflow missing", 0, ""},
+	} {
+		a := &workflowTestAgent{}
+		m := NewModel(a)
+		m.mode = ModeInsert
+		m.input.SetValue(tc.input)
+		m.slashCompleteSelected = tc.selected
+		if cmd := m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})); cmd != nil && tc.want != "" {
+			execWorkflowTestCmd(cmd)
+		}
+		if tc.want == "" {
+			if len(a.started) != 0 || m.activeToast == nil || m.input.Value() != tc.input {
+				t.Fatalf("unmatched %q: %v", tc.input, a.started)
+			}
+		} else if len(a.started) != 1 || a.started[0] != tc.want {
+			t.Errorf("%q, selected %d: started %v, want %q", tc.input, tc.selected, a.started, tc.want)
+		}
 	}
 }
 

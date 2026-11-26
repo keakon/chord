@@ -259,11 +259,11 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 			query := strings.TrimSpace(strings.TrimPrefix(prefix, workflowCommand))
 			for _, candidate := range w.SavedWorkflowCandidates() {
 				ref := candidate.Ref
-				scope, name, _ := strings.Cut(ref, ":")
+				_, name, _ := strings.Cut(ref, ":")
 				if strings.HasPrefix(strings.ToLower(name), query) || strings.HasPrefix(strings.ToLower(ref), query) {
-					choice := slashCommand{Cmd: workflowCommand + " " + ref, Scope: scope}
+					choice := slashCommand{Cmd: workflowCommand + " " + ref}
 					if candidate.PendingReview {
-						choice.Desc = "待审阅"
+						choice.Desc = "pending review"
 					}
 					out = append(out, choice)
 				}
@@ -271,7 +271,7 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 			return out
 		}
 		if strings.HasPrefix(workflowCommand, prefix) {
-			out = append(out, slashCommand{Cmd: workflowCommand, Desc: "选择工作流"})
+			out = append(out, slashCommand{Cmd: workflowCommand, Desc: "select a saved workflow"})
 		}
 	}
 	loopCommands := []slashCommand{}
@@ -353,6 +353,9 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 	}
 
 	help := hintLine(hint("Tab/Enter", "complete"), hint("↑/↓", "select"), hint("Esc", "close"))
+	if workflowInput(value) {
+		help = hintLine(hint("Enter", "run"), hint("Tab", "complete"), hint("↑/↓", "select"), hint("Esc", "close"))
+	}
 
 	// Calculate dynamic width based on content
 	contentWidth := ansi.StringWidth(help)

@@ -281,31 +281,16 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 			if len(m.attachments) > 0 || policy != recovery.InputDeliveryNextRequest {
 				return m.enqueueToast("工作流不接受附件或延迟提交", "warn")
 			}
-			name := strings.TrimSpace(strings.TrimPrefix(currentValue, workflowCommand))
-			if name == "" {
-				if len(matches) == 0 {
+			if len(matches) == 0 {
+				query := strings.TrimSpace(strings.TrimPrefix(currentValue, workflowCommand))
+				if query == "" {
 					return m.enqueueToast("没有可用的工作流", "info")
 				}
-				return nil
+				return m.enqueueToast("未找到工作流: "+query, "warn")
 			}
-			// A partial or ambiguous name only completes. Submit the filled
-			// reference a second time to run it.
-			exact := false
-			for _, match := range matches {
-				ref := strings.TrimPrefix(match.Cmd, workflowCommand+" ")
-				_, n, _ := strings.Cut(ref, ":")
-				if ref == name || (len(matches) == 1 && n == name) {
-					exact = true
-					break
-				}
-			}
-			if !exact && len(matches) > 0 {
-				m.applySelectedSlashCompletion(matches)
-				return nil
-			}
-			if len(matches) == 0 {
-				return m.enqueueToast("未找到工作流: "+name, "warn")
-			}
+			selected := matches[clampSlashCompleteSelected(m.slashCompleteSelected, len(matches))]
+			name := strings.TrimPrefix(selected.Cmd, workflowCommand+" ")
+			m.input.SetDisplayValueAndPastes(selected.Cmd, nil, 0)
 			historyCmd = m.recordSubmittedInput(m.captureSubmittedInput())
 			m.input.Reset()
 			m.slashCompleteSelected = 0
