@@ -1275,6 +1275,10 @@ workflow:
 
 在主对话输入 `/workflow` 即可看到候选，继续输入名称可过滤。用方向键选中、Tab 填入，再按回车执行；裸命令回车不会运行第一项。项目与全局都有 `review` 时，用 `project:review` 或 `global:review` 指定来源。有输入参数时，填完才启动。通过对话调用时，`workflow_name` 接受相同的名称；只运行一次则用内联 `plan`，无需保存。
 
+[按模块审查的工作流示例](examples/workflows/module-review.yaml)使用同一个 `reviewer`，要求它有 `fast` 和 `deep` 两个模型池。节点的 `model_pool` 只对本次任务生效，不改变角色的 `/models` 设置；省略时沿用角色当前选池。外部 backend 不支持这个覆盖。
+
+`for_each: {from: discover, path: /modules}` 为数组里的每一项创建一个任务，任务的结构化输入包含 `item`。用 `when: {from: $item, path: /needs_review}` 只派发字段为 `true` 的项。上游节点仍须列在 `depends_on` 中。组完成后，下游可从 `/items` 读取按输入顺序排列的成功结果；空数组产生 `{"items":[]}`，任一项失败则该组失败。展开前按整个数组检查 `max_nodes`，被条件过滤的项也计入上限。
+
 ## 多 Agent 编排资源限制
 
 顶层 `orchestration` 配置用于限制单个 Chord 进程内 MainAgent/SubAgent 工作流占用的资源。它不授予工具权限，也不改变 `delegation.max_children` 等单个 Agent 委派限制；它控制已准入 runtime 和 LLM 请求的并发量、SubAgent 输入队列容量，以及 mailbox 在内存中的保留量。

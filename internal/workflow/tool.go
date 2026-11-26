@@ -66,6 +66,7 @@ func (WorkflowTool) Description() string {
 		"Creating a draft does not start or save it. Use start only when asked to run, and save only when asked to persist. " +
 		"Start supplies a JSON plan (version, name, inputs, limits, nodes) and the matching inputs. " +
 		"Every node references an existing SubAgent by name and receives a task brief plus mapped JSON input; node results are checked against result_schema before dependents start. " +
+		"Optional model_pool selects one of that agent's configured pools. for_each takes {from,path} selecting an array; each worker receives input.item, and the group returns {items:[...]} in input order. when selects a boolean; use from:$item to filter elements without launching workers. Declare upstream sources in depends_on. The expanded work must fit limits.max_nodes. " +
 		"The tool returns a durable run_id immediately; background workers report through the normal task/mailbox path. Use status to read progress and cancel to stop outstanding workers."
 }
 

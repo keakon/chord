@@ -24,6 +24,7 @@ type subAgentMeta struct {
 	TaskDesc         string `json:"task_desc,omitempty"`
 	PlanTaskRef      string `json:"plan_task_ref,omitempty"`
 	SemanticTaskKey  string `json:"semantic_task_key,omitempty"`
+	ModelPool        string `json:"model_pool,omitempty"`
 	SelectedModelRef string `json:"selected_model_ref,omitempty"`
 	RunningModelRef  string `json:"running_model_ref,omitempty"`
 	OwnerAgentID     string `json:"owner_agent_id,omitempty"`
@@ -87,6 +88,7 @@ func (a *MainAgent) persistSubAgentMetaToSession(sub *SubAgent, sessionDir strin
 		TaskDesc:              sub.taskDesc,
 		PlanTaskRef:           sub.planTaskRef,
 		SemanticTaskKey:       sub.semanticTaskKey,
+		ModelPool:             sub.modelPool,
 		SelectedModelRef:      subSelectedModelRef(sub),
 		RunningModelRef:       subRunningModelRef(sub),
 		OwnerAgentID:          ownerAgentID,

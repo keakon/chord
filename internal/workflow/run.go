@@ -29,6 +29,7 @@ const (
 const (
 	NodeStatusPending     = "pending"
 	NodeStatusDispatching = "dispatching"
+	NodeStatusExpanded    = "expanded"
 	NodeStatusRunning     = "running"
 	NodeStatusSucceeded   = "succeeded"
 	NodeStatusFailed      = "failed"
@@ -51,6 +52,10 @@ type AgentCapture struct {
 type NodeRun struct {
 	ID          string          `json:"id"`
 	Agent       string          `json:"agent"`
+	ModelPool   string          `json:"model_pool,omitempty"`
+	TemplateID  string          `json:"template_id,omitempty"`
+	Item        json.RawMessage `json:"item,omitempty"`
+	Count       int             `json:"count,omitempty"`
 	Status      string          `json:"status"`
 	Attempt     int             `json:"attempt,omitzero"`
 	SemanticKey string          `json:"semantic_key,omitempty"`
@@ -146,6 +151,7 @@ func cloneRun(in *RunRecord) *RunRecord {
 				continue
 			}
 			node := *v
+			node.Item = append(json.RawMessage(nil), v.Item...)
 			node.Input = append(json.RawMessage(nil), v.Input...)
 			node.Result = append(json.RawMessage(nil), v.Result...)
 			out.Nodes[k] = &node

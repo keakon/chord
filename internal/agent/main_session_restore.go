@@ -83,6 +83,7 @@ type loadedSubAgentState struct {
 	TaskDesc                string
 	PlanTaskRef             string
 	SemanticTaskKey         string
+	ModelPool               string
 	SelectedModelRef        string
 	RunningModelRef         string
 	OwnerAgentID            string
@@ -128,6 +129,9 @@ func (b *restoredSubAgentBuilder) seedFromSnapshot(snap recovery.AgentSnapshot) 
 	}
 	if b.state.SemanticTaskKey == "" {
 		b.state.SemanticTaskKey = strings.TrimSpace(snap.SemanticTaskKey)
+	}
+	if b.state.ModelPool == "" {
+		b.state.ModelPool = snap.ModelPool
 	}
 	if b.state.SelectedModelRef == "" {
 		b.state.SelectedModelRef = strings.TrimSpace(snap.SelectedModelRef)
@@ -178,6 +182,9 @@ func (b *restoredSubAgentBuilder) overlayMeta(meta *subAgentMeta) {
 	}
 	if b.state.SemanticTaskKey == "" {
 		b.state.SemanticTaskKey = strings.TrimSpace(meta.SemanticTaskKey)
+	}
+	if b.state.ModelPool == "" {
+		b.state.ModelPool = meta.ModelPool
 	}
 	if b.state.SelectedModelRef == "" {
 		b.state.SelectedModelRef = strings.TrimSpace(meta.SelectedModelRef)
@@ -242,6 +249,9 @@ func (b *restoredSubAgentBuilder) overlayTaskRecord(rec *DurableTaskRecord) {
 	}
 	if b.state.SemanticTaskKey == "" {
 		b.state.SemanticTaskKey = rec.SemanticTaskKey
+	}
+	if b.state.ModelPool == "" {
+		b.state.ModelPool = rec.ModelPool
 	}
 	b.state.JoinToOwner = rec.JoinToOwner
 	if b.state.Persistence.State == "" || normalizePersistenceHealthState(rec.Persistence.State) != PersistenceHealthy {

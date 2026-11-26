@@ -50,7 +50,7 @@ func (e *workflowExecutor) forgetApprovals(runID string) {
 	}
 }
 
-func (e *workflowExecutor) ResolveAgentSnapshot(name string) (workflow.AgentCapture, error) {
+func (e *workflowExecutor) ResolveAgentSnapshot(name, pool string) (workflow.AgentCapture, error) {
 	name = strings.TrimSpace(name)
 	cfg, err := e.agent.resolveAgentDef(name)
 	if err != nil {
@@ -58,6 +58,11 @@ func (e *workflowExecutor) ResolveAgentSnapshot(name string) (workflow.AgentCapt
 	}
 	if !delegateAgentAvailable(e.agent.effectiveRuleset(), name) {
 		return workflow.AgentCapture{}, fmt.Errorf("agent %q is denied by the delegate permission policy", name)
+	}
+	if pool != "" {
+		if _, err := workflowPoolModels(cfg, pool); err != nil {
+			return workflow.AgentCapture{}, err
+		}
 	}
 	available := e.agent.availableSubAgentsForRuleset(e.agent.effectiveRuleset(), "")
 	if !slices.ContainsFunc(available, func(ac *config.AgentConfig) bool { return ac.Name == name }) {
@@ -112,7 +117,7 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 	if action == permission.ActionAsk && !a.YoloEnabled() {
 		entry := e.approvals[req.SemanticKey]
 		if entry == nil {
-			data, err := json.Marshal(map[string]any{"agent_type": req.AgentType, "description": req.Description, "semantic_task_key": req.SemanticKey, "result_schema": req.ResultSchema})
+			data, err := json.Marshal(map[string]any{"agent_type": req.AgentType, "model_pool": req.ModelPool, "description": req.Description, "semantic_task_key": req.SemanticKey, "result_schema": req.ResultSchema})
 			if err != nil {
 				return workflow.TaskHandle{}, err
 			}
@@ -144,6 +149,7 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 	handle, err := e.agent.CreateSubAgent(ctx, tools.SubAgentRequest{
 		Description:     req.Description,
 		AgentType:       req.AgentType,
+		ModelPool:       req.ModelPool,
 		SemanticTaskKey: req.SemanticKey,
 		ResultSchema:    req.ResultSchema,
 	})

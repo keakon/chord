@@ -1606,6 +1606,10 @@ Ask the main agent to save the definition to the current project (`.chord/workfl
 
 Type `/workflow` in the main TUI to list saved definitions. Filter by name, use the arrow keys and Tab to fill a reference, then press Enter to run it. Enter on the bare command does not run the first item. If both scopes contain `review`, select `project:review` or `global:review`. Chord asks for declared inputs before starting. The model tool accepts the same names in `workflow_name`; use `plan` for a one-time run.
 
+The [module review example](examples/workflows/module-review.yaml) uses one `reviewer` with two configured pools, `fast` and `deep`. A node's `model_pool` applies only to that task. Omit it to use the role's current pool. External backends do not accept this override.
+
+`for_each: {from: discover, path: /modules}` starts a task for each array element and passes the element as `item`. Add `when: {from: $item, path: /needs_review}` to start workers only for items whose field is `true`. Declare upstream nodes in `depends_on`. The group returns successful results under `/items` in input order; an empty group returns `{"items":[]}` and a failed item fails the group. The whole array, including filtered items, must fit `max_nodes` before any worker in the group starts.
+
 ## Multi-agent orchestration resource limits
 
 The top-level `orchestration` section bounds process-local resources used by MainAgent/SubAgent workflows. It does not grant tool permissions or change per-agent delegation limits such as `delegation.max_children`; it limits how many admitted runtimes and LLM requests can run at once, how much SubAgent input can queue, and how much mailbox data remains in memory.

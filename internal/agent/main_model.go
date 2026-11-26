@@ -248,6 +248,9 @@ func (a *MainAgent) syncRunningModelRefToCursorHead(llmClient *llm.Client) {
 }
 
 func (a *MainAgent) focusedModelPools(target focusedAgentSnapshot) (string, []string) {
+	if pool := target.pinnedPool(); pool != "" {
+		return pool, []string{pool}
+	}
 	if a.modelPoolPolicy == nil || externalBackendForTarget(target) != "" {
 		return "", nil
 	}
@@ -783,6 +786,9 @@ func (a *MainAgent) switchMainModelForPoolIfNeeded(cfg *config.AgentConfig, pool
 }
 
 func (a *MainAgent) setCurrentModelPool(pool string) error {
+	if pinned := a.focusedAgentSnapshot().pinnedPool(); pinned != "" {
+		return fmt.Errorf("workflow task is pinned to model pool %q", pinned)
+	}
 	if backend := a.focusedExternalBackend(); backend != "" {
 		return externalModelPoolSwitchError(backend)
 	}
@@ -857,7 +863,7 @@ func (a *MainAgent) switchActiveSubAgentsForPoolIfNeeded(agentName string, cfg *
 	a.subs.mu.RLock()
 	var targets []*SubAgent
 	for _, sub := range a.subs.subAgentsLocked() {
-		if sub != nil && sub.agentDefName == agentName {
+		if sub != nil && sub.agentDefName == agentName && sub.modelPool == "" {
 			targets = append(targets, sub)
 		}
 	}

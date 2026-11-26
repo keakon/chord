@@ -1,0 +1,37 @@
+version: 1
+name: module-review
+limits: {max_nodes: 32, max_parallel: 2}
+nodes:
+  - id: discover
+    agent: reviewer
+    model_pool: fast
+    prompt: List the modules affected by the current changes.
+    result_schema:
+      type: object
+      required: [modules]
+      properties:
+        modules: {type: array, items: {type: string}}
+  - id: inspect
+    agent: reviewer
+    model_pool: fast
+    depends_on: [discover]
+    for_each: {from: discover, path: /modules}
+    prompt: Review the module in item. Return its name and whether it needs a second review.
+    result_schema:
+      type: object
+      required: [module, needs_review]
+      properties:
+        module: {type: string}
+        needs_review: {type: boolean}
+  - id: verify
+    agent: reviewer
+    model_pool: deep
+    depends_on: [inspect]
+    for_each: {from: inspect, path: /items}
+    when: {from: $item, path: /needs_review}
+    prompt: Verify the findings for item.module against the source.
+    result_schema:
+      type: object
+      required: [summary]
+      properties:
+        summary: {type: string}

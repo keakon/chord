@@ -73,7 +73,7 @@ func (a *MainAgent) modelStateForTarget(target focusedAgentSnapshot) (*llm.Clien
 // client or changing tool surfaces. A pending pool can name a provider absent
 // from the installed client; its unavailable key/limit data stays empty.
 func (a *MainAgent) previewModelPoolRef(target focusedAgentSnapshot, selected, cursor string) string {
-	if a.modelPoolPolicy == nil {
+	if a.modelPoolPolicy == nil || target.pinnedPool() != "" {
 		return cursor
 	}
 	cfg := a.currentActiveConfig()

@@ -29,7 +29,7 @@ func newRecordingExecutor() *recordingExecutor {
 	}
 }
 
-func (e *recordingExecutor) ResolveAgentSnapshot(name string) (AgentCapture, error) {
+func (e *recordingExecutor) ResolveAgentSnapshot(name, pool string) (AgentCapture, error) {
 	return AgentCapture{Name: name, Fingerprint: "fp:" + name}, nil
 }
 

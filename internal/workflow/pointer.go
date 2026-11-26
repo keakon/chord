@@ -93,31 +93,24 @@ func decodeJSONValue(raw json.RawMessage, what string) (any, error) {
 	return value, nil
 }
 
-// pointerInSchema checks that a pointer names a location declared by a schema.
-// It is intentionally conservative: an undeclared field fails validation
-// instead of relying on the worker to guess what the caller meant.
-func pointerInSchema(schema map[string]any, path string) error {
-	segments, err := parsePointer(path)
-	if err != nil {
-		return err
-	}
+func schemaAt(schema map[string]any, segments []string, path string) (map[string]any, error) {
 	node := schema
 	for i, seg := range segments {
 		if len(node) == 0 {
-			return fmt.Errorf("JSON Pointer %q has no schema at segment %d", path, i)
+			return nil, fmt.Errorf("JSON Pointer %q has no schema at segment %d", path, i)
 		}
 		if typ, _ := node["type"].(string); typ != "" && typ != "object" {
-			return fmt.Errorf("JSON Pointer %q descends into non-object type %q at segment %d", path, typ, i)
+			return nil, fmt.Errorf("JSON Pointer %q descends into non-object type %q at segment %d", path, typ, i)
 		}
 		props, ok := node["properties"].(map[string]any)
 		if !ok {
-			return fmt.Errorf("JSON Pointer %q: schema has no properties at segment %d", path, i)
+			return nil, fmt.Errorf("JSON Pointer %q: schema has no properties at segment %d", path, i)
 		}
 		child, ok := props[seg].(map[string]any)
 		if !ok {
-			return fmt.Errorf("JSON Pointer %q: schema has no property %q", path, seg)
+			return nil, fmt.Errorf("JSON Pointer %q: schema has no property %q", path, seg)
 		}
 		node = child
 	}
-	return nil
+	return node, nil
 }

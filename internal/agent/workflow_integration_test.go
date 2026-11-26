@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
@@ -28,6 +30,39 @@ func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 	a.installSessionTarget(t.TempDir())
 	if got := a.WorkflowSnapshots(); len(got) != 0 {
 		t.Fatalf("new session inherited %+v", got)
+	}
+}
+
+func TestWorkflowNodePoolAdmission(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 1)
+	cfg := a.agentConfigs["worker"]
+	cfg.Models["deep"] = []string{"sample/deep", "sample/deep-fallback"}
+	a.rebuildCachedSubAgents()
+	a.ruleset = permission.Ruleset{{Permission: tools.NameDelegate, Pattern: "worker", Action: permission.ActionAllow}}
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	before := a.effectiveSubAgentModels(cfg)
+	var refs []string
+	a.llmFactory = func(_ string, models []string, _ string) *llm.Client {
+		refs = slices.Clone(models)
+		return newTestLLMClient()
+	}
+	plan := &workflow.Definition{Name: "review", Nodes: []workflow.Node{
+		{ID: "quick", Agent: "worker", Prompt: "read"},
+		{ID: "verify", Agent: "worker", ModelPool: "not-allowed", Prompt: "verify"},
+	}}
+	if _, err := a.workflowEngine.Start(context.Background(), plan, nil); err == nil || refs != nil || len(a.WorkflowSnapshots()) != 0 {
+		t.Fatalf("invalid pool admitted: %v, %v", err, refs)
+	}
+	h, err := a.workflowAdapter.StartTask(context.Background(), workflow.StartTaskRequest{AgentType: "worker", Description: "inspect", ModelPool: "deep", SemanticKey: "chordwf:example:inspect:1:worker"})
+	if err != nil || h.TaskID == "" {
+		t.Fatalf("admission: %+v, %v", h, err)
+	}
+	if !slices.Equal(refs, cfg.Models["deep"]) || !slices.Equal(before, a.effectiveSubAgentModels(cfg)) {
+		t.Fatalf("wrong routing: %v", refs)
+	}
+	if rec := a.taskRecordByTaskID(h.TaskID); rec == nil || rec.ModelPool != "deep" {
+		t.Fatalf("pool not retained: %+v", rec)
 	}
 }
 

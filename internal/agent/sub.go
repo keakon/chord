@@ -114,6 +114,7 @@ type SubAgent struct {
 	taskDesc        string // task description (from Plan or ad-hoc)
 	planTaskRef     string
 	semanticTaskKey string
+	modelPool       string
 	// resultSchema is the delegated result contract (runtime map + canonical
 	// bytes). Both are immutable after construction; resultContractMu guards
 	// only the terminal failure diagnostics, which the run loop writes and the
@@ -621,6 +622,7 @@ type SubAgentConfig struct {
 	TaskDesc     string
 	PlanTaskRef  string
 	SemanticKey  string
+	ModelPool    string
 	// ResultSchema is the delegated result contract as a runtime schema map and
 	// ResultSchemaJSON its canonical bytes. Both come from
 	// tools.CompileResultSchema, so the map and the persisted encoding cannot
@@ -776,6 +778,7 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 		taskDesc:          cfg.TaskDesc,
 		planTaskRef:       strings.TrimSpace(cfg.PlanTaskRef),
 		semanticTaskKey:   strings.TrimSpace(cfg.SemanticKey),
+		modelPool:         cfg.ModelPool,
 		resultSchema:      cfg.ResultSchema,
 		resultSchemaJSON:  cloneRawJSON(cfg.ResultSchemaJSON),
 		ownerAgentID:      strings.TrimSpace(cfg.OwnerAgentID),

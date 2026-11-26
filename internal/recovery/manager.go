@@ -165,6 +165,7 @@ type AgentSnapshot struct {
 	TaskDesc         string `json:"task_desc"`      // task description
 	PlanTaskRef      string `json:"plan_task_ref,omitempty"`
 	SemanticTaskKey  string `json:"semantic_task_key,omitempty"`
+	ModelPool        string `json:"model_pool,omitempty"`
 	SelectedModelRef string `json:"selected_model_ref,omitempty"`
 	RunningModelRef  string `json:"running_model_ref,omitempty"`
 	OwnerAgentID     string `json:"owner_agent_id,omitempty"`

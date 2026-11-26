@@ -36,6 +36,7 @@ type TaskHandle struct {
 // rewrite the argument order at each call site.
 type SubAgentRequest struct {
 	Description     string
+	ModelPool       string
 	AgentType       string
 	PlanTaskRef     string
 	SemanticTaskKey string

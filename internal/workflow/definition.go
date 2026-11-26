@@ -48,6 +48,9 @@ type Limits struct {
 type Node struct {
 	ID           string                 `json:"id" yaml:"id"`
 	Agent        string                 `json:"agent" yaml:"agent"`
+	ModelPool    string                 `json:"model_pool,omitempty" yaml:"model_pool,omitempty"`
+	ForEach      *InputSource           `json:"for_each,omitempty" yaml:"for_each,omitempty"`
+	When         *InputSource           `json:"when,omitempty" yaml:"when,omitempty"`
 	DependsOn    []string               `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
 	Prompt       string                 `json:"prompt" yaml:"prompt"`
 	Input        map[string]InputSource `json:"input,omitempty" yaml:"input,omitempty"`

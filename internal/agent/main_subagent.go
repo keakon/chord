@@ -919,6 +919,10 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 	if err != nil {
 		return tools.TaskHandle{}, err
 	}
+	models, err := a.taskModels(agentDef, req.ModelPool)
+	if err != nil {
+		return tools.TaskHandle{}, err
+	}
 	// Delegate already refused an unusable contract, but CreateSubAgent is the
 	// admission point for every caller and recompiles from the canonical bytes
 	// it was handed, so an invalid contract never reaches a worker.
@@ -1057,7 +1061,7 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 		}
 		rt = worker
 	} else {
-		subLLMClient = a.llmFactory("", a.effectiveSubAgentModels(agentDef), agentDef.Variant)
+		subLLMClient = a.llmFactory("", models, agentDef.Variant)
 		if subLLMClient == nil {
 			cancel()
 			return tools.TaskHandle{}, fmt.Errorf("cannot initialize model pool for agent %q; check chord doctor config", agentDef.Name)
@@ -1088,6 +1092,7 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 		subCfg.TaskDesc = description
 		subCfg.PlanTaskRef = planTaskRef
 		subCfg.SemanticKey = semanticTaskKey
+		subCfg.ModelPool = req.ModelPool
 		subCfg.OwnerAgentID = caller.AgentID
 		subCfg.OwnerTaskID = caller.TaskID
 		subCfg.Depth = caller.Depth + 1

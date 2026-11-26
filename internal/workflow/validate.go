@@ -104,9 +104,6 @@ func Validate(def *Definition, opts ValidateOptions) error {
 	if err := validateInputSchemas(def.Inputs); err != nil {
 		return err
 	}
-	if err := validateResultSchemas(def.Nodes, byID); err != nil {
-		return err
-	}
 	return validateMappings(def, byID)
 }
 
@@ -214,34 +211,8 @@ func validateInputSchemas(inputs map[string]json.RawMessage) error {
 	return nil
 }
 
-func validateResultSchemas(nodes []Node, byID map[string]*Node) error {
-	compiled := make(map[string]map[string]any, len(nodes))
-	for _, node := range nodes {
-		schema, _, err := compileSchema(node.ResultSchema)
-		if err != nil {
-			return fmt.Errorf("node %q: %w", node.ID, err)
-		}
-		compiled[node.ID] = schema
-	}
-	// Mappings from an upstream node require that node to declare a schema;
-	// check here as well so a saved workflow fails before any worker starts.
-	for _, node := range nodes {
-		for key, src := range node.Input {
-			if src.From == inputsSource {
-				continue
-			}
-			if _, ok := compiled[src.From]; !ok {
-				return fmt.Errorf("node %q input %q: unknown source node %q", node.ID, key, src.From)
-			}
-			if len(compiled[src.From]) == 0 {
-				return fmt.Errorf("node %q input %q: source node %q has no result_schema", node.ID, key, src.From)
-			}
-		}
-	}
-	return nil
-}
-
 const inputsSource = "inputs"
+const itemSource = "$item"
 
 func validateMappings(def *Definition, byID map[string]*Node) error {
 	if len(def.Inputs) > MaxInputMappings {
@@ -257,67 +228,84 @@ func validateMappings(def *Definition, byID map[string]*Node) error {
 	}
 	schemas := make(map[string]map[string]any, len(def.Nodes))
 	for _, node := range def.Nodes {
-		var schema map[string]any
-		if len(node.ResultSchema) > 0 {
-			if err := json.Unmarshal(node.ResultSchema, &schema); err != nil {
-				return fmt.Errorf("node %q: %w", node.ID, err)
-			}
+		schema, _, err := compileSchema(node.ResultSchema)
+		if err != nil {
+			return fmt.Errorf("node %q: %w", node.ID, err)
+		}
+		if node.ForEach != nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{"items": map[string]any{"type": "array", "items": schema}}}
 		}
 		schemas[node.ID] = schema
 	}
 
-	total := 0
 	for _, node := range def.Nodes {
 		if len(node.Input) > MaxInputMappings {
 			return fmt.Errorf("node %q declares more than %d input mappings", node.ID, MaxInputMappings)
 		}
-		for key, src := range node.Input {
-			total++
-			if key == "" {
-				return fmt.Errorf("node %q: input mapping key is empty", node.ID)
+		var itemSchema map[string]any
+		resolve := func(src InputSource) (map[string]any, error) {
+			segments, err := parsePointer(src.Path)
+			if err != nil {
+				return nil, err
 			}
-			if src.From == "" {
-				return fmt.Errorf("node %q input %q: from is required", node.ID, key)
-			}
-			if _, err := parsePointer(src.Path); err != nil {
-				return fmt.Errorf("node %q input %q: %w", node.ID, key, err)
+			if src.From == itemSource {
+				if itemSchema == nil {
+					return nil, fmt.Errorf("$item requires for_each with a declared item schema")
+				}
+				return schemaAt(itemSchema, segments, src.Path)
 			}
 			if src.From == inputsSource {
-				if src.Path == "" {
-					return fmt.Errorf("node %q input %q: workflow input path is required", node.ID, key)
-				}
-				segments, _ := parsePointer(src.Path)
 				if len(segments) != 1 {
-					return fmt.Errorf("node %q input %q: workflow input path must contain exactly one segment", node.ID, key)
+					return nil, fmt.Errorf("workflow input path must contain exactly one segment")
 				}
 				schema, ok := inputSchemas[segments[0]]
 				if !ok {
-					return fmt.Errorf("node %q input %q: unknown workflow input %q", node.ID, key, segments[0])
+					return nil, fmt.Errorf("unknown workflow input %q", segments[0])
 				}
-				if len(schema) == 0 {
-					return fmt.Errorf("node %q input %q: workflow input %q has no schema", node.ID, key, segments[0])
-				}
-				continue
+				return schema, nil
 			}
 			upstream, ok := byID[src.From]
 			if !ok {
-				return fmt.Errorf("node %q input %q: unknown source node %q", node.ID, key, src.From)
+				return nil, fmt.Errorf("unknown source node %q", src.From)
 			}
 			if !slices.Contains(node.DependsOn, upstream.ID) {
-				return fmt.Errorf("node %q input %q: source %q must also be in depends_on", node.ID, key, src.From)
+				return nil, fmt.Errorf("source %q must also be in depends_on", src.From)
 			}
 			if len(schemas[src.From]) == 0 {
-				return fmt.Errorf("node %q input %q: source node %q has no result_schema", node.ID, key, src.From)
+				return nil, fmt.Errorf("source node %q has no result_schema", src.From)
 			}
-			if src.Path != "" {
-				if err := pointerInSchema(schemas[src.From], src.Path); err != nil {
-					return fmt.Errorf("node %q input %q: %w", node.ID, key, err)
-				}
+			return schemaAt(schemas[src.From], segments, src.Path)
+		}
+		if node.ForEach != nil {
+			s, err := resolve(*node.ForEach)
+			if err != nil {
+				return fmt.Errorf("node %q for_each: %w", node.ID, err)
+			}
+			if s["type"] != "array" {
+				return fmt.Errorf("node %q for_each must select an array", node.ID)
+			}
+			itemSchema, _ = s["items"].(map[string]any)
+			if _, ok := node.Input["item"]; ok {
+				return fmt.Errorf("node %q: input item is reserved for for_each", node.ID)
 			}
 		}
-	}
-	if total > MaxInputMappings*len(def.Nodes) {
-		return fmt.Errorf("workflow declares too many input mappings")
+		if node.When != nil {
+			s, err := resolve(*node.When)
+			if err != nil {
+				return fmt.Errorf("node %q when: %w", node.ID, err)
+			}
+			if s["type"] != "boolean" {
+				return fmt.Errorf("node %q when must select a boolean", node.ID)
+			}
+		}
+		for key, src := range node.Input {
+			if key == "" {
+				return fmt.Errorf("node %q: input mapping key is empty", node.ID)
+			}
+			if _, err := resolve(src); err != nil {
+				return fmt.Errorf("node %q input %q: %w", node.ID, key, err)
+			}
+		}
 	}
 	return nil
 }

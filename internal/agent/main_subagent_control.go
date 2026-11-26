@@ -744,7 +744,11 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		return nil, "", false, fmt.Errorf("restore native task receipts: %w", err)
 	}
 
-	subLLMClient := a.llmFactory("", a.effectiveSubAgentModels(agentDef), agentDef.Variant)
+	models, err := a.taskModels(agentDef, record.ModelPool)
+	if err != nil {
+		return nil, "", false, err
+	}
+	subLLMClient := a.llmFactory("", models, agentDef.Variant)
 	if subLLMClient == nil {
 		return nil, "", false, fmt.Errorf("cannot initialize model pool for agent %q; check chord doctor config", agentDef.Name)
 	}
@@ -769,6 +773,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	subCfg.TaskDesc = record.TaskDesc
 	subCfg.PlanTaskRef = record.PlanTaskRef
 	subCfg.SemanticKey = record.SemanticTaskKey
+	subCfg.ModelPool = record.ModelPool
 	if len(record.ResultSchema) > 0 {
 		// The contract is recompiled from its canonical bytes so a restored
 		// worker validates exactly what it was admitted with. Uncompilable

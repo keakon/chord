@@ -219,6 +219,24 @@ func (a *MainAgent) effectiveSubAgentModels(agentDef *config.AgentConfig) []stri
 	return nil
 }
 
+func workflowPoolModels(cfg *config.AgentConfig, pool string) ([]string, error) {
+	if cfg.IsExternalBackend() {
+		return nil, fmt.Errorf("external agent %q cannot select a workflow model_pool", cfg.Name)
+	}
+	refs := cfg.PoolModels(pool)
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("agent %q has no usable model_pool %q", cfg.Name, pool)
+	}
+	return refs, nil
+}
+
+func (a *MainAgent) taskModels(cfg *config.AgentConfig, pool string) ([]string, error) {
+	if pool == "" {
+		return a.effectiveSubAgentModels(cfg), nil
+	}
+	return workflowPoolModels(cfg, pool)
+}
+
 func (a *MainAgent) focusedAgentConfig() *config.AgentConfig {
 	target := a.focusedAgentSnapshot()
 	if externalBackendForTarget(target) != "" {
@@ -243,6 +261,9 @@ func (a *MainAgent) focusedAgentConfig() *config.AgentConfig {
 // in the TUI (focused SubAgent if any, else current main role), or "" if no pool
 // policy is configured.
 func (a *MainAgent) CurrentPoolName() string {
+	if pool := a.focusedAgentSnapshot().pinnedPool(); pool != "" {
+		return pool
+	}
 	if a.modelPoolPolicy == nil {
 		return ""
 	}
@@ -273,6 +294,9 @@ func (a *MainAgent) MainModelPoolNames() []string {
 }
 
 func (a *MainAgent) PoolNames() []string {
+	if pool := a.focusedAgentSnapshot().pinnedPool(); pool != "" {
+		return []string{pool}
+	}
 	if a.modelPoolPolicy == nil {
 		return nil
 	}
@@ -289,6 +313,9 @@ func externalModelPoolSwitchError(backend string) error {
 
 func (a *MainAgent) SetCurrentModelPool(pool string) error {
 	target := a.focusedAgentSnapshot()
+	if pinned := target.pinnedPool(); pinned != "" {
+		return fmt.Errorf("workflow task is pinned to model pool %q", pinned)
+	}
 	if backend := externalBackendForTarget(target); backend != "" {
 		return externalModelPoolSwitchError(backend)
 	}
@@ -303,6 +330,16 @@ func (a *MainAgent) SetCurrentModelPool(pool string) error {
 	}
 	a.sendEvent(Event{Type: EventModelPoolSwitch, Payload: modelPoolSwitchRequest{Pool: pool}})
 	return nil
+}
+
+func (t focusedAgentSnapshot) pinnedPool() string {
+	if t.sub != nil {
+		return t.sub.modelPool
+	}
+	if t.task != nil {
+		return t.task.ModelPool
+	}
+	return ""
 }
 
 func (a *MainAgent) SetAgentModelPool(agentName, pool string) error {

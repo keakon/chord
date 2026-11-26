@@ -103,6 +103,7 @@ type DurableTaskRecord struct {
 	TaskDesc             string              `json:"task_desc,omitempty"`
 	PlanTaskRef          string              `json:"plan_task_ref,omitempty"`
 	SemanticTaskKey      string              `json:"semantic_task_key,omitempty"`
+	ModelPool            string              `json:"model_pool,omitempty"`
 	ResultSchema         json.RawMessage     `json:"result_schema,omitzero"`
 	OwnerAgentID         string              `json:"owner_agent_id,omitempty"`
 	OwnerTaskID          string              `json:"owner_task_id,omitempty"`
@@ -688,6 +689,7 @@ func buildTaskRecordFromSub(sub *SubAgent, previous *DurableTaskRecord, closedRe
 	if semanticTaskKey := strings.TrimSpace(sub.semanticTaskKey); semanticTaskKey != "" || rec.SemanticTaskKey == "" {
 		rec.SemanticTaskKey = semanticTaskKey
 	}
+	rec.ModelPool = sub.modelPool
 	// The live runtime is the truth for this attempt's contract: a re-delegation
 	// without a contract must not inherit the previous attempt's, and a contract
 	// dropped at rehydration because its bytes were unreadable must not be
@@ -762,6 +764,7 @@ func taskRecordFromLoadedState(state loadedSubAgentState) *DurableTaskRecord {
 		TaskDesc:             strings.TrimSpace(state.TaskDesc),
 		PlanTaskRef:          strings.TrimSpace(state.PlanTaskRef),
 		SemanticTaskKey:      strings.TrimSpace(state.SemanticTaskKey),
+		ModelPool:            state.ModelPool,
 		OwnerAgentID:         strings.TrimSpace(state.OwnerAgentID),
 		OwnerTaskID:          strings.TrimSpace(state.OwnerTaskID),
 		Depth:                state.Depth,
@@ -815,6 +818,9 @@ func mergeDurableTaskRecords(base map[string]*DurableTaskRecord, extra ...map[st
 				}
 				if next.SemanticTaskKey == "" {
 					next.SemanticTaskKey = prev.SemanticTaskKey
+				}
+				if next.ModelPool == "" {
+					next.ModelPool = prev.ModelPool
 				}
 				if len(next.ResultSchema) == 0 {
 					next.ResultSchema = cloneRawJSON(prev.ResultSchema)

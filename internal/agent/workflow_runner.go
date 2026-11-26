@@ -139,6 +139,17 @@ func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *w
 	if !a.CanRunWorkflow() || a.confirmFn == nil {
 		return fmt.Errorf("workflow save or user confirmation unavailable")
 	}
+	if def == nil {
+		return fmt.Errorf("workflow definition is required")
+	}
+	for _, n := range def.Nodes {
+		if n.ModelPool == "" {
+			continue
+		}
+		if _, err := a.workflowAdapter.ResolveAgentSnapshot(n.Agent, n.ModelPool); err != nil {
+			return fmt.Errorf("node %q: %w", n.ID, err)
+		}
+	}
 	session, epoch := a.SessionDir(), a.SessionEpoch()
 	if scope == "" {
 		options := []tools.QuestionOption{}

@@ -52,17 +52,15 @@ type yamlLimits struct {
 }
 
 type yamlNode struct {
-	ID           string                     `yaml:"id"`
-	Agent        string                     `yaml:"agent"`
-	DependsOn    []string                   `yaml:"depends_on"`
-	Prompt       string                     `yaml:"prompt"`
-	Input        map[string]yamlInputSource `yaml:"input"`
-	ResultSchema yaml.Node                  `yaml:"result_schema"`
-}
-
-type yamlInputSource struct {
-	From string `yaml:"from"`
-	Path string `yaml:"path"`
+	ID           string                 `yaml:"id"`
+	Agent        string                 `yaml:"agent"`
+	ModelPool    string                 `yaml:"model_pool"`
+	ForEach      *InputSource           `yaml:"for_each"`
+	When         *InputSource           `yaml:"when"`
+	DependsOn    []string               `yaml:"depends_on"`
+	Prompt       string                 `yaml:"prompt"`
+	Input        map[string]InputSource `yaml:"input"`
+	ResultSchema yaml.Node              `yaml:"result_schema"`
 }
 
 // ParseYAML parses a saved workflow. It must produce the same canonical
@@ -109,14 +107,10 @@ func ParseYAML(data []byte) (*Definition, error) {
 		converted := Node{
 			ID:        n.ID,
 			Agent:     n.Agent,
+			ModelPool: n.ModelPool, ForEach: n.ForEach, When: n.When,
 			DependsOn: n.DependsOn,
 			Prompt:    n.Prompt,
-		}
-		if len(n.Input) > 0 {
-			converted.Input = make(map[string]InputSource, len(n.Input))
-			for key, src := range n.Input {
-				converted.Input[key] = InputSource{From: src.From, Path: src.Path}
-			}
+			Input:     n.Input,
 		}
 		schema, err := yamlNodeToJSON(&n.ResultSchema)
 		if err != nil {

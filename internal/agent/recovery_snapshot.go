@@ -45,6 +45,7 @@ func (a *MainAgent) buildRecoverySnapshot() *recovery.SessionSnapshot {
 			TaskDesc:              sub.taskDesc,
 			PlanTaskRef:           sub.planTaskRef,
 			SemanticTaskKey:       sub.semanticTaskKey,
+			ModelPool:             sub.modelPool,
 			SelectedModelRef:      subSelectedModelRef(sub),
 			RunningModelRef:       subRunningModelRef(sub),
 			OwnerAgentID:          sub.OwnerAgentID(),

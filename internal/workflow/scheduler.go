@@ -20,7 +20,7 @@ type Executor interface {
 	// ResolveAgentSnapshot resolves a name against the same agent definitions
 	// and delegation rules the Delegate tool uses, and fingerprints the
 	// definition so restore can detect a same-named replacement.
-	ResolveAgentSnapshot(name string) (AgentCapture, error)
+	ResolveAgentSnapshot(name, pool string) (AgentCapture, error)
 	// FindTaskBySemanticKey looks up a durable task admitted for this exact
 	// node attempt. It is the recovery half of the idempotency anchor.
 	FindTaskBySemanticKey(key string) (taskID string, found bool)
@@ -34,6 +34,7 @@ type Executor interface {
 type StartTaskRequest struct {
 	Description  string
 	AgentType    string
+	ModelPool    string
 	SemanticKey  string
 	ResultSchema json.RawMessage
 }
@@ -110,9 +111,7 @@ func (e *Engine) Restore(ctx context.Context, states map[string]TaskState) error
 			def  Node
 			node *NodeRun
 		}
-		for i := range run.Definition.Nodes {
-			def := run.Definition.Nodes[i]
-			node := run.Nodes[def.ID]
+		for _, node := range run.Nodes {
 			if node == nil || nodeTerminal(node.Status) {
 				continue
 			}
@@ -127,10 +126,14 @@ func (e *Engine) Restore(ctx context.Context, states map[string]TaskState) error
 					// Intent was persisted but admission never landed. Reissue
 					// the exact same key so the registry dedupes any task that
 					// a late writer may have admitted in the meantime.
+					def := templateFor(run, node)
+					if def == nil {
+						return fmt.Errorf("restore run %q: node %q has no template", run.RunID, node.ID)
+					}
 					resume = append(resume, struct {
 						def  Node
 						node *NodeRun
-					}{def: def, node: node})
+					}{def: *def, node: node})
 				}
 			}
 			if node.TaskID == "" {
@@ -179,15 +182,16 @@ func (e *Engine) Start(ctx context.Context, def *Definition, inputs map[string]j
 	}
 	for i := range def.Nodes {
 		node := def.Nodes[i]
-		capture, err := e.exec.ResolveAgentSnapshot(node.Agent)
+		capture, err := e.exec.ResolveAgentSnapshot(node.Agent, node.ModelPool)
 		if err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
 		run.Agents[node.Agent] = capture
 		run.Nodes[node.ID] = &NodeRun{
-			ID:     node.ID,
-			Agent:  node.Agent,
-			Status: NodeStatusPending,
+			ID:        node.ID,
+			Agent:     node.Agent,
+			ModelPool: node.ModelPool,
+			Status:    NodeStatusPending,
 		}
 	}
 	if err := e.validateInputValues(run); err != nil {
@@ -235,19 +239,50 @@ func (e *Engine) Dispatch(ctx context.Context) error {
 			}
 		}
 		limit := run.Definition.Limits.effectiveMaxParallel()
-		for _, def := range run.Definition.Nodes {
-			if active >= limit {
-				break
-			}
-			node := run.Nodes[def.ID]
-			if node == nil || node.Status != NodeStatusPending || !depsSucceeded(run, def.DependsOn) {
-				continue
-			}
-			if err := e.dispatchNode(ctx, run, def, node); err != nil {
-				return err
-			}
-			if node.Status == NodeStatusRunning {
-				active++
+		// A zero-worker transition (empty group or false condition) can
+		// unblock an earlier template in a non-topologically ordered plan.
+		for again := true; again; {
+			again = false
+			for _, def := range run.Definition.Nodes {
+				group := run.Nodes[def.ID]
+				if group == nil || nodeTerminal(group.Status) || !depsSucceeded(run, def.DependsOn) {
+					continue
+				}
+				if def.ForEach != nil && group.Status == NodeStatusPending {
+					if err := e.expand(run, def, group); err != nil {
+						return err
+					}
+					if nodeTerminal(group.Status) {
+						continue
+					}
+				}
+				count := 1
+				if group.Status == NodeStatusExpanded {
+					count = group.Count
+				}
+				for i := 0; i < count && active < limit; i++ {
+					n := group
+					if group.Status == NodeStatusExpanded {
+						n = run.Nodes[elementID(def.ID, i)]
+					}
+					if n.Status != NodeStatusPending {
+						continue
+					}
+					if err := e.dispatchNode(ctx, run, def, n); err != nil {
+						return err
+					}
+					if n.Status == NodeStatusRunning {
+						active++
+					}
+				}
+				if group.Status == NodeStatusExpanded && collect(run, group) {
+					if group.Status == NodeStatusFailed {
+						if err := e.propagateSkips(run, group); err != nil {
+							return err
+						}
+					}
+					again = true
+				}
 			}
 		}
 		recomputeRunStatus(run)
@@ -273,6 +308,21 @@ func (e *Engine) resumeDispatch(ctx context.Context, run *RunRecord, def Node, n
 // any point afterwards, Restore either finds the admitted task by semantic key
 // or re-issues the same key, which the registry hard-dedupes.
 func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
+	if def.When != nil {
+		v, err := sourceValue(run, node, *def.When)
+		if err != nil {
+			return e.failNode(run, node, fmt.Errorf("when: %w", err))
+		}
+		b, ok := v.(bool)
+		if !ok {
+			return e.failNode(run, node, fmt.Errorf("when requires a boolean"))
+		}
+		if !b {
+			node.Status = NodeStatusSkipped
+			node.UpdatedAt = time.Now()
+			return e.propagateSkips(run, node)
+		}
+	}
 	node.Attempt++
 	node.SemanticKey = fmt.Sprintf("chordwf:%s:%s:%d:%s", run.RunID, node.ID, node.Attempt, node.Agent)
 	node.Status = NodeStatusDispatching
@@ -288,14 +338,14 @@ func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, nod
 }
 
 func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
-	capture, err := e.exec.ResolveAgentSnapshot(def.Agent)
+	capture, err := e.exec.ResolveAgentSnapshot(def.Agent, node.ModelPool)
 	if err != nil {
 		return e.failNode(run, node, err)
 	}
 	if capture != run.Agents[def.Agent] {
 		return e.failNode(run, node, fmt.Errorf("agent %q changed since workflow start", def.Agent))
 	}
-	input, err := e.buildNodeInput(run, def)
+	input, err := buildNodeInput(run, def, node)
 	if err != nil {
 		return e.failNode(run, node, err)
 	}
@@ -315,6 +365,7 @@ func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *
 	handle, err := e.exec.StartTask(ctx, StartTaskRequest{
 		Description:  description,
 		AgentType:    def.Agent,
+		ModelPool:    node.ModelPool,
 		SemanticKey:  node.SemanticKey,
 		ResultSchema: def.ResultSchema,
 	})
@@ -390,13 +441,7 @@ func (e *Engine) OnTaskTerminal(ctx context.Context, taskID string, state TaskSt
 
 func (e *Engine) applyTerminal(run *RunRecord, node *NodeRun, state TaskState) error {
 	if state.State == "completed" {
-		var def *Node
-		for i := range run.Definition.Nodes {
-			if run.Definition.Nodes[i].ID == node.ID {
-				def = &run.Definition.Nodes[i]
-				break
-			}
-		}
+		def := templateFor(run, node)
 		if def != nil && len(def.ResultSchema) > 0 {
 			schema, _, err := compileSchema(def.ResultSchema)
 			if err != nil {
@@ -587,35 +632,13 @@ func (e *Engine) validateInputValues(run *RunRecord) error {
 	return nil
 }
 
-func (e *Engine) buildNodeInput(run *RunRecord, def Node) (map[string]any, error) {
+func buildNodeInput(run *RunRecord, def Node, node *NodeRun) (map[string]any, error) {
 	out := make(map[string]any, len(def.Input))
-	var allInputs any
-	if len(def.Input) > 0 {
-		encoded, err := json.Marshal(run.Inputs)
-		if err != nil {
-			return nil, fmt.Errorf("encode workflow inputs: %w", err)
-		}
-		allInputs, err = decodeJSONValue(encoded, "workflow inputs")
-		if err != nil {
-			return nil, err
-		}
+	if node.TemplateID != "" {
+		out["item"] = node.Item
 	}
 	for key, src := range def.Input {
-		var root any
-		if src.From == inputsSource {
-			root = allInputs
-		} else {
-			parent := run.Nodes[src.From]
-			if parent == nil || parent.Status != NodeStatusSucceeded {
-				return nil, fmt.Errorf("input %q: source node %q has no successful result", key, src.From)
-			}
-			value, err := decodeJSONValue(parent.Result, "node result "+src.From)
-			if err != nil {
-				return nil, fmt.Errorf("input %q: %w", key, err)
-			}
-			root = value
-		}
-		value, err := resolvePointer(root, src.Path)
+		value, err := sourceValue(run, node, src)
 		if err != nil {
 			return nil, fmt.Errorf("input %q: %w", key, err)
 		}
