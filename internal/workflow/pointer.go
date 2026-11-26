@@ -69,8 +69,8 @@ func resolveSegments(value any, segments []string, path string) (any, error) {
 			}
 			current = next
 		case []any:
-			idx, err := strconv.Atoi(seg)
-			if err != nil || idx < 0 || idx >= len(typed) {
+			idx, err := parseArrayIndex(seg)
+			if err != nil || idx >= len(typed) {
 				return nil, fmt.Errorf("JSON Pointer %q: invalid array index %q", path, seg)
 			}
 			current = typed[idx]
@@ -79,6 +79,18 @@ func resolveSegments(value any, segments []string, path string) (any, error) {
 		}
 	}
 	return current, nil
+}
+
+func parseArrayIndex(segment string) (int, error) {
+	if segment == "" || (len(segment) > 1 && segment[0] == '0') {
+		return 0, fmt.Errorf("invalid array index %q", segment)
+	}
+	for _, r := range segment {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("invalid array index %q", segment)
+		}
+	}
+	return strconv.Atoi(segment)
 }
 
 // decodeJSONValue decodes one canonical JSON document with numbers preserved
@@ -99,18 +111,43 @@ func schemaAt(schema map[string]any, segments []string, path string) (map[string
 		if len(node) == 0 {
 			return nil, fmt.Errorf("JSON Pointer %q has no schema at segment %d", path, i)
 		}
-		if typ, _ := node["type"].(string); typ != "" && typ != "object" {
+		typ, _ := node["type"].(string)
+		switch typ {
+		case "array":
+			_, err := parseArrayIndex(seg)
+			if err != nil {
+				return nil, fmt.Errorf("JSON Pointer %q: invalid array index %q", path, seg)
+			}
+			items, ok := node["items"].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("JSON Pointer %q: schema has no items at segment %d", path, i)
+			}
+			node = items
+		case "", "object":
+			props, ok := node["properties"].(map[string]any)
+			if child, found := props[seg].(map[string]any); found {
+				node = child
+				continue
+			}
+			if typ == "" {
+				if _, hasItems := node["items"]; hasItems {
+					if _, err := parseArrayIndex(seg); err == nil {
+						items, ok := node["items"].(map[string]any)
+						if !ok {
+							return nil, fmt.Errorf("JSON Pointer %q: schema has invalid items at segment %d", path, i)
+						}
+						node = items
+						continue
+					}
+				}
+			}
+			if !ok {
+				return nil, fmt.Errorf("JSON Pointer %q: schema has no properties at segment %d", path, i)
+			}
+			return nil, fmt.Errorf("JSON Pointer %q: schema has no property %q", path, seg)
+		default:
 			return nil, fmt.Errorf("JSON Pointer %q descends into non-object type %q at segment %d", path, typ, i)
 		}
-		props, ok := node["properties"].(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("JSON Pointer %q: schema has no properties at segment %d", path, i)
-		}
-		child, ok := props[seg].(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("JSON Pointer %q: schema has no property %q", path, seg)
-		}
-		node = child
 	}
 	return node, nil
 }

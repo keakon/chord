@@ -178,6 +178,7 @@ const statusCommand = "/status"
 const workflowCommand = "/workflow"
 
 type workflowNotice struct{ text, level string }
+type workflowNamesRefreshedMsg struct{ err error }
 
 type workflowController interface {
 	CanRunWorkflow() bool
@@ -192,12 +193,12 @@ func workflowInput(s string) bool {
 
 func (m *Model) refreshWorkflowNames() tea.Cmd {
 	w, ok := m.agent.(workflowController)
-	if ok && w.CanRunWorkflow() {
-		if err := w.RefreshWorkflowNames(); err != nil {
-			return m.enqueueToast(err.Error(), "error")
-		}
+	if !ok || !w.CanRunWorkflow() {
+		return nil
 	}
-	return nil
+	return func() tea.Msg {
+		return workflowNamesRefreshedMsg{err: w.RefreshWorkflowNames()}
+	}
 }
 
 type slashCommand struct {

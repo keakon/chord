@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/keakon/chord/internal/jsonx"
 )
 
 func templateFor(run *RunRecord, n *NodeRun) *Node {
@@ -64,7 +66,7 @@ func (e *Engine) expand(run *RunRecord, def Node, group *NodeRun) error {
 		return e.failNode(run, group, fmt.Errorf("for_each with %d items exceeds limits.max_nodes", len(items)))
 	}
 	for i, item := range items {
-		data, err := json.Marshal(item)
+		data, err := jsonx.Marshal(item)
 		if err != nil {
 			return err
 		}
@@ -96,7 +98,7 @@ func collect(run *RunRecord, group *NodeRun) bool {
 	group.Status, group.UpdatedAt = NodeStatusSucceeded, time.Now()
 	var err error
 	if failure == "" {
-		group.Result, err = json.Marshal(map[string]any{"items": items})
+		group.Result, err = jsonx.Marshal(map[string]any{"items": items})
 		if err != nil {
 			failure = err.Error()
 		}

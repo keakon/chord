@@ -425,7 +425,7 @@ func (e *Engine) OnTaskTerminal(ctx context.Context, taskID string, state TaskSt
 	cloned := cloneRun(run)
 	node := cloned.Nodes[nodeID]
 	if node == nil || nodeTerminal(node.Status) {
-		return nil
+		return e.Dispatch(ctx)
 	}
 	if err := e.applyTerminal(cloned, node, state); err != nil {
 		return err
@@ -600,7 +600,7 @@ func (e *Engine) validateInputValues(run *RunRecord) error {
 		// Workflow inputs may be arrays or scalars, while the shared result
 		// contract only accepts top-level objects. Wrap both sides in a
 		// single-property object so the same validator applies.
-		wrapper, err := json.Marshal(map[string]any{
+		wrapper, err := jsonx.Marshal(map[string]any{
 			"type":       "object",
 			"properties": map[string]any{name: json.RawMessage(run.Definition.Inputs[name])},
 			"required":   []string{name},
@@ -612,7 +612,7 @@ func (e *Engine) validateInputValues(run *RunRecord) error {
 		if err != nil {
 			return fmt.Errorf("workflow input %q: %w", name, err)
 		}
-		value, err := json.Marshal(map[string]any{name: json.RawMessage(raw)})
+		value, err := jsonx.Marshal(map[string]any{name: json.RawMessage(raw)})
 		if err != nil {
 			return fmt.Errorf("workflow input %q: %w", name, err)
 		}

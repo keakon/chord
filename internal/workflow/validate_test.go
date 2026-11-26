@@ -53,6 +53,17 @@ func TestValidateRejectsUnknownDependency(t *testing.T) {
 	}
 }
 
+func TestValidateNormalizesDependencyIDs(t *testing.T) {
+	def := validDefinition(t)
+	def.Nodes[1].DependsOn = []string{" inspect "}
+	if err := Validate(def, testOptions()); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if got := def.Nodes[1].DependsOn[0]; got != "inspect" {
+		t.Fatalf("dependency = %q, want normalized node ID", got)
+	}
+}
+
 func TestValidateRejectsUnavailableAgent(t *testing.T) {
 	def := validDefinition(t)
 	def.Nodes[0].Agent = "no-such-agent"
@@ -82,6 +93,24 @@ func TestValidateRejectsMappingIntoUnknownSchemaField(t *testing.T) {
 	def.Nodes[1].Input["findings"] = InputSource{From: "inspect", Path: "/missing"}
 	if err := Validate(def, testOptions()); err == nil || !strings.Contains(err.Error(), "no property") {
 		t.Fatalf("Validate error = %v, want schema path rejection", err)
+	}
+}
+
+func TestValidateAcceptsMappingThroughArrayItems(t *testing.T) {
+	def := validDefinition(t)
+	def.Nodes[0].ResultSchema = json.RawMessage(`{"type":"object","properties":{"children":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"}}}}}}`)
+	def.Nodes[1].Input["findings"] = InputSource{From: "inspect", Path: "/children/0/name"}
+	if err := Validate(def, testOptions()); err != nil {
+		t.Fatalf("Validate rejected array item mapping: %v", err)
+	}
+}
+
+func TestValidateRejectsInvalidArrayPointerIndex(t *testing.T) {
+	def := validDefinition(t)
+	def.Nodes[0].ResultSchema = json.RawMessage(`{"type":"object","properties":{"children":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"}}}}}}`)
+	def.Nodes[1].Input["findings"] = InputSource{From: "inspect", Path: "/children/01/name"}
+	if err := Validate(def, testOptions()); err == nil || !strings.Contains(err.Error(), "invalid array index") {
+		t.Fatalf("Validate error = %v, want invalid array index rejection", err)
 	}
 }
 

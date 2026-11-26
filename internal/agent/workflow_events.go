@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/keakon/golog/log"
 
@@ -21,6 +22,8 @@ var (
 // carries only a task_id: the engine reads the settlement from the registry so
 // there is a single source of truth for terminal outcomes.
 const EventWorkflowTaskTerminal = "workflow_task_terminal"
+const workflowTaskTerminalRetryDelay = 250 * time.Millisecond
+const workflowTaskTerminalMaxRetryDelay = 30 * time.Second
 
 // EventWorkflowControl carries tool-side start/cancel/status requests onto the
 // main event loop, which owns all run mutation.
@@ -45,6 +48,13 @@ type workflowControlResult struct {
 	Err error
 }
 
+type workflowTaskTerminalRetry struct {
+	taskID     string
+	sessionDir string
+	epoch      uint64
+	attempt    uint
+}
+
 // notifyWorkflowTaskTerminal is called at the durable settlement commit point.
 // It never decides an outcome itself; the engine reconciles from the record.
 func (a *MainAgent) notifyWorkflowTaskTerminal(taskID string) {
@@ -55,8 +65,19 @@ func (a *MainAgent) notifyWorkflowTaskTerminal(taskID string) {
 }
 
 func (a *MainAgent) handleWorkflowTaskTerminalEvent(evt Event) {
-	taskID, ok := evt.Payload.(string)
-	if !ok || strings.TrimSpace(taskID) == "" {
+	taskID, retryAttempt, retrying := "", uint(0), false
+	switch payload := evt.Payload.(type) {
+	case string:
+		taskID = payload
+	case workflowTaskTerminalRetry:
+		if payload.sessionDir != a.sessionDir || payload.epoch != a.recoverySessionEpoch() {
+			return
+		}
+		taskID, retryAttempt, retrying = payload.taskID, payload.attempt, true
+	default:
+		return
+	}
+	if strings.TrimSpace(taskID) == "" {
 		return
 	}
 	a.subs.mu.RLock()
@@ -90,8 +111,49 @@ func (a *MainAgent) handleWorkflowTaskTerminalEvent(evt Event) {
 	}
 	if err := a.workflowEngine.OnTaskTerminal(a.parentCtx, taskID, state); err != nil {
 		log.Warnf("advance workflow for task %v: %v", taskID, err)
-		a.emitToTUI(ErrorEvent{Err: err})
+		if !retrying {
+			a.emitToTUI(ErrorEvent{Err: err})
+		}
+		a.scheduleWorkflowTaskTerminalRetry(taskID, retryAttempt)
 	}
+}
+
+func (a *MainAgent) scheduleWorkflowTaskTerminalRetry(taskID string, attempt uint) {
+	ctx := a.parentCtx
+	if ctx == nil {
+		return
+	}
+	delay := workflowTaskTerminalRetryDelay
+	for i := uint(0); i < attempt && delay < workflowTaskTerminalMaxRetryDelay; i++ {
+		if delay > workflowTaskTerminalMaxRetryDelay/2 {
+			delay = workflowTaskTerminalMaxRetryDelay
+			break
+		}
+		delay *= 2
+	}
+	if delay > workflowTaskTerminalMaxRetryDelay {
+		delay = workflowTaskTerminalMaxRetryDelay
+	}
+	nextAttempt := attempt
+	if nextAttempt < ^uint(0) {
+		nextAttempt++
+	}
+	retry := workflowTaskTerminalRetry{
+		taskID:     taskID,
+		sessionDir: a.sessionDir,
+		epoch:      a.recoverySessionEpoch(),
+		attempt:    nextAttempt,
+	}
+	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			a.queueLoopEvent(Event{Type: EventWorkflowTaskTerminal, Payload: retry})
+		case <-ctx.Done():
+		case <-a.stoppingCh:
+		}
+	}()
 }
 
 func (a *MainAgent) handleWorkflowControlEvent(evt Event) {

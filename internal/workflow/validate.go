@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -123,10 +124,11 @@ func validNodeID(id string) bool {
 func validateDependencies(nodes []Node, ids map[string]int) error {
 	indegree := make([]int, len(nodes))
 	out := make(map[int][]int, len(nodes))
-	for i, node := range nodes {
+	for nodeIndex, node := range nodes {
 		seen := map[string]struct{}{}
-		for _, dep := range node.DependsOn {
+		for i, dep := range node.DependsOn {
 			dep = strings.TrimSpace(dep)
+			node.DependsOn[i] = dep
 			if dep == node.ID {
 				return fmt.Errorf("node %q: cannot depend on itself", node.ID)
 			}
@@ -138,8 +140,8 @@ func validateDependencies(nodes []Node, ids map[string]int) error {
 				continue
 			}
 			seen[dep] = struct{}{}
-			out[j] = append(out[j], i)
-			indegree[i]++
+			out[j] = append(out[j], nodeIndex)
+			indegree[nodeIndex]++
 		}
 	}
 	queue := make([]int, 0, len(nodes))
@@ -196,7 +198,7 @@ func validateInputSchemas(inputs map[string]json.RawMessage) error {
 		if err := json.Unmarshal(raw, &fragment); err != nil || fragment == nil {
 			return fmt.Errorf("workflow input %q schema must be a JSON object", name)
 		}
-		wrapper, err := json.Marshal(map[string]any{
+		wrapper, err := jsonx.Marshal(map[string]any{
 			"type":       "object",
 			"properties": map[string]any{name: fragment},
 			"required":   []string{name},

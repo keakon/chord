@@ -19,7 +19,10 @@ func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	old, next := a.SessionDir(), t.TempDir()
 	for dir, id := range map[string]string{old: "run-A", next: "run-B"} {
-		if err := workflow.SaveRuns(dir, map[string]*workflow.RunRecord{id: {RunID: id, Status: workflow.RunStatusFailed}}); err != nil {
+		if err := workflow.SaveRuns(dir, map[string]*workflow.RunRecord{id: {
+			RunID: id, Status: workflow.RunStatusFailed,
+			Definition: &workflow.Definition{}, Nodes: map[string]*workflow.NodeRun{},
+		}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -69,7 +72,11 @@ func TestWorkflowNodePoolAdmission(t *testing.T) {
 func TestWorkflowCancelOnMainLoop(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	s := newControllableTestSubAgent(t, a, "adhoc-2")
-	r := &workflow.RunRecord{RunID: "wf", Status: workflow.RunStatusRunning, Nodes: map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: s.taskID, Status: workflow.NodeStatusRunning}}}
+	r := &workflow.RunRecord{
+		RunID: "wf", Status: workflow.RunStatusRunning,
+		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "n"}}},
+		Nodes:      map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: s.taskID, Status: workflow.NodeStatusRunning}},
+	}
 	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +167,64 @@ func TestWorkflowTerminalRequiresDurableSettlement(t *testing.T) {
 	a.handleWorkflowTaskTerminalEvent(evt)
 	if a.workflowEngine.Snapshot("wf").Status != workflow.RunStatusSucceeded {
 		t.Fatal("ignored durable settlement")
+	}
+}
+
+func TestWorkflowTerminalPersistenceFailureRetries(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	task := "adhoc-2"
+	r := &workflow.RunRecord{
+		RunID: "wf", Status: workflow.RunStatusRunning,
+		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "n"}}},
+		Nodes:      map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: task, Status: workflow.NodeStatusRunning}},
+	}
+	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.workflowEngine.LoadRuns(); err != nil {
+		t.Fatal(err)
+	}
+	a.subs.mu.Lock()
+	a.subs.taskRecords[task] = &DurableTaskRecord{TaskID: task, Attempt: 1, State: "completed", SettlementDurable: true}
+	a.subs.settlements[taskAttemptKey{TaskID: task, Attempt: 1}] = &TaskSettlement{TaskID: task, Attempt: 1, Outcome: "completed"}
+	a.subs.mu.Unlock()
+
+	runsDir := filepath.Join(a.sessionDir, "workflows")
+	backupDir := filepath.Join(a.sessionDir, "workflows.backup")
+	if err := os.Rename(runsDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runsDir, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.handleWorkflowTaskTerminalEvent(Event{Type: EventWorkflowTaskTerminal, Payload: task})
+	if got := a.workflowEngine.Snapshot("wf").Status; got != workflow.RunStatusRunning {
+		t.Fatalf("run status after failed persistence = %s, want running", got)
+	}
+	if err := os.Remove(runsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backupDir, runsDir); err != nil {
+		t.Fatal(err)
+	}
+
+	loopCtx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = a.Run(loopCtx) }()
+	defer func() { stop(); <-done }()
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if got := a.workflowEngine.Snapshot("wf").Status; got == workflow.RunStatusSucceeded {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("workflow did not advance after retry; snapshot: %+v", a.workflowEngine.Snapshot("wf"))
+		}
 	}
 }
 

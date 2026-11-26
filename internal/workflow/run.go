@@ -107,6 +107,37 @@ func LoadRuns(sessionDir string) (map[string]*RunRecord, error) {
 	if runs == nil {
 		runs = map[string]*RunRecord{}
 	}
+	for id, run := range runs {
+		if run == nil {
+			return nil, fmt.Errorf("validate workflow runs: run %q is null", id)
+		}
+		if id == "" || run.RunID != id {
+			return nil, fmt.Errorf("validate workflow runs: run key %q does not match run_id %q", id, run.RunID)
+		}
+		if run.Definition == nil {
+			return nil, fmt.Errorf("validate workflow runs: run %q has no definition", id)
+		}
+		if run.Nodes == nil {
+			return nil, fmt.Errorf("validate workflow runs: run %q has no nodes", id)
+		}
+		for nodeID, node := range run.Nodes {
+			if node == nil || node.ID != nodeID || node.Count < 0 || node.Count > MaxNodesCap {
+				return nil, fmt.Errorf("validate workflow runs: run %q has invalid node %q", id, nodeID)
+			}
+			if node.Status == NodeStatusExpanded {
+				for i := 0; i < node.Count; i++ {
+					if run.Nodes[fmt.Sprintf("%s[%d]", nodeID, i)] == nil {
+						return nil, fmt.Errorf("validate workflow runs: run %q is missing expanded node %s[%d]", id, nodeID, i)
+					}
+				}
+			}
+		}
+		for _, node := range run.Definition.Nodes {
+			if run.Nodes[node.ID] == nil {
+				return nil, fmt.Errorf("validate workflow runs: run %q is missing node %q", id, node.ID)
+			}
+		}
+	}
 	return runs, nil
 }
 

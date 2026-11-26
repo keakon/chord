@@ -988,6 +988,11 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	switch msg := msg.(type) {
 	case workflowNotice:
 		return m, m.enqueueToast(msg.text, msg.level)
+	case workflowNamesRefreshedMsg:
+		if msg.err != nil {
+			return m, m.enqueueToast(msg.err.Error(), "error")
+		}
+		return m, nil
 	case takeoverPreparedMsg:
 		return m, m.applyTakeoverPrepared(msg)
 	case takeoverWaitMsg:

@@ -204,6 +204,23 @@ func TestSchedulerDuplicateTerminalIsIgnored(t *testing.T) {
 	}
 }
 
+func TestSchedulerDuplicateTerminalRetriesDispatch(t *testing.T) {
+	e := newTestEngine(t, nil)
+	run, exec := startTwoNodeRun(t, e)
+	first := run.Nodes["inspect"].TaskID
+	e.mu.Lock()
+	e.runs[run.RunID].Nodes["inspect"].Status = NodeStatusSucceeded
+	e.runs[run.RunID].Nodes["inspect"].Result = json.RawMessage(`{"findings":["bug"]}`)
+	e.mu.Unlock()
+	state := exec.succeed(first, `{"findings":["bug"]}`)
+	if err := e.OnTaskTerminal(context.Background(), first, state); err != nil {
+		t.Fatalf("retry OnTaskTerminal: %v", err)
+	}
+	if got := e.Snapshot(run.RunID).Nodes["verify"].Status; got != NodeStatusRunning {
+		t.Fatalf("verify status = %s, want running after retry", got)
+	}
+}
+
 func TestSchedulerCancelStopsWorkers(t *testing.T) {
 	e := newTestEngine(t, nil)
 	run, exec := startTwoNodeRun(t, e)

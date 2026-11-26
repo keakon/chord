@@ -35,11 +35,15 @@ func TestSlashCompletionTabCompletesWithoutSubmitting(t *testing.T) {
 
 type workflowTestAgent struct {
 	sessionControlAgent
-	started []string
+	started      []string
+	refreshCalls int
 }
 
-func (*workflowTestAgent) CanRunWorkflow() bool        { return true }
-func (*workflowTestAgent) RefreshWorkflowNames() error { return nil }
+func (*workflowTestAgent) CanRunWorkflow() bool { return true }
+func (a *workflowTestAgent) RefreshWorkflowNames() error {
+	a.refreshCalls++
+	return nil
+}
 func (*workflowTestAgent) SavedWorkflowCandidates() []workflow.Candidate {
 	return []workflow.Candidate{{Ref: "global:review"}, {Ref: "project:review", PendingReview: true}}
 }
@@ -79,6 +83,24 @@ func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
 	execWorkflowTestCmd(cmd)
 	if len(a.started) != 1 || a.started[0] != "project:review" {
 		t.Fatalf("starts: %v", a.started)
+	}
+}
+
+func TestWorkflowCatalogRefreshRunsAsynchronously(t *testing.T) {
+	a := &workflowTestAgent{}
+	m := NewModel(a)
+	m.mode = ModeInsert
+	m.input.SetValue("/workflo")
+	cmd := m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: 'w', Text: "w"}))
+	if a.refreshCalls != 0 {
+		t.Fatal("workflow catalog refreshed synchronously in the input update path")
+	}
+	if cmd == nil {
+		t.Fatal("no workflow catalog refresh command returned")
+	}
+	execWorkflowTestCmd(cmd)
+	if a.refreshCalls != 1 {
+		t.Fatalf("refresh calls = %d, want 1 after command execution", a.refreshCalls)
 	}
 }
 
