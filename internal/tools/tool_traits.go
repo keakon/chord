@@ -24,6 +24,7 @@ const (
 	NameQuestion       = toolname.Question
 	NameDone           = toolname.Done
 	NameDelegate       = toolname.Delegate
+	NameWorkflow       = toolname.Workflow
 	NameNotify         = toolname.Notify
 	NameSkill          = toolname.Skill
 	NameHandoff        = toolname.Handoff

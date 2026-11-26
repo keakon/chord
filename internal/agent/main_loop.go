@@ -245,6 +245,10 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.handleSubAgentSendMessageEvent(evt)
 	case EventSubAgentStop:
 		a.handleSubAgentStopEvent(evt)
+	case EventWorkflowTaskTerminal:
+		a.handleWorkflowTaskTerminalEvent(evt)
+	case EventWorkflowControl:
+		a.handleWorkflowControlEvent(evt)
 	case eventExternalNavigationReady:
 		ready, ok := evt.Payload.(externalNavigationReady)
 		if !ok {

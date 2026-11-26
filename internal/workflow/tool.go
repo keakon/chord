@@ -1,0 +1,273 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/keakon/chord/internal/jsonx"
+	"github.com/keakon/chord/internal/toolname"
+	"github.com/keakon/chord/internal/tools"
+)
+
+// WorkflowHandle is the synchronous tool result. A run continues in the
+// background like a Delegate; the handle is the durable identity for status,
+// cancel and follow-up.
+type WorkflowHandle struct {
+	Status  string `json:"status"`
+	RunID   string `json:"run_id"`
+	Name    string `json:"name"`
+	Message string `json:"message"`
+	// Nodes mirrors the current scheduling projection so the model can see
+	// progress without polling a second state surface.
+	Nodes map[string]NodeStatusSnapshot `json:"nodes,omitempty"`
+}
+
+type NodeStatusSnapshot struct {
+	Agent  string `json:"agent"`
+	Status string `json:"status"`
+	TaskID string `json:"task_id,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Runner is implemented by MainAgent. It keeps all run mutation on the agent
+// event loop; the tool only parses and validates arguments.
+type Runner interface {
+	RunWorkflow(ctx context.Context, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error)
+	CancelWorkflow(ctx context.Context, runID, reason string) (*RunRecord, error)
+	WorkflowStatus(ctx context.Context, runID string) (*RunRecord, error)
+	WorkflowAgents() []tools.AgentInfo
+	// LoadSavedWorkflow resolves a saved definition. The runtime must return
+	// an error when the project layer is not trusted.
+	LoadSavedWorkflow(ctx context.Context, name string) (*Definition, error)
+	// SaveWorkflow persists a validated definition under the trusted project
+	// root. The runtime enforces the project trust decision and rejects a
+	// missing explicit confirmation.
+	SaveWorkflow(ctx context.Context, name string, def *Definition, overwrite bool) error
+}
+
+// WorkflowTool registers the explicit opt-in entry point for declarative
+// workflows. It is mounted only when the user enables the feature, so merely
+// having SubAgents available never exposes an expensive orchestration surface.
+type WorkflowTool struct {
+	runner Runner
+}
+
+func NewWorkflowTool(runner Runner) *WorkflowTool {
+	return &WorkflowTool{runner: runner}
+}
+
+func (WorkflowTool) Name() string { return toolname.Workflow }
+
+func (WorkflowTool) Description() string {
+	return "Run a validated DAG of SubAgent tasks with explicit dependencies, structured results and resumable state. " +
+		"Only use this when the user explicitly asked for a workflow or named a saved workflow; for a single delegation use delegate instead. " +
+		"Start supplies a JSON plan (version, name, inputs, limits, nodes) and the matching inputs. " +
+		"Every node references an existing SubAgent by name and receives a task brief plus mapped JSON input; node results are checked against result_schema before dependents start. " +
+		"The tool returns a durable run_id immediately; background workers report through the normal task/mailbox path. Use status to read progress and cancel to stop outstanding workers."
+}
+
+func (t *WorkflowTool) Parameters() map[string]any {
+	agents := []string{}
+	source := "unknown"
+	if t != nil && t.runner != nil {
+		for _, a := range t.runner.WorkflowAgents() {
+			agents = append(agents, a.Name)
+		}
+		source = "the currently available SubAgent types"
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"start", "status", "cancel", "save"},
+				"description": "start creates and advances a run; status reads a run projection; cancel stops outstanding workers; save persists a validated plan under .chord/workflows/ after explicit confirmation. Defaults to start.",
+			},
+			"plan": map[string]any{
+				"type":        "object",
+				"description": "Inline workflow definition for action=start. Must declare version 1, name, nodes and any inputs. Agents listed in nodes must come from " + source + ": " + strings.Join(agents, ", "),
+			},
+			"workflow_name": map[string]any{
+				"type":        "string",
+				"description": "Name of a saved workflow in .chord/workflows/ to start instead of an inline plan. Requires the project layer to be trusted.",
+			},
+			"inputs": map[string]any{
+				"type":        "object",
+				"description": "Values for the workflow's declared inputs, keyed by input name. Required for action=start when the plan declares inputs.",
+			},
+			"run_id": map[string]any{
+				"type":        "string",
+				"description": "Durable run identity returned by start; required for status and cancel.",
+			},
+			"reason": map[string]any{
+				"type":        "string",
+				"description": "Optional reason recorded when action=cancel.",
+			},
+			"confirm_save": map[string]any{
+				"type":        "boolean",
+				"description": "Required true for action=save. Only set this when the user explicitly asked to save or reuse the workflow; a model default or inferred intent is not consent.",
+			},
+			"overwrite": map[string]any{
+				"type":        "boolean",
+				"description": "Allow action=save to replace an existing saved workflow. Requires confirm_save=true and an explicit user decision to overwrite.",
+			},
+		},
+		"additionalProperties": false,
+	}
+}
+
+func (WorkflowTool) IsReadOnly() bool { return false }
+
+// IsAvailable hides the tool when no SubAgent can be delegated at all.
+func (t *WorkflowTool) IsAvailable() bool {
+	return t != nil && t.runner != nil && len(t.runner.WorkflowAgents()) > 0
+}
+
+type workflowArgs struct {
+	Action       string                     `json:"action,omitempty"`
+	Plan         json.RawMessage            `json:"plan,omitzero"`
+	WorkflowName string                     `json:"workflow_name,omitempty"`
+	Inputs       map[string]json.RawMessage `json:"inputs,omitempty"`
+	RunID        string                     `json:"run_id,omitempty"`
+	Reason       string                     `json:"reason,omitempty"`
+	ConfirmSave  bool                       `json:"confirm_save,omitzero"`
+	Overwrite    bool                       `json:"overwrite,omitzero"`
+}
+
+func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
+	if t == nil || t.runner == nil {
+		return "", fmt.Errorf("workflow runner is not configured")
+	}
+	var args workflowArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	action := strings.TrimSpace(args.Action)
+	if action == "" {
+		action = "start"
+	}
+
+	var run *RunRecord
+	var err error
+	switch action {
+	case "start":
+		if len(args.Plan) == 0 && strings.TrimSpace(args.WorkflowName) == "" {
+			return "", fmt.Errorf("plan or workflow_name is required for action=start")
+		}
+		if len(args.Plan) > 0 && strings.TrimSpace(args.WorkflowName) != "" {
+			return "", fmt.Errorf("plan and workflow_name are mutually exclusive")
+		}
+		var def *Definition
+		if len(args.Plan) > 0 {
+			var parseErr error
+			def, parseErr = ParseJSON(args.Plan)
+			if parseErr != nil {
+				return "", parseErr
+			}
+		} else {
+			var loadErr error
+			def, loadErr = t.runner.LoadSavedWorkflow(ctx, args.WorkflowName)
+			if loadErr != nil {
+				return "", loadErr
+			}
+		}
+		opts := ValidateOptions{
+			AvailableAgents:   t.runner.WorkflowAgents(),
+			GlobalMaxParallel: MaxParallelCap,
+		}
+		if err := Validate(def, opts); err != nil {
+			return "", err
+		}
+		run, err = t.runner.RunWorkflow(ctx, def, args.Inputs)
+	case "status":
+		if strings.TrimSpace(args.RunID) == "" {
+			return "", fmt.Errorf("run_id is required for action=status")
+		}
+		run, err = t.runner.WorkflowStatus(ctx, args.RunID)
+	case "cancel":
+		if strings.TrimSpace(args.RunID) == "" {
+			return "", fmt.Errorf("run_id is required for action=cancel")
+		}
+		run, err = t.runner.CancelWorkflow(ctx, args.RunID, args.Reason)
+	case "save":
+		if !args.ConfirmSave {
+			return "", fmt.Errorf("confirm_save=true is required for action=save; only set it when the user explicitly asked to save the workflow")
+		}
+		if strings.TrimSpace(args.WorkflowName) == "" {
+			return "", fmt.Errorf("workflow_name is required for action=save")
+		}
+		if len(args.Plan) == 0 {
+			return "", fmt.Errorf("plan is required for action=save")
+		}
+		def, parseErr := ParseJSON(args.Plan)
+		if parseErr != nil {
+			return "", parseErr
+		}
+		opts := ValidateOptions{
+			AvailableAgents:   t.runner.WorkflowAgents(),
+			GlobalMaxParallel: MaxParallelCap,
+		}
+		if err := Validate(def, opts); err != nil {
+			return "", err
+		}
+		if err := t.runner.SaveWorkflow(ctx, args.WorkflowName, def, args.Overwrite); err != nil {
+			return "", err
+		}
+		result, marshalErr := jsonx.Marshal(map[string]any{
+			"status":  "saved",
+			"name":    strings.TrimSpace(args.WorkflowName),
+			"message": "workflow definition saved; start it with workflow_name after the project layer is trusted",
+		})
+		if marshalErr != nil {
+			return "", fmt.Errorf("marshal save result: %w", marshalErr)
+		}
+		return string(result), nil
+	default:
+		return "", fmt.Errorf("unknown action %q; use start, status, cancel or save", action)
+	}
+	if err != nil {
+		return "", err
+	}
+	if run == nil {
+		return "", fmt.Errorf("workflow returned no run record")
+	}
+	handle := WorkflowHandle{
+		Status:  run.Status,
+		RunID:   run.RunID,
+		Name:    run.Name,
+		Message: workflowHandleMessage(run),
+		Nodes:   make(map[string]NodeStatusSnapshot, len(run.Nodes)),
+	}
+	for id, node := range run.Nodes {
+		if node == nil {
+			continue
+		}
+		handle.Nodes[id] = NodeStatusSnapshot{
+			Agent: node.Agent, Status: node.Status, TaskID: node.TaskID, Error: node.Error,
+		}
+	}
+	out, err := jsonx.Marshal(handle)
+	if err != nil {
+		return "", fmt.Errorf("marshal workflow handle: %w", err)
+	}
+	return string(out), nil
+}
+
+func workflowHandleMessage(run *RunRecord) string {
+	switch run.Status {
+	case RunStatusSucceeded:
+		return "workflow completed successfully"
+	case RunStatusPartialFail:
+		return "workflow finished with failed branches; inspect node statuses"
+	case RunStatusFailed:
+		return "workflow failed"
+	case RunStatusCancelled:
+		return "workflow cancelled: " + run.Reason
+	case RunStatusUnknown:
+		return "workflow state is unknown; do not assume success"
+	default:
+		return "workflow is running in the background; results arrive through the normal task path"
+	}
+}

@@ -10,6 +10,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - JSON decoding moves to strict contracts: third-party inputs reject duplicate object members, invalid UTF-8, and unescaped control characters, and streaming responses decode measurably faster.
 - `/stats` adds per-model throughput and first-output latency metrics, plus a session-scope Tasks view for per-task usage.
 - A read-only compaction history browser opens pre-compaction snapshots with `Alt+←`.
+- An opt-in declarative workflow tool runs repeatable multi-stage SubAgent tasks from a validated DAG with dependencies, structured inputs and result schemas. Set `workflow: {enabled: true}` in the global config; project config cannot enable it. Node results are checked before dependents start, failed branches skip their descendants, and runs survive restarts by reconciling with durable task settlements. Saved workflows under `.chord/workflows/` are covered by project trust.
 
 ### Breaking Changes
 

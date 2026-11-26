@@ -105,6 +105,7 @@ type projectTrustDiscovery struct {
 	ConfigData     []byte
 	AgentFiles     map[string][]byte
 	CommandFiles   map[string][]byte
+	WorkflowFiles  map[string][]byte
 	SkillSnapshots []*skill.Snapshot
 	// Sources are the disclosed capability sources.
 	Sources []projectTrustSource
@@ -132,9 +133,10 @@ type projectTrustPlan struct {
 	LowRisk bool
 	// Inputs is the declaration input set covered by this run's trust decision;
 	// nil when the project layer is not applied.
-	Inputs       trust.InputSet
-	AgentFiles   map[string][]byte
-	CommandFiles map[string][]byte
+	Inputs        trust.InputSet
+	AgentFiles    map[string][]byte
+	CommandFiles  map[string][]byte
+	WorkflowFiles map[string][]byte
 	// SkillExtrasUnbound carries the discovery flag: the applied project
 	// config failed disclosure parsing and declared no extractable skill
 	// extras, so extra skill directories the runtime finds are not covered
@@ -212,6 +214,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 					Inputs:             discovery.Inputs,
 					AgentFiles:         discovery.AgentFiles,
 					CommandFiles:       discovery.CommandFiles,
+					WorkflowFiles:      discovery.WorkflowFiles,
 					SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 				}, discovery.ConfigData, nil
 			}
@@ -234,6 +237,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
+			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	}
@@ -254,6 +258,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
+			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	}
@@ -279,6 +284,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
+			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	}
@@ -314,6 +320,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
+			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	default:
@@ -571,8 +578,9 @@ func readProjectDeclarationFile(path string, budget *int64) ([]byte, error) {
 // roots count; global config-home sources are the user's own.
 func discoverProjectTrust(contentRoot, workDir string) (*projectTrustDiscovery, error) {
 	discovery := &projectTrustDiscovery{
-		AgentFiles:   make(map[string][]byte),
-		CommandFiles: make(map[string][]byte),
+		AgentFiles:    make(map[string][]byte),
+		CommandFiles:  make(map[string][]byte),
+		WorkflowFiles: make(map[string][]byte),
 	}
 	filesByRoot := map[string][]trust.FileHash{}
 	declarationBudget := int64(maxProjectDeclarationTotalBytes)
@@ -638,6 +646,23 @@ func discoverProjectTrust(contentRoot, workDir string) (*projectTrustDiscovery, 
 		}
 	}
 	discovery.Sources = append(discovery.Sources, commandDisclosureSources(contentRoot, commandFiles)...)
+
+	// Saved workflow declarations under .chord/workflows.
+	workflowFiles, err := listProjectWorkflowFiles(filepath.Join(contentRoot, ".chord", "workflows"))
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range workflowFiles {
+		data, err := readProjectDeclarationFile(path, &declarationBudget)
+		if err != nil {
+			return nil, fmt.Errorf("read workflow declaration %s: %w", path, err)
+		}
+		discovery.WorkflowFiles[path] = data
+		if err := addProjectTrustData(filesByRoot, contentRoot, path, data); err != nil {
+			return nil, err
+		}
+	}
+	discovery.Sources = append(discovery.Sources, workflowDisclosureSources(contentRoot, workflowFiles)...)
 
 	// Project-scope skill declarations (checkout, workdir chain, content
 	// root fallback, project-declared extra paths).
@@ -814,6 +839,27 @@ func listProjectAgentFiles(dir string) ([]string, error) {
 
 // listProjectCommandFiles enumerates the custom command Markdown files the
 // loader would scan, in stable order.
+// listProjectWorkflowFiles enumerates saved workflow declarations in stable
+// order, matching the loader's .yaml-only naming rule.
+func listProjectWorkflowFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read workflow directory %s: %w", dir, err)
+	}
+	var out []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".yaml") {
+			continue
+		}
+		out = append(out, filepath.Join(dir, entry.Name()))
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func listProjectCommandFiles(dir string) ([]string, error) {
 	matches, err := doublestar.Glob(os.DirFS(dir), "**/*.md")
 	if err != nil {
@@ -828,6 +874,26 @@ func listProjectCommandFiles(dir string) ([]string, error) {
 		out = append(out, filepath.Join(dir, filepath.FromSlash(rel)))
 	}
 	return out, nil
+}
+
+func workflowDisclosureSources(contentRoot string, paths []string) []projectTrustSource {
+	if len(paths) == 0 {
+		return nil
+	}
+	byFile := map[string][]string{}
+	order := make([]string, 0, len(paths))
+	for _, path := range paths {
+		display := projectTrustDisplayPath(path, contentRoot)
+		if _, seen := byFile[display]; !seen {
+			order = append(order, display)
+		}
+		byFile[display] = append(byFile[display], fmt.Sprintf("workflow %q", strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))))
+	}
+	sources := make([]projectTrustSource, 0, len(order))
+	for _, display := range order {
+		sources = append(sources, projectTrustSource{File: display, Items: byFile[display]})
+	}
+	return sources
 }
 
 // projectDisclosureYAML extracts the capability-bearing sections of the

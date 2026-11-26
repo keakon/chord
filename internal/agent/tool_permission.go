@@ -86,6 +86,14 @@ func compactContextPermissionAction(ruleset permission.Ruleset) permission.Actio
 	return specificToolRuleAction(ruleset, tools.NameCompactContext, permission.ActionAllow)
 }
 
+// workflowPermissionAction resolves the effective permission action for the
+// workflow tool. The tool is registered only when the user enabled it in the
+// global config, so a wildcard-only allowlist must not silently hide it. A
+// rule naming workflow still wins: an explicit deny or ask is respected.
+func workflowPermissionAction(ruleset permission.Ruleset) permission.Action {
+	return specificToolRuleAction(ruleset, tools.NameWorkflow, permission.ActionAllow)
+}
+
 // donePermissionAction resolves the effective permission action for the done
 // tool while loop mode is active. Loop mode is entered explicitly by the user
 // (`/loop`), and its completion contract designates done as the required exit
@@ -289,6 +297,8 @@ func evaluateToolPermissionInDirWithContext(ruleset permission.Ruleset, toolName
 		return evaluateShellToolPermission(ruleset, unwrapped)
 	case tools.NameWebFetch:
 		return evaluateWebFetchToolPermission(ruleset, unwrapped)
+	case tools.NameWorkflow:
+		return toolPermissionDecision{Action: workflowPermissionAction(ruleset), MatchArgument: "*"}
 	case tools.NameCompactContext:
 		// The tool is registered only while the model-driven compaction
 		// feature is enabled, so registration is the user's authorization:

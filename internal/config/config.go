@@ -13,15 +13,19 @@ type Config struct {
 	// ModelTemplates is a pure YAML anchor namespace: entries are only
 	// reachable through anchors/aliases elsewhere in the document and are never
 	// interpreted directly. Declared so strict decoding accepts the key.
-	ModelTemplates            map[string]yaml.Node `json:"-" yaml:"model_templates,omitempty"`
-	Orchestration             OrchestrationConfig  `json:"orchestration" yaml:"orchestration,omitempty"` // multi-agent runtime resource limits
-	Context                   ContextConfig        `json:"context" yaml:"context"`                       // context compression settings
-	Skills                    SkillsConfig         `json:"skills" yaml:"skills"`                         // additional skill paths
-	ConfirmTimeout            int                  `json:"confirm_timeout" yaml:"confirm_timeout"`       // confirmation timeout in seconds (0 = infinite, default)
-	ConfirmAskPolicy          *string              `json:"confirm_ask_policy,omitzero" yaml:"confirm_ask_policy,omitempty"`
-	QuestionAutoSelectTimeout int                  `json:"question_auto_select_timeout" yaml:"question_auto_select_timeout"`
-	QuestionTimeout           int                  `json:"question_timeout" yaml:"question_timeout"` // optional-question timeout in seconds (0 = wait indefinitely)
-	Diff                      DiffConfig           `json:"diff" yaml:"diff"`                         // TUI diff rendering options
+	ModelTemplates map[string]yaml.Node `json:"-" yaml:"model_templates,omitempty"`
+	Orchestration  OrchestrationConfig  `json:"orchestration" yaml:"orchestration,omitempty"` // multi-agent runtime resource limits
+	// Workflow gates the declarative workflow tool. It is global-only: a
+	// project checkout must not be able to turn on expensive orchestration
+	// merely by shipping a config file. Nil (unset) defaults to false.
+	Workflow                  WorkflowConfig `json:"workflow,omitempty" yaml:"workflow,omitempty"`
+	Context                   ContextConfig  `json:"context" yaml:"context"`                 // context compression settings
+	Skills                    SkillsConfig   `json:"skills" yaml:"skills"`                   // additional skill paths
+	ConfirmTimeout            int            `json:"confirm_timeout" yaml:"confirm_timeout"` // confirmation timeout in seconds (0 = infinite, default)
+	ConfirmAskPolicy          *string        `json:"confirm_ask_policy,omitzero" yaml:"confirm_ask_policy,omitempty"`
+	QuestionAutoSelectTimeout int            `json:"question_auto_select_timeout" yaml:"question_auto_select_timeout"`
+	QuestionTimeout           int            `json:"question_timeout" yaml:"question_timeout"` // optional-question timeout in seconds (0 = wait indefinitely)
+	Diff                      DiffConfig     `json:"diff" yaml:"diff"`                         // TUI diff rendering options
 	// DesktopNotification, when true, enables terminal notifications in local TUI.
 	// Chord auto-selects the terminal OSC protocol by environment (for example, OSC 777 vs OSC 9).
 	// YAML: desktop_notification: true
@@ -57,6 +61,15 @@ type Config struct {
 	ThinkingTranslation *ThinkingTranslationConfig  `json:"thinking_translation,omitzero" yaml:"thinking_translation,omitempty"`
 	// Emulation defines payloads selected by provider/model emulate keys.
 	Emulation EmulationConfig `json:"emulation,omitzero" yaml:"emulation,omitempty"`
+}
+
+// WorkflowConfig controls the opt-in declarative workflow tool.
+type WorkflowConfig struct {
+	Enabled *bool `json:"enabled,omitzero" yaml:"enabled,omitempty"`
+}
+
+func (c WorkflowConfig) EnabledOrDefault() bool {
+	return c.Enabled != nil && *c.Enabled
 }
 
 // WebFetchConfig controls WebFetch runtime behavior.

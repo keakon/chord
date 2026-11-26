@@ -33,6 +33,7 @@ import (
 	"github.com/keakon/chord/internal/shell"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 	"github.com/keakon/chord/internal/worktree"
 )
 
@@ -853,6 +854,31 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 			trustState = "trusted for this run"
 		}
 		ac.MainAgent.SetProjectSkillLoader(newProjectSkillLoader(startupPlan.TrustPlan.Inputs, trustState))
+		inputs := startupPlan.TrustPlan.Inputs
+		root := startupPlan.ContentRoot
+		ac.MainAgent.SetSavedWorkflowLoader(func(name string) (*workflow.Definition, error) {
+			path, err := workflow.SavedWorkflowPath(root, name)
+			if err != nil {
+				return nil, err
+			}
+			if err := verifyProjectTrustInputs(inputs, root, ""); err != nil {
+				return nil, fmt.Errorf("load saved workflow %q: project declarations changed after trust decision: %w", name, err)
+			}
+			data, err := readTrustedWorkflowFile(inputs, root, path)
+			if err != nil {
+				return nil, fmt.Errorf("load saved workflow %q: %w", name, err)
+			}
+			return workflow.LoadSavedData(data)
+		})
+		ac.MainAgent.SetSavedWorkflowSaver(func(name string, def *workflow.Definition, overwrite bool) error {
+			// A newly saved file is not part of the startup trust snapshot.
+			// Writing is allowed under the trusted project layer, but loading
+			// requires a later startup so the new file is disclosed and gated.
+			if err := verifyProjectTrustInputs(inputs, root, ""); err != nil {
+				return fmt.Errorf("save workflow %q: project declarations changed after trust decision: %w", name, err)
+			}
+			return workflow.Save(root, name, def, workflow.SaveOptions{Overwrite: overwrite})
+		})
 	}
 	ac.MainAgent.SetSessionArtifactsDirFunc(func() string {
 		if ac == nil || strings.TrimSpace(ac.SessionDir) == "" {
@@ -999,6 +1025,11 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		ac.Registry.Register(tools.NewDelegateTool(ac.MainAgent))
 		ac.Registry.Register(tools.NewNotifyTool(nil, ac.MainAgent, false, true))
 		ac.Registry.Register(tools.NewCancelTool(ac.MainAgent))
+		// Workflow is an explicit global opt-in. Availability of SubAgents is
+		// necessary but not sufficient; a project config cannot enable it.
+		if ac.GlobalCfg != nil && ac.GlobalCfg.Workflow.EnabledOrDefault() {
+			ac.Registry.Register(workflow.NewWorkflowTool(ac.MainAgent))
+		}
 	}
 
 	// Skill loading.

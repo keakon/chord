@@ -109,6 +109,9 @@ var projectIgnoredTopLevelKeys = map[string]bool{
 	"maintenance":     true,
 	"model_templates": true,
 	"diagnostics":     true,
+	// Enabling expensive orchestration is a user-level decision; a project
+	// checkout must not be able to turn it on by shipping config.yaml.
+	"workflow": true,
 }
 
 // unsupportedProjectTopLevelKeys returns the top-level override keys that are

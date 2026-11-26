@@ -1258,6 +1258,21 @@ memory:
 - 因为项目可以为自己开启抽取，打开一个 `memory.enabled: true` 的项目可能开始把该项目的历史会话上传给模型。开启时状态栏会显示 `MEMORY` 标识，便于看到当前状态；抽取停摆时标识变成 `MEMORY-FAIL`，并用一行提示说明原因。
 - 该值在启动时读取；修改配置文件需要重启正在运行的进程。
 
+## 声明式工作流
+
+声明式工作流默认关闭。请在**全局**配置（`config.yaml`）中开启；项目的 `.chord/config.yaml` 不能开启它：
+
+```yaml
+workflow:
+  enabled: true
+```
+
+开启后，只要存在可委派的 `mode: subagent` Agent，主 Agent 就能使用 `workflow` 工具。仅在你明确要求工作流时才使用它：单个任务请用 `delegate`。工作流计划需要声明 `version: 1`、名称、可选输入、limits 和节点；节点包含 `id`、`agent`（已有的 SubAgent 名称）、`prompt`、可选 `depends_on`、`input` 映射和 `result_schema`。输入映射使用 JSON Pointer（如 `/files`），把工作流输入或上游结构化结果投影到节点输入。启动任何 worker 前 Chord 会校验图：未知 Agent、循环、非法 schema 或超出运行时上限的 limits 都会被拒绝。
+
+每个节点会成为带持久工作流 attempt key 的普通 SubAgent 任务。依赖节点启动前会按 `result_schema` 校验节点结果；失败节点会跳过其后代，独立分支继续执行。工具立即返回 `run_id`，`status` 与 `cancel` 作用于这个持久 run。run 保存在会话状态中，不写入项目目录。进度和完成仍走既有 task/mailbox 路径；工作流不新增第二份 worker 状态，也不扩大权限。
+
+要复用工作流，可将校验过的定义放到项目根目录的 `.chord/workflows/<name>.yaml`，用 `workflow_name` 而非 `plan` 启动。保存的工作流受项目信任保护：信任决策之后新增或修改的文件不会被加载。此功能需要项目层已被信任，且全局开关已开启。
+
 ## 多 Agent 编排资源限制
 
 顶层 `orchestration` 配置用于限制单个 Chord 进程内 MainAgent/SubAgent 工作流占用的资源。它不授予工具权限，也不改变 `delegation.max_children` 等单个 Agent 委派限制；它控制已准入 runtime 和 LLM 请求的并发量、SubAgent 输入队列容量，以及 mailbox 在内存中的保留量。

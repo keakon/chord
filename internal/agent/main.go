@@ -27,6 +27,7 @@ import (
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/thinkingtranslate"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 // ---------------------------------------------------------------------------
@@ -613,7 +614,14 @@ type MainAgent struct {
 	// Multi-agent orchestration. subs owns the live sub-agent maps and the
 	// RWMutex that guards them (formerly inline MainAgent fields mu/subAgents/
 	// taskRecords/subAgentStateEnteredTurn).
-	subs                     subAgentRegistry
+	subs subAgentRegistry
+	// workflowEngine owns declarative workflow runs. It is initialized with
+	// the session and a thin adapter; all advancement happens on the main
+	// event loop through workflowEvents, never on a background goroutine.
+	workflowEngine           *workflow.Engine
+	workflowAdapter          *workflowExecutor
+	workflowSavedLoader      func(name string) (*workflow.Definition, error)
+	workflowSavedSaver       func(name string, def *workflow.Definition, overwrite bool) error
 	orchestrationMetrics     orchestrationRuntimeMetrics
 	governor                 *resourceGovernor
 	waitingMainExpiry        waitingMainExpiryPolicy // resolved once; see waitingMainExpiryPolicy()

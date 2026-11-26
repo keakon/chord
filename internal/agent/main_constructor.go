@@ -20,6 +20,7 @@ import (
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 // ---------------------------------------------------------------------------
@@ -131,6 +132,8 @@ func NewMainAgent(
 		mcpReadyMu:              sync.Mutex{},
 		mcpReady:                make(chan struct{}),
 	}
+	a.workflowAdapter = &workflowExecutor{agent: a}
+	a.workflowEngine = workflow.NewEngine(sessionDir, a.workflowAdapter)
 	a.interaction = newInteractionBroker(a.stoppingCh)
 	a.interaction.questionWaiting = a.questionWaiting.Load
 	a.subPersists = newSubAgentPersistDebouncer(a.flushDirtySubPersists, a.SessionDir)

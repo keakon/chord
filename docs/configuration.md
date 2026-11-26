@@ -1589,6 +1589,21 @@ memory:
 - Because a project can enable extraction for itself, opening a project with `memory.enabled: true` may start uploading that project's history sessions to the model. When enabled, the status bar shows a `MEMORY` indicator so the state is visible; a stalled extraction turns it into `MEMORY-FAIL` and adds a one-line notice with the reason.
 - The value is read at startup; changing the config file requires a restart of the running process.
 
+## Declarative workflows
+
+Declarative workflows are off by default. Set the following in your **global** config (`config.yaml`); a project's `.chord/config.yaml` cannot enable them:
+
+```yaml
+workflow:
+  enabled: true
+```
+
+Once enabled, the `workflow` tool is available to the main agent when at least one `mode: subagent` agent can be delegated. Ask for a workflow explicitly: for a single task, use `delegate` instead. A workflow plan declares `version: 1`, a name, optional inputs, limits, and nodes with `id`, `agent` (an existing SubAgent name), `prompt`, optional `depends_on`, `input` mappings, and `result_schema`. Input mappings use JSON Pointers such as `/files` to project workflow inputs or upstream structured results into each node's input. Chord validates the graph before starting any worker: unknown agents, cycles, bad schema, or limits above the runtime ceiling are rejected.
+
+Each node becomes an ordinary SubAgent task with a durable workflow attempt key. Node results are checked against `result_schema` before dependents start; failed nodes skip their descendants while independent branches continue. The tool returns a `run_id` immediately, and `status` / `cancel` act on that durable run. Runs are stored in session state, not in the project. Chord's existing task and mailbox paths carry progress and completion; the workflow adds no separate worker state and grants no extra permissions.
+
+To reuse a workflow, place a validated definition in `.chord/workflows/<name>.yaml` under the project root and start it with `workflow_name` instead of `plan`. Saved workflows are covered by project trust: a file added or changed after the trust decision is not loaded. Requires that the project layer is trusted and the global opt-in is set.
+
 ## Multi-agent orchestration resource limits
 
 The top-level `orchestration` section bounds process-local resources used by MainAgent/SubAgent workflows. It does not grant tool permissions or change per-agent delegation limits such as `delegation.max_children`; it limits how many admitted runtimes and LLM requests can run at once, how much SubAgent input can queue, and how much mailbox data remains in memory.

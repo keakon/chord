@@ -206,6 +206,7 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 	if persistErr != nil {
 		log.Warnf("task settlement durability degraded task_id=%v attempt=%v error=%v", taskID, settlement.Attempt, persistErr)
 	}
+	a.notifyWorkflowTaskTerminal(taskID)
 	return cloneTaskSettlement(settlement), durable, persistErr
 }
 
@@ -379,6 +380,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 	if persistErr != nil {
 		log.Warnf("detached task settlement durability degraded task_id=%v attempt=%v error=%v", taskID, attempt, persistErr)
 	}
+	a.notifyWorkflowTaskTerminal(taskID)
 	return SubAgentState(settlement.Outcome)
 }
 

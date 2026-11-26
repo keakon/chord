@@ -47,6 +47,11 @@ func filterLLMToolVisibility(allTools []toolpkg.Tool, ruleset permission.Ruleset
 		if name == toolpkg.NameCompactContext && compactContextPermissionAction(ruleset) != permission.ActionDeny {
 			disabled = false
 		}
+		// Workflow is mounted only by explicit global opt-in; wildcard-only
+		// rules must not strip the tool an allowlist role was told to use.
+		if name == toolpkg.NameWorkflow && workflowPermissionAction(ruleset) != permission.ActionDeny {
+			disabled = false
+		}
 		// Loop mode is the user's authorization for the loop's own exit
 		// signal, so a wildcard-only deny must not strip it — an allowlist
 		// role would otherwise be unable to run a loop at all. A rule naming

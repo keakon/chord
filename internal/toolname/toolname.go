@@ -27,6 +27,7 @@ const (
 	Question       = "question"
 	Done           = "done"
 	Delegate       = "delegate"
+	Workflow       = "workflow"
 	Notify         = "notify"
 	Skill          = "skill"
 	Handoff        = "handoff"
