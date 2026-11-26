@@ -2,14 +2,48 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/keakon/golog/log"
 	"gopkg.in/yaml.v3"
 )
+
+type configLoadWarningSnapshot struct {
+	fingerprint [32]byte
+	issues      map[string]struct{}
+}
+
+// Startup trust assessment and runtime planning reload the same config; keep
+// only the latest snapshot per path so changed files still report their issues.
+var configLoadWarningCache = struct {
+	sync.Mutex
+	byPath map[string]configLoadWarningSnapshot
+}{byPath: make(map[string]configLoadWarningSnapshot)}
+
+func shouldLogConfigLoadIssue(path string, data []byte, issue string) bool {
+	fingerprint := sha256.Sum256(data)
+	configLoadWarningCache.Lock()
+	defer configLoadWarningCache.Unlock()
+
+	snapshot, ok := configLoadWarningCache.byPath[path]
+	if !ok || snapshot.fingerprint != fingerprint {
+		snapshot = configLoadWarningSnapshot{
+			fingerprint: fingerprint,
+			issues:      make(map[string]struct{}),
+		}
+	}
+	if _, ok := snapshot.issues[issue]; ok {
+		return false
+	}
+	snapshot.issues[issue] = struct{}{}
+	configLoadWarningCache.byPath[path] = snapshot
+	return true
+}
 
 // LoadConfig loads configuration from the user-level config.yaml.
 func LoadConfig() (*Config, error) {
@@ -112,7 +146,9 @@ func loadConfigData(path string, data []byte, withDefaults bool, diagnostics *[]
 	}
 	locator := newTypeIssueLocator(data, len(terrors) > 0 && diagnostics != nil)
 	for _, issue := range terrors {
-		log.Warnf("config %s: ignoring invalid value: %s", path, issue)
+		if shouldLogConfigLoadIssue(path, data, issue) {
+			log.Warnf("config %s: ignoring invalid value: %s", path, issue)
+		}
 		appendLoadPathDiagnostic(diagnostics, path, locator.path(issue), issue, "inherited/default value")
 	}
 	// A decode error inside maintenance.cleanup must disable the affected

@@ -46,6 +46,31 @@ func TestLoadConfigFromPathIgnoresUnknownTopLevelField(t *testing.T) {
 	}
 }
 
+func TestLoadResolvedConfigDataLogsInvalidValueOncePerSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	var buf bytes.Buffer
+	logtest.WithDefault(logtest.NewLogger(&buf, golog.InfoLevel), func() {
+		load := func(data string) {
+			resolved, err := LoadResolvedConfigData(path, []byte(data), "", nil)
+			if err != nil {
+				t.Fatalf("LoadResolvedConfigData: %v", err)
+			}
+			for _, diagnostic := range resolved.Diagnostics {
+				if strings.Contains(diagnostic.Message, "bogus_top_level") {
+					return
+				}
+			}
+			t.Fatalf("diagnostics = %+v, want invalid-value finding", resolved.Diagnostics)
+		}
+		load("bogus_top_level: true\n")
+		load("bogus_top_level: true\n")
+		load("bogus_top_level: false\n")
+	})
+	if got := strings.Count(buf.String(), "field bogus_top_level not found"); got != 2 {
+		t.Fatalf("invalid-value warning count = %d, want one per config snapshot; logs:\n%s", got, buf.String())
+	}
+}
+
 // TestLoadConfigFromPathIgnoresUnknownProviderField confirms a typo at the
 // provider level (e.g. api_key in config.yaml instead of auth.yaml) is logged
 // and dropped while the provider itself still loads.
