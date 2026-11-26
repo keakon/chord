@@ -1030,6 +1030,21 @@ func TestRestoreSessionAtStartupRestoresSubAgentMailboxState(t *testing.T) {
 	if !a.mailboxDeliveryPaused.Load() {
 		t.Fatal("restoring mailbox state did not pause mailbox delivery")
 	}
+	// A duplicate ID must not release the restore hold even if the event
+	// claims to be a completion.
+	a.dispatch(Event{
+		Type:     EventSubAgentMailbox,
+		SourceID: "agent-1",
+		Payload: &SubAgentMailboxMessage{
+			MessageID: "agent-1-1",
+			AgentID:   "agent-1",
+			TaskID:    "restored",
+			Kind:      SubAgentMailboxKindCompleted,
+		},
+	})
+	if a.currentTurn() != nil || !a.mailboxDeliveryPaused.Load() {
+		t.Fatal("replaying a queued mailbox released the restore hold")
+	}
 	a.handleSubAgentMailboxEvent(Event{
 		Type:     EventSubAgentMailbox,
 		SourceID: "agent-1",
@@ -1042,11 +1057,13 @@ func TestRestoreSessionAtStartupRestoresSubAgentMailboxState(t *testing.T) {
 			Summary:   "completed after startup restore",
 		},
 	})
-	if a.currentTurn() != nil {
-		t.Fatal("mailbox event started a main turn before manual continuation")
+	if a.currentTurn() == nil || a.mailboxDeliveryPaused.Load() {
+		t.Fatal("live completion did not wake the restored main")
 	}
-	if got := len(a.subAgentInbox.urgent); got != 2 {
-		t.Fatalf("urgent mailbox count before manual continuation = %d, want 2", got)
+	if len(a.pendingSubAgentMailboxes) != 2 ||
+		a.pendingSubAgentMailboxes[0].MessageID != "agent-1-1" ||
+		a.pendingSubAgentMailboxes[1].MessageID != "agent-1-2" {
+		t.Fatalf("main turn did not stage the backlog and live completion in order: %+v", a.pendingSubAgentMailboxes)
 	}
 
 	subagents := a.GetSubAgents()

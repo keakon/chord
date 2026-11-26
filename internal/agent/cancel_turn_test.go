@@ -616,6 +616,19 @@ func TestCancelTurnParksMailboxDeliveryUntilUserAction(t *testing.T) {
 	if queued := len(a.subAgentInbox.urgent) + len(a.subAgentInbox.normal); queued == 0 {
 		t.Fatal("the retryable mailbox message must stay queued for the next user action")
 	}
+	a.dispatch(Event{
+		Type: EventSubAgentMailbox,
+		Payload: &SubAgentMailboxMessage{
+			MessageID: "worker-2-1",
+			AgentID:   "worker-2",
+			TaskID:    "task-2",
+			Kind:      SubAgentMailboxKindCompleted,
+			Summary:   "another review completed after cancellation",
+		},
+	})
+	if a.turn != nil || !a.mailboxDeliveryPaused.Load() {
+		t.Fatal("a new completion must not release a user cancellation hold")
+	}
 
 	// The next explicit user action resumes delivery, and the retry rides that
 	// request instead of opening a turn on its own.

@@ -70,6 +70,7 @@ func (a *MainAgent) handleTurnCancelled(evt Event) {
 	if payload.PauseMailboxDelivery {
 		// Publish the pause on the loop before closeout requeues the batch:
 		// the next idle drain must not race the off-loop cancel caller.
+		a.mailboxWakeOnCompletion = false
 		a.mailboxDeliveryPaused.Store(true)
 	}
 	a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkCancelled)

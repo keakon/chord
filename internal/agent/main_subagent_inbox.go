@@ -294,6 +294,15 @@ func (a *MainAgent) handleSubAgentMailboxEvent(evt Event) {
 	} else {
 		a.enqueueSubAgentMailbox(*msg)
 	}
+	// Restore replays directly into the queue, without dispatching this event.
+	// Only a new, actual completion addressed to main releases the restore
+	// hold; a worker's self-reported status or a child's notice to its parent
+	// must not start a main turn.
+	if a.mailboxWakeOnCompletion && msg.Kind == SubAgentMailboxKindCompleted &&
+		!msg.ReportOnly && strings.TrimSpace(msg.OwnerAgentID) == "" {
+		a.mailboxWakeOnCompletion = false
+		a.mailboxDeliveryPaused.Store(false)
+	}
 	if msg.Kind != SubAgentMailboxKindProgress && !a.mailboxDeliveryPaused.Load() {
 		a.drainSubAgentInbox()
 	}

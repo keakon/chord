@@ -652,7 +652,8 @@ type MainAgent struct {
 	spoolAppendMu            sync.Mutex          // serializes mailbox.jsonl append/rollback so a recorded spool-index byte span bounds one record
 	subAgentMailboxIDs       map[string]struct{} // session-scoped idempotency keys for persisted and live mailbox events
 	subAgentMailboxConsumed  map[string]struct{} // consumed mailbox IDs loaded once and updated with ack writes
-	mailboxDeliveryPaused    atomic.Bool         // restored sessions and user-cancelled turns hold mailbox delivery until an explicit user action
+	mailboxDeliveryPaused    atomic.Bool
+	mailboxWakeOnCompletion  bool // event-loop-owned: a live completion may release a restore hold, not a cancellation hold
 	pendingSubAgentMailboxes []*SubAgentMailboxMessage
 	activeSubAgentMailboxes  []*SubAgentMailboxMessage
 	activeSubAgentMailbox    *SubAgentMailboxMessage

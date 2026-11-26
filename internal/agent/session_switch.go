@@ -328,6 +328,7 @@ func (a *MainAgent) resetSessionRuntimeState() {
 	a.resetCacheRoutingState()
 	a.resetLLMModelRun()
 	a.mailboxDeliveryPaused.Store(false)
+	a.mailboxWakeOnCompletion = false
 	// A session switch is a session boundary: the replaced session's queued
 	// mailbox state (main-inbox queues, staged batch, per-owner queues,
 	// spool ids, memory budget) must not flow into the next session — see
