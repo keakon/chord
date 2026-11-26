@@ -9,7 +9,10 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/tui/terminaltext"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 func TestSlashCompletionTabCompletesWithoutSubmitting(t *testing.T) {
@@ -37,8 +40,14 @@ type workflowTestAgent struct {
 
 func (*workflowTestAgent) CanRunWorkflow() bool        { return true }
 func (*workflowTestAgent) RefreshWorkflowNames() error { return nil }
-func (*workflowTestAgent) SavedWorkflowNames() []string {
-	return []string{"global:review", "project:review"}
+func (*workflowTestAgent) SavedWorkflowCandidates() []workflow.Candidate {
+	return []workflow.Candidate{{Ref: "global:review"}, {Ref: "project:review", PendingReview: true}}
+}
+func (*workflowTestAgent) WorkflowFileRef(path string) string {
+	if path == "/project/.chord/workflows/review.yaml" {
+		return "project:review"
+	}
+	return ""
 }
 func (a *workflowTestAgent) StartSavedWorkflow(ref string) (string, error) {
 	a.started = append(a.started, ref)
@@ -51,7 +60,7 @@ func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
 	m.mode = ModeInsert
 	m.input.SetValue("/workflow")
 	key := func(code rune) tea.Cmd { return m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: code})) }
-	if got := m.getSlashCompletions("/workflow"); len(got) != 2 || got[0].Scope != "global" || got[1].Scope != "project" {
+	if got := m.getSlashCompletions("/workflow"); len(got) != 2 || got[0].Scope != "global" || got[1].Scope != "project" || !strings.Contains(slashCompletionLine(got[1]), "待审阅") {
 		t.Fatalf("scope choices: %v", got)
 	}
 	if cmd := key(tea.KeyEnter); cmd != nil {
@@ -70,6 +79,34 @@ func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
 	execWorkflowTestCmd(cmd)
 	if len(a.started) != 1 || a.started[0] != "project:review" {
 		t.Fatalf("starts: %v", a.started)
+	}
+}
+
+func TestWorkflowFileWriteNotice(t *testing.T) {
+	const path = "/project/.chord/workflows/review.yaml"
+	for _, tc := range []struct {
+		name    string
+		status  message.ToolResultStatus
+		created bool
+		writes  []message.TrackedFileState
+		want    string
+	}{
+		{tools.NameWrite, message.ToolStatusSuccess, true, []message.TrackedFileState{{Path: path, Exists: true}}, "已创建工作流 project:review · 未运行"},
+		{tools.NameEdit, message.ToolStatusSuccess, false, []message.TrackedFileState{{Path: path, Exists: true}}, "已保存工作流 project:review · 未运行"},
+		{tools.NameApplyPatch, message.ToolStatusError, false, []message.TrackedFileState{{Path: path, Exists: true}}, "已保存工作流 project:review · 未运行"},
+		{tools.NameWrite, message.ToolStatusError, false, nil, ""},
+		{tools.NameWrite, message.ToolStatusSuccess, true, []message.TrackedFileState{{Path: "/tmp/review.yaml", Exists: true}}, ""},
+	} {
+		m := NewModel(&workflowTestAgent{})
+		m.handleToolAgentEvent(agent.ToolCallStartEvent{ID: "write", Name: tc.name, ArgsJSON: `{}`})
+		m.handleToolAgentEvent(agent.ToolResultEvent{CallID: "write", Name: tc.name, Status: tc.status, FileCreated: tc.created, FileState: &message.ToolFileState{Writes: tc.writes}})
+		var got string
+		if m.activeToast != nil {
+			got = m.activeToast.Message
+		}
+		if got != tc.want {
+			t.Errorf("%s (%s): got %q, want %q", tc.name, tc.status, got, tc.want)
+		}
 	}
 }
 

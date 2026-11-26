@@ -103,11 +103,18 @@ func (a *MainAgent) CanRunWorkflow() bool {
 	return a.workflowCatalog != nil && workflowPermissionAction(a.effectiveRuleset()) != permission.ActionDeny && len(a.WorkflowAgents()) > 0
 }
 
-func (a *MainAgent) SavedWorkflowNames() []string {
+func (a *MainAgent) SavedWorkflowCandidates() []workflow.Candidate {
 	if !a.CanRunWorkflow() {
 		return nil
 	}
-	return a.workflowCatalog.Names()
+	return a.workflowCatalog.Candidates()
+}
+
+func (a *MainAgent) WorkflowFileRef(path string) string {
+	if a.workflowCatalog == nil {
+		return ""
+	}
+	return a.workflowCatalog.FileRef(path)
 }
 
 func (a *MainAgent) RefreshWorkflowNames() error {
@@ -154,6 +161,9 @@ func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *w
 	if scope == "" {
 		options := []tools.QuestionOption{}
 		for _, s := range []string{"project", "global"} {
+			if s == "project" && a.workflowCatalog.CheckProject == nil {
+				continue
+			}
 			if p, err := a.workflowCatalog.Path(s, name); err == nil {
 				options = append(options, tools.QuestionOption{ID: s, Label: s, Description: p})
 			}

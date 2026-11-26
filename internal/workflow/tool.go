@@ -63,7 +63,7 @@ func (WorkflowTool) Name() string { return toolname.Workflow }
 func (WorkflowTool) Description() string {
 	return "Run a validated DAG of SubAgent tasks with explicit dependencies, structured results and resumable state. " +
 		"Only use this when the user explicitly asked for a workflow or named a saved workflow; for a single delegation use delegate instead. " +
-		"Creating a draft does not start or save it. Use start only when asked to run, and save only when asked to persist. " +
+		"To create or edit a reusable workflow, use write, edit or apply_patch on .chord/workflows/<name>.yaml (project) or <config-home>/workflows/<name>.yaml (global). Ask which scope if unspecified. Writing a definition does not run it. Use start only when explicitly asked to run. " +
 		"Start supplies a JSON plan (version, name, inputs, limits, nodes) and the matching inputs. " +
 		"Every node references an existing SubAgent by name and receives a task brief plus mapped JSON input; node results are checked against result_schema before dependents start. " +
 		"Optional model_pool selects one of that agent's configured pools. for_each takes {from,path} selecting an array; each worker receives input.item, and the group returns {items:[...]} in input order. when selects a boolean; use from:$item to filter elements without launching workers. Declare upstream sources in depends_on. The expanded work must fit limits.max_nodes. " +

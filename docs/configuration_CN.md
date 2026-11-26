@@ -1271,7 +1271,7 @@ workflow:
 
 每个节点会成为带持久工作流 attempt key 的普通 SubAgent 任务。依赖节点启动前会按 `result_schema` 校验节点结果；失败节点会跳过其后代，独立分支继续执行。工具立即返回 `run_id`，`status` 与 `cancel` 作用于这个持久 run。run 保存在会话状态中，不写入项目目录。进度和完成仍走既有 task/mailbox 路径；工作流不新增第二份 worker 状态，也不扩大权限。
 
-创建时可以直接说「把这个工作流保存到当前项目，命名为 `review`，不要运行」，也可以指定「保存为全局工作流」。项目定义写入 `.chord/workflows/<名称>.yaml`，全局定义写入 Chord 配置目录下的 `workflows/<名称>.yaml`。未指定范围时，Chord 会询问保存位置。写入或覆盖前请核对确认框中的路径。新增或修改项目定义后，需要重启并重新审阅项目信任。
+创建时可以说「把这个工作流保存到当前项目，命名为 `review`，不要运行」。用 `write`、`edit`、`apply_patch` 或自己的编辑器写 YAML 即可，无需调用 `workflow` 工具，保存也不会启动任务。项目定义放在 `.chord/workflows/<名称>.yaml`，全局定义放在 Chord 配置目录下的 `workflows/<名称>.yaml`。再次输入 `/workflow` 就能看到新名称。新增或修改的项目定义会标为「待审阅」，运行前需要重启 Chord 并审阅项目信任。
 
 在主对话输入 `/workflow` 即可看到候选，继续输入名称可过滤。用方向键选中、Tab 填入，再按回车执行；裸命令回车不会运行第一项。项目与全局都有 `review` 时，用 `project:review` 或 `global:review` 指定来源。有输入参数时，填完才启动。通过对话调用时，`workflow_name` 接受相同的名称；只运行一次则用内联 `plan`，无需保存。
 

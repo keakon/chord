@@ -849,6 +849,9 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 	// one-shot trust — dynamic skill loads authorize and parse the same
 	// declaration snapshot against the startup-discovered input set.
 	wfCatalog := &workflow.Catalog{GlobalDir: filepath.Join(ac.ConfigHome, "workflows")}
+	if trustGate.policy != projectTrustPolicySkipProject && (startupPlan.TrustPlan == nil || startupPlan.TrustPlan.ApplyProject || startupPlan.TrustPlan.Notice == "") {
+		wfCatalog.ProjectDir = workflow.SavedWorkflowDir(startupPlan.ContentRoot)
+	}
 	if startupPlan.TrustPlan != nil && startupPlan.TrustPlan.ApplyProject {
 		trustState := "authorized"
 		if !startupPlan.TrustPlan.Authorized {
@@ -857,11 +860,14 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		ac.MainAgent.SetProjectSkillLoader(newProjectSkillLoader(startupPlan.TrustPlan.Inputs, trustState))
 		inputs := startupPlan.TrustPlan.Inputs
 		root := startupPlan.ContentRoot
-		wfCatalog.ProjectDir = workflow.SavedWorkflowDir(root)
+		wfCatalog.ProjectHashes = make(map[string]string)
 		for _, input := range inputs {
+			if input.Root != canonicalProjectTrustRoot(root) {
+				continue
+			}
 			for _, f := range input.Files {
 				if filepath.ToSlash(filepath.Dir(f.Path)) == ".chord/workflows" && strings.HasSuffix(f.Path, ".yaml") {
-					wfCatalog.ProjectNames = append(wfCatalog.ProjectNames, strings.TrimSuffix(filepath.Base(f.Path), ".yaml"))
+					wfCatalog.ProjectHashes[strings.TrimSuffix(filepath.Base(f.Path), ".yaml")] = f.SHA256
 				}
 			}
 		}

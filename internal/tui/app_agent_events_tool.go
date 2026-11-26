@@ -342,6 +342,19 @@ func (m *Model) handleToolResultEvent(evt agent.ToolResultEvent) agentEventEffec
 		if shouldRefreshGitStatusAfterToolResult(evt) {
 			effects.addFollowup(m.requestGitStatusRefresh())
 		}
+		if evt.FileState != nil && (evt.Name == tools.NameWrite || evt.Name == tools.NameEdit || evt.Name == tools.NameApplyPatch) {
+			if resolver, ok := m.agent.(interface{ WorkflowFileRef(string) string }); ok {
+				for _, write := range evt.FileState.Writes {
+					if ref := resolver.WorkflowFileRef(write.Path); write.Exists && ref != "" {
+						verb := "已保存工作流"
+						if evt.FileCreated && evt.Name == tools.NameWrite {
+							verb = "已创建工作流"
+						}
+						effects.addFollowup(m.enqueueToast(verb+" "+ref+" · 未运行", "info"))
+					}
+				}
+			}
+		}
 		if evt.Name == tools.NameNotify && evt.Status != message.ToolStatusError && evt.Result != "" {
 			if handle, _, ok := parseTaskToolHandle(evt.Result); ok && handle.TaskID != "" && handle.AgentID != "" {
 				if taskBlock, ok := m.findBlockByLinkedTask(handle.TaskID); ok {

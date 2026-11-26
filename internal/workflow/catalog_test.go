@@ -7,14 +7,22 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/keakon/chord/internal/trust"
 )
 
 func TestWorkflowCatalogScopesAndTrust(t *testing.T) {
-	c := &Catalog{GlobalDir: t.TempDir(), ProjectDir: t.TempDir(), ProjectNames: []string{"review"}, ReadProject: os.ReadFile, CheckProject: func() error { return nil }}
+	c := &Catalog{GlobalDir: t.TempDir(), ProjectDir: t.TempDir(), ReadProject: os.ReadFile, CheckProject: func() error { return nil }}
 	d := validDefinition(t)
 	if err := c.Save("project", "review", d, false); err != nil {
 		t.Fatal(err)
 	}
+	path := filepath.Join(c.ProjectDir, "review.yaml")
+	sum, err := trust.HashFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ProjectHashes = map[string]string{"review": sum}
 	if _, err := c.Load("review"); err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +33,7 @@ func TestWorkflowCatalogScopesAndTrust(t *testing.T) {
 	if _, err := c.Load("review"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("collision: %v", err)
 	}
-	if got := c.Names(); !slices.Equal(got, []string{"global:review", "project:review"}) {
+	if got := c.Candidates(); !slices.Equal(got, []Candidate{{Ref: "global:review"}, {Ref: "project:review"}}) {
 		t.Fatal(got)
 	}
 	for _, scope := range []string{"project", "global"} {
@@ -37,11 +45,30 @@ func TestWorkflowCatalogScopesAndTrust(t *testing.T) {
 			t.Fatalf("wrong scope %s: %s", scope, res.Name)
 		}
 	}
-	if err := c.Save("project", "later", d, false); err != nil {
+	later := filepath.Join(c.ProjectDir, "later.yaml")
+	if err := os.WriteFile(later, []byte("not a definition"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Load("later"); err == nil {
-		t.Fatal("loaded an undisclosed project file")
+	if err := c.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.Candidates(), Candidate{Ref: "project:later", PendingReview: true}) {
+		t.Fatal("new project definition missing from completion after refresh")
+	}
+	if _, err := c.Load("later"); err == nil || !strings.Contains(err.Error(), "restart chord") {
+		t.Fatalf("expected review request for undisclosed project file: %v", err)
+	}
+	if err := os.Remove(later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Candidates(); !slices.Equal(got, []Candidate{{Ref: "global:review"}, {Ref: "project:review", PendingReview: true}}) {
+		t.Fatal(got)
 	}
 	c.ReadProject = func(string) ([]byte, error) { return nil, os.ErrPermission }
 	if _, err := c.Load("project:review"); !errors.Is(err, os.ErrPermission) {

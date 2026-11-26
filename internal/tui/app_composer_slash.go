@@ -15,6 +15,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tui/composer"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 // queuedDraft holds a user message submitted while the agent was busy.
@@ -181,7 +182,7 @@ type workflowNotice struct{ text, level string }
 type workflowController interface {
 	CanRunWorkflow() bool
 	RefreshWorkflowNames() error
-	SavedWorkflowNames() []string
+	SavedWorkflowCandidates() []workflow.Candidate
 	StartSavedWorkflow(string) (string, error)
 }
 
@@ -256,10 +257,15 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 	if w, ok := m.agent.(workflowController); ok && m.focusedAgentID == "" && (workflowInput(input) || strings.HasPrefix(workflowCommand, prefix)) && w.CanRunWorkflow() {
 		if workflowInput(input) {
 			query := strings.TrimSpace(strings.TrimPrefix(prefix, workflowCommand))
-			for _, ref := range w.SavedWorkflowNames() {
+			for _, candidate := range w.SavedWorkflowCandidates() {
+				ref := candidate.Ref
 				scope, name, _ := strings.Cut(ref, ":")
 				if strings.HasPrefix(strings.ToLower(name), query) || strings.HasPrefix(strings.ToLower(ref), query) {
-					out = append(out, slashCommand{Cmd: workflowCommand + " " + ref, Scope: scope})
+					choice := slashCommand{Cmd: workflowCommand + " " + ref, Scope: scope}
+					if candidate.PendingReview {
+						choice.Desc = "待审阅"
+					}
+					out = append(out, choice)
 				}
 			}
 			return out
