@@ -288,6 +288,7 @@ func TestRestoreReissuesSameSemanticKey(t *testing.T) {
 	// admission wrote the task record.
 	exec.mu.Lock()
 	delete(exec.byKey, semanticKey)
+	firstDescription := exec.started[0].Description
 	exec.started = nil
 	exec.mu.Unlock()
 
@@ -299,6 +300,51 @@ func TestRestoreReissuesSameSemanticKey(t *testing.T) {
 	}
 	if keys := exec.semanticKeys(); len(keys) != 1 || keys[0] != semanticKey {
 		t.Fatalf("semantic keys = %v, want %q", keys, semanticKey)
+	}
+	if exec.started[0].Description != firstDescription {
+		t.Fatalf("restored input differs: %q != %q", exec.started[0].Description, firstDescription)
+	}
+}
+
+type capacityExecutor struct{ *recordingExecutor }
+
+func (x capacityExecutor) StartTask(context.Context, StartTaskRequest) (TaskHandle, error) {
+	return TaskHandle{Status: "child_limit_reached"}, nil
+}
+
+func TestWorkflowCapacityReleasedByOrdinaryTask(t *testing.T) {
+	x := newRecordingExecutor()
+	e := newTestEngine(t, capacityExecutor{x})
+	d := &Definition{Version: 1, Name: "batch", Nodes: []Node{{ID: "step", Agent: "worker", Prompt: "inspect"}}}
+	r, err := e.Start(context.Background(), d, nil)
+	if err != nil || r.Nodes["step"].Status != NodeStatusPending {
+		t.Fatalf("busy: %+v, %v", r, err)
+	}
+	e.exec = x
+	if err := e.OnTaskTerminal(context.Background(), "ordinary", TaskState{State: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	if x.startCount() != 1 {
+		t.Fatalf("starts=%d", x.startCount())
+	}
+}
+
+func TestWorkflowChangedRoleBlocksRestore(t *testing.T) {
+	e := newTestEngine(t, nil)
+	r, x := startTwoNodeRun(t, e)
+	r.Agents["verifier"] = AgentCapture{Name: "verifier", Fingerprint: "previous"}
+	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{r.RunID: r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.LoadRuns(); err != nil {
+		t.Fatal(err)
+	}
+	x.succeed(r.Nodes["inspect"].TaskID, `{"findings":[]}`)
+	if err := e.Restore(context.Background(), x.states); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.Snapshot(r.RunID).Nodes["verify"]; n.Status != NodeStatusFailed || !strings.Contains(n.Error, "changed") || x.startCount() != 1 {
+		t.Fatalf("unexpected resumed node: %+v", n)
 	}
 }
 

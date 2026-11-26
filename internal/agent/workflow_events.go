@@ -25,8 +25,12 @@ const EventWorkflowTaskTerminal = "workflow_task_terminal"
 // EventWorkflowControl carries tool-side start/cancel/status requests onto the
 // main event loop, which owns all run mutation.
 const EventWorkflowControl = "workflow_control"
+const eventWorkflowApproval = "workflow_approval"
+const eventWorkflowCapacity = "workflow_capacity"
 
 type workflowControlPayload struct {
+	SessionDir string
+	Epoch      uint64
 	Ctx        context.Context
 	Action     string
 	Definition *workflow.Definition
@@ -44,7 +48,7 @@ type workflowControlResult struct {
 // notifyWorkflowTaskTerminal is called at the durable settlement commit point.
 // It never decides an outcome itself; the engine reconciles from the record.
 func (a *MainAgent) notifyWorkflowTaskTerminal(taskID string) {
-	if a == nil || a.workflowEngine == nil || strings.TrimSpace(taskID) == "" {
+	if a == nil || a.workflowCatalog == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
 	a.queueLoopEvent(Event{Type: EventWorkflowTaskTerminal, Payload: taskID})
@@ -65,7 +69,7 @@ func (a *MainAgent) handleWorkflowTaskTerminalEvent(evt Event) {
 		}])
 	}
 	a.subs.mu.RUnlock()
-	if rec == nil || settlement == nil {
+	if rec == nil || !rec.SettlementDurable || settlement == nil {
 		return
 	}
 
@@ -84,7 +88,10 @@ func (a *MainAgent) handleWorkflowTaskTerminalEvent(evt Event) {
 			}
 		}
 	}
-	_ = a.workflowEngine.OnTaskTerminal(a.parentCtx, taskID, state)
+	if err := a.workflowEngine.OnTaskTerminal(a.parentCtx, taskID, state); err != nil {
+		log.Warnf("advance workflow for task %v: %v", taskID, err)
+		a.emitToTUI(ErrorEvent{Err: err})
+	}
 }
 
 func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
@@ -97,21 +104,34 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 	if ctx == nil {
 		ctx = a.parentCtx
 	}
-	switch payload.Action {
-	case "start":
-		result.Run, result.Err = a.workflowEngine.Start(ctx, payload.Definition, payload.Inputs)
-	case "cancel":
-		result.Err = a.workflowEngine.Cancel(payload.RunID, payload.Reason)
-		if result.Err == nil {
+	if err := ctx.Err(); err != nil {
+		result.Err = err
+	} else if payload.SessionDir != a.sessionDir || payload.Epoch != a.recoverySessionEpoch() {
+		result.Err = errors.New("workflow session changed")
+	} else {
+		switch payload.Action {
+		case "start":
+			if !a.CanRunWorkflow() || a.admissionPaused.Load() || a.sessionExecutionPaused() {
+				result.Err = errors.New("workflow cannot start in current session")
+			} else if err := workflow.Validate(payload.Definition, workflow.ValidateOptions{AvailableAgents: a.WorkflowAgents(), GlobalMaxParallel: cap(a.sem)}); err != nil {
+				result.Err = err
+			} else {
+				result.Run, result.Err = a.workflowEngine.Start(ctx, payload.Definition, payload.Inputs)
+			}
+		case "cancel":
+			result.Err = a.workflowEngine.Cancel(payload.RunID, payload.Reason)
+			a.workflowAdapter.forgetApprovals(payload.RunID)
+			if result.Err == nil {
+				result.Run = a.workflowEngine.Snapshot(payload.RunID)
+			}
+		case "status":
 			result.Run = a.workflowEngine.Snapshot(payload.RunID)
+			if result.Run == nil {
+				result.Err = ErrWorkflowRunNotFound
+			}
+		default:
+			result.Err = ErrWorkflowUnknownAction
 		}
-	case "status":
-		result.Run = a.workflowEngine.Snapshot(payload.RunID)
-		if result.Run == nil {
-			result.Err = ErrWorkflowRunNotFound
-		}
-	default:
-		result.Err = ErrWorkflowUnknownAction
 	}
 	select {
 	case payload.Reply <- result:
@@ -127,10 +147,10 @@ func (a *MainAgent) workflowTaskStates() map[string]workflow.TaskState {
 	defer a.subs.mu.RUnlock()
 	states := make(map[string]workflow.TaskState, len(a.subs.taskRecords))
 	for taskID, rec := range a.subs.taskRecords {
-		if rec == nil {
+		if rec == nil || !rec.SettlementDurable {
 			continue
 		}
-		state := workflow.TaskState{TaskID: taskID, State: rec.State, Summary: rec.LastSummary}
+		state := workflow.TaskState{TaskID: taskID}
 		if settlement := a.subs.settlements[taskAttemptKey{TaskID: taskID, Attempt: rec.Attempt}]; settlement != nil {
 			state.State = settlement.Outcome
 			state.Summary = settlement.Summary
@@ -155,8 +175,20 @@ func (a *MainAgent) restoreWorkflowRuns() {
 	if a == nil || a.workflowEngine == nil {
 		return
 	}
+	a.workflowEngine.SetSessionDir(a.sessionDir)
+	a.workflowAdapter.forgetApprovals("")
 	if err := a.workflowEngine.LoadRuns(); err != nil {
 		log.Warnf("failed to load workflow runs session=%v error=%v", a.sessionDir, err)
+		return
+	}
+	if a.workflowCatalog == nil || a.admissionPaused.Load() || !a.started.Load() {
+		return
+	}
+	a.reconcileWorkflowRuns()
+}
+
+func (a *MainAgent) reconcileWorkflowRuns() {
+	if a.workflowCatalog == nil || a.workflowEngine == nil || a.sessionExecutionPaused() {
 		return
 	}
 	if err := a.workflowEngine.Restore(a.parentCtx, a.workflowTaskStates()); err != nil {

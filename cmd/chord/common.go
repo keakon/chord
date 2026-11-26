@@ -848,6 +848,7 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 	// When the project layer applies — under a stored authorization or a
 	// one-shot trust — dynamic skill loads authorize and parse the same
 	// declaration snapshot against the startup-discovered input set.
+	wfCatalog := &workflow.Catalog{GlobalDir: filepath.Join(ac.ConfigHome, "workflows")}
 	if startupPlan.TrustPlan != nil && startupPlan.TrustPlan.ApplyProject {
 		trustState := "authorized"
 		if !startupPlan.TrustPlan.Authorized {
@@ -856,29 +857,27 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		ac.MainAgent.SetProjectSkillLoader(newProjectSkillLoader(startupPlan.TrustPlan.Inputs, trustState))
 		inputs := startupPlan.TrustPlan.Inputs
 		root := startupPlan.ContentRoot
-		ac.MainAgent.SetSavedWorkflowLoader(func(name string) (*workflow.Definition, error) {
-			path, err := workflow.SavedWorkflowPath(root, name)
-			if err != nil {
+		wfCatalog.ProjectDir = workflow.SavedWorkflowDir(root)
+		for _, input := range inputs {
+			for _, f := range input.Files {
+				if filepath.ToSlash(filepath.Dir(f.Path)) == ".chord/workflows" && strings.HasSuffix(f.Path, ".yaml") {
+					wfCatalog.ProjectNames = append(wfCatalog.ProjectNames, strings.TrimSuffix(filepath.Base(f.Path), ".yaml"))
+				}
+			}
+		}
+		wfCatalog.CheckProject = func() error { return verifyProjectTrustInputs(inputs, root, "") }
+		wfCatalog.ReadProject = func(path string) ([]byte, error) {
+			if err := wfCatalog.CheckProject(); err != nil {
 				return nil, err
 			}
-			if err := verifyProjectTrustInputs(inputs, root, ""); err != nil {
-				return nil, fmt.Errorf("load saved workflow %q: project declarations changed after trust decision: %w", name, err)
-			}
-			data, err := readTrustedWorkflowFile(inputs, root, path)
-			if err != nil {
-				return nil, fmt.Errorf("load saved workflow %q: %w", name, err)
-			}
-			return workflow.LoadSavedData(data)
-		})
-		ac.MainAgent.SetSavedWorkflowSaver(func(name string, def *workflow.Definition, overwrite bool) error {
-			// A newly saved file is not part of the startup trust snapshot.
-			// Writing is allowed under the trusted project layer, but loading
-			// requires a later startup so the new file is disclosed and gated.
-			if err := verifyProjectTrustInputs(inputs, root, ""); err != nil {
-				return fmt.Errorf("save workflow %q: project declarations changed after trust decision: %w", name, err)
-			}
-			return workflow.Save(root, name, def, workflow.SaveOptions{Overwrite: overwrite})
-		})
+			return readTrustedWorkflowFile(inputs, root, path)
+		}
+	}
+	if ac.GlobalCfg != nil && ac.GlobalCfg.Workflow.EnabledOrDefault() {
+		if err := wfCatalog.Refresh(); err != nil {
+			log.Warnf("workflow catalog: %v", err)
+		}
+		ac.MainAgent.SetWorkflowCatalog(wfCatalog)
 	}
 	ac.MainAgent.SetSessionArtifactsDirFunc(func() string {
 		if ac == nil || strings.TrimSpace(ac.SessionDir) == "" {

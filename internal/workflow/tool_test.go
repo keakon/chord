@@ -39,7 +39,7 @@ func (f *fakeRunner) LoadSavedWorkflow(_ context.Context, _ string) (*Definition
 	return f.def, nil
 }
 
-func (f *fakeRunner) SaveWorkflow(_ context.Context, _ string, _ *Definition, overwrite bool) error {
+func (f *fakeRunner) SaveWorkflow(_ context.Context, _, _ string, _ *Definition, overwrite bool) error {
 	f.saved = true
 	f.overwrote = overwrite
 	return nil

@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
 )
@@ -18,6 +21,59 @@ func (a *MainAgent) RunWorkflow(ctx context.Context, def *workflow.Definition, i
 		Definition: def,
 		Inputs:     inputs,
 	})
+}
+
+func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
+	ctx := a.parentCtx
+	session, epoch := a.SessionDir(), a.SessionEpoch()
+	def, err := a.LoadSavedWorkflow(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if err := workflow.Validate(def, workflow.ValidateOptions{AvailableAgents: a.WorkflowAgents(), GlobalMaxParallel: cap(a.sem)}); err != nil {
+		return "", err
+	}
+	inputs := map[string]json.RawMessage{}
+	for _, k := range slices.Sorted(maps.Keys(def.Inputs)) {
+		if session != a.SessionDir() || epoch != a.SessionEpoch() {
+			return "", fmt.Errorf("workflow session changed")
+		}
+		res, err := a.ExecuteQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: k, Question: fmt.Sprintf("%s: %s (%s)", name, k, def.Inputs[k])}}})
+		if err != nil {
+			return "", err
+		}
+		if len(res.Answers) != 1 || res.Answers[0].Outcome != tools.QuestionOutcomeAnswered || len(res.Answers[0].Selected) != 1 {
+			return "", fmt.Errorf("workflow input %q was not provided", k)
+		}
+		var schema struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(def.Inputs[k], &schema); err != nil {
+			return "", err
+		}
+		value := res.Answers[0].Selected[0]
+		if schema.Type == "string" {
+			inputs[k], _ = json.Marshal(value)
+		} else if json.Valid([]byte(value)) {
+			inputs[k] = json.RawMessage(value)
+		} else {
+			return "", fmt.Errorf("input %q requires JSON", k)
+		}
+	}
+	if workflowPermissionAction(a.effectiveRuleset()) == permission.ActionAsk {
+		data, err := json.Marshal(map[string]any{"action": "start", "workflow_name": name, "inputs": inputs, "plan": def})
+		if err != nil {
+			return "", err
+		}
+		if err := a.confirmWorkflowAction(ctx, tools.NameWorkflow, data, name); err != nil {
+			return "", err
+		}
+	}
+	r, err := a.callWorkflow(ctx, &workflowControlPayload{SessionDir: session, Epoch: epoch, Action: "start", Definition: def, Inputs: inputs})
+	if err != nil {
+		return "", err
+	}
+	return r.RunID, nil
 }
 
 func (a *MainAgent) CancelWorkflow(ctx context.Context, runID, reason string) (*workflow.RunRecord, error) {
@@ -39,31 +95,85 @@ func (a *MainAgent) WorkflowAgents() []tools.AgentInfo {
 	return a.AvailableSubAgents()
 }
 
-// SetSavedWorkflowLoader installs the project-trust-gated loader. A nil loader
-// means saved workflows are unavailable; the tool reports that clearly rather
-// than reading an untrusted checkout file.
-func (a *MainAgent) SetSavedWorkflowLoader(loader func(name string) (*workflow.Definition, error)) {
-	a.workflowSavedLoader = loader
+func (a *MainAgent) SetWorkflowCatalog(c *workflow.Catalog) {
+	a.workflowCatalog = c
+}
+
+func (a *MainAgent) CanRunWorkflow() bool {
+	return a.workflowCatalog != nil && workflowPermissionAction(a.effectiveRuleset()) != permission.ActionDeny && len(a.WorkflowAgents()) > 0
+}
+
+func (a *MainAgent) SavedWorkflowNames() []string {
+	if !a.CanRunWorkflow() {
+		return nil
+	}
+	return a.workflowCatalog.Names()
+}
+
+func (a *MainAgent) RefreshWorkflowNames() error {
+	return a.workflowCatalog.Refresh()
 }
 
 func (a *MainAgent) LoadSavedWorkflow(_ context.Context, name string) (*workflow.Definition, error) {
-	if a == nil || a.workflowSavedLoader == nil {
-		return nil, fmt.Errorf("saved workflows are unavailable: the project layer is not trusted")
+	if !a.CanRunWorkflow() {
+		return nil, fmt.Errorf("workflows unavailable for current role")
 	}
-	return a.workflowSavedLoader(name)
+	return a.workflowCatalog.Load(name)
 }
 
-// SaveWorkflow installs a project-root-bound saver from cmd/chord. Without a
-// saver the tool refuses to write a checkout file.
-func (a *MainAgent) SetSavedWorkflowSaver(saver func(name string, def *workflow.Definition, overwrite bool) error) {
-	a.workflowSavedSaver = saver
+func (a *MainAgent) confirmWorkflowAction(ctx context.Context, tool string, args []byte, target string) error {
+	if a.confirmFn == nil {
+		return fmt.Errorf("user confirmation unavailable")
+	}
+	resp, err := a.confirmFn(ctx, tool, string(args), []string{target}, nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	if !resp.Approved || (resp.FinalArgsJSON != "" && resp.FinalArgsJSON != string(args)) {
+		return fmt.Errorf("workflow action not confirmed as requested")
+	}
+	return nil
 }
 
-func (a *MainAgent) SaveWorkflow(_ context.Context, name string, def *workflow.Definition, overwrite bool) error {
-	if a == nil || a.workflowSavedSaver == nil {
-		return fmt.Errorf("saved workflows are unavailable: the project layer is not trusted")
+func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *workflow.Definition, overwrite bool) error {
+	if !a.CanRunWorkflow() || a.confirmFn == nil {
+		return fmt.Errorf("workflow save or user confirmation unavailable")
 	}
-	return a.workflowSavedSaver(name, def, overwrite)
+	session, epoch := a.SessionDir(), a.SessionEpoch()
+	if scope == "" {
+		options := []tools.QuestionOption{}
+		for _, s := range []string{"project", "global"} {
+			if p, err := a.workflowCatalog.Path(s, name); err == nil {
+				options = append(options, tools.QuestionOption{ID: s, Label: s, Description: p})
+			}
+		}
+		if len(options) == 0 {
+			return fmt.Errorf("no valid save destination for %q", name)
+		}
+		res, err := a.ExecuteQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: "保存工作流", Question: "选择工作流的保存位置", Options: options}}})
+		if err != nil {
+			return err
+		}
+		if len(res.Answers) != 1 || res.Answers[0].Outcome != tools.QuestionOutcomeAnswered || len(res.Answers[0].SelectedIDs) != 1 {
+			return fmt.Errorf("no workflow destination selected")
+		}
+		scope = res.Answers[0].SelectedIDs[0]
+	}
+	path, err := a.workflowCatalog.Path(scope, name)
+	if err != nil {
+		return err
+	}
+	args, err := json.Marshal(map[string]any{"action": "save", "path": path, "overwrite": overwrite, "plan": def})
+	if err != nil {
+		return err
+	}
+	if err := a.confirmWorkflowAction(ctx, tools.NameWorkflow, args, path); err != nil {
+		return err
+	}
+	if session != a.SessionDir() || epoch != a.SessionEpoch() || !a.CanRunWorkflow() {
+		return fmt.Errorf("workflow session or permission changed")
+	}
+	return a.workflowCatalog.Save(scope, name, def, overwrite)
 }
 
 func (a *MainAgent) callWorkflow(ctx context.Context, payload *workflowControlPayload) (*workflow.RunRecord, error) {
@@ -71,9 +181,12 @@ func (a *MainAgent) callWorkflow(ctx context.Context, payload *workflowControlPa
 		ctx = a.parentCtx
 	}
 	reply := make(chan workflowControlResult, 1)
+	if payload.SessionDir == "" {
+		payload.SessionDir, payload.Epoch = a.SessionDir(), a.SessionEpoch()
+	}
 	payload.Ctx = ctx
 	payload.Reply = reply
-	if !a.sendEvent(Event{Type: EventWorkflowControl, Payload: payload}) {
+	if !a.sendEventUntil(Event{Type: EventWorkflowControl, Payload: payload}, ctx.Done()) {
 		return nil, context.Canceled
 	}
 	select {

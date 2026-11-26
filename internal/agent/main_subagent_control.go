@@ -113,6 +113,9 @@ func (a *MainAgent) releaseRuntimeSlot(rt subAgentRuntime) {
 		return
 	}
 	a.governor.releaseRuntime(borrowed)
+	if a.workflowCatalog != nil {
+		a.queueLoopEvent(Event{Type: eventWorkflowCapacity})
+	}
 }
 
 func (a *MainAgent) markSubAgentReactivated(sub *SubAgent, summary string) {

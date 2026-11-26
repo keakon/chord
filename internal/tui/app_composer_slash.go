@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	tea "github.com/keakon/bubbletea/v2"
 	"github.com/keakon/x/ansi"
 	"github.com/mattn/go-runewidth"
 
@@ -173,6 +174,31 @@ const contextCommand = "/context"
 
 const statusCommand = "/status"
 
+const workflowCommand = "/workflow"
+
+type workflowNotice struct{ text, level string }
+
+type workflowController interface {
+	CanRunWorkflow() bool
+	RefreshWorkflowNames() error
+	SavedWorkflowNames() []string
+	StartSavedWorkflow(string) (string, error)
+}
+
+func workflowInput(s string) bool {
+	return s == workflowCommand || strings.HasPrefix(s, workflowCommand+" ")
+}
+
+func (m *Model) refreshWorkflowNames() tea.Cmd {
+	w, ok := m.agent.(workflowController)
+	if ok && w.CanRunWorkflow() {
+		if err := w.RefreshWorkflowNames(); err != nil {
+			return m.enqueueToast(err.Error(), "error")
+		}
+	}
+	return nil
+}
+
 type slashCommand struct {
 	Cmd   string // e.g. "/resume"
 	Desc  string // short description for the dropdown
@@ -227,6 +253,21 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 	}
 	prefix := strings.ToLower(input)
 	var out []slashCommand
+	if w, ok := m.agent.(workflowController); ok && m.focusedAgentID == "" && (workflowInput(input) || strings.HasPrefix(workflowCommand, prefix)) && w.CanRunWorkflow() {
+		if workflowInput(input) {
+			query := strings.TrimSpace(strings.TrimPrefix(prefix, workflowCommand))
+			for _, ref := range w.SavedWorkflowNames() {
+				scope, name, _ := strings.Cut(ref, ":")
+				if strings.HasPrefix(strings.ToLower(name), query) || strings.HasPrefix(strings.ToLower(ref), query) {
+					out = append(out, slashCommand{Cmd: workflowCommand + " " + ref, Scope: scope})
+				}
+			}
+			return out
+		}
+		if strings.HasPrefix(workflowCommand, prefix) {
+			out = append(out, slashCommand{Cmd: workflowCommand, Desc: "选择工作流"})
+		}
+	}
 	loopCommands := []slashCommand{}
 	if m.focusedAgentID == "" && strings.HasPrefix("/loop", prefix) && (m.agent == nil || m.agent.CanUseLoopMode()) {
 		if m.agent == nil || m.agent.CurrentLoopState() == "" {
@@ -297,7 +338,7 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 		start = sel - maxVisible + 1
 	}
 	end := min(len(matches), start+maxVisible)
-	if m.slashCache.text != "" &&
+	if !workflowInput(value) && m.slashCache.text != "" &&
 		m.slashCache.width == m.width &&
 		m.slashCache.theme == m.theme.Name &&
 		m.slashCache.value == value &&

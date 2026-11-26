@@ -1602,7 +1602,9 @@ Once enabled, the `workflow` tool is available to the main agent when at least o
 
 Each node becomes an ordinary SubAgent task with a durable workflow attempt key. Node results are checked against `result_schema` before dependents start; failed nodes skip their descendants while independent branches continue. The tool returns a `run_id` immediately, and `status` / `cancel` act on that durable run. Runs are stored in session state, not in the project. Chord's existing task and mailbox paths carry progress and completion; the workflow adds no separate worker state and grants no extra permissions.
 
-To reuse a workflow, place a validated definition in `.chord/workflows/<name>.yaml` under the project root and start it with `workflow_name` instead of `plan`. Saved workflows are covered by project trust: a file added or changed after the trust decision is not loaded. Requires that the project layer is trusted and the global opt-in is set.
+Ask the main agent to save the definition to the current project (`.chord/workflows/<name>.yaml`) or globally (`<config-home>/workflows/<name>.yaml`). If you omit the scope, Chord asks where to save it. Check the target path before approving a write or overwrite. A new or modified project definition needs a fresh startup trust decision.
+
+Type `/workflow` in the main TUI to list saved definitions. Filter by name, use the arrow keys and Tab to fill a reference, then press Enter to run it. Enter on the bare command does not run the first item. If both scopes contain `review`, select `project:review` or `global:review`. Chord asks for declared inputs before starting. The model tool accepts the same names in `workflow_name`; use `plan` for a one-time run.
 
 ## Multi-agent orchestration resource limits
 

@@ -230,6 +230,7 @@ func (a *MainAgent) finishSessionSwitch() {
 	a.initializeInputDelivery()
 	a.admissionPaused.Store(false)
 	a.questions.switching = false
+	a.reconcileWorkflowRuns()
 }
 
 func (a *MainAgent) abandonSubAgentsForSessionSwitch() int {
@@ -405,6 +406,10 @@ func (a *MainAgent) installSessionTarget(sessionDir string) {
 	a.stateMu.Lock()
 	a.sessionDir = sessionDir
 	a.stateMu.Unlock()
+	if a.workflowEngine != nil {
+		a.workflowAdapter.forgetApprovals("")
+		a.workflowEngine.SetSessionDir(sessionDir)
+	}
 	a.installPausedSession(&loadedSessionState{SessionPath: sessionDir})
 	a.ensureLLMSessionIdentity(a.llmClient)
 	// The target directory may have been compacted by another process while

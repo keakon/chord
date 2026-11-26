@@ -16,6 +16,7 @@ import (
 // a scheduling projection, not a second copy of a worker's lifecycle.
 const (
 	RunStatusRunning     = "running"
+	RunStatusCancelling  = "cancelling"
 	RunStatusSucceeded   = "succeeded"
 	RunStatusPartialFail = "partial_failure"
 	RunStatusFailed      = "failed"

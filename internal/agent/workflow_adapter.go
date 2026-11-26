@@ -4,24 +4,50 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
 )
 
-const workflowCancelTimeout = 10 * time.Second
+var errWorkflowRuntimeCapacity = errors.New("max concurrent agents reached")
 
 // workflowExecutor adapts MainAgent to the workflow package's narrow Executor
 // interface. It deliberately reuses the same resolution and admission paths as
 // the Delegate tool so a workflow node cannot gain capabilities a plain
 // delegation would not have.
 type workflowExecutor struct {
-	agent *MainAgent
+	agent     *MainAgent
+	approvals map[string]*workflowApproval
+}
+
+type workflowApproval struct {
+	cancel context.CancelFunc
+	ready  bool
+	err    error
+}
+
+type workflowApprovalResult struct {
+	key   string
+	entry *workflowApproval
+	err   error
+}
+
+func (e *workflowExecutor) forgetApprovals(runID string) {
+	for key, entry := range e.approvals {
+		if runID == "" || strings.HasPrefix(key, "chordwf:"+runID+":") {
+			entry.cancel()
+			delete(e.approvals, key)
+		}
+	}
 }
 
 func (e *workflowExecutor) ResolveAgentSnapshot(name string) (workflow.AgentCapture, error) {
@@ -44,18 +70,11 @@ func (e *workflowExecutor) ResolveAgentSnapshot(name string) (workflow.AgentCapt
 	// Fingerprint the definition fields a restoration must keep stable. A
 	// same-named agent with different prompt, mode or permissions is a
 	// different role and must not be swapped in silently.
-	fingerprintInput := strings.Join([]string{
-		cfg.Name,
-		cfg.Mode,
-		cfg.SystemPrompt,
-		cfg.Prompt,
-		cfg.PromptPreset,
-		cfg.PromptAppend,
-		strings.Join(cfg.ModelPools, ","),
-		fmt.Sprint(cfg.Delegation.MaxChildren),
-		fmt.Sprint(cfg.Delegation.MaxDepth),
-	}, "\x00")
-	sum := sha256.Sum256([]byte(fingerprintInput))
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return workflow.AgentCapture{}, err
+	}
+	sum := sha256.Sum256(append(append(data, 0), cfg.SystemPrompt...))
 	return workflow.AgentCapture{
 		Name:        name,
 		Fingerprint: hex.EncodeToString(sum[:]),
@@ -79,12 +98,62 @@ func (e *workflowExecutor) FindTaskBySemanticKey(key string) (string, bool) {
 }
 
 func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTaskRequest) (workflow.TaskHandle, error) {
+	a := e.agent
+	if !a.CanRunWorkflow() {
+		return workflow.TaskHandle{}, fmt.Errorf("workflow is disabled for this role")
+	}
+	if a.admissionPaused.Load() || a.sessionExecutionPaused() {
+		return workflow.TaskHandle{Status: "child_limit_reached"}, nil
+	}
+	action := a.effectiveRuleset().Evaluate(tools.NameDelegate, req.AgentType)
+	if action == permission.ActionDeny {
+		return workflow.TaskHandle{}, fmt.Errorf("delegation to %q is denied", req.AgentType)
+	}
+	if action == permission.ActionAsk && !a.YoloEnabled() {
+		entry := e.approvals[req.SemanticKey]
+		if entry == nil {
+			data, err := json.Marshal(map[string]any{"agent_type": req.AgentType, "description": req.Description, "semantic_task_key": req.SemanticKey, "result_schema": req.ResultSchema})
+			if err != nil {
+				return workflow.TaskHandle{}, err
+			}
+			if a.confirmFn == nil {
+				return workflow.TaskHandle{}, fmt.Errorf("delegate confirmation unavailable")
+			}
+			approvalCtx, cancel := context.WithCancel(a.parentCtx)
+			entry = &workflowApproval{cancel: cancel}
+			if e.approvals == nil {
+				e.approvals = map[string]*workflowApproval{}
+			}
+			e.approvals[req.SemanticKey] = entry
+			a.toolWg.Add(1)
+			go func() {
+				defer a.toolWg.Done()
+				err := a.confirmWorkflowAction(approvalCtx, tools.NameDelegate, data, req.AgentType)
+				a.sendEventUntil(Event{Type: eventWorkflowApproval, Payload: workflowApprovalResult{req.SemanticKey, entry, err}}, approvalCtx.Done())
+			}()
+		}
+		if !entry.ready {
+			return workflow.TaskHandle{Status: "awaiting_approval"}, nil
+		}
+		if entry.err != nil {
+			entry.cancel()
+			delete(e.approvals, req.SemanticKey)
+			return workflow.TaskHandle{}, entry.err
+		}
+	}
 	handle, err := e.agent.CreateSubAgent(ctx, tools.SubAgentRequest{
 		Description:     req.Description,
 		AgentType:       req.AgentType,
 		SemanticTaskKey: req.SemanticKey,
 		ResultSchema:    req.ResultSchema,
 	})
+	if errors.Is(err, errWorkflowRuntimeCapacity) {
+		return workflow.TaskHandle{Status: "child_limit_reached"}, nil
+	}
+	if entry := e.approvals[req.SemanticKey]; entry != nil && handle.Status != "child_limit_reached" {
+		entry.cancel()
+		delete(e.approvals, req.SemanticKey)
+	}
 	if err != nil {
 		return workflow.TaskHandle{}, err
 	}
@@ -96,8 +165,6 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 }
 
 func (e *workflowExecutor) CancelTask(taskID, reason string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), workflowCancelTimeout)
-	defer cancel()
-	_, err := e.agent.CancelSubAgent(ctx, taskID, reason)
+	_, err := e.agent.stopSubAgentNow("", "", taskID, reason)
 	return err
 }

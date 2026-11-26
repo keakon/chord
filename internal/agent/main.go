@@ -620,8 +620,7 @@ type MainAgent struct {
 	// event loop through workflowEvents, never on a background goroutine.
 	workflowEngine           *workflow.Engine
 	workflowAdapter          *workflowExecutor
-	workflowSavedLoader      func(name string) (*workflow.Definition, error)
-	workflowSavedSaver       func(name string, def *workflow.Definition, overwrite bool) error
+	workflowCatalog          *workflow.Catalog
 	orchestrationMetrics     orchestrationRuntimeMetrics
 	governor                 *resourceGovernor
 	waitingMainExpiry        waitingMainExpiryPolicy // resolved once; see waitingMainExpiryPolicy()

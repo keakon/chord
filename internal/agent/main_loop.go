@@ -60,6 +60,7 @@ func (a *MainAgent) Run(ctx context.Context) error {
 	// Start the async persistence loop.
 	a.startPersistLoop()
 	a.initializeInputDelivery()
+	a.reconcileWorkflowRuns()
 
 	// WaitingMain expiry must not depend on user speech: parked workers are
 	// reclaimed by an independent wall-clock trigger (see
@@ -76,6 +77,7 @@ func (a *MainAgent) Run(ctx context.Context) error {
 		log.Debugf("agent event loop stopped instance=%v", a.instanceID)
 		// 1. Signal interactive senders to stop.
 		a.signalStopping()
+		a.workflowAdapter.forgetApprovals("")
 		a.stopQuestionWork()
 		a.stopMCPAuthorizations()
 		a.cancelMemoryOrganization()
@@ -247,6 +249,19 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.handleSubAgentStopEvent(evt)
 	case EventWorkflowTaskTerminal:
 		a.handleWorkflowTaskTerminalEvent(evt)
+	case eventWorkflowApproval:
+		r := evt.Payload.(workflowApprovalResult)
+		if a.workflowAdapter.approvals[r.key] != r.entry {
+			break
+		}
+		r.entry.ready, r.entry.err = true, r.err
+		fallthrough
+	case eventWorkflowCapacity:
+		if a.workflowCatalog != nil && !a.admissionPaused.Load() && !a.sessionExecutionPaused() {
+			if err := a.workflowEngine.Dispatch(a.parentCtx); err != nil {
+				log.Warnf("workflow dispatch: %v", err)
+			}
+		}
 	case EventWorkflowControl:
 		a.handleWorkflowControlEvent(evt)
 	case eventExternalNavigationReady:

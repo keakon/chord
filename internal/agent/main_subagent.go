@@ -1014,7 +1014,7 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 		a.subs.mu.Unlock()
 		a.admissionMu.Unlock()
 		a.warnOnRuntimeSlotDrift("CreateSubAgent capacity refusal")
-		return tools.TaskHandle{}, fmt.Errorf("max concurrent agents reached (cap=%d), wait for a running agent to complete", cap(a.sem))
+		return tools.TaskHandle{}, fmt.Errorf("%w (cap=%d), wait for a running agent to complete", errWorkflowRuntimeCapacity, cap(a.sem))
 	}
 	a.subs.addAdmissionLocked(admission)
 	a.subs.mu.Unlock()

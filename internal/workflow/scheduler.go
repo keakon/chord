@@ -68,6 +68,12 @@ func NewEngine(sessionDir string, exec Executor) *Engine {
 	return &Engine{sessionDir: sessionDir, exec: exec, runs: map[string]*RunRecord{}}
 }
 
+func (e *Engine) SetSessionDir(dir string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sessionDir, e.runs = dir, map[string]*RunRecord{}
+}
+
 // LoadRuns restores run records from session-owned state. A load failure
 // leaves the engine empty and is reported so the caller can degrade loudly.
 func (e *Engine) LoadRuns() error {
@@ -90,6 +96,12 @@ func (e *Engine) Restore(ctx context.Context, states map[string]TaskState) error
 	e.mu.Unlock()
 
 	for _, run := range runs {
+		if run.Status == RunStatusCancelling {
+			if err := e.Cancel(run.RunID, run.Reason); err != nil {
+				return err
+			}
+			continue
+		}
 		if runTerminal(run.Status) {
 			continue
 		}
@@ -184,9 +196,6 @@ func (e *Engine) Start(ctx context.Context, def *Definition, inputs map[string]j
 	if err := e.persist(run); err != nil {
 		return nil, err
 	}
-	e.mu.Lock()
-	e.runs[runID] = run
-	e.mu.Unlock()
 	if err := e.Dispatch(ctx); err != nil {
 		return nil, err
 	}
@@ -234,9 +243,11 @@ func (e *Engine) Dispatch(ctx context.Context) error {
 			if node == nil || node.Status != NodeStatusPending || !depsSucceeded(run, def.DependsOn) {
 				continue
 			}
-			active++
 			if err := e.dispatchNode(ctx, run, def, node); err != nil {
 				return err
+			}
+			if node.Status == NodeStatusRunning {
+				active++
 			}
 		}
 		recomputeRunStatus(run)
@@ -255,22 +266,7 @@ func (e *Engine) resumeDispatch(ctx context.Context, run *RunRecord, def Node, n
 		node.Status = NodeStatusPending
 		return e.persist(run)
 	}
-	handle, err := e.exec.StartTask(ctx, StartTaskRequest{
-		Description:  def.Prompt,
-		AgentType:    def.Agent,
-		SemanticKey:  node.SemanticKey,
-		ResultSchema: def.ResultSchema,
-	})
-	if err != nil {
-		return e.failNode(run, node, fmt.Errorf("resume task: %w", err))
-	}
-	if strings.TrimSpace(handle.TaskID) == "" {
-		return e.failNode(run, node, fmt.Errorf("resumed task admission returned no task_id"))
-	}
-	node.TaskID = handle.TaskID
-	node.Status = NodeStatusRunning
-	node.UpdatedAt = time.Now()
-	return e.persist(run)
+	return e.admitNode(ctx, run, def, node)
 }
 
 // dispatchNode persists the intent before admission. If the process dies at
@@ -288,6 +284,17 @@ func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, nod
 		return err
 	}
 
+	return e.admitNode(ctx, run, def, node)
+}
+
+func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
+	capture, err := e.exec.ResolveAgentSnapshot(def.Agent)
+	if err != nil {
+		return e.failNode(run, node, err)
+	}
+	if capture != run.Agents[def.Agent] {
+		return e.failNode(run, node, fmt.Errorf("agent %q changed since workflow start", def.Agent))
+	}
 	input, err := e.buildNodeInput(run, def)
 	if err != nil {
 		return e.failNode(run, node, err)
@@ -324,14 +331,14 @@ func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, nod
 		}
 		node.TaskID = handle.TaskID
 		node.Status = NodeStatusRunning
-	case "child_limit_reached":
+	case "child_limit_reached", "awaiting_approval":
 		// Capacity is a scheduling decision, not a node failure: keep the node
 		// pending and try again on the next Dispatch.
 		node.Status = NodeStatusPending
 		node.Attempt--
 		node.SemanticKey = ""
 		node.Input = nil
-		return nil
+		return e.persist(run)
 	default:
 		return e.failNode(run, node, fmt.Errorf("task admission status %q: %s", handle.Status, handle.Message))
 	}
@@ -358,8 +365,11 @@ func (e *Engine) OnTaskTerminal(ctx context.Context, taskID string, state TaskSt
 	}
 	run := e.runs[runID]
 	e.mu.Unlock()
-	if run == nil || nodeID == "" || !terminalTaskState(state.State) {
+	if !terminalTaskState(state.State) {
 		return nil
+	}
+	if run == nil || nodeID == "" {
+		return e.Dispatch(ctx)
 	}
 	cloned := cloneRun(run)
 	node := cloned.Nodes[nodeID]
@@ -369,7 +379,9 @@ func (e *Engine) OnTaskTerminal(ctx context.Context, taskID string, state TaskSt
 	if err := e.applyTerminal(cloned, node, state); err != nil {
 		return err
 	}
-	recomputeRunStatus(cloned)
+	if cloned.Status != RunStatusCancelling {
+		recomputeRunStatus(cloned)
+	}
 	if err := e.persist(cloned); err != nil {
 		return err
 	}
@@ -461,12 +473,21 @@ func (e *Engine) Cancel(runID, reason string) error {
 	run := cloneRun(source)
 	e.mu.Unlock()
 
-	run.Status = RunStatusCancelled
+	if runTerminal(run.Status) {
+		return nil
+	}
+	run.Status = RunStatusCancelling
 	run.Reason = strings.TrimSpace(reason)
 	run.UpdatedAt = time.Now()
+	if err := e.persist(run); err != nil {
+		return err
+	}
 	for _, node := range run.Nodes {
 		if nodeTerminal(node.Status) {
 			continue
+		}
+		if node.TaskID == "" && node.SemanticKey != "" {
+			node.TaskID, _ = e.exec.FindTaskBySemanticKey(node.SemanticKey)
 		}
 		if node.TaskID != "" {
 			if err := e.exec.CancelTask(node.TaskID, "workflow cancelled: "+run.Reason); err != nil {
@@ -477,6 +498,7 @@ func (e *Engine) Cancel(runID, reason string) error {
 		node.Error = run.Reason
 		node.UpdatedAt = time.Now()
 	}
+	run.Status = RunStatusCancelled
 	return e.persist(run)
 }
 
@@ -509,7 +531,7 @@ func (e *Engine) persist(run *RunRecord) error {
 	next[run.RunID] = cloneRun(run)
 	err := SaveRuns(e.sessionDir, next)
 	if err == nil {
-		e.runs[run.RunID] = run
+		e.runs[run.RunID] = cloneRun(run)
 	}
 	e.mu.Unlock()
 	return err
@@ -527,6 +549,9 @@ func (e *Engine) failNode(run *RunRecord, node *NodeRun, err error) error {
 
 func (e *Engine) validateInputValues(run *RunRecord) error {
 	for name, raw := range run.Inputs {
+		if _, ok := run.Definition.Inputs[name]; !ok {
+			return fmt.Errorf("unknown workflow input %q", name)
+		}
 		// Workflow inputs may be arrays or scalars, while the shared result
 		// contract only accepts top-level objects. Wrap both sides in a
 		// single-property object so the same validator applies.
@@ -620,7 +645,7 @@ func nodeTerminal(status string) bool {
 
 func runTerminal(status string) bool {
 	switch status {
-	case RunStatusPartialFail, RunStatusFailed, RunStatusCancelled, RunStatusUnknown:
+	case RunStatusSucceeded, RunStatusPartialFail, RunStatusFailed, RunStatusCancelled, RunStatusUnknown:
 		return true
 	default:
 		return false

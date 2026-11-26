@@ -273,6 +273,50 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		}
 		currentValue := m.input.Value()
 		matches := m.getSlashCompletions(currentValue)
+		if workflowInput(currentValue) {
+			w, ok := m.agent.(workflowController)
+			if !ok || m.focusedAgentID != "" || !w.CanRunWorkflow() {
+				return m.enqueueToast("当前角色无法运行工作流", "warn")
+			}
+			if len(m.attachments) > 0 || policy != recovery.InputDeliveryNextRequest {
+				return m.enqueueToast("工作流不接受附件或延迟提交", "warn")
+			}
+			name := strings.TrimSpace(strings.TrimPrefix(currentValue, workflowCommand))
+			if name == "" {
+				if len(matches) == 0 {
+					return m.enqueueToast("没有可用的工作流", "info")
+				}
+				return nil
+			}
+			// A partial or ambiguous name only completes. Submit the filled
+			// reference a second time to run it.
+			exact := false
+			for _, match := range matches {
+				ref := strings.TrimPrefix(match.Cmd, workflowCommand+" ")
+				_, n, _ := strings.Cut(ref, ":")
+				if ref == name || (len(matches) == 1 && n == name) {
+					exact = true
+					break
+				}
+			}
+			if !exact && len(matches) > 0 {
+				m.applySelectedSlashCompletion(matches)
+				return nil
+			}
+			if len(matches) == 0 {
+				return m.enqueueToast("未找到工作流: "+name, "warn")
+			}
+			historyCmd = m.recordSubmittedInput(m.captureSubmittedInput())
+			m.input.Reset()
+			m.slashCompleteSelected = 0
+			return func() tea.Msg {
+				id, err := w.StartSavedWorkflow(name)
+				if err != nil {
+					return workflowNotice{err.Error(), "error"}
+				}
+				return workflowNotice{"工作流已启动: " + id, "info"}
+			}
+		}
 		if len(matches) > 0 && policy == recovery.InputDeliveryNextRequest {
 			trimmedInput := strings.TrimSpace(currentValue)
 			// Clamp the same way the dropdown does. Typing narrows the list
@@ -280,6 +324,10 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 			// last highlighted row, not "no selection" (which would submit
 			// matches[0] instead of the highlighted command).
 			selected := matches[clampSlashCompleteSelected(m.slashCompleteSelected, len(matches))]
+			if selected.Cmd == workflowCommand {
+				m.applySelectedSlashCompletion(matches)
+				return m.refreshWorkflowNames()
+			}
 			if !strings.EqualFold(trimmedInput, strings.TrimSpace(selected.Cmd)) {
 				m.input.SetDisplayValueAndPastes(selected.Cmd, nil, 0)
 				currentValue = m.input.Value()
@@ -515,7 +563,7 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		return m.sendDraft(draft)
 
 	case len(m.getSlashCompletions(m.input.Value())) > 0 &&
-		(keyMatches(key, m.keyMap.InsertHistoryUp) || keyMatches(key, m.keyMap.InsertHistoryDown) || key == "j" || key == "k"):
+		(keyMatches(key, m.keyMap.InsertHistoryUp) || keyMatches(key, m.keyMap.InsertHistoryDown) || (!workflowInput(m.input.Value()) && (key == "j" || key == "k"))):
 		matches := m.getSlashCompletions(m.input.Value())
 		if m.slashCompleteSelected >= len(matches) {
 			m.slashCompleteSelected = len(matches) - 1
@@ -584,7 +632,7 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 	default:
 		value := m.input.Value()
 		matches := m.getSlashCompletions(value)
-		if len(matches) > 0 && (key == "tab" || key == "down" || key == "up" || key == "j" || key == "k") {
+		if len(matches) > 0 && (key == "tab" || key == "down" || key == "up" || (!workflowInput(value) && (key == "j" || key == "k"))) {
 			if m.slashCompleteSelected >= len(matches) {
 				m.slashCompleteSelected = len(matches) - 1
 			}
@@ -594,6 +642,9 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 			switch key {
 			case "tab":
 				if m.applySelectedSlashCompletion(matches) {
+					if strings.TrimSpace(m.input.Value()) == workflowCommand {
+						return m.refreshWorkflowNames()
+					}
 					return nil
 				}
 			case "down", "j":
@@ -631,6 +682,9 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		m.syncAttachmentsToInlineImagePlaceholders()
 		m.input.SyncHeight()
 		m.recalcViewportSize()
+		if !workflowInput(value) && workflowInput(m.input.Value()) {
+			return tea.Batch(cmd, m.refreshWorkflowNames())
+		}
 		if m.atMentionOpen {
 			cmd = tea.Batch(cmd, m.syncAtMentionQuery())
 		} else if key == "@" {

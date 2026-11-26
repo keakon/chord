@@ -30,6 +30,59 @@ func TestSlashCompletionTabCompletesWithoutSubmitting(t *testing.T) {
 	}
 }
 
+type workflowTestAgent struct {
+	sessionControlAgent
+	started []string
+}
+
+func (*workflowTestAgent) CanRunWorkflow() bool        { return true }
+func (*workflowTestAgent) RefreshWorkflowNames() error { return nil }
+func (*workflowTestAgent) SavedWorkflowNames() []string {
+	return []string{"global:review", "project:review"}
+}
+func (a *workflowTestAgent) StartSavedWorkflow(ref string) (string, error) {
+	a.started = append(a.started, ref)
+	return "wf-1", nil
+}
+
+func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
+	a := &workflowTestAgent{}
+	m := NewModel(a)
+	m.mode = ModeInsert
+	m.input.SetValue("/workflow")
+	key := func(code rune) tea.Cmd { return m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: code})) }
+	if got := m.getSlashCompletions("/workflow"); len(got) != 2 || got[0].Scope != "global" || got[1].Scope != "project" {
+		t.Fatalf("scope choices: %v", got)
+	}
+	if cmd := key(tea.KeyEnter); cmd != nil {
+		t.Fatal("bare enter executed")
+	}
+	m.input.SetValue("/workflow rev")
+	key(tea.KeyDown)
+	key(tea.KeyTab)
+	if got := m.input.Value(); got != "/workflow project:review " || len(a.started) != 0 {
+		t.Fatalf("tab: %q starts=%v", got, a.started)
+	}
+	cmd := key(tea.KeyEnter)
+	if cmd == nil {
+		t.Fatal("no execution command")
+	}
+	execWorkflowTestCmd(cmd)
+	if len(a.started) != 1 || a.started[0] != "project:review" {
+		t.Fatalf("starts: %v", a.started)
+	}
+}
+
+func execWorkflowTestCmd(cmd tea.Cmd) {
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c != nil {
+				execWorkflowTestCmd(c)
+			}
+		}
+	}
+}
+
 func TestSlashCompletionEnterCompletesSelectedCommandAndSubmitsIt(t *testing.T) {
 	backend := &sessionControlAgent{}
 	m := NewModel(backend)

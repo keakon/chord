@@ -44,7 +44,7 @@ type Runner interface {
 	// SaveWorkflow persists a validated definition under the trusted project
 	// root. The runtime enforces the project trust decision and rejects a
 	// missing explicit confirmation.
-	SaveWorkflow(ctx context.Context, name string, def *Definition, overwrite bool) error
+	SaveWorkflow(ctx context.Context, scope, name string, def *Definition, overwrite bool) error
 }
 
 // WorkflowTool registers the explicit opt-in entry point for declarative
@@ -63,6 +63,7 @@ func (WorkflowTool) Name() string { return toolname.Workflow }
 func (WorkflowTool) Description() string {
 	return "Run a validated DAG of SubAgent tasks with explicit dependencies, structured results and resumable state. " +
 		"Only use this when the user explicitly asked for a workflow or named a saved workflow; for a single delegation use delegate instead. " +
+		"Creating a draft does not start or save it. Use start only when asked to run, and save only when asked to persist. " +
 		"Start supplies a JSON plan (version, name, inputs, limits, nodes) and the matching inputs. " +
 		"Every node references an existing SubAgent by name and receives a task brief plus mapped JSON input; node results are checked against result_schema before dependents start. " +
 		"The tool returns a durable run_id immediately; background workers report through the normal task/mailbox path. Use status to read progress and cancel to stop outstanding workers."
@@ -83,7 +84,7 @@ func (t *WorkflowTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"start", "status", "cancel", "save"},
-				"description": "start creates and advances a run; status reads a run projection; cancel stops outstanding workers; save persists a validated plan under .chord/workflows/ after explicit confirmation. Defaults to start.",
+				"description": "start creates and advances a run; status reads a run projection; cancel stops outstanding workers; save writes a definition to the selected scope after user confirmation. Defaults to start.",
 			},
 			"plan": map[string]any{
 				"type":        "object",
@@ -91,7 +92,7 @@ func (t *WorkflowTool) Parameters() map[string]any {
 			},
 			"workflow_name": map[string]any{
 				"type":        "string",
-				"description": "Name of a saved workflow in .chord/workflows/ to start instead of an inline plan. Requires the project layer to be trusted.",
+				"description": "Saved workflow name, or project:name/global:name to select its source. Project definitions require trust.",
 			},
 			"inputs": map[string]any{
 				"type":        "object",
@@ -109,6 +110,7 @@ func (t *WorkflowTool) Parameters() map[string]any {
 				"type":        "boolean",
 				"description": "Required true for action=save. Only set this when the user explicitly asked to save or reuse the workflow; a model default or inferred intent is not consent.",
 			},
+			"scope": map[string]any{"type": "string", "enum": []string{"project", "global"}, "description": "Save destination. Omit to let the user choose; never infer global scope."},
 			"overwrite": map[string]any{
 				"type":        "boolean",
 				"description": "Allow action=save to replace an existing saved workflow. Requires confirm_save=true and an explicit user decision to overwrite.",
@@ -133,6 +135,7 @@ type workflowArgs struct {
 	RunID        string                     `json:"run_id,omitempty"`
 	Reason       string                     `json:"reason,omitempty"`
 	ConfirmSave  bool                       `json:"confirm_save,omitzero"`
+	Scope        string                     `json:"scope,omitempty"`
 	Overwrite    bool                       `json:"overwrite,omitzero"`
 }
 
@@ -212,13 +215,13 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 		if err := Validate(def, opts); err != nil {
 			return "", err
 		}
-		if err := t.runner.SaveWorkflow(ctx, args.WorkflowName, def, args.Overwrite); err != nil {
+		if err := t.runner.SaveWorkflow(ctx, args.Scope, args.WorkflowName, def, args.Overwrite); err != nil {
 			return "", err
 		}
 		result, marshalErr := jsonx.Marshal(map[string]any{
 			"status":  "saved",
 			"name":    strings.TrimSpace(args.WorkflowName),
-			"message": "workflow definition saved; start it with workflow_name after the project layer is trusted",
+			"message": "workflow saved; project definitions require a new startup trust decision before loading",
 		})
 		if marshalErr != nil {
 			return "", fmt.Errorf("marshal save result: %w", marshalErr)
