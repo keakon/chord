@@ -26,12 +26,21 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 			t.Fatalf("status line = %q, missing %q", got, needle)
 		}
 	}
-	assertStatus("Workflow review 0/5")
+	assertStatus("Workflow review 0/5 done")
+	welcome := terminaltext.StripANSI(m.View().Content)
+	if !strings.Contains(welcome, "Workflow running. You can continue chatting.") ||
+		!strings.Contains(welcome, "review · 0/5 tasks completed · 4 running") {
+		t.Fatalf("empty-session welcome should show active workflow progress:\n%s", welcome)
+	}
 	progress.Progress.Done, progress.Progress.Running, progress.Progress.NeedsResume = 3, 0, 1
 	m.handleAgentEvent(agentEventMsg{event: progress})
-	assertStatus("3/5 · needs resume")
+	assertStatus("3/5 done · resume")
+	welcome = terminaltext.StripANSI(m.View().Content)
+	if !strings.Contains(welcome, "review · 3/5 tasks completed · 1 need resume") {
+		t.Fatalf("empty-session welcome did not refresh workflow progress:\n%s", welcome)
+	}
 	body := terminaltext.StripANSI(m.buildInfoPanelWorkflowsBlock(34))
-	if !strings.Contains(body, "WORKFLOWS") || !strings.Contains(body, "3/5 · 1 need resume") {
+	if !strings.Contains(body, "WORKFLOWS") || !strings.Contains(body, "3/5 tasks completed") {
 		t.Fatalf("missing workflow details:\n%s", body)
 	}
 	if m.isFocusedAgentBusy() || len(m.viewport.blocks) != initialBlocks || m.activeToast != nil {

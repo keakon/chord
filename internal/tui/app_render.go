@@ -170,10 +170,16 @@ func (m *Model) drawMainLayer(scr uv.Screen, layout tuiLayout) {
 				"",
 				currentStyles.DimStyle.Render(buildinfo.Current().Short()),
 				"",
-				emptyMessage,
-				"",
-				strings.Join(welcomeHints, "\n"),
 			)
+			workflowLines := m.renderWelcomeWorkflowLines(max(viewportWidth-2, 1))
+			if len(workflowLines) > 0 && !m.startupRestorePending {
+				emptyMessage = currentStyles.DimStyle.Render("Workflow running. You can continue chatting.")
+				welcomeParts = append(welcomeParts, emptyMessage, "")
+				welcomeParts = append(welcomeParts, workflowLines...)
+			} else {
+				welcomeParts = append(welcomeParts, emptyMessage)
+			}
+			welcomeParts = append(welcomeParts, "", strings.Join(welcomeHints, "\n"))
 			// The hints are wider than a narrow viewport, and lipgloss.Place
 			// pads a block to its box rather than truncating it: the overflow
 			// is clipped by the screen buffer instead, landing a glyph on the

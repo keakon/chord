@@ -36,6 +36,9 @@ func (m *Model) advanceWorkflowEpoch(epoch uint64) {
 func (m *Model) invalidateWorkflowProgress() {
 	m.cachedStatusKey = ""
 	m.clearInfoPanelRenderCache()
+	if m.viewport != nil && len(m.viewport.blocks) == 0 {
+		m.cachedMainKey = ""
+	}
 }
 
 func (m *Model) applyWorkflowProgress(event agent.WorkflowRunChangedEvent) tea.Cmd {
@@ -108,12 +111,49 @@ func (s *workflowProgressState) updateLane() {
 	if s.active > 1 {
 		s.laneName = strconv.Itoa(s.active) + " runs"
 	}
-	s.laneCount = fmt.Sprintf("%d/%d", done, total)
+	s.laneCount = fmt.Sprintf("%d/%d done", done, total)
 	if needsResume > 0 {
-		s.laneCount += " · needs resume"
+		s.laneCount += " · resume"
 	} else if cancelling == s.active {
 		s.laneCount += " · cancelling"
 	}
+}
+
+func (m *Model) renderWelcomeWorkflowLines(width int) []string {
+	if width <= 0 || m.workflowProgress.active == 0 {
+		return nil
+	}
+	const maxVisibleRuns = 3
+	ids := slices.Sorted(maps.Keys(m.workflowProgress.runs))
+	lines := []string{currentStyles.InfoPanelTitle.Render(fmt.Sprintf("ACTIVE WORKFLOWS · %d", m.workflowProgress.active))}
+	shown := 0
+	for _, id := range ids {
+		p := m.workflowProgress.runs[id]
+		if p.Terminal() {
+			continue
+		}
+		if shown == maxVisibleRuns {
+			break
+		}
+		status := fmt.Sprintf("%d/%d tasks completed", p.Done, p.Total)
+		if p.Running > 0 {
+			status += fmt.Sprintf(" · %d running", p.Running)
+		}
+		if p.NeedsResume > 0 {
+			status += fmt.Sprintf(" · %d need resume", p.NeedsResume)
+		}
+		if p.Status == workflow.RunStatusCancelling {
+			status += " · cancelling"
+		}
+		line := "  " + workflowDisplayName(p) + " · " + status
+		lines = append(lines, currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(line, width)))
+		shown++
+	}
+	if m.workflowProgress.active > shown {
+		more := fmt.Sprintf("  … and %d more active", m.workflowProgress.active-shown)
+		lines = append(lines, currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(more, width)))
+	}
+	return lines
 }
 
 func (m *Model) renderWorkflowActivity(width int) string {
@@ -142,11 +182,11 @@ func (m *Model) buildInfoPanelWorkflowsBlock(lineW int) string {
 		for _, id := range slices.Sorted(maps.Keys(state.runs)) {
 			p := state.runs[id]
 			lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW, currentStyles.InfoPanelValue.Render(terminaltext.TruncateOneLine(workflowDisplayName(p), width))))
-			status := fmt.Sprintf("%d/%d · %s", p.Done, p.Total, workflowProgressStatus(p.Status))
+			status := fmt.Sprintf("%d/%d tasks completed · %s", p.Done, p.Total, workflowProgressStatus(p.Status))
 			if p.NeedsResume > 0 {
-				status = fmt.Sprintf("%d/%d · %d need resume", p.Done, p.Total, p.NeedsResume)
+				status = fmt.Sprintf("%d/%d tasks completed · %d need resume", p.Done, p.Total, p.NeedsResume)
 			} else if p.Running > 0 && !p.Terminal() && p.Status == workflow.RunStatusRunning {
-				status = fmt.Sprintf("%d/%d · %d running", p.Done, p.Total, p.Running)
+				status = fmt.Sprintf("%d/%d tasks completed · %d running", p.Done, p.Total, p.Running)
 			}
 			lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW,
 				currentStyles.InfoPanelDim.Render(terminaltext.TruncateOneLine(status, width))))
