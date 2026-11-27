@@ -153,7 +153,26 @@ func TestSubAgentModelDrivenCheckpointAppliesAtBatchClose(t *testing.T) {
 	if len(snapshot) >= len(messages) {
 		t.Fatalf("history did not compact: before=%d after=%d", len(messages), len(snapshot))
 	}
-	checkpoint := snapshot[1]
+	if !snapshot[0].IsCompactionSummary {
+		t.Fatalf("first compacted message is not the checkpoint: %+v", snapshot[0])
+	}
+	for _, msg := range snapshot {
+		if msg.Role == message.RoleTool && msg.ToolCallID == callID {
+			t.Fatal("checkpoint tool result must not survive in the rebuilt history")
+		}
+		for _, call := range msg.ToolCalls {
+			if call.ID == callID {
+				t.Fatal("checkpoint tool call must not survive in the rebuilt history")
+			}
+		}
+	}
+	if _, dropped := message.RepairOrphanToolResults(snapshot); dropped != 0 {
+		t.Fatalf("compaction left %d orphan tool results", dropped)
+	}
+	if len(snapshot) > 1 && snapshot[1].IsCompactionSummary {
+		t.Fatalf("second compacted message is another checkpoint: %+v", snapshot[1])
+	}
+	checkpoint := snapshot[0]
 	if checkpoint.CompactionSummaryMode != message.CompactionSummaryModeModelDriven {
 		t.Fatalf("checkpoint summary mode = %q, want %q", checkpoint.CompactionSummaryMode, message.CompactionSummaryModeModelDriven)
 	}
@@ -194,8 +213,8 @@ func TestSubAgentModelDrivenCheckpointAppliesWithLargeArguments(t *testing.T) {
 		messages = append(messages, workerCompactionHistory()...)
 	}
 	sub.ctxMgr.RestoreMessages(messages)
-	// The newest tail is the compact_context call and its result, about as
-	// large as the arguments; it must still fit the retained tail.
+	// A large compact_context call must not consume the retained-tail budget
+	// or survive into the rebuilt context.
 	findings := make([]string, 16)
 	for i := range findings {
 		findings[i] = strings.Repeat("verified finding with its evidence and conditions ", 6)
@@ -221,8 +240,8 @@ func TestSubAgentModelDrivenCheckpointAppliesWithLargeArguments(t *testing.T) {
 	if len(snapshot) >= len(messages) {
 		t.Fatalf("large checkpoint did not apply: before=%d after=%d transient=%q", len(messages), len(snapshot), sub.takeCompactionTransient())
 	}
-	if snapshot[1].CompactionSummaryMode != message.CompactionSummaryModeModelDriven {
-		t.Fatalf("checkpoint summary mode = %q, want %q", snapshot[1].CompactionSummaryMode, message.CompactionSummaryModeModelDriven)
+	if !snapshot[0].IsCompactionSummary || snapshot[0].CompactionSummaryMode != message.CompactionSummaryModeModelDriven {
+		t.Fatalf("first compacted message = %+v, want a model-driven checkpoint", snapshot[0])
 	}
 }
 

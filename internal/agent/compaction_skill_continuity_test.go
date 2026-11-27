@@ -408,7 +408,7 @@ func TestSubAgentCheckpointSkillsSurviveChainedCompression(t *testing.T) {
 	if !ok {
 		t.Fatal("first compression did not run")
 	}
-	if checkpoint := first[1].Content; !strings.Contains(checkpoint, "alpha") {
+	if checkpoint := first[0].Content; !strings.Contains(checkpoint, "alpha") {
 		t.Fatalf("first checkpoint should record alpha:\n%s", checkpoint)
 	}
 
@@ -425,7 +425,7 @@ func TestSubAgentCheckpointSkillsSurviveChainedCompression(t *testing.T) {
 	if got := countSubAgentCheckpoints(second); got != 1 {
 		t.Fatalf("second compression kept %d checkpoints, want 1", got)
 	}
-	checkpoint := second[1].Content
+	checkpoint := second[0].Content
 	for _, want := range []string{"alpha", "dataviz"} {
 		if !strings.Contains(checkpoint, want) {
 			t.Fatalf("chained checkpoint lost %q:\n%s", want, checkpoint)

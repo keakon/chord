@@ -154,8 +154,8 @@ func TestSubAgentProactiveContextCompressionRecordsReductionStats(t *testing.T) 
 	if orchestration.SubAgentCompactions != 1 || orchestration.SubAgentTokensSaved == 0 {
 		t.Fatalf("orchestration stats = %+v, want one compaction with savings", orchestration)
 	}
-	if len(prepared) == 0 || prepared[0].Content != sub.taskDesc {
-		t.Fatal("proactive compression lost the full initial owner message")
+	if len(prepared) < 2 || !prepared[0].IsCompactionSummary || prepared[1].IsCompactionSummary {
+		t.Fatal("proactive compression must put the checkpoint first")
 	}
 	foundCheckpoint := false
 	for _, msg := range prepared {
@@ -168,6 +168,32 @@ func TestSubAgentProactiveContextCompressionRecordsReductionStats(t *testing.T) 
 		t.Fatal("proactive compression checkpoint did not preserve task contract and archive reference")
 	}
 	sub.cancel()
+}
+
+func TestSubAgentDeterministicCompactionDropsInitialMessageAndPutsCheckpointFirst(t *testing.T) {
+	t.Parallel()
+	_, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	sub.taskDesc = "initial task"
+	messages := []message.Message{{Role: message.RoleUser, Content: "initial task"}}
+	for range 12 {
+		messages = append(messages,
+			message.Message{Role: message.RoleAssistant, Content: strings.Repeat("analysis ", 160)},
+			message.Message{Role: message.RoleUser, Content: "continue"},
+		)
+	}
+	compressed, ok := sub.compactContextForTarget(messages, estimateMessagesTokens(sub.ctxMgr, messages)/2, "context budget protection")
+	if !ok {
+		t.Fatal("deterministic compaction did not run")
+	}
+	if !compressed[0].IsCompactionSummary || !strings.Contains(compressed[0].Content, "Initial assignment: initial task") {
+		t.Fatalf("first compacted message = %+v, want checkpoint carrying initial task", compressed[0])
+	}
+	for _, msg := range compressed[1:] {
+		if msg.Role == message.RoleUser && msg.Content == "initial task" {
+			t.Fatal("initial task survived as a raw user message after the checkpoint")
+		}
+	}
 }
 
 func TestSubAgentCompactionSeparatesFixedThresholdFromRequestSafety(t *testing.T) {

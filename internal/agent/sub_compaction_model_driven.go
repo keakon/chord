@@ -3,7 +3,6 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/keakon/golog/log"
@@ -31,10 +30,8 @@ type subModelDrivenRequest struct {
 	Args   tools.CompactContextArgs
 }
 
-// subModelDrivenCheckpointTailTokens is the estimated-token budget for the
-// real recent messages kept verbatim alongside a model-driven checkpoint: the
-// smallest tail that still gives the continuation immediate conversational
-// context instead of only the checkpoint's prose.
+// subModelDrivenCheckpointTailTokens is the estimated-token budget for recent
+// messages kept verbatim alongside a model-driven checkpoint.
 const subModelDrivenCheckpointTailTokens = 2048
 
 // subCheckpointArchiveRefPlaceholder stands in for the archive reference while
@@ -147,13 +144,14 @@ func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 		s.settleModelDrivenSkip(subModelDrivenSkipShortHistory)
 		return
 	}
+	compactionMessages := removeSubAgentToolCall(messages, req.CallID)
 	estimated := message.EstimateMessagesTokens(messages)
-	checkpoint := newSubModelDrivenCheckpointContent(s, messages, req.Args, subModelDrivenApplyReason)
+	checkpoint := newSubModelDrivenCheckpointContent(s, compactionMessages, req.Args, subModelDrivenApplyReason)
 	checkpointTokens := message.EstimateMessageTokens(message.Message{
 		Role:    message.RoleUser,
 		Content: checkpoint.build(0, subCheckpointArchiveRefPlaceholder),
 	})
-	target := modelDrivenCheckpointTarget(messages, req.CallID)
+	target := modelDrivenCheckpointTarget(compactionMessages)
 	projected := target + checkpointTokens
 	savings := estimated - projected
 	coverage := modelDrivenCheckpointCoverage{
@@ -165,7 +163,7 @@ func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 		s.settleModelDrivenSkip(fmt.Sprintf(subModelDrivenSkipLowGain, savings, modelDrivenLowGainMinTokens, int(modelDrivenLowGainMinRatio*100)))
 		return
 	}
-	if _, ok, skipReason := s.compactContextForTargetWithCheckpoint(messages, target, subModelDrivenApplyReason, checkpoint.build); !ok {
+	if _, ok, skipReason := s.compactContextForTargetWithCheckpointExcludingCall(messages, target, subModelDrivenApplyReason, checkpoint.build, req.CallID); !ok {
 		s.settleModelDrivenSkip(skipReason)
 		return
 	}
@@ -174,24 +172,14 @@ func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 	s.setCompactionTransient("A model-driven context checkpoint was applied; continue the delegated task on the compacted context, processing any new input or tool results first. If the task is complete, report completion without another checkpoint. " + subCheckpointVerificationGuidance)
 }
 
-// modelDrivenCheckpointTarget returns the CompressForTarget budget for a
-// model-driven apply: the first message plus a retained tail of at least
-// subModelDrivenCheckpointTailTokens that always covers the compact_context
-// call and its result. That pair is the newest tail and is about as large as
-// the checkpoint arguments (up to CompactContinuationStateMaxTokens); a fixed
-// tail budget smaller than the pair leaves CompressForTarget nothing it can
-// keep, so large checkpoints would always be skipped. The budget uses the raw
-// estimate CompressForTarget itself applies, so calibration cannot shrink it
-// below the pair.
-func modelDrivenCheckpointTarget(messages []message.Message, callID string) int {
-	tail := 0
-	for i := len(messages) - 1; i >= 1; i-- {
-		tail += message.EstimateMessageTokens(messages[i])
-		if slices.ContainsFunc(messages[i].ToolCalls, func(tc message.ToolCall) bool { return tc.ID == callID }) {
-			break
-		}
+// modelDrivenCheckpointTarget reserves the original first message and a small
+// recent tail. The checkpoint replaces the first message, while the
+// compact_context call and result are excluded from the rebuilt history.
+func modelDrivenCheckpointTarget(messages []message.Message) int {
+	if len(messages) == 0 {
+		return 0
 	}
-	return message.EstimateMessageTokens(messages[0]) + max(tail, subModelDrivenCheckpointTailTokens)
+	return message.EstimateMessageTokens(messages[0]) + subModelDrivenCheckpointTailTokens
 }
 
 // settleModelDrivenSkip queues the one-shot "not applied" transient and toasts

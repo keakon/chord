@@ -108,12 +108,16 @@ func (s *SubAgent) compactContextForTarget(messages []message.Message, target in
 }
 
 // compactContextForTargetWithCheckpoint compresses the history to target and
-// replaces the removed prefix with a checkpoint whose body comes from
-// buildContent — the deterministic structured checkpoint when nil, the
-// model-authored continuation state for a model-driven request. It returns the
-// compressed list, whether the compaction applied, and the skip reason for a
-// not-applied result.
+// replaces its first message and removed prefix with a checkpoint whose body
+// comes from buildContent — the deterministic structured checkpoint when nil,
+// the model-authored continuation state for a model-driven request. It returns
+// the compressed list, whether the compaction applied, and the skip reason for
+// a not-applied result.
 func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder) ([]message.Message, bool, string) {
+	return s.compactContextForTargetWithCheckpointExcludingCall(messages, target, reason, buildContent, "")
+}
+
+func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder, excludedCallID string) ([]message.Message, bool, string) {
 	beforeReconcile := s.ctxMgr.MessageCount()
 	if s.parent != nil {
 		s.parent.flushPersist()
@@ -128,18 +132,19 @@ func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Mess
 		messages = s.ctxMgr.Snapshot()
 	}
 	skillView := s.skillActivationView()
-	compressed := s.ctxMgr.CompressForTarget(messages, target)
-	if s.compactionDropsPendingPauseInputs(messages, compressed) {
+	compactionMessages := removeSubAgentToolCall(messages, excludedCallID)
+	if s.compactionDropsPendingPauseInputs(messages, compactionMessages) {
 		return nil, false, subModelDrivenSkipDropsPauseInput
 	}
-	if len(compressed) == 0 || len(compressed) >= len(messages) {
+	compressed := s.ctxMgr.CompressForTarget(compactionMessages, target)
+	if len(compressed) == 0 || len(compressed) >= len(compactionMessages) {
 		return nil, false, subModelDrivenSkipCompression
 	}
 	// CompressForTarget keeps the first row, a generated header, and a tail.
 	// Carry only the removed prefix; the retained tail keeps its own tool
 	// facts, including file-state metadata.
-	removedPrefixEnd := len(messages) - (len(compressed) - 2)
-	taskEvidence := buildTaskEvidenceCarry(s.taskID, s.effectiveToolBaseDir(), messages[:removedPrefixEnd])
+	removedPrefixEnd := len(compactionMessages) - (len(compressed) - 2)
+	taskEvidence := buildTaskEvidenceCarry(s.taskID, s.effectiveToolBaseDir(), compactionMessages[:removedPrefixEnd])
 	// A successful compaction ends the pressure window that wrote them, so
 	// the compacted context must not keep replaying pre-apply notices.
 	compressed = dropContextNoticeMessages(compressed)
@@ -148,12 +153,12 @@ func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Mess
 		log.Warnf("SubAgent context compression could not archive durable history agent=%v error=%v", s.instanceID, archiveErr)
 		return nil, false, subModelDrivenSkipArchiveFailed
 	}
-	removed := len(messages) - len(compressed)
+	removed := len(messages) - len(compressed) + 1
 	var content string
 	if buildContent != nil {
 		content = buildContent(removed, archiveRef)
 	} else {
-		content = buildSubAgentStructuredCheckpoint(s, messages, removed, reason, archiveRef)
+		content = buildSubAgentStructuredCheckpoint(s, compactionMessages, removed, reason, archiveRef)
 	}
 	checkpoint := message.Message{
 		Role: message.RoleUser,
@@ -171,10 +176,15 @@ func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Mess
 		// tell it apart from the deterministic checkpoint.
 		checkpoint.CompactionSummaryMode = compactionSummaryModeModelDriven
 	}
-	if len(compressed) > 1 && strings.HasPrefix(compressed[1].Content, "[system] Context was compressed") {
-		compressed[1] = checkpoint
-	} else {
-		compressed = append(compressed[:1], append([]message.Message{checkpoint}, compressed[1:]...)...)
+	if len(compressed) < 2 || !strings.HasPrefix(compressed[1].Content, "[system] Context was compressed") {
+		return nil, false, subModelDrivenSkipCompression
+	}
+	// A checkpoint starts the rebuilt history; the original first message is
+	// represented by the checkpoint and the archived history, not duplicated
+	// ahead of it.
+	compressed = append([]message.Message{checkpoint}, compressed[2:]...)
+	if s.compactionDropsPendingPauseInputs(messages, compressed) {
+		return nil, false, subModelDrivenSkipDropsPauseInput
 	}
 	compressed = retainDirectoryInstructionFacts(messages, compressed)
 	if estimateMessagesTokens(s.ctxMgr, compressed) >= estimateMessagesTokens(s.ctxMgr, messages) {
@@ -221,6 +231,32 @@ func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Mess
 		s.parent.emitToTUI(AgentTranscriptRebuiltEvent{AgentID: s.instanceID})
 	}
 	return compressed, true, ""
+}
+
+func removeSubAgentToolCall(messages []message.Message, callID string) []message.Message {
+	if callID == "" {
+		return messages
+	}
+	filtered := make([]message.Message, 0, len(messages))
+	for _, msg := range messages {
+		if msg.Role == message.RoleTool && msg.ToolCallID == callID {
+			continue
+		}
+		if msg.Role == message.RoleAssistant {
+			declaresCall := false
+			for _, call := range msg.ToolCalls {
+				if call.ID == callID {
+					declaresCall = true
+					break
+				}
+			}
+			if declaresCall {
+				continue
+			}
+		}
+		filtered = append(filtered, msg)
+	}
+	return filtered
 }
 
 func (s *SubAgent) archiveContextRecoveryHistory(messages []message.Message) (string, error) {

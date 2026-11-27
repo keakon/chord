@@ -218,3 +218,25 @@ func TestAgentTranscriptRebuiltEventRebuildsFocusedSubAgentView(t *testing.T) {
 		t.Fatal("a rebuild for another agent must not touch the focused view")
 	}
 }
+
+func TestAgentTranscriptRebuiltEventShowsSubAgentCheckpointFirst(t *testing.T) {
+	fa := &focusedMessagesAgent{messagesByFocus: map[string][]message.Message{
+		"worker-1": {
+			{Role: message.RoleUser, IsCompactionSummary: true, CompactionSummaryMode: message.CompactionSummaryModeModelDriven, Content: "[system] SubAgent context checkpoint"},
+			{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "call-shell", Name: "shell"}}},
+			{Role: message.RoleTool, ToolCallID: "call-shell", Content: "done", ToolStatus: message.ToolStatusSuccess},
+		},
+		"": {{Role: message.RoleUser, Content: "main"}},
+	}}
+	m := NewModelWithSize(fa, 120, 30)
+	m.setFocusedAgent("worker-1")
+	_ = m.handleAgentEvent(agentEventMsg{event: agent.AgentTranscriptRebuiltEvent{AgentID: "worker-1"}})
+
+	blocks := m.viewport.visibleBlocks()
+	if len(blocks) < 2 || blocks[0].Type != BlockCompactionSummary {
+		t.Fatalf("rebuilt SubAgent view starts with %#v, want checkpoint before follow-up work", blocks)
+	}
+	if blocks[1].Type != BlockToolCall || blocks[1].ToolID != "call-shell" || !blocks[1].ResultDone {
+		t.Fatalf("message after checkpoint = %#v, want completed follow-up tool call", blocks[1])
+	}
+}
