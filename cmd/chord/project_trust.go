@@ -216,6 +216,18 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		}
 		if decision.Plan.ApplyProject {
 			if g.policy == projectTrustPolicyTrustOnce && g.allowTrustOncePreflightPrompt {
+				risk, riskErr := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, workDir, discovery)
+				if riskErr != nil {
+					return nil, nil, riskErr
+				}
+				if risk.Unreadable {
+					return &projectTrustPlan{
+						Inputs: discovery.Inputs,
+						Notice: fmt.Sprintf("project configuration changes in %s could not be assessed; starting without the project layer", contentRoot),
+					}, nil, nil
+				}
+				discovery.Risk = risk
+				discovery.TrustOnce = true
 				authorize, promptErr := g.prompt(discovery, contentRoot)
 				if promptErr != nil {
 					return nil, nil, promptErr
@@ -225,6 +237,9 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 						Inputs: discovery.Inputs,
 						Notice: fmt.Sprintf("project configuration in %s is not authorized; starting without the project layer", contentRoot),
 					}, nil, nil
+				}
+				if verifyErr := verifyProjectTrustInputs(discovery.Inputs, contentRoot, workDir, workflowsEnabled); verifyErr != nil {
+					return nil, nil, verifyErr
 				}
 				return &projectTrustPlan{
 					ApplyProject:       true,
@@ -595,8 +610,8 @@ func discoverProjectTrust(contentRoot, workDir string, workflowsEnabled bool) (*
 	switch {
 	case err == nil:
 		discovery.ConfigData = configData
-		if err := addProjectTrustData(filesByRoot, contentRoot, configPath, configData); err != nil {
-			return nil, err
+		if hashErr := addProjectTrustData(filesByRoot, contentRoot, configPath, configData); hashErr != nil {
+			return nil, hashErr
 		}
 	case errors.Is(err, os.ErrNotExist):
 		// No project config file.
@@ -623,13 +638,13 @@ func discoverProjectTrust(contentRoot, workDir string, workflowsEnabled bool) (*
 		return nil, err
 	}
 	for _, path := range agentFiles {
-		data, err := readProjectDeclarationFile(path, &declarationBudget)
-		if err != nil {
-			return nil, fmt.Errorf("read agent declaration %s: %w", path, err)
+		data, readErr := readProjectDeclarationFile(path, &declarationBudget)
+		if readErr != nil {
+			return nil, fmt.Errorf("read agent declaration %s: %w", path, readErr)
 		}
 		discovery.AgentFiles[path] = data
-		if err := addProjectTrustData(filesByRoot, contentRoot, path, data); err != nil {
-			return nil, err
+		if hashErr := addProjectTrustData(filesByRoot, contentRoot, path, data); hashErr != nil {
+			return nil, hashErr
 		}
 	}
 	discovery.Sources = append(discovery.Sources, agentDisclosureSources(contentRoot, discovery.AgentFiles)...)

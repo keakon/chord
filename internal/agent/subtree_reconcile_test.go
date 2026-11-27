@@ -123,7 +123,7 @@ func TestRepairRestoredTaskTree(t *testing.T) {
 		"detached": {TaskID: "detached", OwnerTaskID: "terminal", OwnerAgentID: "old", JoinToOwner: false, State: string(SubAgentStateRunning), Depth: 2},
 		"waiting":  {TaskID: "waiting", State: string(SubAgentStateWaitingDescendant)},
 	}
-	if !repairRestoredTaskTree(records) {
+	if !repairRestoredTaskTree(records, nil) {
 		t.Fatal("repairRestoredTaskTree() = false, want repairs")
 	}
 	if records["joined"].State != string(SubAgentStateCancelled) {

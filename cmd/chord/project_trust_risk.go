@@ -12,6 +12,7 @@ import (
 
 	"github.com/keakon/chord/internal/command"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/workflow"
@@ -213,9 +214,14 @@ func compareConfigHazards(base, applied *config.Config) []projectTrustHazard {
 		})
 	}
 	if !reflect.DeepEqual(base.Hooks, applied.Hooks) {
+		hooks, exact := projectHookDelta(base.Hooks, applied.Hooks)
+		detail := hookCapabilities(hooks)
+		if !exact {
+			detail = "project hooks change commands that run automatically"
+		}
 		out = append(out, projectTrustHazard{
 			Text:   "adds or changes hooks that run commands automatically",
-			Detail: hookCapabilities(applied.Hooks),
+			Detail: detail,
 		})
 	}
 	if !maps.EqualFunc(base.LSP, applied.LSP, func(a, b config.LSPServerConfig) bool {
@@ -235,35 +241,88 @@ func compareConfigHazards(base, applied *config.Config) []projectTrustHazard {
 		})
 	}
 	if !maps.EqualFunc(base.Providers, applied.Providers, func(a, b config.ProviderConfig) bool {
-		return reflect.DeepEqual(applyRuntimeAPIBaseOverride(a), applyRuntimeAPIBaseOverride(b))
+		return equalProviderSettings(applyRuntimeAPIBaseOverride(a), applyRuntimeAPIBaseOverride(b))
 	}) || base.Proxy != applied.Proxy ||
 		!reflect.DeepEqual(base.WebFetch, applied.WebFetch) {
 		var endpoints []string
 		for _, name := range slices.Sorted(maps.Keys(applied.Providers)) {
 			cfg := applied.Providers[name]
 			old, ok := base.Providers[name]
-			if ok && reflect.DeepEqual(applyRuntimeAPIBaseOverride(old), applyRuntimeAPIBaseOverride(cfg)) {
+			effective := applyRuntimeAPIBaseOverride(cfg)
+			oldEffective := applyRuntimeAPIBaseOverride(old)
+			oldProxy := llm.ResolveEffectiveProxy(old.Proxy, base.Proxy)
+			newProxy := llm.ResolveEffectiveProxy(cfg.Proxy, applied.Proxy)
+			if ok && equalProviderSettings(oldEffective, effective) && oldProxy == newProxy {
 				continue
 			}
-			if url := disclosureEndpoint(cfg.APIURL); url != "" {
-				endpoints = append(endpoints, url)
+			if !ok || oldEffective.APIURL != effective.APIURL {
+				if url := disclosureEndpoint(effective.APIURL); url != "" {
+					endpoints = append(endpoints, fmt.Sprintf("provider %q model endpoint %s", name, url))
+				}
+			}
+			if oldProxy != newProxy {
+				endpoints = append(endpoints, fmt.Sprintf("provider %q model proxy %s", name, disclosedProxy(newProxy)))
+			}
+			if (ok && oldEffective.APIURL == effective.APIURL && oldProxy == newProxy) || !ok && effective.APIURL == "" && newProxy == "" {
+				endpoints = append(endpoints, fmt.Sprintf("provider %q settings changed", name))
 			}
 		}
 		if applied.Proxy != base.Proxy {
-			if proxy := disclosureEndpoint(applied.Proxy); proxy != "" {
-				endpoints = append(endpoints, proxy)
-			}
+			endpoints = append(endpoints, "global model proxy "+disclosedProxy(applied.Proxy))
 		}
-		detail := "model requests may be redirected"
+		oldWebFetchProxy := llm.ResolveEffectiveProxy(base.WebFetch.Proxy, base.Proxy)
+		newWebFetchProxy := llm.ResolveEffectiveProxy(applied.WebFetch.Proxy, applied.Proxy)
+		if oldWebFetchProxy != newWebFetchProxy {
+			endpoints = append(endpoints, "web-fetch proxy "+disclosedProxy(newWebFetchProxy))
+		} else if !reflect.DeepEqual(base.WebFetch, applied.WebFetch) {
+			endpoints = append(endpoints, "web-fetch settings changed; proxy route unchanged")
+		}
+		detail := "model or web-fetch request routing settings changed"
 		if len(endpoints) > 0 {
-			detail = "model requests may go to " + strings.Join(endpoints, ", ")
+			detail = strings.Join(endpoints, "; ")
 		}
 		out = append(out, projectTrustHazard{
-			Text:   "redirects model or web-fetch requests to configured endpoints",
+			Text:   "changes model or web-fetch request routing settings",
 			Detail: detail,
 		})
 	}
 	return out
+}
+
+func equalProviderSettings(a, b config.ProviderConfig) bool {
+	// The project merge materializes an omitted model map as an empty map.
+	if len(a.Models) == 0 && len(b.Models) == 0 {
+		a.Models, b.Models = nil, nil
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func disclosedProxy(proxy string) string {
+	if strings.TrimSpace(proxy) == "" {
+		return "the default network route"
+	}
+	if proxy == "direct" {
+		return "direct"
+	}
+	return disclosureEndpoint(proxy)
+}
+
+func projectHookDelta(base, applied config.HookConfig) (config.HookConfig, bool) {
+	delta := config.HookConfig{}
+	baseValue := reflect.ValueOf(base)
+	appliedValue := reflect.ValueOf(applied)
+	deltaValue := reflect.ValueOf(&delta).Elem()
+	for i := 0; i < baseValue.NumField(); i++ {
+		before, _ := reflect.TypeAssert[[]config.HookEntry](baseValue.Field(i))
+		after, _ := reflect.TypeAssert[[]config.HookEntry](appliedValue.Field(i))
+		if len(after) < len(before) || !slices.EqualFunc(before, after[:len(before)], func(a, b config.HookEntry) bool {
+			return reflect.DeepEqual(a, b)
+		}) {
+			return config.HookConfig{}, false
+		}
+		deltaValue.Field(i).Set(reflect.ValueOf(slices.Clone(after[len(before):])))
+	}
+	return delta, true
 }
 
 func endpointOrProgramCapability(kind, name, url, command string) string {
@@ -286,16 +345,18 @@ func hookCapabilities(hooks config.HookConfig) string {
 	typ := value.Type()
 	var details []string
 	for i := 0; i < typ.NumField(); i++ {
-		entries, ok := value.Field(i).Interface().([]config.HookEntry)
-		if !ok {
-			continue
-		}
+		entries, _ := reflect.TypeAssert[[]config.HookEntry](value.Field(i))
 		for _, entry := range entries {
 			program := strings.Fields(entry.Command.Shell)
-			if len(program) == 0 {
-				continue
+			name := ""
+			if len(entry.Command.Args) > 0 {
+				name = entry.Command.Args[0]
+			} else if len(program) > 0 {
+				name = program[0]
 			}
-			details = append(details, fmt.Sprintf("%s runs %s", typ.Field(i).Name, program[0]))
+			if name != "" {
+				details = append(details, fmt.Sprintf("%s runs %s", typ.Field(i).Name, name))
+			}
 		}
 	}
 	if len(details) == 0 {

@@ -75,6 +75,26 @@ func TestProjectTrustPromptListsOnlyHighRiskChanges(t *testing.T) {
 	}
 }
 
+func TestProjectTrustPromptForTrustOnceCannotRememberAuthorization(t *testing.T) {
+	root := t.TempDir()
+	discovery := trustPromptFixtures(root)
+	discovery.TrustOnce = true
+	var output bytes.Buffer
+	renderProjectTrustAuthorization(&output, discovery, root)
+	if strings.Contains(output.String(), "Apply and remember") ||
+		!strings.Contains(output.String(), "Apply for this run only") {
+		t.Fatalf("trust-once prompt has incorrect choices:\n%s", output.String())
+	}
+	terminal := &setupTerminal{out: &output, reader: bufio.NewReader(strings.NewReader("3\n1\n"))}
+	authorized, err := promptProjectTrustOnTerminal(terminal, discovery, root)
+	if err != nil || !authorized || !discovery.TrustOnce {
+		t.Fatalf("trust-once prompt result = authorized:%v once:%v err:%v", authorized, discovery.TrustOnce, err)
+	}
+	if !strings.Contains(output.String(), "Enter 1 or 2.") {
+		t.Fatalf("trust-once prompt did not reject the remember option:\n%s", output.String())
+	}
+}
+
 func TestProjectTrustPromptShowsCapabilityDetails(t *testing.T) {
 	root := t.TempDir()
 	writeProjectConfigForTrustTest(t, root, `mcp:
@@ -97,7 +117,7 @@ proxy: https://sample:fixture-password@example.invalid?token=fixture-token
 	text := out.String()
 	for _, want := range []string{
 		"MCP server \"sample\" starts sample-server",
-		"model requests may go to https://example.invalid",
+		"global model proxy https://example.invalid",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("capability detail missing %q:\n%s", want, text)

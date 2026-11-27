@@ -14,14 +14,15 @@ import (
 )
 
 type recordingExecutor struct {
-	mu         sync.Mutex
-	started    []StartTaskRequest
-	handles    map[string]TaskHandle
-	states     map[string]TaskState
-	byKey      map[string]string
-	cancelled  []string
-	failStart  error
-	failCancel error
+	mu            sync.Mutex
+	started       []StartTaskRequest
+	handles       map[string]TaskHandle
+	states        map[string]TaskState
+	byKey         map[string]string
+	cancelled     []string
+	failStart     error
+	failCancel    error
+	cancelPending bool
 }
 
 func newRecordingExecutor() *recordingExecutor {
@@ -59,15 +60,18 @@ func (e *recordingExecutor) StartTask(_ context.Context, req StartTaskRequest) (
 	return e.handles[taskID], nil
 }
 
-func (e *recordingExecutor) CancelTask(taskID, reason string) error {
+func (e *recordingExecutor) CancelTask(taskID, reason string) (TaskState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.failCancel != nil {
-		return e.failCancel
+		return TaskState{}, e.failCancel
 	}
 	e.cancelled = append(e.cancelled, taskID)
+	if e.cancelPending {
+		return TaskState{TaskID: taskID}, nil
+	}
 	e.states[taskID] = TaskState{TaskID: taskID, State: "cancelled", Summary: reason}
-	return nil
+	return e.states[taskID], nil
 }
 
 func (e *recordingExecutor) succeed(taskID, result string) TaskState {
@@ -97,6 +101,45 @@ func (e *recordingExecutor) semanticKeys() []string {
 func newTestEngine(t *testing.T, exec Executor) *Engine {
 	t.Helper()
 	return NewEngine(t.TempDir(), exec)
+}
+
+func TestCreateRunDoesNotOverwriteWorkflowIndexAfterLoadFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := workflowRunsPath(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"wf":null}`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e := NewEngine(dir, newRecordingExecutor())
+	loadErr := e.RestoreRuns(LoadRuns(dir))
+	if loadErr == nil {
+		t.Fatal("LoadRuns unexpectedly succeeded")
+	}
+	def := &Definition{Name: "sample", Nodes: []Node{{ID: "inspect", Agent: "reviewer", Prompt: "Inspect the sample"}}}
+	if _, err := e.CreateRun(def, nil); !errors.Is(err, loadErr) {
+		t.Fatalf("CreateRun error = %v, want load error %v", err, loadErr)
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(original) {
+		t.Fatalf("workflow index changed after failed load: got %s, want %s", after, original)
+	}
+	if err := SaveRuns(dir, map[string]*RunRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RestoreRuns(LoadRuns(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CreateRun(def, nil); err != nil {
+		t.Fatalf("CreateRun after successful reload: %v", err)
+	}
 }
 
 func createAndDispatch(ctx context.Context, e *Engine, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error) {
@@ -373,6 +416,35 @@ func TestSchedulerCancelStopsWorkers(t *testing.T) {
 	}
 }
 
+func TestSchedulerWaitsForDurableCancellation(t *testing.T) {
+	e := newTestEngine(t, nil)
+	run, exec := startTwoNodeRun(t, e)
+	exec.cancelPending = true
+	if err := e.Cancel(run.RunID, "user stopped"); !errors.Is(err, ErrCancellationPending) {
+		t.Fatalf("Cancel error = %v, want pending cancellation", err)
+	}
+	pending := e.Snapshot(run.RunID)
+	if pending.Status != RunStatusCancelling || pending.Nodes["inspect"].Status != NodeStatusRunning ||
+		pending.Nodes["verify"].Status != NodeStatusCancelled {
+		t.Fatalf("pending cancellation state = %+v", pending)
+	}
+	state := TaskState{TaskID: run.Nodes["inspect"].TaskID, State: "cancelled", Summary: "user stopped"}
+	if err := e.ObserveTask(state); err != nil {
+		t.Fatal(err)
+	}
+	blocked := e.Reconcile(func(TaskRef) (TaskState, error) { return state, nil })
+	if err := e.Dispatch(t.Context(), blocked); !errors.Is(err, ErrCancellationPending) {
+		t.Fatalf("dispatch with node settled but cancellation pending = %v", err)
+	}
+	exec.cancelPending = false
+	if err := e.Dispatch(t.Context(), nil); err != nil {
+		t.Fatalf("complete cancellation: %v", err)
+	}
+	if got := e.Snapshot(run.RunID).Status; got != RunStatusCancelled {
+		t.Fatalf("final run status = %s, want cancelled", got)
+	}
+}
+
 func TestSchedulerCancelFailureDoesNotBlockOtherRuns(t *testing.T) {
 	e := newTestEngine(t, nil)
 	stopping, exec := startTwoNodeRun(t, e)
@@ -410,7 +482,7 @@ func TestRestoreAdoptsTaskWithUnknownAdmissionResult(t *testing.T) {
 
 	// Simulate a fresh process: only durable state survives.
 	restored := NewEngine(e.sessionDir, exec)
-	if err := restored.LoadRuns(); err != nil {
+	if err := restored.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatalf("LoadRuns: %v", err)
 	}
 	fresh := restored.Snapshot(run.RunID)
@@ -419,7 +491,7 @@ func TestRestoreAdoptsTaskWithUnknownAdmissionResult(t *testing.T) {
 	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{run.RunID: fresh}); err != nil {
 		t.Fatal(err)
 	}
-	if err := restored.LoadRuns(); err != nil {
+	if err := restored.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatalf("reload after crash simulation: %v", err)
 	}
 	exec.mu.Lock()
@@ -451,7 +523,7 @@ func TestRestoreReissuesSameSemanticKey(t *testing.T) {
 	semanticKey := node.SemanticKey
 
 	freshEngine := NewEngine(e.sessionDir, exec)
-	if err := freshEngine.LoadRuns(); err != nil {
+	if err := freshEngine.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	fresh := freshEngine.Snapshot(run.RunID)
@@ -460,7 +532,7 @@ func TestRestoreReissuesSameSemanticKey(t *testing.T) {
 	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{run.RunID: fresh}); err != nil {
 		t.Fatal(err)
 	}
-	if err := freshEngine.LoadRuns(); err != nil {
+	if err := freshEngine.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatalf("reload after crash simulation: %v", err)
 	}
 	// Remove the durable task so lookup misses, simulating a crash before
@@ -515,7 +587,7 @@ func TestWorkflowChangedRoleBlocksRestore(t *testing.T) {
 	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{r.RunID: r}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.LoadRuns(); err != nil {
+	if err := e.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	x.succeed(r.Nodes["inspect"].TaskID, `{"findings":[]}`)

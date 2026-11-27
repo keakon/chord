@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func statusSessionPathModel(dir, sessionID string) (*Model, int, int) {
 		dir:                 dir,
 	}
 	m := NewModelWithSize(backend, 160, 40)
-	m.workingDir = "/home/user/projects/myapp"
+	m.workingDir = filepath.Join(filepath.Dir(dir), "workspace")
 	m.layout = m.generateLayout(m.width, m.height)
 	_ = m.renderStatusBar()
 	return &m, m.statusSession.startX + 2, m.layout.status.Min.Y
@@ -44,8 +45,8 @@ func clipboardCopyResult(t *testing.T, cmd tea.Cmd) clipboardWriteResultMsg {
 }
 
 func TestRightClickSIDCopiesFullSessionPath(t *testing.T) {
-	sessionDir := "/Users/keakon/.local/state/chord/sessions/HOME-Workspace-chord/20261127180644371"
-	m, x, y := statusSessionPathModel(sessionDir, "20261127180644371")
+	sessionDir := filepath.Join(t.TempDir(), "sessions", "sample-session")
+	m, x, y := statusSessionPathModel(sessionDir, "sample-session")
 
 	var copied string
 	previous := clipboardWriteAll
@@ -66,8 +67,8 @@ func TestRightClickSIDCopiesFullSessionPath(t *testing.T) {
 }
 
 func TestRightClickOutsideSIDDoesNotCopySessionPath(t *testing.T) {
-	const sessionDir = "/Users/keakon/.local/state/chord/sessions/HOME-Workspace-chord/20261127180644371"
-	m, _, y := statusSessionPathModel(sessionDir, "20261127180644371")
+	sessionDir := filepath.Join(t.TempDir(), "sessions", "sample-session")
+	m, _, y := statusSessionPathModel(sessionDir, "sample-session")
 	if m.statusPath.display == "" {
 		t.Fatal("expected status path to render")
 	}
@@ -84,7 +85,7 @@ func TestRightClickOutsideSIDDoesNotCopySessionPath(t *testing.T) {
 }
 
 func TestRightClickSIDWithoutSessionDirDoesNotWriteEmptyClipboard(t *testing.T) {
-	m, x, y := statusSessionPathModel("", "20261127180644371")
+	m, x, y := statusSessionPathModel("", "sample-session")
 
 	writes := 0
 	previous := clipboardWriteAll
@@ -104,8 +105,8 @@ func TestRightClickSIDWithoutSessionDirDoesNotWriteEmptyClipboard(t *testing.T) 
 }
 
 func TestRightClickSIDDoesNotDisturbSessionIDDoubleClick(t *testing.T) {
-	const sessionDir = "/Users/keakon/.local/state/chord/sessions/HOME-Workspace-chord/20261127180644371"
-	m, x, y := statusSessionPathModel(sessionDir, "20261127180644371")
+	sessionDir := filepath.Join(t.TempDir(), "sessions", "sample-session")
+	m, x, y := statusSessionPathModel(sessionDir, "sample-session")
 
 	updated, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseRight})
 	if cmd == nil {

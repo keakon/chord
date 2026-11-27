@@ -20,7 +20,12 @@ func (a *MainAgent) reconcileTerminalTaskChildren(parentTaskID string, parentSta
 		reason = fmt.Sprintf("ancestor task %s became %s", parentTaskID, parentState)
 	}
 
+	cancelling := a.workflowEngine.CancellingTaskRefs()
 	a.subs.mu.Lock()
+	if taskInCancellationTree(a.subs.taskRecords, workflowCancellationRoots(a.subs.taskRecords, cancelling), parentTaskID) {
+		a.subs.mu.Unlock()
+		return false
+	}
 	joined := make([]*DurableTaskRecord, 0)
 	detached := make([]*DurableTaskRecord, 0)
 	for _, rec := range a.subs.taskRecords {
@@ -79,7 +84,16 @@ func (a *MainAgent) cancelTaskTreeVisit(taskID, reason string, visited map[strin
 	for _, childTaskID := range a.directChildTaskIDs(taskID) {
 		a.cancelTaskTreeVisit(childTaskID, reason, visited)
 	}
+	a.cancelTaskTreeNode(taskID, reason)
+}
 
+func (a *MainAgent) cancelTaskTreeNode(taskID, reason string) {
+	if worker, ok := a.subs.runtimeByTaskID(taskID).(*externalWorker); ok {
+		if !worker.closePending.Load() && !worker.terminationRetryPending.Load() {
+			a.closeExternalWorker(worker, SubAgentStateCancelled, reason, reason, nil, 0, false)
+		}
+		return
+	}
 	rec := a.taskRecordByTaskID(taskID)
 	if rec == nil || !isNonTerminalTaskState(rec.State) {
 		return
@@ -105,7 +119,23 @@ func (a *MainAgent) cancelTaskTreeVisit(taskID, reason string, visited map[strin
 	a.settleDetachedTerminalTask(taskID, SubAgentStateCancelled, reason, reason)
 }
 
-func repairRestoredTaskTree(records map[string]*DurableTaskRecord) bool {
+func taskInCancellationTree(records map[string]*DurableTaskRecord, roots map[string]bool, taskID string) bool {
+	// A damaged registry may contain cycles. A valid ownership path cannot
+	// visit more tasks than the registry holds.
+	for remaining := len(records); remaining > 0 && len(roots) > 0 && taskID != ""; remaining-- {
+		if roots[taskID] {
+			return true
+		}
+		record := records[taskID]
+		if record == nil {
+			return false
+		}
+		taskID = strings.TrimSpace(record.OwnerTaskID)
+	}
+	return false
+}
+
+func repairRestoredTaskTree(records map[string]*DurableTaskRecord, cancellingRoots map[string]bool) bool {
 	changed := false
 	for _, rec := range records {
 		if rec == nil || !isNonTerminalTaskState(rec.State) {
@@ -117,6 +147,9 @@ func repairRestoredTaskTree(records map[string]*DurableTaskRecord) bool {
 		}
 		owner := records[ownerTaskID]
 		if owner != nil && isNonTerminalTaskState(owner.State) {
+			continue
+		}
+		if taskInCancellationTree(records, cancellingRoots, ownerTaskID) {
 			continue
 		}
 		if rec.JoinToOwner {

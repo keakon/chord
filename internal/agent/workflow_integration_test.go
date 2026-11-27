@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/externalsupervisor"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
@@ -66,7 +67,11 @@ func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a.activateLoadedSession(&loadedSessionState{SessionPath: next})
+	runs, err := workflow.LoadRuns(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.activateLoadedSession(&loadedSessionState{SessionPath: next, WorkflowRuns: runs})
 	if a.workflowEngine.Snapshot("run-A") != nil || a.workflowEngine.Snapshot("run-B") == nil {
 		t.Fatal("wrong restored session")
 	}
@@ -120,7 +125,7 @@ func TestWorkflowCancelOnMainLoop(t *testing.T) {
 	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.workflowEngine.LoadRuns(); err != nil {
+	if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	loopCtx, stop := context.WithCancel(context.Background())
@@ -154,8 +159,13 @@ func TestWorkflowAuthorization(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "check.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if <-asked != tools.NameWorkflow {
-		t.Fatal("wrong save confirmation")
+	select {
+	case tool := <-asked:
+		if tool != tools.NameWorkflow {
+			t.Fatal("wrong save confirmation")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for save confirmation")
 	}
 	loopCtx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -200,7 +210,7 @@ func TestWorkflowToolUsesMainRuntimeIdentity(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	a.restoreWorkflowRuns()
+	a.restoreWorkflowRuns(workflow.LoadRuns(a.sessionDir))
 
 	args := json.RawMessage(`{"action":"status","run_id":"wf"}`)
 	for _, id := range []string{"", "worker-1"} {
@@ -229,7 +239,7 @@ func TestWorkflowTerminalRequiresDurableSettlement(t *testing.T) {
 	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.workflowEngine.LoadRuns(); err != nil {
+	if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	a.subs.taskRecords[task] = &DurableTaskRecord{TaskID: task, Attempt: 1, State: "completed"}
@@ -268,7 +278,7 @@ func TestWorkflowTerminalPersistenceFailureRetries(t *testing.T) {
 	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.workflowEngine.LoadRuns(); err != nil {
+	if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	a.subs.mu.Lock()
@@ -358,7 +368,7 @@ func TestWorkflowReconcileRetriesJournalFailureWithoutBlockingOtherRuns(t *testi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	a.restoreWorkflowRuns()
+	a.restoreWorkflowRuns(workflow.LoadRuns(a.sessionDir))
 	a.setTaskRecords(map[string]*DurableTaskRecord{taskID: {
 		TaskID: taskID, Attempt: 1, SemanticTaskKey: key, RuntimeParked: true, State: string(SubAgentStateRunning),
 	}})
@@ -422,10 +432,15 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 	configureNestedDelegationTestRuntime(a, 1)
 	a.rebuildCachedSubAgents()
 	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	capture, captureErr := a.workflowAdapter.ResolveAgentSnapshot("worker", "")
+	if captureErr != nil {
+		t.Fatal(captureErr)
+	}
 	const taskID, key = "task-inspect", "chordwf:wf:inspect:1:worker"
 	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
 		RunID: "wf", Status: workflow.RunStatusRunning,
 		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect", Agent: "worker"}}},
+		Agents:     map[string]workflow.AgentCapture{"worker": capture},
 		Nodes: map[string]*workflow.NodeRun{"inspect": {
 			ID: "inspect", Agent: "worker", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
 		}},
@@ -437,7 +452,7 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 		SemanticTaskKey: key, RuntimeParked: true, State: string(SubAgentStateRunning),
 	}
 	a.setTaskRecords(map[string]*DurableTaskRecord{taskID: record})
-	a.restoreWorkflowRuns()
+	a.restoreWorkflowRuns(workflow.LoadRuns(a.sessionDir))
 	a.reconcileWorkflowRuns()
 	if got := a.workflowEngine.Snapshot("wf").Nodes["inspect"]; got.Status != workflow.NodeStatusNeedsResume || got.TaskID != taskID || a.subAgentByTaskID(taskID) != nil {
 		t.Fatalf("restore did not leave the original task parked: %+v", got)
@@ -480,6 +495,152 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 	}
 	if got := a.runtimeGovernorSnapshot(); got.RuntimeInUse != 0 {
 		t.Fatalf("stale runtime acquired a slot: %+v", got)
+	}
+}
+
+func TestWorkflowRestoredParkedTaskRejectsChangedAgentRole(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 1)
+	a.rebuildCachedSubAgents()
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	capture, captureErr := a.workflowAdapter.ResolveAgentSnapshot("worker", "")
+	if captureErr != nil {
+		t.Fatal(captureErr)
+	}
+	const taskID, key = "task-inspect", "chordwf:wf:inspect:1:worker"
+	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
+		RunID: "wf", Status: workflow.RunStatusRunning,
+		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect", Agent: "worker"}}},
+		Agents:     map[string]workflow.AgentCapture{"worker": capture},
+		Nodes: map[string]*workflow.NodeRun{"inspect": {
+			ID: "inspect", Agent: "worker", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
+		}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	record := &DurableTaskRecord{
+		TaskID: taskID, Attempt: 1, AgentDefName: "worker", TaskDesc: "Inspect the sample",
+		SemanticTaskKey: key, RuntimeParked: true, State: string(SubAgentStateRunning),
+	}
+	a.setTaskRecords(map[string]*DurableTaskRecord{taskID: record})
+	a.restoreWorkflowRuns(workflow.LoadRuns(a.sessionDir))
+	a.agentConfigs["worker"].Description = "A changed worker role"
+
+	if _, _, err := a.rehydrateTask(record); err == nil ||
+		!strings.Contains(err.Error(), "changed since the run started") {
+		t.Fatalf("role validation error = %v, want changed-role rejection", err)
+	}
+	if got := a.subAgentByTaskID(taskID); got != nil {
+		t.Fatalf("changed-role task activated as %q", got.instanceID)
+	}
+}
+
+func TestWorkflowTaskStateWaitsForExternalProcessTermination(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	record := &DurableTaskRecord{
+		TaskID:            "external-task",
+		Attempt:           1,
+		State:             string(SubAgentStateCancelled),
+		SettlementDurable: true,
+		ExternalSession:   &ExternalTaskSession{Backend: "sample", SessionID: "session", ProcessEnded: false},
+	}
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
+	key := taskAttemptKey{TaskID: record.TaskID, Attempt: record.Attempt}
+	a.subs.mu.Lock()
+	if a.subs.settlements == nil {
+		a.subs.settlements = make(map[taskAttemptKey]*TaskSettlement)
+	}
+	a.subs.settlements[key] = &TaskSettlement{
+		TaskID: record.TaskID, Attempt: record.Attempt, Outcome: string(SubAgentStateCancelled),
+	}
+	a.subs.mu.Unlock()
+
+	state, err := a.workflowTaskState(workflow.TaskRef{TaskID: record.TaskID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.State != "" || !state.NeedsResume {
+		t.Fatalf("unproven external termination state = %+v, want pending", state)
+	}
+
+	record.ExternalSession.ProcessEnded = true
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
+	state, err = a.workflowTaskState(workflow.TaskRef{TaskID: record.TaskID}, true)
+	if err != nil || state.State != string(SubAgentStateCancelled) {
+		t.Fatalf("proven external termination state = %+v, err=%v", state, err)
+	}
+}
+
+func TestWorkflowCancellationAfterRestoreWaitsForDetachedChild(t *testing.T) {
+	root := t.TempDir()
+	dir := testProjectSessionDir(t, root, "workflow-cancellation")
+	a := newTestMainAgentForRestore(t, root, dir)
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	if err := a.recoveryManager().PersistMessage("main", message.Message{Role: "user", Content: "Cancel the workflow."}); err != nil {
+		t.Fatal(err)
+	}
+	processRunID, err := externalsupervisor.NewRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const parent, child, key = "task-parent", "task-child", "chordwf:wf:inspect:1:worker"
+	a.setTaskRecords(map[string]*DurableTaskRecord{
+		parent: {
+			TaskID: parent, Attempt: workflowTaskAttempt, State: string(SubAgentStateCancelled),
+			SemanticTaskKey: key, RuntimeParked: true,
+		},
+		child: {
+			TaskID: child, Attempt: 1, State: string(SubAgentStateRunning),
+			OwnerTaskID: parent, OwnerAgentID: "worker-parent", Depth: 2,
+			ExternalSession: &ExternalTaskSession{Backend: config.BackendKindClaudeCode, RunID: processRunID, WorkDir: root},
+		},
+		"ordinary-parent": {TaskID: "ordinary-parent", Attempt: 1, State: string(SubAgentStateCancelled)},
+		"ordinary-child": {
+			TaskID: "ordinary-child", Attempt: 1, State: string(SubAgentStateWaitingMain),
+			OwnerTaskID: "ordinary-parent", OwnerAgentID: "worker-ordinary", Depth: 2, RuntimeParked: true,
+		},
+	})
+	if err := a.persistTaskRegistry(); err != nil {
+		t.Fatal(err)
+	}
+	if err := workflow.SaveRuns(dir, map[string]*workflow.RunRecord{"wf": {
+		RunID: "wf", Status: workflow.RunStatusCancelling, Reason: "stop",
+		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect"}}},
+		Nodes: map[string]*workflow.NodeRun{
+			"inspect": {ID: "inspect", TaskID: parent, SemanticKey: key, Status: workflow.NodeStatusRunning},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.restoreSessionState(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.workflowEngine.Dispatch(t.Context(), nil); !errors.Is(err, workflow.ErrCancellationPending) {
+		t.Fatalf("dispatch with unproven child exit = %v, want pending cancellation", err)
+	}
+	if got := a.taskRecordByTaskID(child); got.OwnerTaskID != parent {
+		t.Fatalf("restored workflow child owner = %q, want %q", got.OwnerTaskID, parent)
+	}
+	if got := a.taskRecordByTaskID("ordinary-child"); got.OwnerTaskID != "" {
+		t.Fatalf("restored ordinary child owner = %q, want main", got.OwnerTaskID)
+	}
+	writeSupervisorReceipt(t, a.externalSupervisorReceiptDir(), externalsupervisor.Receipt{
+		Version: 2, RunID: processRunID, Dir: root,
+		ProcessStarted: true, PID: 123, PGID: 123, StartToken: "process-start",
+		Cleanup: externalsupervisor.Cleanup{Proven: true},
+	})
+	if err := a.workflowEngine.Dispatch(t.Context(), nil); err != nil {
+		t.Fatalf("dispatch after proven child exit: %v", err)
+	}
+	runs, err := workflow.LoadRuns(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runs["wf"].Status; got != workflow.RunStatusCancelled {
+		t.Fatalf("persisted workflow status = %q, want cancelled", got)
+	}
+	if got := a.taskRecordByTaskID(child); !got.SettlementDurable {
+		t.Fatalf("workflow settled before the child outcome became durable: %+v", got)
 	}
 }
 

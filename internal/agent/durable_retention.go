@@ -40,15 +40,23 @@ func (a *MainAgent) archiveEligibleTerminalTasks(records map[string]*DurableTask
 	}
 	a.subAgentMailboxIDsMu.Unlock()
 
-	hasNonTerminalChild := make(map[string]bool)
+	hasUnsettledDescendant := make(map[string]bool)
 	for _, rec := range records {
-		if rec != nil && isNonTerminalTaskState(rec.State) && strings.TrimSpace(rec.OwnerTaskID) != "" {
-			hasNonTerminalChild[strings.TrimSpace(rec.OwnerTaskID)] = true
+		if rec == nil || !taskShutdownUnconfirmed(rec) {
+			continue
+		}
+		for owner := strings.TrimSpace(rec.OwnerTaskID); owner != "" && !hasUnsettledDescendant[owner]; {
+			hasUnsettledDescendant[owner] = true
+			if parent := records[owner]; parent != nil {
+				owner = strings.TrimSpace(parent.OwnerTaskID)
+			} else {
+				break
+			}
 		}
 	}
 	candidates := make([]*DurableTaskRecord, 0)
 	for _, rec := range records {
-		if rec == nil || rec.TaskID == focusedTaskID || hasNonTerminalChild[rec.TaskID] || isNonTerminalTaskState(rec.State) || !rec.SettlementDurable {
+		if rec == nil || rec.TaskID == focusedTaskID || hasUnsettledDescendant[rec.TaskID] || taskShutdownUnconfirmed(rec) {
 			continue
 		}
 		if mailboxID := strings.TrimSpace(rec.LastMailboxID); mailboxID != "" {
@@ -76,6 +84,11 @@ func (a *MainAgent) archiveEligibleTerminalTasks(records map[string]*DurableTask
 		delete(out, rec.TaskID)
 	}
 	return out, nil
+}
+
+func taskShutdownUnconfirmed(record *DurableTaskRecord) bool {
+	return isNonTerminalTaskState(record.State) || !record.SettlementDurable ||
+		record.ExternalSession != nil && !record.ExternalSession.ProcessEnded
 }
 
 func loadArchivedTaskRecordByTaskID(sessionDir, taskID string) (*DurableTaskRecord, error) {

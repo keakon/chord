@@ -263,6 +263,8 @@ func workflowHandleMessage(run *RunRecord) string {
 		return "workflow finished with failed branches; inspect node statuses"
 	case RunStatusFailed:
 		return "workflow failed"
+	case RunStatusCancelling:
+		return "workflow cancellation requested; waiting for workers to stop"
 	case RunStatusCancelled:
 		return "workflow cancelled: " + run.Reason
 	case RunStatusUnknown:

@@ -70,6 +70,38 @@ func TestArchiveEligibleTerminalTasksPreservesUnsafeRecords(t *testing.T) {
 	}
 }
 
+func TestArchiveEligibleTerminalTasksRetainsUnprovenExternalDescendantAndAncestors(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	now := time.Now()
+	records := make(map[string]*DurableTaskRecord)
+	for i := range maxRetainedTerminalTasks + 1 {
+		id := fmt.Sprintf("terminal-%03d", i)
+		records[id] = &DurableTaskRecord{
+			TaskID: id, State: string(SubAgentStateCancelled), SettlementDurable: true, UpdatedAt: now,
+		}
+	}
+	for _, ids := range [][2]string{{"root", ""}, {"parent", "root"}, {"child", "parent"}} {
+		records[ids[0]] = &DurableTaskRecord{
+			TaskID: ids[0], OwnerTaskID: ids[1], State: string(SubAgentStateCancelled),
+			SettlementDurable: true, UpdatedAt: now.Add(-time.Hour),
+		}
+	}
+	records["child"].ExternalSession = &ExternalTaskSession{Backend: "sample"}
+	retained, err := a.archiveEligibleTerminalTasks(records, a.sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"root", "parent", "child"} {
+		if retained[id] == nil {
+			t.Fatalf("archived %q before proving the child process exited", id)
+		}
+	}
+	if len(retained) != maxRetainedTerminalTasks+3 {
+		t.Fatalf("retained %d tasks, want %d", len(retained), maxRetainedTerminalTasks+3)
+	}
+}
+
 func TestArchiveEligibleTerminalTasksBoundsCompletedTasksAndSupportsLookup(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())

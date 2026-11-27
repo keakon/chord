@@ -24,6 +24,7 @@ import (
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 type sessionRestoreResult struct {
@@ -52,6 +53,8 @@ type loadedSessionState struct {
 	TodoItems                            []tools.TodoItem
 	TaskRecords                          map[string]*DurableTaskRecord
 	TaskSettlements                      map[taskAttemptKey]*TaskSettlement
+	WorkflowRuns                         map[string]*workflow.RunRecord
+	WorkflowRunsErr                      error
 	AgentRequests                        map[string]*DurableAgentRequest
 	AgentRequestsDegraded                bool
 	ActiveRole                           string
@@ -658,7 +661,9 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	// their synthetic attempt 1 must not replace a resumed task's durable
 	// attempt and select an earlier settlement during repair.
 	loaded.TaskRecords = mergeDurableTaskRecords(buildDurableTaskRecordsFromLoadedStates(loaded.SubAgentStates), loaded.TaskRecords)
-	if repairRestoredTaskTree(loaded.TaskRecords) {
+	loaded.WorkflowRuns, loaded.WorkflowRunsErr = workflow.LoadRuns(sessionPath)
+	cancellingRoots := workflowCancellationRoots(loaded.TaskRecords, workflow.CancellingTaskRefs(loaded.WorkflowRuns))
+	if repairRestoredTaskTree(loaded.TaskRecords, cancellingRoots) {
 		log.Warnf("repaired inconsistent SubAgent task tree during restore session=%v", sessionPath)
 	}
 	var settlementErr error
@@ -976,7 +981,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 		log.Warnf("restore session role failed session=%v role=%v error=%v", loaded.SessionPath, loaded.ActiveRole, err)
 	}
 	a.scheduleReductionStatsRefresh()
-	a.restoreWorkflowRuns()
+	a.restoreWorkflowRuns(loaded.WorkflowRuns, loaded.WorkflowRunsErr)
 	if loaded.MailboxSeqMax > 0 {
 		a.subAgentMailboxSeq.Store(loaded.MailboxSeqMax)
 	}

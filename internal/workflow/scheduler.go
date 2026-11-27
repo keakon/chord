@@ -15,6 +15,8 @@ import (
 	"github.com/keakon/chord/internal/schemaargs"
 )
 
+var ErrCancellationPending = errors.New("workflow cancellation pending")
+
 // Executor is the narrow runtime surface the scheduler needs. MainAgent
 // implements it with the existing SubAgent admission, registry and settlement
 // paths; no workflow code reaches into agent internals.
@@ -29,8 +31,9 @@ type Executor interface {
 	// StartTask admits one SubAgent. A repeated semantic key must return
 	// Status "already_exists" with the original task_id.
 	StartTask(ctx context.Context, req StartTaskRequest) (TaskHandle, error)
-	// CancelTask stops a started worker through the existing cancel path.
-	CancelTask(taskID, reason string) error
+	// CancelTask requests cancellation. It returns a terminal state only after
+	// shutdown is confirmed and the settlement is durable.
+	CancelTask(taskID, reason string) (TaskState, error)
 }
 
 type StartTaskRequest struct {
@@ -66,12 +69,13 @@ type TaskRef struct {
 // MainAgent calls Dispatch after a run starts and after every terminal event,
 // so all scheduling decisions happen on the single agent event loop.
 type Engine struct {
-	mu         sync.Mutex
-	sessionDir string
-	exec       Executor
-	runs       map[string]*RunRecord
-	progress   map[string]RunProgress
-	serial     uint64
+	mu          sync.Mutex
+	sessionDir  string
+	exec        Executor
+	runs        map[string]*RunRecord
+	runsLoadErr error
+	progress    map[string]RunProgress
+	serial      uint64
 }
 
 func NewEngine(sessionDir string, exec Executor) *Engine {
@@ -82,23 +86,51 @@ func (e *Engine) SetSessionDir(dir string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sessionDir, e.runs = dir, map[string]*RunRecord{}
+	e.runsLoadErr = nil
 	e.progress = nil
 }
 
-// LoadRuns restores run records from session-owned state.
-func (e *Engine) LoadRuns() error {
-	runs, err := LoadRuns(e.sessionDir)
+// RestoreRuns installs the session's loaded index or remembers its load error.
+func (e *Engine) RestoreRuns(runs map[string]*RunRecord, err error) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.runsLoadErr = err
 	if err == nil {
-		e.mu.Lock()
+		if runs == nil {
+			runs = make(map[string]*RunRecord)
+		}
 		e.runs = runs
+		e.progress = nil
 		for _, run := range runs {
 			if !runTerminal(run.Status) {
 				e.recordProgress(run)
 			}
 		}
-		e.mu.Unlock()
 	}
 	return err
+}
+
+// CancellingTaskRefs returns the bound tasks and outstanding admission intents
+// whose ownership must survive task-tree repair.
+func CancellingTaskRefs(runs map[string]*RunRecord) []TaskRef {
+	var refs []TaskRef
+	for _, run := range runs {
+		if run.Status != RunStatusCancelling {
+			continue
+		}
+		for _, node := range run.Nodes {
+			if !nodeTerminal(node.Status) && (node.TaskID != "" || node.SemanticKey != "") {
+				refs = append(refs, nodeTaskRef(node))
+			}
+		}
+	}
+	return refs
+}
+
+func (e *Engine) CancellingTaskRefs() []TaskRef {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return CancellingTaskRefs(e.runs)
 }
 
 func (e *Engine) activeRuns() []*RunRecord {
@@ -412,7 +444,7 @@ func (e *Engine) findTask(ref TaskRef) (*RunRecord, *NodeRun) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, run := range e.runs {
-		if runTerminal(run.Status) || run.Status == RunStatusCancelling {
+		if runTerminal(run.Status) {
 			continue
 		}
 		for _, node := range run.Nodes {
@@ -425,6 +457,23 @@ func (e *Engine) findTask(ref TaskRef) (*RunRecord, *NodeRun) {
 	return nil, nil
 }
 
+func (e *Engine) AgentCaptureForTask(ref TaskRef) (AgentCapture, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.runsLoadErr != nil {
+		return AgentCapture{}, false, fmt.Errorf("load workflow role snapshot: %w", e.runsLoadErr)
+	}
+	for _, run := range e.runs {
+		for _, node := range run.Nodes {
+			if (ref.TaskID != "" && node.TaskID == ref.TaskID) ||
+				(ref.SemanticKey != "" && node.TaskID == "" && node.Status == NodeStatusDispatching && node.SemanticKey == ref.SemanticKey) {
+				return run.Agents[node.Agent], true, nil
+			}
+		}
+	}
+	return AgentCapture{}, false, nil
+}
+
 func (e *Engine) TracksTask(ref TaskRef) bool {
 	_, node := e.findTask(ref)
 	return node != nil && !nodeTerminal(node.Status)
@@ -432,7 +481,9 @@ func (e *Engine) TracksTask(ref TaskRef) bool {
 
 func (e *Engine) ObserveTask(state TaskState) error {
 	run, node := e.findTask(TaskRef{TaskID: state.TaskID, SemanticKey: state.SemanticKey})
-	if node == nil || nodeTerminal(node.Status) || !observedNodeChange(node, state) {
+	// Cancelling runs use the executor's cancellation observation, which
+	// includes child tasks and can be pending after the node's own settlement.
+	if node == nil || run.Status == RunStatusCancelling || nodeTerminal(node.Status) || !observedNodeChange(node, state) {
 		return nil
 	}
 	edited := editRun(run)
@@ -488,11 +539,12 @@ func applyTerminal(run *RunRecord, node *NodeRun, state TaskState) {
 		node.Status = NodeStatusSucceeded
 		node.Result = append(json.RawMessage(nil), state.Result...)
 		node.Error = ""
+	} else if state.State == "cancelled" {
+		node.Status = NodeStatusCancelled
+		node.Error = state.Summary
+		propagateSkips(run)
 	} else {
 		node.Status = NodeStatusFailed
-		if state.State == "cancelled" {
-			node.Status = NodeStatusCancelled
-		}
 		node.Error = strings.TrimSpace(state.Summary)
 		if node.Error == "" {
 			node.Error = "worker ended with state " + state.State
@@ -526,9 +578,8 @@ func propagateSkips(run *RunRecord) {
 	}
 }
 
-// Cancel stops all outstanding workers and marks the run cancelled. Nodes
-// already terminal keep their observed status; no worker self-report is
-// allowed to flip a cancelled run back to success.
+// Cancel requests that all outstanding workers stop. The run remains
+// cancelling until every task has a durable terminal observation.
 func (e *Engine) Cancel(runID, reason string) error {
 	e.mu.Lock()
 	source := e.runs[runID]
@@ -549,6 +600,8 @@ func (e *Engine) Cancel(runID, reason string) error {
 			return err
 		}
 	}
+	pending := false
+	var failures []error
 	for _, node := range run.Nodes {
 		if nodeTerminal(node.Status) {
 			continue
@@ -557,16 +610,47 @@ func (e *Engine) Cancel(runID, reason string) error {
 			node.TaskID, _ = e.exec.FindTaskBySemanticKey(node.SemanticKey)
 		}
 		if node.TaskID != "" {
-			if err := e.exec.CancelTask(node.TaskID, "workflow cancelled: "+run.Reason); err != nil {
-				return fmt.Errorf("cancel node %q task: %w", node.ID, err)
+			state, err := e.exec.CancelTask(node.TaskID, "workflow cancelled: "+run.Reason)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("cancel node %q task: %w", node.ID, err))
+				pending = true
+				continue
 			}
+			if terminalTaskState(state.State) {
+				state.TaskID = node.TaskID
+				applyTerminal(run, node, state)
+				node.UpdatedAt = time.Now()
+			} else {
+				pending = true
+			}
+			continue
 		}
 		node.Status = NodeStatusCancelled
 		node.Error = run.Reason
 		node.UpdatedAt = time.Now()
 	}
-	run.Status = RunStatusCancelled
-	return e.persist(run)
+	if !pending && allNodesTerminal(run) {
+		run.Status = RunStatusCancelled
+	}
+	if err := e.persist(run); err != nil {
+		failures = append(failures, err)
+	}
+	if len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+	if run.Status != RunStatusCancelled {
+		return ErrCancellationPending
+	}
+	return nil
+}
+
+func allNodesTerminal(run *RunRecord) bool {
+	for _, node := range run.Nodes {
+		if !nodeTerminal(node.Status) {
+			return false
+		}
+	}
+	return true
 }
 
 // Snapshot returns a copy safe for TUI/headless readers.
@@ -581,6 +665,9 @@ func (e *Engine) persist(run *RunRecord) error {
 		recomputeRunStatus(run)
 	}
 	run.UpdatedAt = time.Now()
+	if e.runsLoadErr != nil {
+		return fmt.Errorf("load workflow runs before persisting: %w", e.runsLoadErr)
+	}
 	next := maps.Clone(e.runs)
 	next[run.RunID] = editRun(run)
 	if err := SaveRuns(e.sessionDir, next); err != nil {

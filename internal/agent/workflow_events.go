@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -184,7 +185,7 @@ func (a *MainAgent) retryWorkflowDispatch(err error) {
 		return
 	}
 	delay := nextWorkflowRetryDelay(a.workflowAdapter.dispatchRetryDelay)
-	if delay == workflowRetryDelay {
+	if delay == workflowRetryDelay && !errors.Is(err, workflow.ErrCancellationPending) {
 		log.Warnf("advance workflows: %v", err)
 		a.emitToTUI(ToastEvent{Level: "warn", Message: "工作流调度待重试: " + err.Error()})
 	}
@@ -237,9 +238,15 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 		case "cancel":
 			result.Err = a.workflowEngine.Cancel(payload.RunID, payload.Reason)
 			a.publishWorkflowProgress(false)
+			if errors.Is(result.Err, workflow.ErrCancellationPending) {
+				result.Err = nil
+			}
 			if result.Err == nil {
 				result.Run = a.workflowEngine.Snapshot(payload.RunID)
 				a.workflowAdapter.forgetApprovals(payload.RunID)
+				if result.Run != nil && result.Run.Status == workflow.RunStatusCancelling {
+					a.retryWorkflowDispatch(workflow.ErrCancellationPending)
+				}
 			} else if run := a.workflowEngine.Snapshot(payload.RunID); run != nil && run.Status == workflow.RunStatusCancelling {
 				a.workflowAdapter.forgetApprovals(payload.RunID)
 				a.retryWorkflowDispatch(result.Err)
@@ -270,9 +277,13 @@ func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workfl
 	current := rec != nil && rec.Attempt == workflowTaskAttempt
 	settlement := a.subs.settlements[key]
 	var durable, terminal bool
+	var externalRecord *DurableTaskRecord
 	if current {
 		workerState := SubAgentState(rec.State)
 		terminal = isTerminalSubAgentState(workerState)
+		if terminal && rec.ExternalSession != nil && !rec.ExternalSession.ProcessEnded {
+			externalRecord = cloneDurableTaskRecord(rec)
+		}
 		// Rehydration registers a quiescent runtime before the caller
 		// activates it. Registration alone does not resume the node.
 		state.NeedsResume = rec.RuntimeParked || !terminal && workerState != SubAgentStateRunning
@@ -284,6 +295,11 @@ func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workfl
 			return state, err
 		}
 		return a.workflowTaskState(ref, false)
+	}
+	if externalRecord != nil && a.workflowExternalTerminationPending(externalRecord) {
+		state.Summary = "external process termination is not proven"
+		state.NeedsResume = true
+		return state, nil
 	}
 	if !current && settlement != nil {
 		// The worker may have advanced to another attempt before the event
@@ -318,9 +334,38 @@ func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workfl
 	return state, nil
 }
 
-func (a *MainAgent) restoreWorkflowRuns() {
+func (a *MainAgent) workflowExternalTerminationPending(record *DurableTaskRecord) bool {
+	return record.ExternalSession != nil && !record.ExternalSession.ProcessEnded && !a.externalSessionReceiptProvesEnded(record)
+}
+
+func (a *MainAgent) validateWorkflowTaskRole(record *DurableTaskRecord) error {
+	if record.OwnerTaskID != "" || record.OwnerAgentID != "" ||
+		!strings.HasPrefix(record.SemanticTaskKey, "chordwf:") {
+		return nil
+	}
+	captured, bound, err := a.workflowEngine.AgentCaptureForTask(workflow.TaskRef{
+		TaskID:      record.TaskID,
+		SemanticKey: record.SemanticTaskKey,
+	})
+	if err != nil || !bound {
+		return err
+	}
+	if captured.Fingerprint == "" {
+		return fmt.Errorf("workflow task %q has no saved role snapshot", record.TaskID)
+	}
+	current, err := a.workflowAdapter.ResolveAgentSnapshot(record.AgentDefName, record.ModelPool)
+	if err != nil {
+		return fmt.Errorf("resolve workflow task role %q: %w", record.AgentDefName, err)
+	}
+	if current != captured {
+		return fmt.Errorf("workflow task role %q changed since the run started", record.AgentDefName)
+	}
+	return nil
+}
+
+func (a *MainAgent) restoreWorkflowRuns(runs map[string]*workflow.RunRecord, loadErr error) {
 	a.resetWorkflowSession(a.sessionDir)
-	if err := a.workflowEngine.LoadRuns(); err != nil {
+	if err := a.workflowEngine.RestoreRuns(runs, loadErr); err != nil {
 		log.Warnf("failed to load workflow runs session=%v error=%v", a.sessionDir, err)
 		return
 	}

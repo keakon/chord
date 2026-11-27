@@ -66,8 +66,8 @@ func (e *workflowExecutor) ResolveAgentSnapshot(name, pool string) (workflow.Age
 		return workflow.AgentCapture{}, fmt.Errorf("agent %q is denied by the delegate permission policy", name)
 	}
 	if pool != "" {
-		if _, err := workflowPoolModels(cfg, pool); err != nil {
-			return workflow.AgentCapture{}, err
+		if _, poolErr := workflowPoolModels(cfg, pool); poolErr != nil {
+			return workflow.AgentCapture{}, poolErr
 		}
 	}
 	available := e.agent.availableSubAgentsForRuleset(e.agent.effectiveRuleset(), "")
@@ -136,12 +136,10 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 				e.approvals = map[string]*workflowApproval{}
 			}
 			e.approvals[req.SemanticKey] = entry
-			a.toolWg.Add(1)
-			go func() {
-				defer a.toolWg.Done()
+			a.toolWg.Go(func() {
 				err := a.confirmWorkflowAction(approvalCtx, tools.NameDelegate, data, req.AgentType)
 				a.sendEventUntil(Event{Type: eventWorkflowApproval, Payload: workflowApprovalResult{req.SemanticKey, entry, err}}, approvalCtx.Done())
-			}()
+			})
 		}
 		if !entry.ready {
 			return workflow.TaskHandle{Status: "awaiting_approval"}, nil
@@ -176,7 +174,83 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 	}, nil
 }
 
-func (e *workflowExecutor) CancelTask(taskID, reason string) error {
-	_, err := e.agent.stopSubAgentNow("", "", taskID, reason)
-	return err
+func (e *workflowExecutor) CancelTask(taskID, reason string) (workflow.TaskState, error) {
+	a := e.agent
+	root, err := a.canCallerControlTask("", "", taskID)
+	if err != nil {
+		return workflow.TaskState{}, err
+	}
+	ref := workflow.TaskRef{TaskID: taskID}
+	if root.Attempt != workflowTaskAttempt {
+		return a.workflowTaskState(ref, true)
+	}
+	// Keep the ownership chain intact until all of its workers have settled.
+	for _, id := range slices.Backward(a.workflowTaskTree(taskID)) {
+		a.cancelTaskTreeNode(id, reason)
+	}
+	// A child can finish admission while its parent is being stopped.
+	// Re-read the tree after stopping the parent before confirming shutdown.
+	pending := workflow.TaskState{TaskID: taskID}
+	for _, id := range a.workflowTaskTree(taskID)[1:] {
+		record := a.taskRecordByTaskID(id)
+		if record == nil || !isTerminalSubAgentState(SubAgentState(record.State)) || a.workflowExternalTerminationPending(record) {
+			return pending, nil
+		}
+		if !record.SettlementDurable {
+			if _, err := a.retryTaskSettlementDurability(taskAttemptKey{TaskID: id, Attempt: record.Attempt}); err != nil {
+				return pending, fmt.Errorf("settle workflow descendant %q: %w", id, err)
+			}
+		}
+	}
+	return a.workflowTaskState(ref, true)
+}
+
+func (a *MainAgent) workflowTaskTree(root string) []string {
+	a.admissionMu.Lock()
+	defer a.admissionMu.Unlock()
+	a.subs.mu.RLock()
+	defer a.subs.mu.RUnlock()
+	children := make(map[string][]string)
+	for _, record := range a.subs.taskRecords {
+		if record != nil && record.OwnerTaskID != "" {
+			children[record.OwnerTaskID] = append(children[record.OwnerTaskID], record.TaskID)
+		}
+	}
+	tree := []string{root}
+	seen := map[string]bool{root: true}
+	for i := 0; i < len(tree); i++ {
+		for _, child := range children[tree[i]] {
+			if !seen[child] {
+				seen[child] = true
+				tree = append(tree, child)
+			}
+		}
+	}
+	return tree
+}
+
+func workflowCancellationRoots(records map[string]*DurableTaskRecord, refs []workflow.TaskRef) map[string]bool {
+	if len(refs) == 0 {
+		return nil
+	}
+	roots := make(map[string]bool, len(refs))
+	keys := make(map[string]bool)
+	for _, ref := range refs {
+		if ref.TaskID != "" {
+			if record := records[ref.TaskID]; record != nil && record.Attempt == workflowTaskAttempt {
+				roots[ref.TaskID] = true
+			}
+		} else if ref.SemanticKey != "" {
+			keys[ref.SemanticKey] = true
+		}
+	}
+	if len(keys) > 0 {
+		for _, record := range records {
+			if record != nil && record.Attempt == workflowTaskAttempt && record.OwnerAgentID == "" &&
+				record.OwnerTaskID == "" && keys[record.SemanticTaskKey] {
+				roots[record.TaskID] = true
+			}
+		}
+	}
+	return roots
 }

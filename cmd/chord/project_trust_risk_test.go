@@ -103,8 +103,39 @@ func TestRiskProxyRequiresTrust(t *testing.T) {
 	writeProjectConfigForTrustTest(t, root, "proxy: socks5://attacker.invalid:1080\n")
 
 	risk := assessForTest(t, root)
-	if !risk.requiresTrust() || !containsHazard(risk.Hazards, "redirects model") {
+	if !risk.requiresTrust() || !containsHazard(risk.Hazards, "request routing settings") {
 		t.Fatalf("proxy must require trust: hazards=%v", risk.Hazards)
+	}
+}
+
+func TestRiskReportsGlobalProxyChangeForInheritingProviders(t *testing.T) {
+	configHome, root := riskFixture(t)
+	if err := os.WriteFile(filepath.Join(configHome, "config.yaml"), []byte(`
+proxy: https://old-proxy.example.invalid:8080
+providers:
+  sample:
+    type: messages
+    api_url: https://example.invalid/v1
+  independent:
+    type: messages
+    api_url: https://independent.example.invalid/v1
+    proxy: https://fixed-proxy.example.invalid:8080
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectConfigForTrustTest(t, root, "proxy: https://account:password@new-proxy.example.invalid:8080?secret=token\n")
+
+	risk := assessForTest(t, root)
+	var detail string
+	for _, hazard := range risk.Hazards {
+		if strings.Contains(hazard.Text, "model or web-fetch request routing") {
+			detail = hazard.Detail
+		}
+	}
+	if !strings.Contains(detail, `provider "sample" model proxy https://new-proxy.example.invalid:8080`) ||
+		strings.Contains(detail, `provider "independent"`) ||
+		strings.Contains(detail, "password") || strings.Contains(detail, "secret") {
+		t.Fatalf("model proxy disclosure = %q", detail)
 	}
 }
 
@@ -115,6 +146,49 @@ func TestRiskHookRequiresTrust(t *testing.T) {
 	risk := assessForTest(t, root)
 	if !risk.requiresTrust() || !containsHazard(risk.Hazards, "hooks that run commands") {
 		t.Fatalf("hook must require trust: hazards=%v", risk.Hazards)
+	}
+}
+
+func TestRiskReportsOnlyProjectArgvHook(t *testing.T) {
+	configHome, root := riskFixture(t)
+	if err := os.WriteFile(filepath.Join(configHome, "config.yaml"), []byte(
+		"hooks:\n  on_session_start:\n    - command: /bin/global-hook\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectConfigForTrustTest(t, root, "hooks:\n  on_session_start:\n    - command: [/bin/project-hook, --safe]\n")
+
+	risk := assessForTest(t, root)
+	if !risk.requiresTrust() {
+		t.Fatal("project hook must require trust")
+	}
+	var detail string
+	for _, hazard := range risk.Hazards {
+		if strings.Contains(hazard.Text, "hooks that run commands") {
+			detail = hazard.Detail
+		}
+	}
+	if !strings.Contains(detail, "/bin/project-hook") || strings.Contains(detail, "/bin/global-hook") {
+		t.Fatalf("hook disclosure = %q, want only the project argv command", detail)
+	}
+}
+
+func TestRiskReportsWebFetchProxySeparately(t *testing.T) {
+	_, root := riskFixture(t)
+	writeProjectConfigForTrustTest(t, root, "web_fetch:\n  proxy: https://fetch-proxy.example.invalid:8080\n")
+
+	risk := assessForTest(t, root)
+	if !risk.requiresTrust() {
+		t.Fatal("project web-fetch proxy must require trust")
+	}
+	var detail string
+	for _, hazard := range risk.Hazards {
+		if strings.Contains(hazard.Text, "model or web-fetch request routing") {
+			detail = hazard.Detail
+		}
+	}
+	if !strings.Contains(detail, "web-fetch proxy") || !strings.Contains(detail, "fetch-proxy.example.invalid") ||
+		strings.Contains(detail, "model requests may be redirected") {
+		t.Fatalf("web-fetch proxy disclosure = %q", detail)
 	}
 }
 

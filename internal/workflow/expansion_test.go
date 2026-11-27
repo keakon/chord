@@ -46,7 +46,7 @@ func TestWorkflowDynamicReview(t *testing.T) {
 	}
 	finish("inspect[1]", `{"module":"ui","needs_review":false}`)
 	e = NewEngine(e.sessionDir, x)
-	if err := e.LoadRuns(); err != nil {
+	if err := e.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileAndDispatch(ctx, e, x); err != nil {
@@ -155,7 +155,7 @@ func TestWorkflowRestoreElementIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	e = NewEngine(e.sessionDir, x)
-	if err := e.LoadRuns(); err != nil {
+	if err := e.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileAndDispatch(ctx, e, x); err != nil {

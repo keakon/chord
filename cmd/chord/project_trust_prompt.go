@@ -38,8 +38,12 @@ func promptProjectTrustOnTerminal(termIO *setupTerminal, discovery *projectTrust
 
 	renderProjectTrustAuthorization(out, discovery, contentRoot)
 
-	allowed := map[byte]struct{}{'1': {}, '2': {}, '3': {}}
-	invalidMessage := "Enter 1, 2, or 3."
+	allowed := map[byte]struct{}{'1': {}, '2': {}}
+	invalidMessage := "Enter 1 or 2."
+	if !discovery.TrustOnce {
+		allowed['3'] = struct{}{}
+		invalidMessage = "Enter 1, 2, or 3."
+	}
 
 	for {
 		// Single-key fast path on real terminals: keys submit without Enter.
@@ -66,8 +70,11 @@ func promptProjectTrustOnTerminal(termIO *setupTerminal, discovery *projectTrust
 			case "2":
 				return false, nil
 			case "3":
-				discovery.TrustOnce = true
-				return true, nil
+				if !discovery.TrustOnce {
+					discovery.TrustOnce = true
+					return true, nil
+				}
+				fmt.Fprintln(out, invalidMessage)
 			}
 		}
 
@@ -86,8 +93,11 @@ func promptProjectTrustOnTerminal(termIO *setupTerminal, discovery *projectTrust
 		case "2":
 			return false, nil
 		case "3":
-			discovery.TrustOnce = true
-			return true, nil
+			if !discovery.TrustOnce {
+				discovery.TrustOnce = true
+				return true, nil
+			}
+			fmt.Fprintln(out, invalidMessage)
 		default:
 			fmt.Fprintln(out, invalidMessage)
 		}
@@ -123,6 +133,13 @@ func renderProjectTrustAuthorization(out io.Writer, discovery *projectTrustDisco
 		}
 	}
 	fmt.Fprintln(out, "\nApply only if you trust this project's configuration.")
+	if discovery.TrustOnce {
+		fmt.Fprintln(out, "  1) Apply for this run only")
+		fmt.Fprintln(out, "     Load these declarations now without saving an authorization.")
+		fmt.Fprintln(out, "  2) Skip project configuration for this run")
+		fmt.Fprintln(out, "     Use global settings only; project agents, commands, skills, and workflows will not load.")
+		return
+	}
 	fmt.Fprintln(out, "  1) Apply and remember")
 	fmt.Fprintln(out, "     Load all declarations now; ask again only if a later change is high-risk.")
 	fmt.Fprintln(out, "  2) Skip project configuration for this run")

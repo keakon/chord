@@ -234,12 +234,12 @@ func TestGateRejectsChangedInputsAfterPreflightTrustOnce(t *testing.T) {
 func TestLocalGateConfirmsChangedInputsAfterPreflightTrustOnce(t *testing.T) {
 	writeGlobalConfigForTrustTest(t)
 	projectRoot := t.TempDir()
-	writeProjectConfigForTrustTest(t, projectRoot, "proxy: old\n")
+	writeProjectConfigForTrustTest(t, projectRoot, "proxy: https://old-proxy.example.invalid:8080\n")
 	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if writeErr := os.WriteFile(config.ProjectConfigPath(projectRoot), []byte("proxy: new\n"), 0o600); writeErr != nil {
+	if writeErr := os.WriteFile(config.ProjectConfigPath(projectRoot), []byte("proxy: https://new-proxy.example.invalid:8080\n"), 0o600); writeErr != nil {
 		t.Fatalf("change project config: %v", writeErr)
 	}
 	gate := trustOnceGate()
@@ -253,8 +253,20 @@ func TestLocalGateConfirmsChangedInputsAfterPreflightTrustOnce(t *testing.T) {
 		ConfigData: discovery.ConfigData,
 	}
 	prompted := false
-	gate.prompt = func(*projectTrustDiscovery, string) (bool, error) {
+	gate.prompt = func(current *projectTrustDiscovery, _ string) (bool, error) {
 		prompted = true
+		var detail string
+		if current.Risk != nil {
+			for _, hazard := range current.Risk.Hazards {
+				if strings.Contains(hazard.Text, "request routing settings") {
+					detail = hazard.Detail
+					break
+				}
+			}
+		}
+		if detail == "" || !strings.Contains(detail, "new-proxy.example.invalid") {
+			t.Fatalf("changed-input authorization prompt lacks current risk details: %+v", current.Risk)
+		}
 		return true, nil
 	}
 
@@ -262,8 +274,37 @@ func TestLocalGateConfirmsChangedInputsAfterPreflightTrustOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if !prompted || !plan.ApplyProject || string(projectData) != "proxy: new\n" {
+	if !prompted || !plan.ApplyProject || string(projectData) != "proxy: https://new-proxy.example.invalid:8080\n" {
 		t.Fatalf("changed preflight was not confirmed once: prompted=%v plan=%+v data=%q", prompted, plan, projectData)
+	}
+}
+
+func TestLocalGateSkipsChangedInputsItCannotAssess(t *testing.T) {
+	writeGlobalConfigForTrustTest(t)
+	projectRoot := t.TempDir()
+	writeProjectConfigForTrustTest(t, projectRoot, "proxy: https://proxy.example.invalid\n")
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProjectConfigForTrustTest(t, projectRoot, "proxy: [\n")
+	gate := trustOnceGate()
+	gate.allowTrustOncePreflightPrompt = true
+	gate.preflight = &projectTrustDecision{
+		ContentRoot: projectRoot,
+		Plan:        &projectTrustPlan{ApplyProject: true, Inputs: discovery.Inputs},
+		ConfigData:  discovery.ConfigData,
+	}
+	gate.prompt = func(*projectTrustDiscovery, string) (bool, error) {
+		t.Fatal("unassessed configuration must not offer authorization")
+		return false, nil
+	}
+	plan, data, err := gate.resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), projectRoot, projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ApplyProject || data != nil || !strings.Contains(plan.Notice, "could not be assessed") {
+		t.Fatalf("unassessed project configuration not skipped: plan=%+v data=%q", plan, data)
 	}
 }
 

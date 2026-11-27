@@ -732,6 +732,9 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	defer func() {
 		a.subs.completeTaskActivation(taskID, activation, sub, previousAgentID, err)
 	}()
+	if roleErr := a.validateWorkflowTaskRole(record); roleErr != nil {
+		return nil, "", false, roleErr
+	}
 	a.recoverySnapshotMu.Lock()
 	strictWorkDir := a.pause.checkpoint != nil
 	a.recoverySnapshotMu.Unlock()

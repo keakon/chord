@@ -140,6 +140,9 @@ func (a *MainAgent) externalSessionReceiptProvesEnded(record *DurableTaskRecord)
 }
 
 func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activation *subAgentActivation, admissionEpoch uint64, text string, metadata *message.MailboxMetadata) (w *externalWorker, err error) {
+	if roleErr := a.validateWorkflowTaskRole(record); roleErr != nil {
+		return nil, roleErr
+	}
 	binding := record.ExternalSession
 	if binding == nil || binding.Backend != config.BackendKindClaudeCode {
 		return nil, fmt.Errorf("external task has no valid session binding")
