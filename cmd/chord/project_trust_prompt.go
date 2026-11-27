@@ -38,17 +38,12 @@ func promptProjectTrustOnTerminal(termIO *setupTerminal, discovery *projectTrust
 
 	renderProjectTrustAuthorization(out, discovery, contentRoot)
 
-	showInspect := projectTrustHasMoreDetails(discovery)
-	allowed := map[byte]struct{}{'1': {}, '2': {}}
-	invalidMessage := "Enter 1 to apply, 2 to skip."
-	if showInspect {
-		allowed['3'] = struct{}{}
-		invalidMessage = "Enter 1 to apply, 2 to skip, or 3 to inspect the files."
-	}
+	allowed := map[byte]struct{}{'1': {}, '2': {}, '3': {}}
+	invalidMessage := "Enter 1, 2, or 3."
 
 	for {
-		// Single-key fast path on real terminals: "1"/"2"/"3" submit without
-		// Enter. Esc is ignored here (unlike the setup wizard, which reboots).
+		// Single-key fast path on real terminals: keys submit without Enter.
+		// Esc is ignored here (unlike the setup wizard).
 		value, handled, err := withSingleKeyTerminal(termIO, func(reader *bufio.Reader, w io.Writer) (string, error) {
 			if _, err := fmt.Fprint(w, "Choice: "); err != nil {
 				return "", err
@@ -71,9 +66,8 @@ func promptProjectTrustOnTerminal(termIO *setupTerminal, discovery *projectTrust
 			case "2":
 				return false, nil
 			case "3":
-				renderProjectTrustSources(out, discovery.Sources)
-				renderProjectTrustConfig(out, discovery.ConfigData)
-				continue
+				discovery.TrustOnce = true
+				return true, nil
 			}
 		}
 
@@ -92,112 +86,49 @@ func promptProjectTrustOnTerminal(termIO *setupTerminal, discovery *projectTrust
 		case "2":
 			return false, nil
 		case "3":
-			if showInspect {
-				renderProjectTrustSources(out, discovery.Sources)
-				renderProjectTrustConfig(out, discovery.ConfigData)
-			} else {
-				fmt.Fprintln(out, invalidMessage)
-			}
+			discovery.TrustOnce = true
+			return true, nil
 		default:
 			fmt.Fprintln(out, invalidMessage)
 		}
 	}
 }
 
-const projectTrustPreviewLimit = 4
-
 func renderProjectTrustAuthorization(out io.Writer, discovery *projectTrustDiscovery, contentRoot string) {
-	fmt.Fprintf(out, "Project configuration found in %s:\n", projectTrustDisplayText(contentRoot))
-	total := 0
-	for _, source := range discovery.Sources {
-		for _, item := range source.Items {
-			if total < projectTrustPreviewLimit {
-				fmt.Fprintf(out, "  - %s\n", projectTrustDisplayText(item))
-			}
-			total++
-		}
-	}
-	if total > projectTrustPreviewLimit {
-		fmt.Fprintf(out, "  ... and %d more entries (choose 3 to inspect all files).\n", total-projectTrustPreviewLimit)
-	}
-
-	if effects := projectTrustEffects(discovery.Sources); len(effects) > 0 {
-		fmt.Fprintln(out)
-		for _, effect := range effects {
-			fmt.Fprintf(out, "  - %s\n", projectTrustDisplayText(effect))
-		}
-	}
-	if discovery.Risk != nil && len(discovery.Risk.Hazards) > 0 {
-		fmt.Fprintln(out, "\nChanges that need your approval:")
+	fmt.Fprintln(out, "Project configuration changes that need your approval:")
+	var files []string
+	byFile := make(map[string][]projectTrustHazard)
+	if discovery.Risk != nil {
 		for _, hazard := range discovery.Risk.Hazards {
-			fmt.Fprintf(out, "  - %s\n", projectTrustDisplayText(hazard))
-		}
-	}
-	if discovery.Risk != nil && discovery.Risk.Unreadable {
-		fmt.Fprintln(out, "\nSome declarations could not be read and may hide changes; they require approval.")
-	}
-
-	fmt.Fprintln(out, "\nRepository prompt files such as AGENTS.md are shown to the model as guidance and are not covered by this gate; review them like source code.")
-	fmt.Fprintln(out, "Apply only if you trust this project's configuration.")
-	fmt.Fprintln(out, "  1) Apply and remember this configuration")
-	fmt.Fprintln(out, "     Changes to these declaration files will ask again.")
-	fmt.Fprintln(out, "  2) Skip project configuration for this run")
-	fmt.Fprintln(out, "     Start with global settings; project agents, commands, skills, and workflows will not load.")
-	if projectTrustHasMoreDetails(discovery) {
-		fmt.Fprintln(out, "  3) Inspect all files and configuration details")
-	}
-}
-
-// projectTrustHasMoreDetails reports whether choice 3 would reveal anything
-// the preview above did not already show. Hiding it in the common
-// single-source, few-items case avoids offering a no-op "inspect" step.
-func projectTrustHasMoreDetails(discovery *projectTrustDiscovery) bool {
-	if len(discovery.ConfigData) > 0 || len(discovery.Sources) > 1 {
-		return true
-	}
-	total := 0
-	for _, source := range discovery.Sources {
-		total += len(source.Items)
-	}
-	return total > projectTrustPreviewLimit
-}
-
-// renderProjectTrustConfig retains configuration structure while hiding
-// credentials and executable text before writing to the terminal.
-func renderProjectTrustConfig(out io.Writer, data []byte) {
-	if len(data) == 0 {
-		return
-	}
-	fmt.Fprintln(out, "Project config declaration:")
-	for line := range strings.SplitSeq(strings.TrimRight(redactedProjectConfig(data), "\n"), "\n") {
-		fmt.Fprintf(out, "    %s\n", projectTrustDisplayText(line))
-	}
-}
-
-func projectTrustEffects(sources []projectTrustSource) []string {
-	seen := make(map[string]struct{})
-	var effects []string
-	for _, source := range sources {
-		for _, effect := range source.Effects {
-			if _, ok := seen[effect]; ok {
-				continue
+			if _, ok := byFile[hazard.Path]; !ok {
+				files = append(files, hazard.Path)
 			}
-			seen[effect] = struct{}{}
-			effects = append(effects, effect)
+			byFile[hazard.Path] = append(byFile[hazard.Path], hazard)
+		}
+		if discovery.Risk.Unreadable {
+			files = append(files, "")
+			byFile[""] = append(byFile[""], projectTrustHazard{
+				Text: "Some declarations could not be read and may hide changes",
+			})
 		}
 	}
-	return effects
-}
-
-// renderProjectTrustSources renders the disclosure as plain lines; the
-// doctor command reuses it for the authorization status view.
-func renderProjectTrustSources(out io.Writer, sources []projectTrustSource) {
-	for _, source := range sources {
-		fmt.Fprintf(out, "  %s\n", projectTrustDisplayText(source.File))
-		for _, item := range source.Items {
-			fmt.Fprintf(out, "    - %s\n", projectTrustDisplayText(item))
+	for _, path := range files {
+		display := "project declarations"
+		if path != "" {
+			display = projectTrustDisplayPath(path, contentRoot)
+		}
+		fmt.Fprintf(out, "  %s\n", projectTrustDisplayText(display))
+		for _, hazard := range byFile[path] {
+			fmt.Fprintf(out, "    - %s\n", projectTrustDisplayText(hazard.display()))
 		}
 	}
+	fmt.Fprintln(out, "\nApply only if you trust this project's configuration.")
+	fmt.Fprintln(out, "  1) Apply and remember")
+	fmt.Fprintln(out, "     Load all declarations now; ask again only if a later change is high-risk.")
+	fmt.Fprintln(out, "  2) Skip project configuration for this run")
+	fmt.Fprintln(out, "     Use global settings only; project agents, commands, skills, and workflows will not load.")
+	fmt.Fprintln(out, "  3) Apply for this run only")
+	fmt.Fprintln(out, "     Load all declarations now without saving an authorization.")
 }
 
 // projectTrustStatus describes the authorization state of one project root

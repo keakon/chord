@@ -105,8 +105,16 @@ type projectTrustDiscovery struct {
 	ConfigData     []byte
 	AgentFiles     map[string][]byte
 	CommandFiles   map[string][]byte
-	WorkflowFiles  []string
+	WorkflowFiles  map[string][]byte
 	SkillSnapshots []*skill.Snapshot
+	// PriorInputs and PriorRecord capture the authorization that was in
+	// effect before this launch so the prompt can name newly added or
+	// changed declarations. They are populated by the gate, not discovery.
+	PriorInputs trust.InputSet
+	PriorRecord bool
+	// TrustOnce is set by the interactive prompt when the user chose to
+	// apply this layer without saving an authorization.
+	TrustOnce bool
 	// Sources are the disclosed capability sources.
 	Sources []projectTrustSource
 	// Risk is the high-risk delta over the no-project baseline. Set by the
@@ -188,6 +196,11 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		}
 		return nil, nil, err
 	}
+	storePath, hasRecord, record, err := loadProjectTrustRecord(globalResolved.Global, contentRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	discovery.PriorInputs, discovery.PriorRecord = record.Inputs, hasRecord
 	// A low-risk decision is recomputed from the baseline on every start, so a
 	// worktree switch must not reuse or lock it like a pending authorization.
 	if decision := g.preflight; decision != nil && decision.Plan != nil &&
@@ -244,10 +257,6 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		}, discovery.ConfigData, nil
 	}
 
-	storePath, hasRecord, record, err := loadProjectTrustRecord(globalResolved.Global, contentRoot)
-	if err != nil {
-		return nil, nil, err
-	}
 	fingerprint := discovery.Inputs.Fingerprint()
 	if hasRecord && record.Fingerprint == fingerprint {
 		return &projectTrustPlan{
@@ -302,17 +311,19 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		if err := verifyProjectTrustInputs(discovery.Inputs, contentRoot, workDir, workflowsEnabled); err != nil {
 			return nil, nil, err
 		}
-		if err := trust.Authorize(storePath, canonicalProjectTrustRoot(contentRoot), discovery.Inputs, time.Now()); err != nil {
-			// A failed save must never land as authorized: run without the
-			// project layer and say why.
-			log.Warnf("trust store write failed error=%v", err)
-			return &projectTrustPlan{
-				Notice: fmt.Sprintf("project configuration could not be saved as authorized (%v); starting without the project layer", err),
-			}, nil, nil
+		if !discovery.TrustOnce {
+			if err := trust.Authorize(storePath, canonicalProjectTrustRoot(contentRoot), discovery.Inputs, time.Now()); err != nil {
+				// A failed save must never land as authorized: run without the
+				// project layer and say why.
+				log.Warnf("trust store write failed error=%v", err)
+				return &projectTrustPlan{
+					Notice: fmt.Sprintf("project configuration could not be saved as authorized (%v); starting without the project layer", err),
+				}, nil, nil
+			}
 		}
 		return &projectTrustPlan{
 			ApplyProject:       true,
-			Authorized:         true,
+			Authorized:         !discovery.TrustOnce,
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
@@ -641,20 +652,22 @@ func discoverProjectTrust(contentRoot, workDir string, workflowsEnabled bool) (*
 	discovery.Sources = append(discovery.Sources, commandDisclosureSources(contentRoot, commandFiles)...)
 
 	if workflowsEnabled {
-		discovery.WorkflowFiles, err = listProjectWorkflowFiles(filepath.Join(contentRoot, ".chord", "workflows"))
+		workflowPaths, err := listProjectWorkflowFiles(filepath.Join(contentRoot, ".chord", "workflows"))
 		if err != nil {
 			return nil, err
 		}
-		for _, path := range discovery.WorkflowFiles {
+		discovery.WorkflowFiles = make(map[string][]byte, len(workflowPaths))
+		for _, path := range workflowPaths {
 			data, err := readProjectDeclarationFile(path, &declarationBudget)
 			if err != nil {
 				return nil, fmt.Errorf("read workflow declaration %s: %w", path, err)
 			}
+			discovery.WorkflowFiles[path] = data
 			if err := addProjectTrustData(filesByRoot, contentRoot, path, data); err != nil {
 				return nil, err
 			}
 		}
-		discovery.Sources = append(discovery.Sources, workflowDisclosureSources(contentRoot, discovery.WorkflowFiles)...)
+		discovery.Sources = append(discovery.Sources, workflowDisclosureSources(contentRoot, workflowPaths)...)
 	}
 
 	// Project-scope skill declarations (checkout, workdir chain, content

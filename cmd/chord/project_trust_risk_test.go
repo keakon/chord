@@ -139,6 +139,11 @@ func TestRiskWidensExistingAgentPermission(t *testing.T) {
 	if !risk.requiresTrust() || !containsHazard(risk.Hazards, "widens an existing role") {
 		t.Fatalf("permission widening must require trust: hazards=%v", risk.Hazards)
 	}
+	for _, hazard := range risk.Hazards {
+		if strings.Contains(hazard.Text, "widens an existing role") && !strings.Contains(hazard.Detail, "shell") {
+			t.Fatalf("permission hazard must name the enabled tool: %+v", hazard)
+		}
+	}
 }
 
 func TestRiskNewAgentIsLowRisk(t *testing.T) {
@@ -320,9 +325,9 @@ func TestHighRiskFailClosedStillErrors(t *testing.T) {
 	}
 }
 
-func containsHazard(hazards []string, substr string) bool {
+func containsHazard(hazards []projectTrustHazard, substr string) bool {
 	for _, hazard := range hazards {
-		if strings.Contains(hazard, substr) {
+		if strings.Contains(hazard.Text, substr) {
 			return true
 		}
 	}

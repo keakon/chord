@@ -37,21 +37,21 @@ hooks:
 		t.Fatal(err)
 	}
 	discovery.Sources[0].File = "source\x1b]52;c;sample\a\nforged"
-	for _, render := range []func(*bytes.Buffer){
-		func(out *bytes.Buffer) { renderProjectTrustAuthorization(out, discovery, root+"\x1b[H") },
-		func(out *bytes.Buffer) { renderProjectTrustSources(out, discovery.Sources) },
-		func(out *bytes.Buffer) { renderProjectTrustConfig(out, discovery.ConfigData) },
-	} {
-		var out bytes.Buffer
-		render(&out)
-		for _, secret := range []string{"fixture-secret", "fixture-password", "fixture-token", "fixture-shell-secret", "\x1b", "\a"} {
-			if strings.Contains(out.String(), secret) {
-				t.Fatalf("unsafe disclosure %q in %q", secret, out.String())
-			}
+	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root, discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery.Risk = risk
+	var out bytes.Buffer
+	renderProjectTrustAuthorization(&out, discovery, root+"\x1b[H")
+	text := out.String()
+	for _, secret := range []string{"fixture-secret", "fixture-password", "fixture-token", "fixture-shell-secret", "\x1b", "\a"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("unsafe disclosure %q in %q", secret, text)
 		}
-		if !strings.Contains(out.String(), "example.invalid") {
-			t.Fatalf("endpoint identity missing: %q", out.String())
-		}
+	}
+	if !strings.Contains(text, "example.invalid") {
+		t.Fatalf("endpoint identity missing: %q", text)
 	}
 }
 

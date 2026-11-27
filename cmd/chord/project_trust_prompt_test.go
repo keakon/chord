@@ -3,150 +3,136 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/keakon/chord/internal/trust"
 )
 
-func TestProjectTrustPromptPreviewAndDetails(t *testing.T) {
-	discovery := &projectTrustDiscovery{Sources: []projectTrustSource{{
-		File:  ".chord/commands/sample.md",
-		Items: []string{"command one", "command two", "command three", "command four", "command five"},
-	}}}
+func trustPromptFixtures(root string) *projectTrustDiscovery {
+	path := filepath.Join(root, ".chord", "workflows", "sample.yaml")
+	return &projectTrustDiscovery{
+		Inputs: trust.InputSet{{Root: root, Files: []trust.FileHash{
+			{Path: ".chord/workflows/sample.yaml", SHA256: "new"},
+		}}},
+		WorkflowFiles: map[string][]byte{path: []byte(`{"name":"sample","nodes":[{"id":"one","agent":"reviewer","prompt":"Inspect."}]}`)},
+		Risk: &projectTrustRisk{Hazards: []projectTrustHazard{{
+			Text:   "saved workflow starts subagents without per-node confirmation",
+			Detail: `saved workflow "sample": 1 nodes, agents: reviewer; starts subagents without per-node confirmation`,
+			Path:   path,
+		}}},
+	}
+}
+
+func TestProjectTrustPromptListsOnlyHighRiskChanges(t *testing.T) {
+	root := t.TempDir()
+	discovery := trustPromptFixtures(root)
 	var out bytes.Buffer
-	renderProjectTrustAuthorization(&out, discovery, "/sample")
-	preview := out.String()
-	for _, want := range []string{"command four", "1 more entries", "Start with global settings", "Changes to these declaration files", "AGENTS.md"} {
-		if !strings.Contains(preview, want) {
-			t.Fatalf("preview missing %q:\n%s", want, preview)
+	renderProjectTrustAuthorization(&out, discovery, root)
+	text := out.String()
+	for _, want := range []string{
+		"Project configuration changes that need your approval:",
+		".chord/workflows/sample.yaml",
+		"agents: reviewer",
+		"1) Apply and remember",
+		"2) Skip project configuration for this run",
+		"3) Apply for this run only",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, text)
 		}
 	}
-	for _, unwanted := range []string{".chord/commands/sample.md", "command five", "MCP", "Hooks", "endpoints"} {
-		if strings.Contains(preview, unwanted) {
-			t.Fatalf("preview contains %q:\n%s", unwanted, preview)
+	for _, unwanted := range []string{"Inspect", "AGENTS.md", "Inspect.", "Project declarations that will load", "4)"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("prompt contains %q:\n%s", unwanted, text)
 		}
 	}
+
 	for _, tc := range []struct {
 		name, input string
-		want        bool
+		want, once  bool
 	}{
-		{"accept", "1\n", true},
-		{"skip", "2\n", false},
-		{"empty then EOF", "\n", false},
-		{"details then EOF", "3\n", false},
-		{"details then skip", "3\n2\n", false},
-		{"details then accept", "3\n1\n", true},
+		{"accept and remember", "1\n", true, false},
+		{"skip", "2\n", false, false},
+		{"accept for this run", "3\n", true, true},
+		{"empty then EOF", "\n", false, false},
+		{"invalid then accept", "9\n1\n", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			fresh := trustPromptFixtures(root)
 			var output bytes.Buffer
 			terminal := &setupTerminal{out: &output, reader: bufio.NewReader(strings.NewReader(tc.input))}
-			got, err := promptProjectTrustOnTerminal(terminal, discovery, "/sample")
-			if err != nil || got != tc.want {
-				t.Fatalf("authorized=%v err=%v, want %v", got, err, tc.want)
+			got, err := promptProjectTrustOnTerminal(terminal, fresh, root)
+			if err != nil || got != tc.want || fresh.TrustOnce != tc.once {
+				t.Fatalf("authorized=%v once=%v err=%v, want %v/%v", got, fresh.TrustOnce, err, tc.want, tc.once)
 			}
-			if strings.HasPrefix(tc.input, "3") {
-				for _, want := range []string{".chord/commands/sample.md", "command five"} {
-					if !strings.Contains(output.String(), want) {
-						t.Fatalf("details missing %q:\n%s", want, output.String())
-					}
-				}
+			if tc.name == "invalid then accept" && !strings.Contains(output.String(), "Enter 1, 2, or 3.") {
+				t.Fatalf("missing hint:\n%s", output.String())
 			}
 		})
 	}
 }
 
-func TestProjectTrustPromptShowsDeclaredEffects(t *testing.T) {
+func TestProjectTrustPromptShowsCapabilityDetails(t *testing.T) {
 	root := t.TempDir()
 	writeProjectConfigForTrustTest(t, root, `mcp:
   sample:
     command: sample-server
-hooks:
-  on_session_start:
-    - command: sample-start
-  on_session_end:
-    - command: sample-end
-providers:
-  sample:
-    api_url: https://example.invalid/v1
+    args: [--api-key, fixture-secret]
+proxy: https://sample:fixture-password@example.invalid?token=fixture-token
 `)
 	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	renderProjectTrustAuthorization(&out, discovery, root)
-	text := out.String()
-	for _, want := range []string{"sample-server", "Hooks can run commands", "configured provider or proxy endpoints"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("disclosure missing %q:\n%s", want, text)
-		}
-	}
-	if strings.Count(text, "Hooks can run commands") != 1 || strings.Contains(text, "LSP servers") {
-		t.Fatalf("duplicated or unrelated effects:\n%s", text)
-	}
-}
-
-func TestProjectTrustPromptHidesNoOpInspect(t *testing.T) {
-	// A single source whose items are all in the preview, with no config
-	// declaration, has nothing left for choice 3 to reveal. It must not be
-	// offered — that was the no-op "just prints the path again" case.
-	discovery := &projectTrustDiscovery{Sources: []projectTrustSource{{
-		File:  ".chord/skills",
-		Items: []string{`skill "gateway-release"`},
-	}}}
-	var preview bytes.Buffer
-	renderProjectTrustAuthorization(&preview, discovery, "/sample")
-	text := preview.String()
-	if strings.Contains(text, "3) Inspect") {
-		t.Fatalf("no-op inspect option shown:\n%s", text)
-	}
-	if !strings.Contains(text, "1) Apply") || !strings.Contains(text, "2) Skip") {
-		t.Fatalf("required options missing:\n%s", text)
-	}
-
-	// In line mode, typing 3 is rejected with the shorter hint.
-	var output bytes.Buffer
-	terminal := &setupTerminal{out: &output, reader: bufio.NewReader(strings.NewReader("3\n1\n"))}
-	got, err := promptProjectTrustOnTerminal(terminal, discovery, "/sample")
-	if err != nil || !got {
-		t.Fatalf("authorized=%v err=%v, want true/nil", got, err)
-	}
-	if !strings.Contains(output.String(), "Enter 1 to apply, 2 to skip.") {
-		t.Fatalf("missing short hint after rejected 3:\n%s", output.String())
-	}
-}
-
-func TestProjectTrustPromptShowsConfigDeclaration(t *testing.T) {
-	discovery := &projectTrustDiscovery{
-		ConfigData: []byte("mcp:\n  sample:\n    command: sample-server\n"),
-		Sources:    []projectTrustSource{{File: ".chord/config.yaml", Items: []string{`mcp "sample"`}}},
-	}
-	var out bytes.Buffer
-	renderProjectTrustSources(&out, discovery.Sources)
-	renderProjectTrustConfig(&out, discovery.ConfigData)
-	text := out.String()
-	for _, want := range []string{"Project config declaration:", "command: '[hidden]'", ".chord/config.yaml"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("config declaration missing %q:\n%s", want, text)
-		}
-	}
-}
-
-func TestProjectTrustAgentMCPDetails(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "reviewer.yaml")
-	if err := os.WriteFile(path, []byte("name: reviewer\nmcp:\n  sample:\n    command: sample-server\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
+	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root, discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources := agentDisclosureSources(root, map[string][]byte{path: data})
+	discovery.Risk = risk
 	var out bytes.Buffer
-	renderProjectTrustSources(&out, sources)
-	if !strings.Contains(out.String(), "sample-server") || len(projectTrustEffects(sources)) != 1 {
-		t.Fatalf("agent MCP disclosure missing target or effect: %s", out.String())
+	renderProjectTrustAuthorization(&out, discovery, root)
+	text := out.String()
+	for _, want := range []string{
+		"MCP server \"sample\" starts sample-server",
+		"model requests may go to https://example.invalid",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("capability detail missing %q:\n%s", want, text)
+		}
+	}
+	for _, secret := range []string{"fixture-secret", "fixture-password", "fixture-token"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("secret disclosed in prompt:\n%s", text)
+		}
+	}
+}
+
+func TestProjectTrustPromptKeepsMultipleHazardsUnderTheirFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".chord", "config.yaml")
+	discovery := &projectTrustDiscovery{Risk: &projectTrustRisk{Hazards: []projectTrustHazard{
+		{Text: "first reason", Detail: "MCP server \"one\" starts one-server", Path: path},
+		{Text: "second reason", Detail: "hooks on_session_start runs hook-server", Path: path},
+	}}}
+	var out bytes.Buffer
+	renderProjectTrustAuthorization(&out, discovery, root)
+	text := out.String()
+	if strings.Count(text, ".chord/config.yaml") != 1 ||
+		!strings.Contains(text, "MCP server \"one\" starts one-server") ||
+		!strings.Contains(text, "hooks on_session_start runs hook-server") {
+		t.Fatalf("hazards not grouped under file:\n%s", text)
+	}
+}
+
+func TestProjectTrustPromptEOFNeverAuthorizes(t *testing.T) {
+	root := t.TempDir()
+	discovery := trustPromptFixtures(root)
+	terminal := &setupTerminal{out: io.Discard, reader: bufio.NewReader(strings.NewReader(""))}
+	got, err := promptProjectTrustOnTerminal(terminal, discovery, root)
+	if err != nil || got {
+		t.Fatalf("EOF authorized=%v err=%v", got, err)
 	}
 }

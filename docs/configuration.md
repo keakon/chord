@@ -898,11 +898,15 @@ The changes that require confirmation are:
   skill that sets `context: fork`, `model`, `effort`, or `allowed_tools`.
 
 A declaration that cannot be parsed is treated as high-risk rather than
-being assumed safe. When confirmation is needed, the prompt lists the
-specific changes under **Changes that need your approval**, plus up to four
-source entries; choose **Inspect all files and configuration details** for
-the full list of sources and targets. Skipping starts Chord with global
-settings; project agents, commands, skills, and settings do not load.
+being assumed safe. When confirmation is needed, the prompt lists only the
+high-risk change under its source file, with the capability it adds: the
+program an MCP server, hook, or LSP server starts, the endpoint it contacts,
+the tools a role newly allows, the execution fields a skill sets, or a
+workflow's agents and node count. Unrelated declarations are not shown.
+**Apply for this run only** loads the layer without saving an authorization,
+the same as `--trust-project-config`. Skipping starts
+Chord with global settings; project agents, commands, skills, and settings
+do not load.
 Configuration, agent definitions, and command templates are applied from
 the same captured bytes used for assessment and disclosure. Edits after
 discovery cannot substitute different content into the current launch.

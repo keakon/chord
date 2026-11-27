@@ -14,6 +14,7 @@ import (
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/skill"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 // projectTrustRisk classifies what the project layer actually changes relative
@@ -27,10 +28,25 @@ import (
 // high-risk change is seen and gated on the next start. Likewise a change to
 // the global baseline that turns a previously low-risk delta high-risk is
 // caught, because no stored authorization short-circuits the assessment.
+// projectTrustHazard is one high-risk delta together with the declaration
+// that introduces it, so the authorization prompt can show both.
+type projectTrustHazard struct {
+	Text   string // stable reason for gating
+	Detail string // capability-specific change shown to the user
+	Path   string // absolute declaration path; empty when not attributable
+}
+
+func (h projectTrustHazard) display() string {
+	if h.Detail != "" {
+		return h.Detail
+	}
+	return h.Text
+}
+
 type projectTrustRisk struct {
 	// Hazards are high-risk deltas found in the project layer. Non-empty means
 	// an explicit trust decision is required.
-	Hazards []string
+	Hazards []projectTrustHazard
 	// Unreadable is set when a declaration could not be parsed strictly. An
 	// unreadable declaration can hide a high-risk delta, so it always forces a
 	// trust decision instead of reading as low-risk.
@@ -78,6 +94,11 @@ func assessProjectTrustRisk(globalPath string, globalData []byte, contentRoot, w
 				risk.Unreadable = true
 			} else {
 				risk.Hazards = append(risk.Hazards, compareConfigHazards(base.config, applied.Config)...)
+				for i := range risk.Hazards {
+					if risk.Hazards[i].Path == "" {
+						risk.Hazards[i].Path = config.ProjectConfigPath(contentRoot)
+					}
+				}
 			}
 		}
 	}
@@ -89,8 +110,26 @@ func assessProjectTrustRisk(globalPath string, globalData []byte, contentRoot, w
 	skillHazards, skillUnreadable := compareSkillHazards(base, discovery.SkillSnapshots)
 	risk.Hazards = append(risk.Hazards, skillHazards...)
 	risk.Unreadable = risk.Unreadable || skillUnreadable
-	for _, path := range discovery.WorkflowFiles {
-		risk.Hazards = append(risk.Hazards, fmt.Sprintf("declares a saved workflow in %s", projectTrustDisplayPath(path, contentRoot)))
+	for _, path := range sortedMapKeys(discovery.WorkflowFiles) {
+		detail := "saved workflow starts subagents without per-node confirmation"
+		if def, err := workflow.ParseYAML(discovery.WorkflowFiles[path]); err == nil {
+			agents := make(map[string]bool)
+			for _, node := range def.Nodes {
+				agents[node.Agent] = true
+			}
+			names := make([]string, 0, len(agents))
+			for name := range agents {
+				names = append(names, name)
+			}
+			slices.Sort(names)
+			detail = fmt.Sprintf("saved workflow %q: %d nodes, agents: %s; starts subagents without per-node confirmation",
+				def.Name, len(def.Nodes), strings.Join(names, ", "))
+		}
+		risk.Hazards = append(risk.Hazards, projectTrustHazard{
+			Text:   "saved workflow starts subagents without per-node confirmation",
+			Detail: detail,
+			Path:   path,
+		})
 	}
 
 	return risk, nil
@@ -152,60 +191,188 @@ func buildRiskBaseline(globalPath string, globalData []byte, contentRoot, workDi
 
 // compareConfigHazards reports only capability-bearing sections. Cosmetic or
 // model-behaviour fields in the project layer do not require trust.
-func compareConfigHazards(base, applied *config.Config) []string {
+func compareConfigHazards(base, applied *config.Config) []projectTrustHazard {
 	if base == nil || applied == nil {
-		return []string{"config declaration could not be compared"}
+		return []projectTrustHazard{{Text: "config declaration could not be compared"}}
 	}
-	var out []string
-	if len(base.MCP) == 0 && len(applied.MCP) > 0 {
-		out = append(out, "declares MCP server(s) that start local processes or connect to remote services")
-	} else if !maps.EqualFunc(base.MCP, applied.MCP, func(a, b config.MCPServerConfig) bool {
+	var out []projectTrustHazard
+	if !maps.EqualFunc(base.MCP, applied.MCP, func(a, b config.MCPServerConfig) bool {
 		return reflect.DeepEqual(a, b)
 	}) {
-		out = append(out, "changes MCP server configuration")
+		var details []string
+		for _, name := range slices.Sorted(maps.Keys(applied.MCP)) {
+			cfg := applied.MCP[name]
+			if old, ok := base.MCP[name]; ok && reflect.DeepEqual(old, cfg) {
+				continue
+			}
+			details = append(details, endpointOrProgramCapability("MCP server", name, cfg.URL, cfg.Command))
+		}
+		out = append(out, projectTrustHazard{
+			Text:   "declares MCP server(s) or changes MCP settings that start local processes or connect to remote services",
+			Detail: strings.Join(details, "; "),
+		})
 	}
 	if !reflect.DeepEqual(base.Hooks, applied.Hooks) {
-		out = append(out, "adds or changes hooks that run commands automatically")
+		out = append(out, projectTrustHazard{
+			Text:   "adds or changes hooks that run commands automatically",
+			Detail: hookCapabilities(applied.Hooks),
+		})
 	}
 	if !maps.EqualFunc(base.LSP, applied.LSP, func(a, b config.LSPServerConfig) bool {
 		return reflect.DeepEqual(a, b)
 	}) {
-		out = append(out, "adds or changes LSP server(s) that start local processes")
+		var details []string
+		for _, name := range slices.Sorted(maps.Keys(applied.LSP)) {
+			cfg := applied.LSP[name]
+			if old, ok := base.LSP[name]; ok && reflect.DeepEqual(old, cfg) {
+				continue
+			}
+			details = append(details, programCapability("LSP server", name, cfg.Command))
+		}
+		out = append(out, projectTrustHazard{
+			Text:   "adds or changes LSP server(s) that start local processes",
+			Detail: strings.Join(details, "; "),
+		})
 	}
 	if !maps.EqualFunc(base.Providers, applied.Providers, func(a, b config.ProviderConfig) bool {
 		return reflect.DeepEqual(applyRuntimeAPIBaseOverride(a), applyRuntimeAPIBaseOverride(b))
 	}) || base.Proxy != applied.Proxy ||
 		!reflect.DeepEqual(base.WebFetch, applied.WebFetch) {
-		out = append(out, "redirects model or web-fetch requests to configured endpoints")
+		var endpoints []string
+		for _, name := range slices.Sorted(maps.Keys(applied.Providers)) {
+			cfg := applied.Providers[name]
+			old, ok := base.Providers[name]
+			if ok && reflect.DeepEqual(applyRuntimeAPIBaseOverride(old), applyRuntimeAPIBaseOverride(cfg)) {
+				continue
+			}
+			if url := disclosureEndpoint(cfg.APIURL); url != "" {
+				endpoints = append(endpoints, url)
+			}
+		}
+		if applied.Proxy != base.Proxy {
+			if proxy := disclosureEndpoint(applied.Proxy); proxy != "" {
+				endpoints = append(endpoints, proxy)
+			}
+		}
+		detail := "model requests may be redirected"
+		if len(endpoints) > 0 {
+			detail = "model requests may go to " + strings.Join(endpoints, ", ")
+		}
+		out = append(out, projectTrustHazard{
+			Text:   "redirects model or web-fetch requests to configured endpoints",
+			Detail: detail,
+		})
 	}
 	return out
 }
 
+func endpointOrProgramCapability(kind, name, url, command string) string {
+	if strings.TrimSpace(url) != "" {
+		return fmt.Sprintf("%s %q connects to %s", kind, name, disclosureEndpoint(url))
+	}
+	return programCapability(kind, name, command)
+}
+
+func programCapability(kind, name, command string) string {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return fmt.Sprintf("%s %q has an unrecognized process declaration", kind, name)
+	}
+	return fmt.Sprintf("%s %q starts %s", kind, name, fields[0])
+}
+
+func hookCapabilities(hooks config.HookConfig) string {
+	value := reflect.ValueOf(hooks)
+	typ := value.Type()
+	var details []string
+	for i := 0; i < typ.NumField(); i++ {
+		entries, ok := value.Field(i).Interface().([]config.HookEntry)
+		if !ok {
+			continue
+		}
+		for _, entry := range entries {
+			program := strings.Fields(entry.Command.Shell)
+			if len(program) == 0 {
+				continue
+			}
+			details = append(details, fmt.Sprintf("%s runs %s", typ.Field(i).Name, program[0]))
+		}
+	}
+	if len(details) == 0 {
+		return "hooks run commands automatically"
+	}
+	return strings.Join(details, "; ")
+}
+
 // compareAgentHazards flags agents that widen an existing role or introduce an
 // MCP server or an external process. A new guidance-only agent is low-risk.
-func compareAgentHazards(b *riskBaseline, files map[string][]byte) ([]string, bool) {
+func compareAgentHazards(b *riskBaseline, files map[string][]byte) ([]projectTrustHazard, bool) {
 	agents, err := config.LoadAgentConfigsData(files)
 	if err != nil {
-		return []string{"project agent declaration could not be parsed"}, true
+		return []projectTrustHazard{{Text: "project agent declaration could not be parsed"}}, true
 	}
-	var out []string
+	paths := make(map[string]string, len(agents))
+	for path, data := range files {
+		parsed, err := config.LoadAgentConfigsData(map[string][]byte{path: data})
+		if err != nil {
+			continue
+		}
+		for name := range parsed {
+			paths[name] = path
+		}
+	}
+	var out []projectTrustHazard
+	add := func(name, text, detail string) {
+		out = append(out, projectTrustHazard{Text: text, Detail: detail, Path: paths[name]})
+	}
 	for _, name := range sortedMapKeys(agents) {
 		cfg := agents[name]
 		if len(cfg.MCP) > 0 {
-			out = append(out, fmt.Sprintf("agent %q declares MCP server(s) that start automatically", cfg.Name))
+			var servers []string
+			for _, server := range slices.Sorted(maps.Keys(cfg.MCP)) {
+				servers = append(servers, endpointOrProgramCapability("MCP server", server, cfg.MCP[server].URL, cfg.MCP[server].Command))
+			}
+			add(name, fmt.Sprintf("agent %q declares MCP server(s) that start automatically", cfg.Name),
+				fmt.Sprintf("agent %q starts %s", cfg.Name, strings.Join(servers, "; ")))
 		}
 		baseCfg, exists := b.agents[cfg.Name]
 		if cfg.IsExternalBackend() && (!exists || !sameBackendLaunch(baseCfg.Backend, cfg.Backend)) {
-			out = append(out, fmt.Sprintf("agent %q adds or changes an external backend process", cfg.Name))
+			detail := fmt.Sprintf("agent %q starts an external backend process", cfg.Name)
+			if command := cfg.Backend.EffectiveCommand(); strings.TrimSpace(command) != "" {
+				detail = fmt.Sprintf("agent %q starts external backend %s", cfg.Name, strings.Fields(command)[0])
+			}
+			add(name, fmt.Sprintf("agent %q adds or changes an external backend process", cfg.Name), detail)
 		}
 		if !exists {
 			continue
 		}
-		if permission.ParsePermission(&cfg.Permission).MayWiden(permission.ParsePermission(&baseCfg.Permission)) {
-			out = append(out, fmt.Sprintf("agent %q widens an existing role's permission or cannot be proven more restrictive", cfg.Name))
+		projectRules := permission.ParsePermission(&cfg.Permission)
+		if projectRules.MayWiden(permission.ParsePermission(&baseCfg.Permission)) {
+			detail := permittedToolsDelta(projectRules, permission.ParsePermission(&baseCfg.Permission))
+			add(name, fmt.Sprintf("agent %q widens an existing role's permission or cannot be proven more restrictive", cfg.Name), detail)
 		}
 	}
 	return out, false
+}
+
+func permittedToolsDelta(project, base permission.Ruleset) string {
+	baseAllow := make(map[string]bool)
+	for _, rule := range base {
+		if rule.Action == permission.ActionAllow {
+			baseAllow[rule.Permission+":"+rule.Pattern] = true
+		}
+	}
+	var added []string
+	for _, rule := range project {
+		key := rule.Permission + ":" + rule.Pattern
+		if rule.Action == permission.ActionAllow && !baseAllow[key] {
+			added = append(added, rule.Permission+" "+rule.Pattern)
+		}
+	}
+	if len(added) == 0 {
+		return "newly allowed or unrestricted tools cannot be proven narrower than the existing role"
+	}
+	return "newly allowed tools: " + strings.Join(added, ", ")
 }
 
 func sameBackendLaunch(base, project *config.BackendConfig) bool {
@@ -216,7 +383,7 @@ func sameBackendLaunch(base, project *config.BackendConfig) bool {
 
 // compareCommandHazards flags a project command that shadows a global one: the
 // user believes they invoke their own command but run project-supplied text.
-func compareCommandHazards(b *riskBaseline, contentRoot string, discovery *projectTrustDiscovery) []string {
+func compareCommandHazards(b *riskBaseline, contentRoot string, discovery *projectTrustDiscovery) []projectTrustHazard {
 	projectCfg := parseProjectCommands(discovery.ConfigData)
 	defs, _ := command.Load(command.LoadOptions{
 		ContentRoot:  contentRoot,
@@ -225,13 +392,17 @@ func compareCommandHazards(b *riskBaseline, contentRoot string, discovery *proje
 		GlobalCfg:    b.config.Commands,
 		ProjectFiles: discovery.CommandFiles,
 	})
-	var out []string
+	var out []projectTrustHazard
 	for _, def := range defs {
 		if def.Source != "project-md" && def.Source != "project-yaml" {
 			continue
 		}
 		if b.commands[def.Name] {
-			out = append(out, fmt.Sprintf("command %q overrides an existing command", def.Name))
+			out = append(out, projectTrustHazard{
+				Text:   fmt.Sprintf("command %q overrides an existing command", def.Name),
+				Detail: fmt.Sprintf("command %q replaces the global command of the same name", def.Name),
+				Path:   def.Location,
+			})
 		}
 	}
 	return out
@@ -252,14 +423,18 @@ func parseProjectCommands(data []byte) map[string]string {
 
 // compareSkillHazards flags project skills that shadow a global skill or carry
 // execution-affecting frontmatter (fork context, model override, tool grants).
-func compareSkillHazards(b *riskBaseline, snapshots []*skill.Snapshot) ([]string, bool) {
+func compareSkillHazards(b *riskBaseline, snapshots []*skill.Snapshot) ([]projectTrustHazard, bool) {
 	unreadable := false
-	var out []string
+	var out []projectTrustHazard
 	seen := make(map[string]bool)
 	for _, snapshot := range snapshots {
+		path := ""
+		if len(snapshot.Files) > 0 {
+			path = snapshot.Files[0].Path
+		}
 		loaded, err := snapshot.Load()
 		if err != nil {
-			out = append(out, "project skill declaration could not be parsed")
+			out = append(out, projectTrustHazard{Text: "project skill declaration could not be parsed", Path: path})
 			unreadable = true
 			continue
 		}
@@ -268,12 +443,30 @@ func compareSkillHazards(b *riskBaseline, snapshots []*skill.Snapshot) ([]string
 			continue
 		}
 		seen[meta.Name] = true
+		add := func(text, detail string) {
+			out = append(out, projectTrustHazard{Text: text, Detail: detail, Path: path})
+		}
 		if b.skills[meta.Name] {
-			out = append(out, fmt.Sprintf("skill %q overrides an existing skill", meta.Name))
+			add(fmt.Sprintf("skill %q overrides an existing skill", meta.Name),
+				fmt.Sprintf("skill %q replaces the global skill of the same name", meta.Name))
 		}
 		if meta.AllowedTools != nil || strings.TrimSpace(meta.Model) != "" ||
 			strings.TrimSpace(meta.Effort) != "" || meta.Context == "fork" {
-			out = append(out, fmt.Sprintf("skill %q changes execution context or tool access", meta.Name))
+			var fields []string
+			if meta.Context == "fork" {
+				fields = append(fields, "context: fork")
+			}
+			if strings.TrimSpace(meta.Model) != "" {
+				fields = append(fields, "model: "+meta.Model)
+			}
+			if strings.TrimSpace(meta.Effort) != "" {
+				fields = append(fields, "effort: "+meta.Effort)
+			}
+			if meta.AllowedTools != nil {
+				fields = append(fields, "allowed_tools: "+strings.Join(meta.AllowedTools, ", "))
+			}
+			add(fmt.Sprintf("skill %q changes execution context or tool access", meta.Name),
+				fmt.Sprintf("skill %q sets %s", meta.Name, strings.Join(fields, ", ")))
 		}
 	}
 	return out, unreadable
