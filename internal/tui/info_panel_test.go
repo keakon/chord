@@ -419,7 +419,7 @@ func TestRenderInfoPanelCollapsibleSectionsIndentContentNotHeaders(t *testing.T)
 		{title: "▼ TODOS", want: "   ▶ Investigate spacing"},
 		{title: "▼ SKILLS", want: "   ○ go-expert"},
 		{title: "▼ CHANGED FILES", want: "   foo.go +2 -1"},
-		{title: "▼ AGENTS", want: "   ▸ ○ builder"},
+		{title: "▼ AGENTS", want: " ▸ ○ builder"},
 	}
 	for _, tc := range cases {
 		section := infoPanelSectionLines(rawLines, tc.title)

@@ -201,7 +201,13 @@ func (s Sidebar) buildInfoPanelRenderedLines(innerWidth int) []sidebarRenderedLi
 		line, reason := sidebarEntryText(entry, isFocused, innerWidth)
 
 		if isFocused {
-			line = infoPanelAgentRowStyle(entry, true).Width(innerWidth).Render(line)
+			// Keep the pointer visible even when the agent color matches the panel.
+			marker, label, _ := strings.Cut(line, " ")
+			line = currentStyles.InfoPanelAgentFocusedStyle.Render(marker)
+			if label != "" {
+				line += infoPanelAgentRowStyle(entry, true).Render(" " + label)
+			}
+			line = currentStyles.InfoPanelLineBg.Width(innerWidth).Render(line)
 		} else if entry.ID == "main" {
 			line = infoPanelAgentRowStyle(entry, false).Width(innerWidth).Render(line)
 		} else {

@@ -114,7 +114,7 @@ func TestSidebarReasonRowOwnershipAndFocusOrder(t *testing.T) {
 }
 
 func TestSidebarDefaultPanelPreservesNestedNames(t *testing.T) {
-	rowWidth := rightPanelWidth - 2 - infoPanelCollapsibleContentInset - 2
+	rowWidth := rightPanelWidth - 2 - 2
 	for _, state := range []string{string(agent.SubAgentStateWaitingMain), string(agent.SubAgentStateWaitingDescendant)} {
 		for _, depth := range []int{1, 2, 3} {
 			entry := SidebarEntry{ID: "worker", TaskDesc: "Implement API", Status: state, TreeDepth: depth, AwaitingOwnerReason: "Choose an interface"}

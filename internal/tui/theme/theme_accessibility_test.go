@@ -48,6 +48,7 @@ func TestDefaultThemeReadableTextContrast(t *testing.T) {
 		{"key hint", theme.ConfirmToolFg, theme.DialogBg},
 		{"primary action", theme.DialogPrimaryFg, theme.DialogBg},
 		{"danger action", theme.DialogDangerFg, theme.DialogBg},
+		{"agent focus marker", theme.SidebarFocusedFg, theme.InfoPanelBg},
 		{"assistant badge", theme.LabelBadgeFg, theme.AssistantLabelBg},
 		{"thinking body", theme.ThinkingCardFg, theme.ThinkingCardBg},
 	} {

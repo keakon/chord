@@ -276,9 +276,7 @@ func TestRenderInfoPanelAgentsPreserveInfoPanelBackground(t *testing.T) {
 		t.Fatalf("AGENTS sub-agent row = %q, want %q", section[1], "◇ ship tests")
 	}
 
-	if !strings.Contains(rendered, currentStyles.InfoPanelAgentFocusedStyle.Render("▸ ○ builder")) {
-		t.Fatalf("AGENTS focused line should use info-panel-aware style; want styled content in output")
-	}
+	assertInfoPanelRowPainted(t, rendered, "▸ ○ builder", "focused agent")
 	entryPrefix := currentStyles.InfoPanelAgentEntryStyle.Render("  ◇ ship tests")
 	if !strings.Contains(rendered, entryPrefix) {
 		t.Fatalf("AGENTS sub-agent line should preserve info-panel background with collapsible content indent; want %q in output", entryPrefix)
@@ -309,27 +307,27 @@ func TestRenderInfoPanelAgentsRefreshWhenFocusChangesWithoutModelChange(t *testi
 	m := NewModel(backend)
 	m.sidebar.Update([]agent.SubAgentInfo{{InstanceID: "agent-1", TaskDesc: "ship tests"}}, "main", "builder")
 
-	before := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(48, 24)), "▼ AGENTS")
+	before := infoPanelSectionLines(infoPanelRawLines(m.renderInfoPanel(48, 24)), "▼ AGENTS")
 	if len(before) < 2 {
 		t.Fatalf("AGENTS section before focus switch = %#v, want rows", before)
 	}
-	if before[0] != "▸ ○ builder" {
-		t.Fatalf("AGENTS main row before focus switch = %q, want %q", before[0], "▸ ○ builder")
+	if before[0] != " ▸ ○ builder" {
+		t.Fatalf("AGENTS main row before focus switch = %q, want %q", before[0], " ▸ ○ builder")
 	}
-	if before[1] != "◇ ship tests" {
-		t.Fatalf("AGENTS sub-agent row before focus switch = %q, want %q", before[1], "◇ ship tests")
+	if before[1] != "   ◇ ship tests" {
+		t.Fatalf("AGENTS sub-agent row before focus switch = %q, want %q", before[1], "   ◇ ship tests")
 	}
 
 	m.setFocusedAgent("agent-1")
-	after := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(48, 24)), "▼ AGENTS")
+	after := infoPanelSectionLines(infoPanelRawLines(m.renderInfoPanel(48, 24)), "▼ AGENTS")
 	if len(after) < 2 {
 		t.Fatalf("AGENTS section after focus switch = %#v, want rows", after)
 	}
-	if after[0] != "○ builder" {
-		t.Fatalf("AGENTS main row after focus switch = %q, want %q", after[0], "○ builder")
+	if after[0] != "   ○ builder" {
+		t.Fatalf("AGENTS main row after focus switch = %q, want %q", after[0], "   ○ builder")
 	}
-	if after[1] != "▸ ◇ ship tests" {
-		t.Fatalf("AGENTS sub-agent row after focus switch = %q, want %q", after[1], "▸ ◇ ship tests")
+	if after[1] != " ▸ ◇ ship tests" {
+		t.Fatalf("AGENTS sub-agent row after focus switch = %q, want %q", after[1], " ▸ ◇ ship tests")
 	}
 }
 
@@ -414,6 +412,29 @@ func TestRenderInfoPanelAgentsApplyConfiguredColorToNonFocusedRows(t *testing.T)
 	want := infoPanelAgentRowStyle(SidebarEntry{ID: "agent-1", Color: "196"}, false).Render("  ◇ agent-1")
 	if !strings.Contains(rendered, want) {
 		t.Fatalf("AGENTS non-focused row should use configured color; want %q in %q", want, rendered)
+	}
+}
+
+func TestInfoPanelAgentFocusMarkerKeepsThemeColor(t *testing.T) {
+	m := NewModel(newInfoPanelAgent())
+	color := currentStyles.Palette.InfoPanelBg
+	m.sidebar.Update([]agent.SubAgentInfo{{InstanceID: "worker", Color: color, State: "completed"}}, "worker", "builder")
+
+	rows := m.sidebar.buildInfoPanelRenderedLines(32)
+	cells := drawLineCells(t, rows[1].Text)
+	for _, tc := range []struct {
+		col   int
+		glyph string
+		fg    string
+	}{
+		{0, "▸", currentStyles.Palette.SidebarFocusedFg},
+		{2, "✓", color},
+		{4, "w", color},
+	} {
+		cell := cells[tc.col]
+		if cell.Content != tc.glyph || !colorsEqual(cell.Style.Fg, colorOfTheme(tc.fg)) {
+			t.Errorf("column %d = %q fg %v, want %q fg %s", tc.col, cell.Content, cell.Style.Fg, tc.glyph, tc.fg)
+		}
 	}
 }
 

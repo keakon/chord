@@ -623,7 +623,8 @@ func (m *Model) buildInfoPanelAgentListBlockWithHits(lineW int) (string, []infoP
 	if !m.sidebar.Visible() {
 		return "", nil
 	}
-	agentRows := m.sidebar.buildInfoPanelRenderedLines(lineW - infoPanelCollapsibleContentInset - 2)
+	// The two-cell focus marker occupies the section's usual content inset.
+	agentRows := m.sidebar.buildInfoPanelRenderedLines(lineW - 2)
 	if len(agentRows) == 0 {
 		return "", nil
 	}
@@ -642,7 +643,7 @@ func (m *Model) buildInfoPanelAgentListBlockWithHits(lineW int) (string, []infoP
 	var rowHits []infoPanelAgentRowHitBox
 	for _, row := range agentRows {
 		lineIndex := len(blockLines)
-		blockLines = append(blockLines, renderInfoPanelCollapsibleContentLine(lineW, row.Text))
+		blockLines = append(blockLines, currentStyles.InfoPanelLineBg.Width(lineW).Render(row.Text))
 		if row.AgentID != "" {
 			rowHits = append(rowHits, infoPanelAgentRowHitBox{
 				agentID:   row.AgentID,
