@@ -22,12 +22,30 @@ func TestFormatUsageThroughput(t *testing.T) {
 		{"integer range", 80, second, "80"},
 		{"large", 100, second, "100"},
 		{"ten threshold", 10, second, "10"},
-		{"one decimal below ten", 5, second, "5.0"},
+		{"whole number below ten", 5, second, "5"},
 		{"slow one decimal", 1, 2 * second, "0.5"},
 	}
 	for _, tc := range cases {
 		if got := formatUsageThroughput(tc.tokens, tc.requestNs); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFormatUsageMetricValueOmitsZeroFraction(t *testing.T) {
+	for _, tc := range []struct {
+		value float64
+		want  string
+	}{
+		{0.5, "0.5"},
+		{2.5, "2.5"},
+		{2, "2"},
+		{9.0, "9"},
+		{9.96, "10"},
+		{10, "10"},
+	} {
+		if got := formatUsageMetricValue(tc.value); got != tc.want {
+			t.Errorf("value %v: got %q, want %q", tc.value, got, tc.want)
 		}
 	}
 }

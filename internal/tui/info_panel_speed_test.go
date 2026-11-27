@@ -35,10 +35,10 @@ func TestModelSpeedLineSelectsExactModelRef(t *testing.T) {
 		ref  string
 		want string
 	}{
-		{"provider/model-1", "tok/s: 200\nTTFT: 2.0s"},
+		{"provider/model-1", "tok/s: 200\nTTFT: 2s"},
 		{"provider/model-2", "tok/s: 100\nTTFT: 2.5s"},
-		{"other/model-1", "tok/s: 50\nTTFT: 3.0s"},
-		{"provider/model-1@high", "tok/s: 25\nTTFT: 5.0s"},
+		{"other/model-1", "tok/s: 50\nTTFT: 3s"},
+		{"provider/model-1@high", "tok/s: 25\nTTFT: 5s"},
 		{"provider/model-fast", "TTFT: 40ms"},
 		{"provider/model-slow", "TTFT: 72s"},
 	} {
@@ -73,6 +73,19 @@ func TestModelSpeedLineTTFTUnitBoundaries(t *testing.T) {
 				t.Fatalf("speed line = %q, want %q", text, tt.want)
 			}
 		})
+	}
+}
+
+func TestModelSpeedLineOmitsZeroFraction(t *testing.T) {
+	const ref = "provider/model"
+	stats := analytics.SessionStats{ByModel: map[string]*analytics.ModelStats{
+		ref: {
+			ThroughputTokens: 5, ThroughputNs: int64(time.Second), ThroughputSamples: 1,
+			FirstOutputTotalNs: int64(9 * time.Second), FirstOutputSamples: 1,
+		},
+	}}
+	if text := stripInfoPanelLinePadding(renderModelSpeedLine(40, stats, ref)); text != "tok/s: 5\nTTFT: 9s" {
+		t.Fatalf("whole-number speed line = %q, want %q", text, "tok/s: 5\nTTFT: 9s")
 	}
 }
 
@@ -139,7 +152,7 @@ func TestInfoPanelModelSpeedFollowsDisplayRef(t *testing.T) {
 
 	backend.state.DisplayRef = "other/model-1"
 	text = stripInfoPanelLinePadding(m.buildInfoPanelModelBlock(40, backend.usage))
-	if !strings.HasSuffix(text, "tok/s: 50\nTTFT: 3.0s") {
+	if !strings.HasSuffix(text, "tok/s: 50\nTTFT: 3s") {
 		t.Fatalf("model block after provider switch = %q, want other provider metrics", text)
 	}
 	backend.state.DisplayRef = "provider/model-3"
@@ -160,11 +173,11 @@ func TestInfoPanelModelSpeedInvalidatesCachedPanel(t *testing.T) {
 	}
 	backend.usage.ByModel["provider/model-1"].FirstOutputTotalNs = int64(6 * time.Second)
 	third := m.renderInfoPanel(40, 40)
-	if second == third || !strings.Contains(ansi.Strip(third), "TTFT: 3.0s") {
-		t.Fatalf("updated panel = %q, want TTFT refreshed to 3.0s", ansi.Strip(third))
+	if second == third || !strings.Contains(ansi.Strip(third), "TTFT: 3s") {
+		t.Fatalf("updated panel = %q, want TTFT refreshed to 3s", ansi.Strip(third))
 	}
 	backend.usage.ByModel["provider/model-1"].ThroughputSamples = 0
-	if text := ansi.Strip(m.renderInfoPanel(40, 40)); strings.Contains(text, "tok/s") || !strings.Contains(text, "TTFT: 3.0s") {
+	if text := ansi.Strip(m.renderInfoPanel(40, 40)); strings.Contains(text, "tok/s") || !strings.Contains(text, "TTFT: 3s") {
 		t.Fatalf("panel without throughput samples = %q, want TTFT only", text)
 	}
 	backend.usage.ByModel["provider/model-1"].FirstOutputSamples = 0

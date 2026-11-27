@@ -195,8 +195,8 @@ func usageSpeedColumns() []overlaylist.Column {
 }
 
 // formatUsageThroughput renders the duration-weighted rate output ÷ request
-// wall time: integers from ten tokens/s up, one decimal below, and "—"
-// without an eligible sample.
+// wall time: integers from ten tokens/s up, one decimal below only when the
+// fraction is non-zero, and "—" without an eligible sample.
 func formatUsageThroughput(tokens, requestNs int64) string {
 	if tokens <= 0 || requestNs <= 0 {
 		return "—"
@@ -212,7 +212,7 @@ func formatUsageMetricValue(value float64) string {
 	if value >= 10 {
 		return fmt.Sprintf("%.0f", value)
 	}
-	return fmt.Sprintf("%.1f", value)
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", value), ".0")
 }
 
 // formatUsageFirstOutput renders the average first-visible-output latency:
