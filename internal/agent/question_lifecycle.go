@@ -521,11 +521,3 @@ func (a *MainAgent) consumeQuestionResults(ids []string) {
 	}
 	a.updateQuestionCompletionGate()
 }
-
-func questionCompactionMessages(msgs []message.Message) []message.Message {
-	visible := filterQuestionStateMessages(msgs)
-	for i := range visible {
-		visible[i].Question = nil
-	}
-	return visible
-}

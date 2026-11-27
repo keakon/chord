@@ -112,7 +112,7 @@ func TestQuestionResultRequestSnapshotAndRetry(t *testing.T) {
 	if !slices.Equal(questionResultsInMessages(first), []string{resultID}) || !slices.Equal(questionResultsInMessages(retry), []string{resultID}) || !a.questions.unconsumed[resultID] {
 		t.Fatal("retry lost decision or consumed early")
 	}
-	wire := questionCompactionMessages(a.ctxMgr.Snapshot())
+	wire := compactionMessages(a.ctxMgr.Snapshot())
 	for _, m := range wire {
 		if len(m.Question) != 0 || m.Kind == message.KindQuestionState {
 			t.Fatal("compaction leaked local metadata")

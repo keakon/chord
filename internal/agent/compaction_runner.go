@@ -325,14 +325,14 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 		}, nil
 	}
 
-	headSnapshot := questionCompactionMessages(snapshot[:headSplit])
+	headSnapshot := compactionMessages(snapshot[:headSplit])
 
 	evidenceItems = applyCompactionProfileToEvidence(profile, evidenceItems)
 	// Anchors are inherited from the previous checkpoint rather than re-derived,
 	// so recursive compaction cannot erode the original request or a standing
 	// constraint one summary at a time.
 	sessionAnchors := buildCompactionAnchors(latestCompactionAnchors(snapshot), originalRequest, evidenceItems)
-	recentTail := questionCompactionMessages(snapshot[headSplit:])
+	recentTail := compactionMessages(snapshot[headSplit:])
 	keyFiles := extractCompactionKeyFileCandidates(snapshot, a.effectiveToolBaseDir(), 8)
 	head, evidenceMsgs := splitMessagesForCompactionWithSelections(headSnapshot, nil, evidenceItems)
 	if len(head) == 0 {
@@ -683,11 +683,10 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) error {
 		newMessages := make([]message.Message, 0, len(d.NewMessages)+len(tail))
 		newMessages = append(newMessages, d.NewMessages...)
 		newMessages = append(newMessages, tail...)
-		// A successful compaction ends the pressure cycle the notice rows were
-		// written for: a row surviving in the retained tail would keep
-		// replaying pre-apply pressure text as if it described the fresh
-		// window, which is the stale reminder the new window must not inherit.
-		newMessages = dropContextNoticeMessages(newMessages)
+		// A successful compaction starts a fresh context window. Pressure and
+		// progress notices describe the old window and must not survive in the
+		// checkpoint or its retained tail.
+		newMessages = dropCompactionTransientNotices(newMessages)
 		newMessages = retainQuestionFacts(questionHistory, newMessages)
 		newMessages = retainDirectoryInstructionFacts(questionHistory, newMessages)
 		activationHistory := append(append([]message.Message(nil), questionHistory...), tail...)
