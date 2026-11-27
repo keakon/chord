@@ -1039,6 +1039,53 @@ func TestRenderAssistantInlineMarkdownKeepsCardBackgroundOnTrailingPadding(t *te
 	}
 }
 
+// U+671F encodes as E6 9C 9F; raw bytes in an OSC 8 target truncate the link.
+func TestRenderAssistantUnicodeFileLinkKeepsVisibleHrefTargetAndCardBackground(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	const (
+		width      = 120
+		label      = "到期记录.md"
+		href       = "file:///sample/期.md#L19"
+		wantTarget = "file:///sample/%E6%9C%9F.md#L19"
+		tail       = "then continue reading"
+	)
+	block := &Block{Type: BlockAssistant, Content: "See [" + label + "](" + href + ") " + tail + "."}
+	lines := block.Render(width, "")
+	var cells uv.Line
+	visible := ""
+	for _, line := range lines {
+		buf := newScreenBuffer(width, 1)
+		uv.NewStyledString(line).Draw(buf, buf.Bounds())
+		cells = buf.Line(0)
+		visible = ""
+		for _, cell := range cells {
+			visible += cell.Content
+		}
+		if strings.Contains(visible, tail) {
+			break
+		}
+	}
+	if want := "See " + label + " " + href + " " + tail + "."; !strings.Contains(visible, want) {
+		t.Fatalf("decoded link line = %q, want visible %q", visible, want)
+	}
+	var linked strings.Builder
+	for _, cell := range cells {
+		if target := cell.Link.URL(); target != "" {
+			if target != wantTarget {
+				t.Fatalf("hyperlink target = %q, want %q", target, wantTarget)
+			}
+			linked.WriteString(cell.Content)
+		}
+	}
+	if got := linked.String(); got != label+href {
+		t.Fatalf("hyperlink covers %q, want %q", got, label+href)
+	}
+	last := cells[len(cells)-1]
+	if !colorsEqual(last.Style.Bg, colorOfTheme(currentStyles.Palette.AssistantCardBg)) {
+		t.Fatalf("card right edge background = %v, want assistant bg", last.Style.Bg)
+	}
+}
+
 func TestRenderAssistantTableKeepsEmailLinksInline(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	contentMarkdown = markdownrender.New(currentStyles.Palette)

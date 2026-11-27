@@ -22,7 +22,7 @@ require (
 	github.com/keakon/bubbles/v2 v2.2.1-fork.3
 	github.com/keakon/bubbletea/v2 v2.1.1-fork.1
 	github.com/keakon/dbus/v5 v5.2.3-fork.2
-	github.com/keakon/glamour/v2 v2.0.1-fork.3
+	github.com/keakon/glamour/v2 v2.0.1-fork.4
 	github.com/keakon/golog v0.4.1
 	github.com/keakon/lipgloss/v2 v2.1.0-fork.1
 	github.com/keakon/ultraviolet v0.0.1-fork.11
