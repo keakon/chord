@@ -689,11 +689,11 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 	notifyVisible := !cfg.Ruleset.IsDisabled(tools.NameNotify)
 
 	// Copy all base tools EXCEPT MainAgent-only tools that never belong in a
-	// SubAgent (`TodoWrite`, `Handoff`) plus delegation/control-plane tools
+	// SubAgent plus delegation/control-plane tools
 	// when this instance's depth/config does not allow nested delegation.
 	for _, t := range cfg.BaseTools.ListTools() {
 		switch t.Name() {
-		case tools.NameTodoWrite, tools.NameHandoff, tools.NameReadArtifact, tools.NameSaveArtifact, tools.NameCompactContext:
+		case tools.NameTodoWrite, tools.NameHandoff, tools.NameReadArtifact, tools.NameSaveArtifact, tools.NameCompactContext, tools.NameWorkflow:
 			// Skip MainAgent-only tools.
 		case tools.NameNotify:
 			// SubAgents get a dedicated Notify tool so owner-notify and

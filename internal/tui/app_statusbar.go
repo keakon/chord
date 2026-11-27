@@ -834,6 +834,9 @@ func (m *Model) renderStatusBarActivityLane(inputs statusBarInputs, effectiveWid
 	case m.viewport != nil && m.viewport.HasUserLocalShellPending():
 		m.statusBarSyntheticConnectingLogKey = ""
 		activityText = m.renderStatusBarLocalShell(availableCenter)
+	case m.focusedAgentID == "" && m.workflowProgress.active != 0:
+		m.statusBarSyntheticConnectingLogKey = ""
+		activityText = m.renderWorkflowActivity(availableCenter)
 	case (statusActivity.Type == "" || statusActivity.Type == agent.ActivityIdle) && m.focusedAgentCanShowIdleSince():
 		m.statusBarSyntheticConnectingLogKey = ""
 		cacheActivity = true

@@ -639,6 +639,7 @@ func (a *MainAgent) spawnMainLLMResponseGoroutine(turnCtx context.Context, turnI
 	if a.sessionExecutionPaused() {
 		return
 	}
+	a.stageSubAgentMailboxesForRequest()
 	turnCtx = llm.WithRequestStarted(turnCtx, func() {
 		count := a.requestStarts.Add(1)
 		a.sendEvent(Event{Type: eventSessionInputDispatched, Payload: count})

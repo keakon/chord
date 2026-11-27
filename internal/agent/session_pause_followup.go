@@ -118,14 +118,26 @@ func (a *MainAgent) resumePausedFollowupTask(taskID, summary string) (tools.Task
 		return tools.TaskHandle{}, fmt.Errorf("unknown task_id %q", taskID)
 	}
 	sub := a.subAgentByTaskID(taskID)
+	startNextAttempt := sub != nil
 	rehydrated := false
 	previous := ""
 	var err error
 	if sub == nil {
 		sub, previous, rehydrated, err = a.getOrRehydrateTask(record)
-	} else {
-		err = a.beginNextTaskAttemptForLiveSub(sub)
-		if err == nil {
+	}
+	if err != nil {
+		return tools.TaskHandle{}, err
+	}
+	return a.resumePausedFollowupRuntime(sub, taskID, summary, previous, rehydrated, startNextAttempt)
+}
+
+func (a *MainAgent) resumePausedFollowupRuntime(sub *SubAgent, taskID, summary, previous string, rehydrated, startNextAttempt bool) (tools.TaskHandle, error) {
+	var err error
+	registered := a.withRegisteredSubAgent(sub, func(sub *SubAgent) bool {
+		if startNextAttempt {
+			if err = a.beginNextTaskAttemptForLiveSub(sub); err != nil {
+				return false
+			}
 			var inputs []pendingUserMessage
 			for _, input := range a.PendingSessionInputs() {
 				if input.OwnerTaskID == taskID {
@@ -134,17 +146,21 @@ func (a *MainAgent) resumePausedFollowupTask(taskID, summary string) (tools.Task
 			}
 			sub.RestorePauseInputs(inputs)
 		}
-	}
-	if err != nil {
+		if err = a.acquireSubAgentSlot(sub); err != nil {
+			return false
+		}
+		a.markSubAgentReactivated(sub, summary)
+		sub.ContinueFromContext()
+		a.persistSubAgentMeta(sub)
+		a.syncTaskRecordFromSub(sub, "")
+		return true
+	})
+	if !registered {
+		if err == nil {
+			err = fmt.Errorf("SubAgent for task %s is no longer live; retry the follow-up", taskID)
+		}
 		return tools.TaskHandle{}, err
 	}
-	if err := a.acquireSubAgentSlot(sub); err != nil {
-		return tools.TaskHandle{}, err
-	}
-	a.markSubAgentReactivated(sub, summary)
-	sub.ContinueFromContext()
-	a.persistSubAgentMeta(sub)
-	a.syncTaskRecordFromSub(sub, "")
 	return tools.TaskHandle{Status: "resumed", TaskID: taskID, AgentID: sub.instanceID, PreviousAgentID: previous, Rehydrated: rehydrated, Message: "paused inputs restored and worker resumed"}, nil
 }
 

@@ -203,6 +203,10 @@ func (a *MainAgent) parkSubAgent(agentID string) bool {
 	}
 	removed := asSubAgent(a.subs.removeRuntimeLocked(agentID))
 	a.subs.taskRecords[sub.taskID] = cloneDurableTaskRecord(parkedRecord)
+	var change workflowTaskEvent
+	if !isTerminalSubAgentState(SubAgentState(parkedRecord.State)) {
+		change = a.workflowTaskChange(parkedRecord, a.subs.sessionEpoch)
+	}
 	a.subs.mu.Unlock()
 	if a.recoveryManager() != nil {
 		if err := a.persistSnapshotLocked(a.buildRecoverySnapshot); err != nil {
@@ -247,6 +251,7 @@ func (a *MainAgent) parkSubAgent(agentID string) bool {
 
 	a.orchestrationMetrics.recordPark(sub.taskID, parkedAt)
 	log.Debugf("parked quiescent subagent agent_id=%v task_id=%v state=%v", agentID, sub.taskID, sub.State())
+	a.notifyWorkflowTaskChanged(change)
 	return true
 }
 

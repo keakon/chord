@@ -366,6 +366,7 @@ func (a *MainAgent) releaseSubAgentAdmission(admission *subAgentAdmission) {
 	}
 	if a.governor != nil {
 		a.governor.releaseRuntime(false)
+		a.notifyWorkflowCapacity()
 	}
 }
 

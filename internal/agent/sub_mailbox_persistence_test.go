@@ -192,17 +192,75 @@ func TestMailboxAckFailureDoesNotMarkMessageConsumed(t *testing.T) {
 	}
 }
 
+func TestMailboxAckPreservesAndEnrichesReplyMetadata(t *testing.T) {
+	t.Parallel()
+	t.Run("later generic confirmation preserves reply", func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		want := SubAgentMailboxAckRecord{
+			MessageID: "msg-1", Outcome: mailboxAckOutcomeConsumed, TurnID: 1,
+			ReplyMessageID: "reply-1", ReplyToMailboxID: "msg-1", ReplySummary: "Approved",
+			ReplyKind: "decision",
+		}
+		if err := a.appendSubAgentMailboxAck(want); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.markSubAgentMailboxConsumed(want.MessageID); err != nil {
+			t.Fatal(err)
+		}
+		acks, err := loadSubAgentMailboxAcks(a.sessionDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := acks[want.MessageID]; got != want {
+			t.Fatalf("ack = %+v, want reply metadata preserved: %+v", got, want)
+		}
+	})
+	t.Run("later reply enriches generic confirmation", func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		if err := a.markSubAgentMailboxConsumed("msg-1"); err != nil {
+			t.Fatal(err)
+		}
+		want := SubAgentMailboxAckRecord{
+			MessageID: "msg-1", Outcome: mailboxAckOutcomeConsumed, TurnID: 2,
+			ReplyMessageID: "reply-2", ReplyToMailboxID: "msg-1", ReplySummary: "Approved",
+			ReplyKind: "decision",
+		}
+		if err := a.appendSubAgentMailboxAck(want); err != nil {
+			t.Fatal(err)
+		}
+		acks, err := loadSubAgentMailboxAcks(a.sessionDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := acks[want.MessageID]; got != want {
+			t.Fatalf("ack = %+v, want enriched reply metadata: %+v", got, want)
+		}
+	})
+}
+
 func TestMailboxAckFailureRequeuesActiveMailbox(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
-	blockedRoot := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blockedRoot, []byte("x"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	const consumedID, pendingID = "msg-1", "msg-2"
+	if err := a.markSubAgentMailboxConsumed(consumedID); err != nil {
+		t.Fatal(err)
 	}
-	a.sessionDir = blockedRoot
+	ackPath := filepath.Join(a.sessionDir, "subagents", "mailbox-acks.jsonl")
+	if err := os.Rename(ackPath, ackPath+".backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ackPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	a.activeSubAgentMailboxes = []*SubAgentMailboxMessage{{
-		MessageID: "msg-1",
+		MessageID: consumedID,
 		AgentID:   "worker-1",
 		TaskID:    "task-1",
+		Kind:      SubAgentMailboxKindCompleted,
+		Priority:  SubAgentMailboxPriorityUrgent,
+	}, {
+		MessageID: pendingID,
+		AgentID:   "worker-2",
+		TaskID:    "task-2",
 		Kind:      SubAgentMailboxKindCompleted,
 		Priority:  SubAgentMailboxPriorityUrgent,
 	}}
@@ -211,11 +269,11 @@ func TestMailboxAckFailureRequeuesActiveMailbox(t *testing.T) {
 
 	a.setIdleAndDrainPending()
 
-	if len(a.subAgentInbox.urgent) != 1 || a.subAgentInbox.urgent[0].MessageID != "msg-1" {
-		t.Fatalf("urgent inbox = %#v, want failed ack mailbox requeued", a.subAgentInbox.urgent)
+	if len(a.subAgentInbox.urgent) != 1 || a.subAgentInbox.urgent[0].MessageID != pendingID {
+		t.Fatalf("urgent inbox = %#v, want only unconfirmed mailbox %s requeued", a.subAgentInbox.urgent, pendingID)
 	}
-	if a.isSubAgentMailboxConsumed("msg-1") {
-		t.Fatal("mailbox was marked consumed despite failed ack")
+	if !a.isSubAgentMailboxConsumed(consumedID) || a.isSubAgentMailboxConsumed(pendingID) {
+		t.Fatal("ack failure changed which messages were consumed")
 	}
 }
 

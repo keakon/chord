@@ -144,14 +144,15 @@ type statusBarCopyRegionState struct {
 type infoPanelSectionID string
 
 const (
-	infoPanelSectionLSP    infoPanelSectionID = "lsp"
-	infoPanelSectionMCP    infoPanelSectionID = "mcp"
-	infoPanelSectionGit    infoPanelSectionID = "git"
-	infoPanelSectionTodos  infoPanelSectionID = "todos"
-	infoPanelSectionFiles  infoPanelSectionID = "files"
-	infoPanelSectionSkills infoPanelSectionID = "skills"
-	infoPanelSectionAgents infoPanelSectionID = "agents"
-	infoPanelSectionJobs   infoPanelSectionID = "jobs"
+	infoPanelSectionLSP       infoPanelSectionID = "lsp"
+	infoPanelSectionMCP       infoPanelSectionID = "mcp"
+	infoPanelSectionGit       infoPanelSectionID = "git"
+	infoPanelSectionTodos     infoPanelSectionID = "todos"
+	infoPanelSectionFiles     infoPanelSectionID = "files"
+	infoPanelSectionSkills    infoPanelSectionID = "skills"
+	infoPanelSectionAgents    infoPanelSectionID = "agents"
+	infoPanelSectionJobs      infoPanelSectionID = "jobs"
+	infoPanelSectionWorkflows infoPanelSectionID = "workflows"
 )
 
 type infoPanelSectionHitBox struct {
@@ -362,6 +363,8 @@ type Model struct {
 	preserveComposerStateOnNextRebuild bool
 
 	completionState
+	workflowCompletion workflowCompletionState
+	workflowProgress   workflowProgressState
 	activityRuntimeState
 	renderRuntimeState
 	renderCacheState
@@ -690,6 +693,7 @@ func NewModelWithSize(a agent.AgentForTUI, width, height int) Model {
 
 	m.refreshKittyTerminalMetrics()
 	m.invalidateDrawCaches()
+	m.syncWorkflowCompletionCapability()
 
 	ApplyTheme(theme)
 	m.input.SetWidth(m.width - 2)
@@ -989,10 +993,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	case workflowNotice:
 		return m, m.enqueueToast(msg.text, msg.level)
 	case workflowNamesRefreshedMsg:
-		if msg.err != nil {
-			return m, m.enqueueToast(msg.err.Error(), "error")
-		}
-		return m, nil
+		return m, m.applyWorkflowNames(msg)
 	case takeoverPreparedMsg:
 		return m, m.applyTakeoverPrepared(msg)
 	case takeoverWaitMsg:

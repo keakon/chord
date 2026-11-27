@@ -110,7 +110,7 @@ func TestDiscoverProjectTrustFindsAllSources(t *testing.T) {
 		}
 	}
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discoverProjectTrust: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestDiscoverProjectTrustFindsAllSources(t *testing.T) {
 
 func TestDiscoverProjectTrustWithoutInputs(t *testing.T) {
 	projectRoot := t.TempDir()
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discoverProjectTrust: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestGateReusesPreflightDeclineWithoutPromptingAgain(t *testing.T) {
 	writeGlobalConfigForTrustTest(t)
 	projectRoot := t.TempDir()
 	writeProjectConfigForTrustTest(t, projectRoot, "proxy: \"\"\n")
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestGateRejectsChangedInputsAfterPreflightTrustOnce(t *testing.T) {
 	writeGlobalConfigForTrustTest(t)
 	projectRoot := t.TempDir()
 	writeProjectConfigForTrustTest(t, projectRoot, "proxy: old\n")
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestLocalGateConfirmsChangedInputsAfterPreflightTrustOnce(t *testing.T) {
 	writeGlobalConfigForTrustTest(t)
 	projectRoot := t.TempDir()
 	writeProjectConfigForTrustTest(t, projectRoot, "proxy: old\n")
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestGateStoredAuthorizationMatches(t *testing.T) {
 	projectRoot := t.TempDir()
 	writeProjectConfigForTrustTest(t, projectRoot, "proxy: \"\"\n")
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestGateRejectsChangedProjectConfig(t *testing.T) {
 	projectRoot := t.TempDir()
 	writeProjectConfigForTrustTest(t, projectRoot, "proxy: \"\"\n")
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestDiscoverProjectTrustWithoutConfigFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -544,7 +544,7 @@ func TestGateSubdirectoryLaunchWithNewSkillNeedsReauthorization(t *testing.T) {
 	if err := os.WriteFile(path, []byte("---\nname: root-skill\ndescription: root helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -605,7 +605,7 @@ func TestFilterSkillDirsByTrustBlocksUncoveredDirs(t *testing.T) {
 	if err := os.WriteFile(skillA, []byte("---\nname: alpha\ndescription: alpha helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	authorized, err := discoverProjectTrust(rootA, rootA)
+	authorized, err := discoverProjectTrust(rootA, rootA, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -642,7 +642,7 @@ func TestProjectSkillLoaderChecksDeclarationChanges(t *testing.T) {
 	if err := os.WriteFile(skillMD, []byte("---\nname: commit\ndescription: commit helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -687,7 +687,7 @@ func TestRefreshSkillsForWorkDirSkipsUnauthorizedDirs(t *testing.T) {
 	if err := os.WriteFile(skillMD, []byte("---\nname: alpha\ndescription: alpha helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -742,7 +742,7 @@ func TestRefreshSkillsForWorkDirSkipsUncoveredDirsUnderTrustOnce(t *testing.T) {
 	if err := os.WriteFile(skillMD, []byte("---\nname: alpha\ndescription: alpha helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -798,7 +798,7 @@ func TestDoctorConfigShowsProjectTrustStatus(t *testing.T) {
 		t.Fatalf("expected the disclosed mcp server, got %s", out.String())
 	}
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -845,7 +845,7 @@ func TestDiscoverProjectTrustBindsSkillExtrasUnderDisclosureTypeError(t *testing
 		t.Fatal(err)
 	}
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discoverProjectTrust: %v", err)
 	}
@@ -873,7 +873,7 @@ func TestDiscoverProjectTrustFlagsUnboundSkillExtras(t *testing.T) {
 	// record them as unbound so the runtime side fails closed.
 	writeProjectConfigForTrustTest(t, projectRoot, "skills:\n  paths: 42\n")
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discoverProjectTrust: %v", err)
 	}
@@ -897,7 +897,7 @@ func TestDiscoverProjectTrustBindsValidExtrasAmongInvalidElements(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discoverProjectTrust: %v", err)
 	}
@@ -925,7 +925,7 @@ func TestDiscoverProjectTrustRejectsOversizedConfig(t *testing.T) {
 	// being read whole or silently truncated.
 	writeProjectConfigForTrustTest(t, projectRoot, strings.Repeat("x", maxProjectDeclarationFileBytes+1))
 
-	_, err := discoverProjectTrust(projectRoot, projectRoot)
+	_, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err == nil {
 		t.Fatal("an oversized project config must fail discovery")
 	}
@@ -950,7 +950,7 @@ func TestDiscoverProjectTrustRejectsOversizedDeclarationTotal(t *testing.T) {
 		}
 	}
 
-	_, err := discoverProjectTrust(projectRoot, projectRoot)
+	_, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err == nil {
 		t.Fatal("declarations beyond the total budget must fail discovery")
 	}
@@ -1042,7 +1042,7 @@ func TestDiscoverProjectTrustStopsAtSkillBudgetCrossing(t *testing.T) {
 			}
 			sentinel := filepath.Join(skillDir, "sentinel", "SKILL.md")
 			writeFile(sentinel, full+"x")
-			discovery, err := discoverProjectTrust(root, root)
+			discovery, err := discoverProjectTrust(root, root, false)
 			if discovery != nil || err == nil || !strings.Contains(err.Error(), "total limit") || strings.Contains(err.Error(), sentinel) {
 				t.Fatalf("discovery=%+v error=%v, want total-budget failure before the sentinel", discovery, err)
 			}

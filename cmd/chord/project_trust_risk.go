@@ -89,6 +89,9 @@ func assessProjectTrustRisk(globalPath string, globalData []byte, contentRoot, w
 	skillHazards, skillUnreadable := compareSkillHazards(base, discovery.SkillSnapshots)
 	risk.Hazards = append(risk.Hazards, skillHazards...)
 	risk.Unreadable = risk.Unreadable || skillUnreadable
+	for _, path := range discovery.WorkflowFiles {
+		risk.Hazards = append(risk.Hazards, fmt.Sprintf("declares a saved workflow in %s", projectTrustDisplayPath(path, contentRoot)))
+	}
 
 	return risk, nil
 }

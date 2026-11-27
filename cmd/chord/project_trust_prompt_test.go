@@ -70,7 +70,7 @@ providers:
   sample:
     api_url: https://example.invalid/v1
 `)
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -218,41 +218,56 @@ func TestRestoredSessionShowsQueuedImageAttachment(t *testing.T) {
 	}
 }
 
-// Stopping a background job leaves its result waiting for the next request.
-// Restore replays it through MailboxQueuedEvent before the switch clears the
-// waiting rows, so the restore projection has to rebuild them.
-func TestRestoredSessionShowsWaitingBackgroundResult(t *testing.T) {
+func TestStartupRestoreKeepsQueuedMailboxEvents(t *testing.T) {
 	base := &sessionControlAgent{messages: []message.Message{{Role: "user", Content: "earlier request"}}}
-	msg := agent.SubAgentMailboxMessage{
-		MessageID:    "background-job-1",
-		Kind:         agent.SubAgentMailboxKindBackgroundResult,
-		AgentID:      "job-1",
-		OwnerAgentID: "main",
-		Summary:      "Run production build",
+	background := agent.SubAgentMailboxMessage{
+		MessageID: "job-result-1",
+		Kind:      agent.SubAgentMailboxKindBackgroundResult,
+		AgentID:   "job-1",
+		Summary:   "Build finished",
+	}
+	progress := agent.SubAgentMailboxMessage{
+		MessageID: "worker-progress-1",
+		Kind:      agent.SubAgentMailboxKindProgress,
+		AgentID:   "worker-1",
+		Summary:   "Checking results",
 	}
 	backend := &restoredQueueStub{
 		sessionControlAgent: base,
 		resumePending:       true,
-		waitingMailboxes:    []agent.SubAgentMailboxMessage{msg},
 	}
 	backend.snapshot = restoredQueueSnapshot(base.InputDeliveryTarget(), nil)
 	m := NewModelWithSize(backend, 120, 30)
 
-	// The startup order the agent produces: the restore replay lands first,
-	// then the switch clears the queue, then the rebuild runs.
+	// A progress row or a spooled result can be absent from the in-memory
+	// inbox snapshot even though startup already replayed its durable row.
 	m.Update(agentEventBatchMsg{
-		{event: agent.MailboxQueuedEvent{Message: msg}},
+		{event: agent.MailboxQueuedEvent{Message: background}},
+		{event: agent.MailboxQueuedEvent{Message: progress}},
 		{event: agent.SessionSwitchStartedEvent{Kind: "resume", SessionID: "123"}},
 		{event: agent.SessionRestoredEvent{}},
 	})
 	m.Update(sessionRestoredRebuildMsg{reason: transcriptRestoreReasonStartup})
 
 	visible := m.visibleQueuedMailboxes()
-	if len(visible) != 1 {
-		t.Fatalf("visible queued mailboxes = %d, want the stopped job's result", len(visible))
+	if len(visible) != 2 || visible[0].MessageID != background.MessageID || visible[1].MessageID != progress.MessageID {
+		t.Fatalf("startup queued mailboxes = %+v, want the replayed result and progress", visible)
 	}
-	if visible[0].MessageID != "background-job-1" || visible[0].Summary != "Run production build" {
-		t.Fatalf("visible queued mailbox = %+v", visible[0])
+
+	next := agent.SubAgentMailboxMessage{
+		MessageID: "job-result-2",
+		Kind:      agent.SubAgentMailboxKindBackgroundResult,
+		AgentID:   "job-2",
+		Summary:   "Tests finished",
+	}
+	m.Update(agentEventBatchMsg{
+		{event: agent.SessionSwitchStartedEvent{Kind: "resume", SessionID: "456"}},
+		{event: agent.MailboxQueuedEvent{Message: next}},
+		{event: agent.SessionRestoredEvent{}},
+	})
+	m.Update(sessionRestoredRebuildMsg{reason: transcriptRestoreReasonSession})
+	if got := m.visibleQueuedMailboxes(); len(got) != 1 || got[0].MessageID != next.MessageID {
+		t.Errorf("mailboxes after switching sessions = %+v, want only %q", got, next.MessageID)
 	}
 }
 

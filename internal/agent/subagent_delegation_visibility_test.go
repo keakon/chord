@@ -8,6 +8,7 @@ import (
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 func TestSubAgentHidesDelegationControlToolsFromBaseRegistry(t *testing.T) {
@@ -20,6 +21,7 @@ func TestSubAgentHidesDelegationControlToolsFromBaseRegistry(t *testing.T) {
 	reg.Register(tools.NewDelegateTool(parent))
 	reg.Register(tools.NewNotifyTool(nil, parent, false, true))
 	reg.Register(tools.NewCancelTool(parent))
+	reg.Register(workflow.NewWorkflowTool(parent))
 	reg.Register(tools.ReadTool{})
 
 	sub := NewSubAgent(SubAgentConfig{
@@ -40,9 +42,9 @@ func TestSubAgentHidesDelegationControlToolsFromBaseRegistry(t *testing.T) {
 		ModelName:    "test-model",
 	})
 
-	for _, name := range []string{"delegate", "cancel"} {
+	for _, name := range []string{tools.NameDelegate, tools.NameCancel, tools.NameWorkflow} {
 		if _, ok := sub.tools.Get(name); ok {
-			t.Fatalf("sub.tools unexpectedly exposes %q while nested delegation is hard-disabled", name)
+			t.Fatalf("sub.tools unexpectedly exposes %q", name)
 		}
 	}
 	tool, ok := sub.tools.Get("notify")

@@ -37,7 +37,7 @@ func assessForTest(t *testing.T, root string) *projectTrustRisk {
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestRiskCommandBaselineIgnoresCwdProjectCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}

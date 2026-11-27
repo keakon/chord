@@ -1,0 +1,156 @@
+package tui
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	tea "github.com/keakon/bubbletea/v2"
+
+	"github.com/keakon/chord/internal/agent"
+	"github.com/keakon/chord/internal/tui/terminaltext"
+	"github.com/keakon/chord/internal/workflow"
+)
+
+type workflowProgressState struct {
+	epoch     uint64
+	runs      map[string]workflow.RunProgress
+	active    int
+	laneName  string
+	laneCount string
+}
+
+func (m *Model) advanceWorkflowEpoch(epoch uint64) {
+	if epoch <= m.workflowProgress.epoch {
+		return
+	}
+	hadRuns := len(m.workflowProgress.runs) != 0
+	m.workflowProgress = workflowProgressState{epoch: epoch}
+	if hadRuns {
+		m.invalidateWorkflowProgress()
+	}
+}
+
+func (m *Model) invalidateWorkflowProgress() {
+	m.cachedStatusKey = ""
+	m.clearInfoPanelRenderCache()
+}
+
+func (m *Model) applyWorkflowProgress(event agent.WorkflowRunChangedEvent) tea.Cmd {
+	if event.Epoch < m.workflowProgress.epoch {
+		return nil
+	}
+	m.advanceWorkflowEpoch(event.Epoch)
+	p := event.Progress
+	if previous, ok := m.workflowProgress.runs[p.RunID]; ok && (previous == p || previous.Terminal()) {
+		return nil
+	}
+	if m.workflowProgress.runs == nil {
+		m.workflowProgress.runs = make(map[string]workflow.RunProgress)
+	}
+	m.workflowProgress.runs[p.RunID] = p
+	m.workflowProgress.updateLane()
+	m.invalidateWorkflowProgress()
+	if !p.Terminal() || event.Restored {
+		return nil
+	}
+	level := "info"
+	if p.Status == workflow.RunStatusFailed {
+		level = "error"
+	} else if p.Status == workflow.RunStatusPartialFail || p.Status == workflow.RunStatusUnknown {
+		level = "warn"
+	}
+	return m.enqueueToast(fmt.Sprintf("Workflow %s: %s (%s)", workflowDisplayName(p), workflowProgressStatus(p.Status), p.RunID), level)
+}
+
+func workflowDisplayName(p workflow.RunProgress) string {
+	name := terminaltext.TruncateOneLine(terminaltext.Sanitize(strings.ReplaceAll(p.Name, "\t", " ")), 64)
+	if name == "" {
+		return p.RunID
+	}
+	return name
+}
+
+func workflowProgressStatus(status string) string {
+	switch status {
+	case workflow.RunStatusPartialFail:
+		return "partially failed"
+	default:
+		return status
+	}
+}
+
+func (s *workflowProgressState) updateLane() {
+	var done, total, needsResume, cancelling int
+	s.active = 0
+	s.laneName = ""
+	for _, p := range s.runs {
+		if p.Terminal() {
+			continue
+		}
+		s.active++
+		done += p.Done
+		total += p.Total
+		needsResume += p.NeedsResume
+		if p.Status == workflow.RunStatusCancelling {
+			cancelling++
+		}
+		if s.active == 1 {
+			s.laneName = workflowDisplayName(p)
+		}
+	}
+	if s.active == 0 {
+		s.laneCount = ""
+		return
+	}
+	if s.active > 1 {
+		s.laneName = strconv.Itoa(s.active) + " runs"
+	}
+	s.laneCount = fmt.Sprintf("%d/%d", done, total)
+	if needsResume > 0 {
+		s.laneCount += " · needs resume"
+	} else if cancelling == s.active {
+		s.laneCount += " · cancelling"
+	}
+}
+
+func (m *Model) renderWorkflowActivity(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	const label = "Workflow"
+	lane := m.workflowProgress
+	prefixWidth := len(label) + 1
+	suffixWidth := 1 + terminaltext.Width(lane.laneCount)
+	if nameWidth := width - prefixWidth - suffixWidth; nameWidth > 0 {
+		return currentStyles.DimStyle.Render(label + " " + terminaltext.TruncateOneLine(lane.laneName, nameWidth) + " " + lane.laneCount)
+	}
+	return currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(label+" "+lane.laneCount, width))
+}
+
+func (m *Model) buildInfoPanelWorkflowsBlock(lineW int) string {
+	state := m.workflowProgress
+	if len(state.runs) == 0 {
+		return ""
+	}
+	expanded := !m.isInfoPanelSectionCollapsed(infoPanelSectionWorkflows)
+	lines := []string{renderInfoPanelCollapsibleHeader(lineW, expanded, "WORKFLOWS", fmt.Sprintf("%d active", state.active))}
+	if expanded {
+		width := max(lineW-infoPanelCollapsibleContentInset, 1)
+		for _, id := range slices.Sorted(maps.Keys(state.runs)) {
+			p := state.runs[id]
+			lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW, currentStyles.InfoPanelValue.Render(terminaltext.TruncateOneLine(workflowDisplayName(p), width))))
+			status := fmt.Sprintf("%d/%d · %s", p.Done, p.Total, workflowProgressStatus(p.Status))
+			if p.NeedsResume > 0 {
+				status = fmt.Sprintf("%d/%d · %d need resume", p.Done, p.Total, p.NeedsResume)
+			} else if p.Running > 0 && !p.Terminal() && p.Status == workflow.RunStatusRunning {
+				status = fmt.Sprintf("%d/%d · %d running", p.Done, p.Total, p.Running)
+			}
+			lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW,
+				currentStyles.InfoPanelDim.Render(terminaltext.TruncateOneLine(status, width))))
+		}
+	}
+	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(lines))
+}

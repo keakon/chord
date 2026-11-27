@@ -4,15 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
@@ -25,8 +26,13 @@ var errWorkflowRuntimeCapacity = errors.New("max concurrent agents reached")
 // the Delegate tool so a workflow node cannot gain capabilities a plain
 // delegation would not have.
 type workflowExecutor struct {
-	agent     *MainAgent
-	approvals map[string]*workflowApproval
+	agent               *MainAgent
+	approvals           map[string]*workflowApproval
+	taskRetries         map[string]time.Duration
+	dispatchRetryDelay  time.Duration
+	dispatchRetryQueued bool
+	reconcilePending    bool
+	restoringProgress   bool
 }
 
 type workflowApproval struct {
@@ -95,7 +101,7 @@ func (e *workflowExecutor) FindTaskBySemanticKey(key string) (string, bool) {
 	e.agent.subs.mu.RLock()
 	defer e.agent.subs.mu.RUnlock()
 	for _, rec := range e.agent.subs.taskRecords {
-		if rec != nil && strings.TrimSpace(rec.SemanticTaskKey) == key {
+		if rec != nil && rec.OwnerAgentID == "" && rec.OwnerTaskID == "" && rec.SemanticTaskKey == key {
 			return rec.TaskID, true
 		}
 	}
@@ -117,7 +123,7 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 	if action == permission.ActionAsk && !a.YoloEnabled() {
 		entry := e.approvals[req.SemanticKey]
 		if entry == nil {
-			data, err := json.Marshal(map[string]any{"agent_type": req.AgentType, "model_pool": req.ModelPool, "description": req.Description, "semantic_task_key": req.SemanticKey, "result_schema": req.ResultSchema})
+			data, err := jsonx.Marshal(map[string]any{"agent_type": req.AgentType, "model_pool": req.ModelPool, "description": req.Description, "semantic_task_key": req.SemanticKey, "result_schema": req.ResultSchema})
 			if err != nil {
 				return workflow.TaskHandle{}, err
 			}

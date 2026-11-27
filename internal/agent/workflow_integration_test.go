@@ -2,18 +2,58 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/llm"
+	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
+	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
 )
+
+func startWorkflowTestLoop(t *testing.T, a *MainAgent) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, ctx.Err()) {
+				t.Error(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("MainAgent event loop did not stop")
+		}
+	})
+	return ctx
+}
+
+func dispatchWorkflowTestEvent(t *testing.T, a *MainAgent, kind string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for {
+		evt, err := a.nextEvent(ctx)
+		if err != nil {
+			t.Fatalf("wait for %s: %v", kind, err)
+		}
+		a.dispatch(evt)
+		if evt.Type == kind {
+			return
+		}
+	}
+}
 
 func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
@@ -27,12 +67,12 @@ func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 		}
 	}
 	a.activateLoadedSession(&loadedSessionState{SessionPath: next})
-	if got := a.WorkflowSnapshots(); len(got) != 1 || got[0].RunID != "run-B" {
-		t.Fatalf("wrong restored session: %+v", got)
+	if a.workflowEngine.Snapshot("run-A") != nil || a.workflowEngine.Snapshot("run-B") == nil {
+		t.Fatal("wrong restored session")
 	}
 	a.installSessionTarget(t.TempDir())
-	if got := a.WorkflowSnapshots(); len(got) != 0 {
-		t.Fatalf("new session inherited %+v", got)
+	if a.workflowEngine.Snapshot("run-B") != nil {
+		t.Fatal("new session inherited the old run")
 	}
 }
 
@@ -54,7 +94,7 @@ func TestWorkflowNodePoolAdmission(t *testing.T) {
 		{ID: "quick", Agent: "worker", Prompt: "read"},
 		{ID: "verify", Agent: "worker", ModelPool: "not-allowed", Prompt: "verify"},
 	}}
-	if _, err := a.workflowEngine.Start(context.Background(), plan, nil); err == nil || refs != nil || len(a.WorkflowSnapshots()) != 0 {
+	if id, err := a.workflowEngine.CreateRun(plan, nil); err == nil || refs != nil || id != "" {
 		t.Fatalf("invalid pool admitted: %v, %v", err, refs)
 	}
 	h, err := a.workflowAdapter.StartTask(context.Background(), workflow.StartTaskRequest{AgentType: "worker", Description: "inspect", ModelPool: "deep", SemanticKey: "chordwf:example:inspect:1:worker"})
@@ -146,6 +186,42 @@ func TestWorkflowAuthorization(t *testing.T) {
 	}
 }
 
+func TestWorkflowToolUsesMainRuntimeIdentity(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 1)
+	a.rebuildCachedSubAgents()
+	a.ruleset = permission.Ruleset{{Permission: tools.NameDelegate, Pattern: "worker", Action: permission.ActionAllow}}
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	tool := workflow.NewWorkflowTool(a)
+	a.tools.Register(tool)
+	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
+		RunID: "wf", Status: workflow.RunStatusSucceeded,
+		Definition: &workflow.Definition{}, Nodes: map[string]*workflow.NodeRun{},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	a.restoreWorkflowRuns()
+
+	args := json.RawMessage(`{"action":"status","run_id":"wf"}`)
+	for _, id := range []string{"", "worker-1"} {
+		if _, err := tool.Execute(tools.WithAgentID(t.Context(), id), args); err == nil || !strings.Contains(err.Error(), "only available to the main agent") {
+			t.Fatalf("caller %q: got %v, want main-agent-only refusal", id, err)
+		}
+	}
+	ctx := startWorkflowTestLoop(t, a)
+	result, err := a.executeToolCall(ctx, message.ToolCall{ID: "workflow-status", Name: tools.NameWorkflow, Args: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handle workflow.WorkflowHandle
+	if err := json.Unmarshal([]byte(result.Result), &handle); err != nil {
+		t.Fatal(err)
+	}
+	if handle.RunID != "wf" || handle.Status != workflow.RunStatusSucceeded {
+		t.Fatalf("status from main tool pipeline: %+v", handle)
+	}
+}
+
 func TestWorkflowTerminalRequiresDurableSettlement(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	task := "adhoc-2"
@@ -158,13 +234,24 @@ func TestWorkflowTerminalRequiresDurableSettlement(t *testing.T) {
 	}
 	a.subs.taskRecords[task] = &DurableTaskRecord{TaskID: task, Attempt: 1, State: "completed"}
 	a.subs.settlements[taskAttemptKey{TaskID: task, Attempt: 1}] = &TaskSettlement{TaskID: task, Attempt: 1, Outcome: "completed"}
-	evt := Event{Type: EventWorkflowTaskTerminal, Payload: task}
-	a.handleWorkflowTaskTerminalEvent(evt)
-	if a.workflowEngine.Snapshot("wf").Status != workflow.RunStatusRunning || len(a.workflowTaskStates()) != 0 {
+	ref := workflow.TaskRef{TaskID: task}
+	state, err := a.workflowTaskState(ref, false)
+	if err != nil || state.State != "" {
+		t.Fatalf("projected volatile outcome: %+v, %v", state, err)
+	}
+	if err := a.workflowEngine.ObserveTask(state); err != nil {
+		t.Fatal(err)
+	}
+	if a.workflowEngine.Snapshot("wf").Status != workflow.RunStatusRunning {
 		t.Fatal("advanced on volatile settlement")
 	}
 	a.subs.taskRecords[task].SettlementDurable = true
-	a.handleWorkflowTaskTerminalEvent(evt)
+	a.sessionEpoch++
+	a.handleWorkflowTaskChangedEvent(workflowTaskEvent{ref: ref, epoch: a.sessionEpoch - 1})
+	if a.workflowEngine.Snapshot("wf").Status != workflow.RunStatusRunning {
+		t.Fatal("advanced on a task notification from another session")
+	}
+	a.handleWorkflowTaskChangedEvent(workflowTaskEvent{ref: ref, epoch: a.sessionEpoch})
 	if a.workflowEngine.Snapshot("wf").Status != workflow.RunStatusSucceeded {
 		t.Fatal("ignored durable settlement")
 	}
@@ -197,7 +284,7 @@ func TestWorkflowTerminalPersistenceFailureRetries(t *testing.T) {
 	if err := os.WriteFile(runsDir, []byte("blocked"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.handleWorkflowTaskTerminalEvent(Event{Type: EventWorkflowTaskTerminal, Payload: task})
+	a.handleWorkflowTaskChangedEvent(workflowTaskEvent{ref: workflow.TaskRef{TaskID: task}, epoch: a.sessionEpoch})
 	if got := a.workflowEngine.Snapshot("wf").Status; got != workflow.RunStatusRunning {
 		t.Fatalf("run status after failed persistence = %s, want running", got)
 	}
@@ -245,5 +332,218 @@ func TestWorkflowGlobalRuntimeLimitIsRetryable(t *testing.T) {
 	handle, err := a.workflowAdapter.StartTask(context.Background(), workflow.StartTaskRequest{AgentType: "worker", Description: "read", SemanticKey: "chordwf:test:n:1:worker"})
 	if err != nil || handle.Status != "child_limit_reached" {
 		t.Fatalf("busy runtime: %+v, %v", handle, err)
+	}
+}
+
+func TestWorkflowReconcileRetriesJournalFailureWithoutBlockingOtherRuns(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	const taskID, key = "task-inspect", "chordwf:run-A:inspect:1:worker"
+	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{
+		"run-A": {
+			RunID: "run-A", Status: workflow.RunStatusRunning,
+			Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect"}}},
+			Nodes: map[string]*workflow.NodeRun{"inspect": {
+				ID: "inspect", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
+			}},
+		},
+		"run-B": {
+			RunID: "run-B", Status: workflow.RunStatusRunning,
+			Definition: &workflow.Definition{Nodes: []workflow.Node{{
+				ID: "inspect", When: &workflow.InputSource{From: "inputs", Path: "/enabled"},
+			}}},
+			Nodes:  map[string]*workflow.NodeRun{"inspect": {ID: "inspect", Status: workflow.NodeStatusPending}},
+			Inputs: map[string]json.RawMessage{"enabled": json.RawMessage(`false`)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.restoreWorkflowRuns()
+	a.setTaskRecords(map[string]*DurableTaskRecord{taskID: {
+		TaskID: taskID, Attempt: 1, SemanticTaskKey: key, RuntimeParked: true, State: string(SubAgentStateRunning),
+	}})
+	journal := taskSettlementJournalPath(a.sessionDir)
+	if err := os.MkdirAll(journal, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if outcome := a.settleDetachedTerminalTask(taskID, SubAgentStateCompleted, "done", "done"); outcome != SubAgentStateCompleted {
+		t.Fatalf("settled as %q", outcome)
+	}
+	if rec := a.taskRecordByTaskID(taskID); rec.SettlementDurable || rec.LatestSettlement == nil {
+		t.Fatalf("expected only a volatile settlement: %+v", rec)
+	}
+	ctx := startWorkflowTestLoop(t, a)
+	runA, err := a.WorkflowStatus(ctx, "run-A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runA.Nodes["inspect"].Status; got != workflow.NodeStatusRunning {
+		t.Fatalf("degraded settlement advanced node to %s", got)
+	}
+	runB, err := a.WorkflowStatus(ctx, "run-B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runB.Nodes["inspect"].Status; got != workflow.NodeStatusSkipped {
+		t.Fatalf("independent run node = %s, want skipped after evaluating condition", got)
+	}
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case evt, ok := <-a.Events():
+			if !ok {
+				t.Fatal("event loop stopped before repairing the settlement")
+			}
+			progress, ok := evt.(WorkflowRunChangedEvent)
+			if !ok || progress.Progress.RunID != "run-A" || !progress.Progress.Terminal() {
+				continue
+			}
+			if progress.Progress.Status != workflow.RunStatusSucceeded {
+				t.Fatalf("run settled as %s", progress.Progress.Status)
+			}
+			if rec := a.taskRecordByTaskID(taskID); !rec.SettlementDurable || rec.Attempt != 1 {
+				t.Fatalf("work did not settle on the original attempt: %+v", rec)
+			}
+			settlements, err := loadTaskSettlements(a.sessionDir)
+			if err != nil || settlements[taskAttemptKey{TaskID: taskID, Attempt: 1}] == nil {
+				t.Fatalf("no repaired settlement on disk: %v", err)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatalf("run did not settle after journal became writable: %v", ctx.Err())
+		}
+	}
+}
+
+func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 1)
+	a.rebuildCachedSubAgents()
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	const taskID, key = "task-inspect", "chordwf:wf:inspect:1:worker"
+	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
+		RunID: "wf", Status: workflow.RunStatusRunning,
+		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect", Agent: "worker"}}},
+		Nodes: map[string]*workflow.NodeRun{"inspect": {
+			ID: "inspect", Agent: "worker", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
+		}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	record := &DurableTaskRecord{
+		TaskID: taskID, Attempt: 1, AgentDefName: "worker", TaskDesc: "Inspect the sample",
+		SemanticTaskKey: key, RuntimeParked: true, State: string(SubAgentStateRunning),
+	}
+	a.setTaskRecords(map[string]*DurableTaskRecord{taskID: record})
+	a.restoreWorkflowRuns()
+	a.reconcileWorkflowRuns()
+	if got := a.workflowEngine.Snapshot("wf").Nodes["inspect"]; got.Status != workflow.NodeStatusNeedsResume || got.TaskID != taskID || a.subAgentByTaskID(taskID) != nil {
+		t.Fatalf("restore did not leave the original task parked: %+v", got)
+	}
+	sub, _, resumed, err := a.getOrRehydrateTask(record)
+	if err != nil || !resumed || sub.taskID != taskID {
+		t.Fatalf("resume original task: %+v, %v", sub, err)
+	}
+	for evt, ok := a.popQueuedEvent(); ok; evt, ok = a.popQueuedEvent() {
+		if evt.Type == eventWorkflowTaskChanged {
+			t.Errorf("registering an idle worker queued %s", evt.Type)
+		}
+	}
+	a.reconcileWorkflowRuns()
+	if got := a.workflowEngine.Snapshot("wf").Nodes["inspect"]; got.Status != workflow.NodeStatusNeedsResume {
+		t.Fatalf("registered but inactive worker changed the node: %+v", got)
+	}
+	if restarted, err := a.reactivateFocusedSubAgentForManualInput(sub, "Resuming the sample"); err != nil || !restarted {
+		t.Fatalf("could not reactivate the resumed worker: %v", err)
+	}
+	dispatchWorkflowTestEvent(t, a, eventWorkflowTaskChanged)
+	if got := a.workflowEngine.Snapshot("wf").Nodes["inspect"]; got.Status != workflow.NodeStatusRunning || got.TaskID != taskID {
+		t.Fatalf("resume did not update original binding: %+v", got)
+	}
+	if got := a.taskRecordByTaskID(taskID); got.Attempt != 1 || got.RuntimeParked {
+		t.Fatalf("resume replaced the interrupted attempt: %+v", got)
+	}
+	if !sub.setState(SubAgentStateWaitingMain, "Waiting for a reply") || !a.parkSubAgent(sub.instanceID) {
+		t.Fatal("could not park the waiting worker")
+	}
+	dispatchWorkflowTestEvent(t, a, eventWorkflowTaskChanged)
+	if got := a.workflowEngine.Snapshot("wf").Nodes["inspect"]; got.Status != workflow.NodeStatusNeedsResume || got.TaskID != taskID {
+		t.Fatalf("park did not return the original task to needs resume: %+v", got)
+	}
+	if _, err := a.reactivateFocusedSubAgentForManualInput(sub, "Resuming the sample"); err == nil {
+		t.Error("reactivation accepted a worker removed by parking")
+	}
+	if got := a.taskRecordByTaskID(taskID); got.Attempt != 1 || !got.RuntimeParked || got.State != string(SubAgentStateWaitingMain) {
+		t.Fatalf("stale runtime overwrote the parked attempt: %+v", got)
+	}
+	if got := a.runtimeGovernorSnapshot(); got.RuntimeInUse != 0 {
+		t.Fatalf("stale runtime acquired a slot: %+v", got)
+	}
+}
+
+func TestWorkflowDispatchesAfterSessionThaw(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 1)
+	a.rebuildCachedSubAgents()
+	a.ruleset = permission.Ruleset{{Permission: tools.NameDelegate, Pattern: "worker", Action: permission.ActionAllow}}
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	checkpoint := &recovery.SessionPauseCheckpoint{Paused: true}
+	a.installPausedSession(&loadedSessionState{Pause: checkpoint})
+	runID, err := a.workflowEngine.CreateRun(&workflow.Definition{
+		Name: "sample", Nodes: []workflow.Node{{ID: "inspect", Agent: "worker", Prompt: "Inspect the sample"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.reconcileWorkflowRuns()
+	a.finishPausedSessionResume(sessionPauseResult{err: errors.New("checkpoint write failed")})
+	if node := a.workflowEngine.Snapshot(runID).Nodes["inspect"]; node.Status != workflow.NodeStatusPending || node.TaskID != "" {
+		t.Fatalf("admitted while paused: %+v", node)
+	}
+	resumed := checkpoint.Clone()
+	resumed.Paused = false
+	a.finishPausedSessionResume(sessionPauseResult{checkpoint: resumed})
+	if node := a.workflowEngine.Snapshot(runID).Nodes["inspect"]; node.Status != workflow.NodeStatusRunning || node.TaskID == "" {
+		t.Fatalf("thaw did not admit ready worker: %+v", node)
+	}
+}
+
+func TestWorkflowAdmissionRollbackWakesPendingRun(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Orchestration.MaxLiveRuntimes = 1
+	a := newTestMainAgentWithConfig(t, t.TempDir(), cfg, nil)
+	configureNestedDelegationTestRuntime(a, 1)
+	a.rebuildCachedSubAgents()
+	a.ruleset = permission.Ruleset{{Permission: tools.NameDelegate, Pattern: "worker", Action: permission.ActionAllow}}
+	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
+	if !a.governor.tryAcquireRuntime() {
+		t.Fatal("could not reserve runtime for ordinary delegate")
+	}
+	admission := &subAgentAdmission{taskID: "task-other", slotHeld: true}
+	a.subs.mu.Lock()
+	a.subs.addAdmissionLocked(admission)
+	a.subs.mu.Unlock()
+	runID, err := a.workflowEngine.CreateRun(&workflow.Definition{
+		Name: "sample", Limits: workflow.Limits{MaxParallel: 1},
+		Nodes: []workflow.Node{{ID: "inspect", Agent: "worker", Prompt: "Inspect the sample"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.dispatchWorkflowRuns()
+	first := a.workflowEngine.Snapshot(runID).Nodes["inspect"]
+	if first.Status != workflow.NodeStatusDispatching || first.TaskID != "" {
+		t.Fatalf("expected intent to wait for capacity: %+v", first)
+	}
+	a.releaseSubAgentAdmission(admission)
+	dispatchWorkflowTestEvent(t, a, eventWorkflowCapacity)
+	next := a.workflowEngine.Snapshot(runID).Nodes["inspect"]
+	if next.Status != workflow.NodeStatusRunning || next.TaskID == "" || next.SemanticKey != first.SemanticKey {
+		t.Fatalf("rollback did not wake the original intent: before %+v, after %+v", first, next)
+	}
+	if snap := a.runtimeGovernorSnapshot(); snap.RuntimeInUse != 1 || snap.RuntimeHolders != 1 || snap.RuntimeSlotDrift != 0 {
+		t.Fatalf("unexpected runtime usage after rollback and dispatch: %+v", snap)
 	}
 }

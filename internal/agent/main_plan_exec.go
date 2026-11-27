@@ -206,7 +206,7 @@ func (a *MainAgent) commitPlanExecution(staging *planExecutionStaging) error {
 	a.setSystemPromptOverride(execPrompt)
 
 	// Notify TUI to wipe the viewport so planner-phase messages are cleared.
-	a.emitToTUI(SessionRestoredEvent{})
+	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.finishPlanExecution(turnCtx, turnID, staging.planPath)
 	return nil
 }

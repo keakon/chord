@@ -74,17 +74,23 @@ func (e *Engine) expand(run *RunRecord, def Node, group *NodeRun) error {
 		run.Nodes[id] = &NodeRun{ID: id, TemplateID: group.ID, Item: data, Agent: group.Agent, ModelPool: group.ModelPool, Status: NodeStatusPending}
 	}
 	group.Count, group.Status, group.UpdatedAt = len(items), NodeStatusExpanded, time.Now()
-	return e.persist(run)
+	return nil
 }
 
-func collect(run *RunRecord, group *NodeRun) bool {
+func groupReady(run *RunRecord, group *NodeRun) bool {
+	for i := 0; i < group.Count; i++ {
+		if !nodeTerminal(run.Nodes[elementID(group.ID, i)].Status) {
+			return false
+		}
+	}
+	return true
+}
+
+func collect(run *RunRecord, group *NodeRun) {
 	items := make([]json.RawMessage, 0, group.Count)
 	var failure string
 	for i := 0; i < group.Count; i++ {
 		n := run.Nodes[elementID(group.ID, i)]
-		if !nodeTerminal(n.Status) {
-			return false
-		}
 		switch n.Status {
 		case NodeStatusSucceeded:
 			items = append(items, n.Result)
@@ -106,5 +112,4 @@ func collect(run *RunRecord, group *NodeRun) bool {
 	if failure != "" {
 		group.Status, group.Error = NodeStatusFailed, failure
 	}
-	return true
 }

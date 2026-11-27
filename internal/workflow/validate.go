@@ -51,9 +51,12 @@ func Validate(def *Definition, opts ValidateOptions) error {
 		return fmt.Errorf("workflow must declare at least one node")
 	}
 
-	allowedAgents := make([]string, 0, len(opts.AvailableAgents))
-	for _, agent := range opts.AvailableAgents {
-		allowedAgents = append(allowedAgents, strings.TrimSpace(agent.Name))
+	var allowedAgents []string
+	if opts.AvailableAgents != nil {
+		allowedAgents = make([]string, 0, len(opts.AvailableAgents))
+		for _, agent := range opts.AvailableAgents {
+			allowedAgents = append(allowedAgents, strings.TrimSpace(agent.Name))
+		}
 	}
 
 	ids := make(map[string]int, len(def.Nodes))
@@ -180,7 +183,11 @@ func validateLimits(limits Limits, nodeCount, globalMaxParallel int) error {
 	if maxParallel > MaxParallelCap {
 		return fmt.Errorf("limits.max_parallel %d exceeds hard cap %d", maxParallel, MaxParallelCap)
 	}
-	if globalMaxParallel > 0 && maxParallel > globalMaxParallel {
+	return limits.CheckRuntimeCapacity(globalMaxParallel)
+}
+
+func (l Limits) CheckRuntimeCapacity(globalMaxParallel int) error {
+	if maxParallel := l.effectiveMaxParallel(); globalMaxParallel > 0 && maxParallel > globalMaxParallel {
 		return fmt.Errorf("limits.max_parallel %d exceeds global runtime capacity %d", maxParallel, globalMaxParallel)
 	}
 	return nil

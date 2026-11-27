@@ -1602,9 +1602,19 @@ Once enabled, the `workflow` tool is available to the main agent when at least o
 
 Each node becomes an ordinary SubAgent task with a durable workflow attempt key. Node results are checked against `result_schema` before dependents start; failed nodes skip their descendants while independent branches continue. The tool returns a `run_id` immediately, and `status` / `cancel` act on that durable run. Runs are stored in session state, not in the project. Chord's existing task and mailbox paths carry progress and completion; the workflow adds no separate worker state and grants no extra permissions.
 
+`depends_on` controls when a node can start. Use `input` to pass the results it needs. For example, add these fields to a node that summarizes the `inspect` node's findings:
+
+```yaml
+depends_on: [inspect]
+input:
+  findings: {from: inspect, path: /findings}
+```
+
 Create or edit the YAML with `write`, `edit`, `apply_patch`, or your editor. Use `.chord/workflows/<name>.yaml` for the current project or `<config-home>/workflows/<name>.yaml` for a global workflow. Saving the file does not start a run or require a `workflow` tool call. The next time you type `/workflow`, new names appear in the menu. New or modified project definitions are marked pending review; restart Chord and review project trust before running them.
 
 Type `/workflow` in the main TUI to list saved definitions. Type part of a name to filter the list, or use the arrow keys to highlight a workflow. Enter runs the highlighted workflow; Tab fills in its name without running it. If both scopes contain `review`, select `project:review` or `global:review`. Chord asks for declared inputs before starting. For a one-time run, ask the main agent to run a workflow without saving it. The agent calls `workflow` with `action: "start"` and an inline `plan` instead of a saved `workflow_name`.
+
+While the main agent is idle, the status bar shows the number of finished nodes out of the total. Open `/status` and look under `WORKFLOWS` to see each active run. Chord shows a notification when a run ends. If a workflow needs resume after restoring the session, use `Shift+Tab` to focus the interrupted worker and press Enter with an empty input to continue it. Chord reuses that task and does not rerun completed nodes.
 
 The [module review example](examples/workflows/module-review.yaml) uses one `reviewer` with two configured pools, `fast` and `deep`. A node's `model_pool` applies only to that task. Omit it to use the role's current pool. External backends do not accept this override.
 

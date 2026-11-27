@@ -1239,3 +1239,32 @@ func TestSendMessageToCancelledTaskIsRejectedWithDelegateGuidance(t *testing.T) 
 		t.Fatalf("error = %q, want it to name the cancellation and point at re-delegation", err.Error())
 	}
 }
+
+func TestTargetedNotifyDoesNotAdvanceAttemptForUnregisteredRuntime(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "notify-stale-runtime")
+	sub.setState(SubAgentStateCompleted, "finished")
+	a.syncTaskRecordFromSub(sub, "task completed")
+	if !a.parkSubAgent(sub.instanceID) {
+		t.Fatal("parkSubAgent() = false, want completed runtime parked")
+	}
+	record := a.taskRecordByTaskID(sub.taskID)
+	if record == nil {
+		t.Fatal("parked task record is missing")
+	}
+	attempt := record.Attempt
+
+	if _, _, err := a.deliverMessageToSubAgentWithNewAttempt(sub, "Follow up.", "follow_up", nil); err == nil {
+		t.Fatal("targeted follow-up delivery accepted an unregistered runtime")
+	}
+	record = a.taskRecordByTaskID(sub.taskID)
+	if record == nil || record.Attempt != attempt {
+		t.Fatalf("task attempt after stale notify = %#v, want unchanged attempt %d", record, attempt)
+	}
+	if sub.State() != SubAgentStateCompleted {
+		t.Fatalf("stale runtime state = %q, want completed", sub.State())
+	}
+	if sub.semHeld || len(a.sem) != 0 {
+		t.Fatalf("stale runtime acquired a slot: held=%v slots=%d", sub.semHeld, len(a.sem))
+	}
+}

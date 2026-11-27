@@ -465,7 +465,7 @@ func TestRetryTaskSettlementDurabilityRepairsCheckpoint(t *testing.T) {
 			SettlementDurable: false,
 		},
 	})
-	rec, err := a.retryTaskSettlementDurability("task-a")
+	rec, err := a.retryTaskSettlementDurability(taskAttemptKey{TaskID: "task-a", Attempt: 1})
 	if err != nil {
 		t.Fatalf("retryTaskSettlementDurability: %v", err)
 	}
@@ -504,7 +504,7 @@ func TestPersistTaskRegistryDoesNotArchiveNonDurableSettlement(t *testing.T) {
 	if retained == nil || retained.SettlementDurable {
 		t.Fatalf("non-durable record = %#v, want retained", retained)
 	}
-	if _, err := a.retryTaskSettlementDurability("task-000"); err != nil {
+	if _, err := a.retryTaskSettlementDurability(taskAttemptKey{TaskID: "task-000", Attempt: 1}); err != nil {
 		t.Fatalf("retryTaskSettlementDurability: %v", err)
 	}
 }

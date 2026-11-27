@@ -32,7 +32,7 @@ hooks:
   on_session_start:
     - command: "sample --password fixture-shell-secret"
 `)
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ hooks:
 func TestProjectExtraSkillDirectoryRequiresAuthorizationAfterAddition(t *testing.T) {
 	root, extra, global := t.TempDir(), t.TempDir(), t.TempDir()
 	writeProjectConfigForTrustTest(t, root, "skills:\n  paths:\n    - "+extra+"\n")
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,11 +101,11 @@ func TestProjectSkillSymlinkSnapshotAndTargetBinding(t *testing.T) {
 	if err := os.Symlink(targetMD, declaration); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = verifyProjectTrustInputs(discovery.Inputs, root, root); err != nil {
+	if err = verifyProjectTrustInputs(discovery.Inputs, root, root, false); err != nil {
 		t.Fatal(err)
 	}
 	meta, err := skill.LoadMeta(declaration)
@@ -142,7 +142,7 @@ func TestProjectExtraDirectorySymlinkRetainsOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProjectConfigForTrustTest(t, root, "skills:\n  paths:\n    - "+extra+"\n")
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestAgentSkillLoadConsumesAuthorizedSnapshot(t *testing.T) {
 	path := filepath.Join(ac.ContentRoot, ".agents", "skills", "sample", "SKILL.md")
 	body := "---\nname: sample\ndescription: original helper\n---\noriginal body\n"
 	writeTrustSkill(t, path, body)
-	discovery, err := discoverProjectTrust(ac.ContentRoot, ac.WorkDir)
+	discovery, err := discoverProjectTrust(ac.ContentRoot, ac.WorkDir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestProjectExtraSkillWithinContentRootLoads(t *testing.T) {
 	path := filepath.Join(extra, "sample", "SKILL.md")
 	writeProjectConfigForTrustTest(t, root, "skills:\n  paths:\n    - "+extra+"\n")
 	writeTrustSkill(t, path, "---\nname: sample\ndescription: sample helper\n---\nbody\n")
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}

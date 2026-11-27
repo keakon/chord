@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
@@ -187,6 +189,121 @@ func TestCompactionAcksPresentedMailboxRowBeforeDroppingIt(t *testing.T) {
 	}
 	if queued := mailboxQueuedIDs(second); len(queued) != 0 {
 		t.Fatalf("crash-2 restore queued %v, want none (message was acked before its row was dropped)", queued)
+	}
+}
+
+func TestCompactionConfirmedMailboxIsNotRetriedOnCancellation(t *testing.T) {
+	t.Parallel()
+	projectRoot := t.TempDir()
+	sessionDir := testProjectSessionDir(t, projectRoot, "compaction-cancel-mailbox")
+	const presentedID, pendingID = "agent-1-1", "agent-1-2"
+
+	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	a.newTurn("")
+	user := message.Message{Role: message.RoleUser, Content: "Review the changes"}
+	a.ctxMgr.Append(user)
+	a.persistAsync(identity.MainAgentID, user)
+	a.enqueueSubAgentMailbox(decisionMailboxMessage(presentedID, "Review complete"))
+	if !a.stageNextSubAgentMailboxBatch() {
+		t.Fatal("could not stage the first notification")
+	}
+	if got := countSubAgentMailboxMessages(a.buildTurnOverlayMessages(), presentedID); got != 1 {
+		t.Fatalf("first request carries %d copies of %s, want 1", got, presentedID)
+	}
+	reply := message.Message{Role: message.RoleAssistant, Content: "Read the review"}
+	a.ctxMgr.Append(reply)
+	a.persistAsync(identity.MainAgentID, reply)
+	mustApplyCompactionDraft(t, a, compactionTestDraft(a, sessionDir, 2))
+	if !a.isSubAgentMailboxConsumed(presentedID) || countSubAgentMailboxMessages(a.ctxMgr.Snapshot(), presentedID) != 0 {
+		t.Fatal("compaction did not settle and remove the presented notification")
+	}
+
+	a.enqueueSubAgentMailbox(decisionMailboxMessage(pendingID, "Follow-up review complete"))
+	if !a.stageNextSubAgentMailboxBatch() {
+		t.Fatal("could not stage the second notification")
+	}
+	a.handleTurnCancelled(a.abortTurn(a.turn, true))
+	if queued := mailboxQueuedIDs(a); len(queued) != 1 || !mapContains(queued, pendingID) {
+		t.Errorf("cancel requeued %v, want only %s", queued, pendingID)
+	}
+	if !a.isSubAgentMailboxConsumed(presentedID) || a.isSubAgentMailboxConsumed(pendingID) {
+		t.Error("cancellation changed which notifications were consumed")
+	}
+	ackData, err := os.ReadFile(filepath.Join(sessionDir, "subagents", "mailbox-acks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(ackData), "\n"); got != 2 {
+		t.Errorf("ack log has %d entries, want one per notification", got)
+	}
+	acks, err := loadSubAgentMailboxAcks(sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acks[presentedID].Outcome != mailboxAckOutcomeConsumed || acks[pendingID].Outcome != mailboxAckOutcomeRetryable {
+		t.Errorf("acks after cancellation = %+v, want presented consumed and pending retryable", acks)
+	}
+
+	a.flushPersist()
+	restored := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	if err := restored.RestoreSessionAtStartup(); err != nil {
+		t.Fatal(err)
+	}
+	if queued := mailboxQueuedIDs(restored); len(queued) != 1 || !mapContains(queued, pendingID) {
+		t.Errorf("restore queued %v, want only %s", queued, pendingID)
+	}
+}
+
+func TestRestorePreservesConsumedMailboxAckOverRetryable(t *testing.T) {
+	t.Parallel()
+	projectRoot := t.TempDir()
+	sessionDir := testProjectSessionDir(t, projectRoot, "restore-mailbox-ack-order")
+	const presentedID, pendingID, retriedID = "agent-1-1", "agent-1-2", "agent-1-3"
+	persistCompactionMailboxRestoreSession(t, sessionDir,
+		[]message.Message{{Role: message.RoleUser, Content: "Review the changes"}},
+		[]SubAgentMailboxMessage{
+			decisionMailboxMessage(presentedID, "First review"),
+			decisionMailboxMessage(pendingID, "Second review"),
+			decisionMailboxMessage(retriedID, "Third review"),
+		})
+
+	f, err := os.Create(filepath.Join(sessionDir, "subagents", "mailbox-acks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	presented := SubAgentMailboxAckRecord{
+		MessageID: presentedID, Outcome: mailboxAckOutcomeConsumed, TurnID: 1,
+		ReplyMessageID: "agent-1-reply-4", ReplySummary: "Read the first review",
+	}
+	retried := SubAgentMailboxAckRecord{MessageID: retriedID, Outcome: mailboxAckOutcomeConsumed, TurnID: 3}
+	for _, ack := range []SubAgentMailboxAckRecord{
+		presented,
+		{MessageID: presentedID, Outcome: mailboxAckOutcomeRetryable, TurnID: 1},
+		{MessageID: pendingID, Outcome: mailboxAckOutcomeRetryable, TurnID: 1},
+		{MessageID: retriedID, Outcome: mailboxAckOutcomeRetryable, TurnID: 2},
+		retried,
+	} {
+		if err := jsonx.Encode(f, ack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	if err := restored.RestoreSessionAtStartup(); err != nil {
+		t.Fatal(err)
+	}
+	if queued := mailboxQueuedIDs(restored); len(queued) != 1 || !mapContains(queued, pendingID) {
+		t.Errorf("restore queued %v, want only %s", queued, pendingID)
+	}
+	acks, err := loadSubAgentMailboxAcks(sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acks[presentedID] != presented || acks[retriedID] != retried {
+		t.Errorf("restored acks = %+v, want the consumed records with their reply fields", acks)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/keakon/bubbletea/v2"
 	"github.com/keakon/x/ansi"
 	"github.com/mattn/go-runewidth"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tui/composer"
-	"github.com/keakon/chord/internal/workflow"
 )
 
 // queuedDraft holds a user message submitted while the agent was busy.
@@ -177,34 +175,11 @@ const statusCommand = "/status"
 
 const workflowCommand = "/workflow"
 
-type workflowNotice struct{ text, level string }
-type workflowNamesRefreshedMsg struct{ err error }
-
-type workflowController interface {
-	CanRunWorkflow() bool
-	RefreshWorkflowNames() error
-	SavedWorkflowCandidates() []workflow.Candidate
-	StartSavedWorkflow(string) (string, error)
-}
-
-func workflowInput(s string) bool {
-	return s == workflowCommand || strings.HasPrefix(s, workflowCommand+" ")
-}
-
-func (m *Model) refreshWorkflowNames() tea.Cmd {
-	w, ok := m.agent.(workflowController)
-	if !ok || !w.CanRunWorkflow() {
-		return nil
-	}
-	return func() tea.Msg {
-		return workflowNamesRefreshedMsg{err: w.RefreshWorkflowNames()}
-	}
-}
-
 type slashCommand struct {
-	Cmd   string // e.g. "/resume"
-	Desc  string // short description for the dropdown
-	Scope string // custom command scope, e.g. "project" or "global"; empty for built-ins
+	Cmd      string // e.g. "/resume"
+	Desc     string // short description for the dropdown
+	Scope    string // custom command scope, e.g. "project" or "global"; empty for built-ins
+	Workflow bool
 }
 
 // CustomCommand is the exported DTO used to inject custom slash commands into
@@ -255,24 +230,12 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 	}
 	prefix := strings.ToLower(input)
 	var out []slashCommand
-	if w, ok := m.agent.(workflowController); ok && m.focusedAgentID == "" && (workflowInput(input) || strings.HasPrefix(workflowCommand, prefix)) && w.CanRunWorkflow() {
+	if m.workflowCompletionAvailable() {
 		if workflowInput(input) {
-			query := strings.TrimSpace(strings.TrimPrefix(prefix, workflowCommand))
-			for _, candidate := range w.SavedWorkflowCandidates() {
-				ref := candidate.Ref
-				_, name, _ := strings.Cut(ref, ":")
-				if strings.HasPrefix(strings.ToLower(name), query) || strings.HasPrefix(strings.ToLower(ref), query) {
-					choice := slashCommand{Cmd: workflowCommand + " " + ref}
-					if candidate.PendingReview {
-						choice.Desc = "pending review"
-					}
-					out = append(out, choice)
-				}
-			}
-			return out
+			return m.workflowChoices(prefix)
 		}
 		if strings.HasPrefix(workflowCommand, prefix) {
-			out = append(out, slashCommand{Cmd: workflowCommand, Desc: "select a saved workflow"})
+			out = append(out, slashCommand{Cmd: workflowCommand, Desc: "select a saved workflow", Workflow: true})
 		}
 	}
 	loopCommands := []slashCommand{}
@@ -307,6 +270,9 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 	}
 	for _, c := range m.customCommands {
 		if c.Cmd == historyCommand || strings.HasPrefix(c.Cmd, historyCommand+" ") {
+			continue
+		}
+		if c.Cmd == workflowCommand && m.workflowCompletionAvailable() {
 			continue
 		}
 		if strings.HasPrefix(strings.ToLower(c.Cmd), prefix) {
@@ -345,7 +311,7 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 		start = sel - maxVisible + 1
 	}
 	end := min(len(matches), start+maxVisible)
-	if !workflowInput(value) && m.slashCache.text != "" &&
+	if m.slashCache.text != "" &&
 		m.slashCache.width == m.width &&
 		m.slashCache.theme == m.theme.Name &&
 		m.slashCache.value == value &&
@@ -354,7 +320,7 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 	}
 
 	help := hintLine(hint("Tab/Enter", "complete"), hint("↑/↓", "select"), hint("Esc", "close"))
-	if workflowInput(value) {
+	if m.workflowCompletionAvailable() && workflowInput(value) {
 		help = hintLine(hint("Enter", "run"), hint("Tab", "complete"), hint("↑/↓", "select"), hint("Esc", "close"))
 	}
 
@@ -410,11 +376,12 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 	body = preserveDialogBackground(body)
 	out := currentStyles.DirectoryBorderStyle.Width(contentWidth + frameWidth).Render(body)
 	m.slashCache = slashRenderCache{
-		width: m.width,
-		theme: m.theme.Name,
-		value: value,
-		sel:   sel,
-		text:  out,
+		width:  m.width,
+		theme:  m.theme.Name,
+		value:  value,
+		sel:    sel,
+		choice: matches[sel],
+		text:   out,
 	}
 	return out
 }
@@ -422,6 +389,7 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 // SetCustomCommands registers extra slash commands for autocomplete display.
 // Expansion of these commands is handled entirely by the agent, not the TUI.
 func (m *Model) SetCustomCommands(cmds []CustomCommand) {
+	m.slashCache = slashRenderCache{}
 	m.customCommands = make([]slashCommand, 0, len(cmds))
 	for _, c := range cmds {
 		cmd := c.Cmd

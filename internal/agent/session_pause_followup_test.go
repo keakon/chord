@@ -237,3 +237,32 @@ func TestPausedTargetedFollowupSavesBeforeDispatchAndKeepsInputOrder(t *testing.
 		t.Fatal("targeted follow-up automatically started the main conversation")
 	}
 }
+
+func TestPausedFollowupDoesNotResumeUnregisteredRuntime(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "paused-stale-runtime")
+	sub.setState(SubAgentStateCompleted, "finished")
+	a.syncTaskRecordFromSub(sub, "task completed")
+	if !a.parkSubAgent(sub.instanceID) {
+		t.Fatal("parkSubAgent() = false, want completed runtime parked")
+	}
+	record := a.taskRecordByTaskID(sub.taskID)
+	if record == nil {
+		t.Fatal("parked task record is missing")
+	}
+	attempt := record.Attempt
+
+	if _, err := a.resumePausedFollowupRuntime(sub, sub.taskID, "resume", "", false, true); err == nil {
+		t.Fatal("resumePausedFollowupRuntime accepted an unregistered runtime")
+	}
+	record = a.taskRecordByTaskID(sub.taskID)
+	if record == nil || record.Attempt != attempt {
+		t.Fatalf("task attempt after stale follow-up = %#v, want unchanged attempt %d", record, attempt)
+	}
+	if sub.State() != SubAgentStateCompleted {
+		t.Fatalf("stale runtime state = %q, want completed", sub.State())
+	}
+	if sub.semHeld || len(a.sem) != 0 {
+		t.Fatalf("stale runtime acquired a slot: held=%v slots=%d", sub.semHeld, len(a.sem))
+	}
+}

@@ -8,14 +8,22 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
 )
 
+func (a *MainAgent) WorkflowAllowsCaller(ctx context.Context) bool {
+	return tools.AgentIDFromContext(ctx) == a.instanceID
+}
+
 // RunWorkflow queues run creation on the main event loop. All engine mutation
 // happens there, so a terminal event cannot interleave with a dispatch.
 func (a *MainAgent) RunWorkflow(ctx context.Context, def *workflow.Definition, inputs map[string]json.RawMessage) (*workflow.RunRecord, error) {
+	if err := workflow.Validate(def, workflow.ValidateOptions{AvailableAgents: a.WorkflowAgents(), GlobalMaxParallel: cap(a.sem)}); err != nil {
+		return nil, err
+	}
 	return a.callWorkflow(ctx, &workflowControlPayload{
 		Action:     "start",
 		Definition: def,
@@ -53,7 +61,7 @@ func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
 		}
 		value := res.Answers[0].Selected[0]
 		if schema.Type == "string" {
-			inputs[k], _ = json.Marshal(value)
+			inputs[k], _ = jsonx.Marshal(value)
 		} else if json.Valid([]byte(value)) {
 			inputs[k] = json.RawMessage(value)
 		} else {
@@ -61,7 +69,7 @@ func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
 		}
 	}
 	if workflowPermissionAction(a.effectiveRuleset()) == permission.ActionAsk {
-		data, err := json.Marshal(map[string]any{"action": "start", "workflow_name": name, "inputs": inputs, "plan": def})
+		data, err := jsonx.Marshal(map[string]any{"action": "start", "workflow_name": name, "inputs": inputs, "plan": def})
 		if err != nil {
 			return "", err
 		}
@@ -184,7 +192,7 @@ func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *w
 	if err != nil {
 		return err
 	}
-	args, err := json.Marshal(map[string]any{"action": "save", "path": path, "overwrite": overwrite, "plan": def})
+	args, err := jsonx.Marshal(map[string]any{"action": "save", "path": path, "overwrite": overwrite, "plan": def})
 	if err != nil {
 		return err
 	}
@@ -207,7 +215,7 @@ func (a *MainAgent) callWorkflow(ctx context.Context, payload *workflowControlPa
 	}
 	payload.Ctx = ctx
 	payload.Reply = reply
-	if !a.sendEventUntil(Event{Type: EventWorkflowControl, Payload: payload}, ctx.Done()) {
+	if !a.sendEventUntil(Event{Type: eventWorkflowControl, Payload: payload}, ctx.Done()) {
 		return nil, context.Canceled
 	}
 	select {

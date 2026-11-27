@@ -14,6 +14,9 @@ import (
 func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEventEffects) {
 	var effects agentEventEffects
 	switch evt := event.(type) {
+	case agent.WorkflowRunChangedEvent:
+		effects.addFollowup(m.applyWorkflowProgress(evt))
+		return true, effects
 	case agent.RunningModelChangedEvent:
 		if m.runningModelEventMatchesFocus(evt) {
 			m.noteRunningModelDisplay(evt.AgentID, evt.ProviderModelRef, evt.RunningModelRef)
@@ -78,7 +81,11 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 			m.contextOverlay.cacheKey = ""
 		}
 		m.beginSessionSwitch(evt.Kind, evt.SessionID)
-		m.mailboxQueue = nil
+		// At startup there is no outgoing session. Its durable mailbox
+		// events may already have arrived before the restore signal.
+		if !m.startupRestorePending {
+			m.mailboxQueue = nil
+		}
 		// The session the history belonged to is being replaced: its snapshots
 		// are no longer the user's history, so the layer closes and its
 		// pending load is invalidated.
@@ -88,6 +95,11 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 		effects.addFollowup(m.resetDialogsOnSessionSwitch())
 		return true, effects
 	case agent.SessionRestoredEvent:
+		if !evt.PreserveComposerState {
+			m.advanceWorkflowEpoch(evt.Epoch)
+			m.resetWorkflowCompletion()
+			m.syncWorkflowCompletionCapability()
+		}
 		m.thinkingStreamMsgIndex = -1
 		m.thinkingStreamBlockIndex = 0
 		m.pendingSessionRestoreRebuild = true

@@ -498,6 +498,7 @@ func (m *Model) drawOverlayLayers(scr uv.Screen, area image.Rectangle, layout tu
 
 	// Slash completion: draw absolutely last, above all other dialogs/panels
 	popupVisible := false
+	m.workflowCompletion.drawn = drawnWorkflowChoice{}
 	if m.mode == ModeInsert {
 		if drop, dropLines := m.slashCompletionOverlay(); drop != "" && dropLines <= layout.main.Dy() {
 			// Slash completion: draw at bottom of main area
@@ -505,6 +506,11 @@ func (m *Model) drawOverlayLayers(scr uv.Screen, area image.Rectangle, layout tu
 			// Keep within main area so it doesn't overlap the info panel/sidebar.
 			dropRect := image.Rect(layout.main.Min.X, y0, layout.main.Max.X, layout.main.Max.Y)
 			uv.NewStyledString(drop).Draw(scr, dropRect)
+			if choice := m.slashCache.choice; choice.Workflow {
+				m.workflowCompletion.drawn = drawnWorkflowChoice{
+					value: m.slashCache.value, index: m.slashCompleteSelected, cmd: choice,
+				}
+			}
 			popupVisible = true
 		}
 		// @ mention file completion popup

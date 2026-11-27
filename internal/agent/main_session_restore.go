@@ -1772,7 +1772,7 @@ func (a *MainAgent) handleResumeCommand(sessionID string) {
 	log.Infof("session resumed via /resume source_session=%v message_count=%v todo_count=%v", result.SessionPath, result.MessageCount, result.TodoCount)
 
 	a.llmClient.SetSessionIdentity(a.mainSessionIdentity(a.SessionDir()))
-	a.emitToTUI(SessionRestoredEvent{})
+	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.publishRestoredQuestions()
 	a.emitToTUI(ToastEvent{Message: result.infoMessage(), Level: "info"})
 	a.setIdleForComposerEdit()

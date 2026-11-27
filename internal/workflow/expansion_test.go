@@ -28,7 +28,7 @@ func TestWorkflowDynamicReview(t *testing.T) {
 	ctx := context.Background()
 	x := newRecordingExecutor()
 	e := newTestEngine(t, x)
-	run, err := e.Start(ctx, reviewExample(t), nil)
+	run, err := createAndDispatch(ctx, e, reviewExample(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestWorkflowDynamicReview(t *testing.T) {
 	finish := func(id, result string) {
 		t.Helper()
 		task := node(id).TaskID
-		if err := e.OnTaskTerminal(ctx, task, x.succeed(task, result)); err != nil {
+		if err := observeAndDispatch(ctx, e, x.succeed(task, result)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -49,7 +49,7 @@ func TestWorkflowDynamicReview(t *testing.T) {
 	if err := e.LoadRuns(); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Restore(ctx, x.states); err != nil {
+	if err := reconcileAndDispatch(ctx, e, x); err != nil {
 		t.Fatal(err)
 	}
 	if len(x.started) != 3 {
@@ -83,12 +83,12 @@ func TestWorkflowExpansionBoundaries(t *testing.T) {
 			d.Nodes[1], d.Nodes[2] = d.Nodes[2], d.Nodes[1]
 			x := newRecordingExecutor()
 			e := newTestEngine(t, x)
-			r, err := e.Start(context.Background(), d, nil)
+			r, err := createAndDispatch(t.Context(), e, d, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			task := r.Nodes["discover"].TaskID
-			if err := e.OnTaskTerminal(context.Background(), task, x.succeed(task, `{"modules":`+test.modules+`}`)); err != nil {
+			if err := observeAndDispatch(t.Context(), e, x.succeed(task, `{"modules":`+test.modules+`}`)); err != nil {
 				t.Fatal(err)
 			}
 			s := e.Snapshot(r.RunID)
@@ -108,19 +108,19 @@ func TestWorkflowExpansionContractAndCancel(t *testing.T) {
 	e := newTestEngine(t, x)
 	d := reviewExample(t)
 	d.Limits.MaxParallel = 1
-	r, err := e.Start(ctx, d, nil)
+	r, err := createAndDispatch(ctx, e, d, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	task := r.Nodes["discover"].TaskID
-	if err := e.OnTaskTerminal(ctx, task, x.succeed(task, `{"modules":["a","b"]}`)); err != nil {
+	if err := observeAndDispatch(ctx, e, x.succeed(task, `{"modules":["a","b"]}`)); err != nil {
 		t.Fatal(err)
 	}
 	if len(x.started) != 2 {
 		t.Fatal("exceeded parallel limit")
 	}
 	task = e.Snapshot(r.RunID).Nodes["inspect[0]"].TaskID
-	if err := e.OnTaskTerminal(ctx, task, x.succeed(task, `{"module":"a","needs_review":"maybe"}`)); err != nil {
+	if err := observeAndDispatch(ctx, e, x.succeed(task, `{"module":"a","needs_review":"maybe"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if e.Snapshot(r.RunID).Nodes["inspect[0]"].Status != NodeStatusFailed {
@@ -138,12 +138,12 @@ func TestWorkflowRestoreElementIntent(t *testing.T) {
 	ctx := context.Background()
 	x := newRecordingExecutor()
 	e := newTestEngine(t, x)
-	r, err := e.Start(ctx, reviewExample(t), nil)
+	r, err := createAndDispatch(ctx, e, reviewExample(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	task := r.Nodes["discover"].TaskID
-	if err := e.OnTaskTerminal(ctx, task, x.succeed(task, `{"modules":["core","ui"]}`)); err != nil {
+	if err := observeAndDispatch(ctx, e, x.succeed(task, `{"modules":["core","ui"]}`)); err != nil {
 		t.Fatal(err)
 	}
 	r = e.Snapshot(r.RunID)
@@ -158,7 +158,7 @@ func TestWorkflowRestoreElementIntent(t *testing.T) {
 	if err := e.LoadRuns(); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Restore(ctx, x.states); err != nil {
+	if err := reconcileAndDispatch(ctx, e, x); err != nil {
 		t.Fatal(err)
 	}
 	if len(x.started) != 4 {

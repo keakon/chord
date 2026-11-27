@@ -8,21 +8,6 @@ import (
 	"testing"
 )
 
-// loadTrusted is the test equivalent of cmd/chord's trust-gated loader: it
-// resolves a safe path, reads the bytes and hands them to the same parser.
-func loadTrusted(t *testing.T, root, name string) (*Definition, error) {
-	t.Helper()
-	path, err := SavedWorkflowPath(root, name)
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return LoadSavedData(data)
-}
-
 func TestSaveAndLoadSavedWorkflowRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	def, err := ParseJSON([]byte(twoNodeJSON))
@@ -32,7 +17,11 @@ func TestSaveAndLoadSavedWorkflowRoundTrip(t *testing.T) {
 	if err := Save(root, "review", def, SaveOptions{}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	loaded, err := loadTrusted(t, root, "review")
+	data, err := os.ReadFile(filepath.Join(SavedWorkflowDir(root), "review.yaml"))
+	if err != nil {
+		t.Fatalf("read saved workflow: %v", err)
+	}
+	loaded, err := LoadSavedData(data)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -65,9 +54,10 @@ func TestSaveRefusesOverwriteWithoutConfirmation(t *testing.T) {
 
 func TestSavedWorkflowRejectsTraversalName(t *testing.T) {
 	root := t.TempDir()
+	def := validDefinition(t)
 	for _, name := range []string{"../escape", "nested/name", "/absolute", ""} {
-		if _, err := SavedWorkflowPath(root, name); err == nil {
-			t.Fatalf("SavedWorkflowPath(%q) accepted an invalid name", name)
+		if err := Save(root, name, def, SaveOptions{}); err == nil {
+			t.Fatalf("Save(%q) accepted an invalid name", name)
 		}
 	}
 }
@@ -89,13 +79,27 @@ func TestLoadSavedDataRejectsUnknownField(t *testing.T) {
 	}
 }
 
-func TestSaveUsesProjectWorkflowDirectory(t *testing.T) {
-	root := t.TempDir()
-	path, err := SavedWorkflowPath(root, "review")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Dir(path) != SavedWorkflowDir(root) {
-		t.Fatalf("saved workflow path %q escapes %q", path, SavedWorkflowDir(root))
+func TestSaveProjectRejectsSymlinkDirectory(t *testing.T) {
+	for _, component := range []string{".chord", ".chord/workflows"} {
+		t.Run(component, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			link := filepath.Join(root, filepath.FromSlash(component))
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, link); err != nil {
+				t.Fatal(err)
+			}
+			catalog := &Catalog{ProjectRoot: root, CheckProject: func() error { return nil }}
+			for _, overwrite := range []bool{false, true} {
+				if err := catalog.Save("project", "sample", validDefinition(t), overwrite); err == nil || !strings.Contains(err.Error(), "not a real directory") {
+					t.Fatalf("save (overwrite=%v) through symbolic link: %v", overwrite, err)
+				}
+			}
+			entries, err := os.ReadDir(outside)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("unexpected writes outside project: %v, %v", entries, err)
+			}
+		})
 	}
 }

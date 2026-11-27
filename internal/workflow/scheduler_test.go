@@ -3,22 +3,25 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type recordingExecutor struct {
-	mu        sync.Mutex
-	started   []StartTaskRequest
-	handles   map[string]TaskHandle
-	states    map[string]TaskState
-	byKey     map[string]string
-	cancelled []string
-	failStart error
+	mu         sync.Mutex
+	started    []StartTaskRequest
+	handles    map[string]TaskHandle
+	states     map[string]TaskState
+	byKey      map[string]string
+	cancelled  []string
+	failStart  error
+	failCancel error
 }
 
 func newRecordingExecutor() *recordingExecutor {
@@ -59,6 +62,9 @@ func (e *recordingExecutor) StartTask(_ context.Context, req StartTaskRequest) (
 func (e *recordingExecutor) CancelTask(taskID, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.failCancel != nil {
+		return e.failCancel
+	}
 	e.cancelled = append(e.cancelled, taskID)
 	e.states[taskID] = TaskState{TaskID: taskID, State: "cancelled", Summary: reason}
 	return nil
@@ -93,6 +99,41 @@ func newTestEngine(t *testing.T, exec Executor) *Engine {
 	return NewEngine(t.TempDir(), exec)
 }
 
+func createAndDispatch(ctx context.Context, e *Engine, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error) {
+	if err := Validate(def, ValidateOptions{}); err != nil {
+		return nil, err
+	}
+	id, err := e.CreateRun(def, inputs)
+	if err != nil {
+		return nil, err
+	}
+	err = e.Dispatch(ctx, nil)
+	return e.Snapshot(id), err
+}
+
+func observeAndDispatch(ctx context.Context, e *Engine, state TaskState) error {
+	if err := e.ObserveTask(state); err != nil {
+		return err
+	}
+	return e.Dispatch(ctx, nil)
+}
+
+func reconcileAndDispatch(ctx context.Context, e *Engine, exec *recordingExecutor) error {
+	blocked := e.Reconcile(func(ref TaskRef) (TaskState, error) {
+		id := ref.TaskID
+		if id == "" {
+			id, _ = exec.FindTaskBySemanticKey(ref.SemanticKey)
+		}
+		state := exec.states[id]
+		state.TaskID = id
+		return state, nil
+	})
+	for _, err := range blocked {
+		return err
+	}
+	return e.Dispatch(ctx, nil)
+}
+
 func startTwoNodeRun(t *testing.T, e *Engine) (*RunRecord, *recordingExecutor) {
 	t.Helper()
 	exec := newRecordingExecutor()
@@ -101,7 +142,7 @@ func startTwoNodeRun(t *testing.T, e *Engine) (*RunRecord, *recordingExecutor) {
 	inputs := map[string]json.RawMessage{
 		"files": json.RawMessage(`["a.go","b.go"]`),
 	}
-	run, err := e.Start(context.Background(), def, inputs)
+	run, err := createAndDispatch(t.Context(), e, def, inputs)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -127,8 +168,8 @@ func TestSchedulerFanInAfterSuccess(t *testing.T) {
 	run, exec := startTwoNodeRun(t, e)
 	first := run.Nodes["inspect"].TaskID
 	state := exec.succeed(first, `{"findings":["bug"]}`)
-	if err := e.OnTaskTerminal(context.Background(), first, state); err != nil {
-		t.Fatalf("OnTaskTerminal: %v", err)
+	if err := observeAndDispatch(t.Context(), e, state); err != nil {
+		t.Fatalf("observe terminal task: %v", err)
 	}
 	if got := exec.startCount(); got != 2 {
 		t.Fatalf("started %d tasks, want 2", got)
@@ -146,6 +187,102 @@ func TestSchedulerFanInAfterSuccess(t *testing.T) {
 	}
 }
 
+type bindingFailureExecutor struct {
+	*recordingExecutor
+	afterStart func()
+}
+
+func (x bindingFailureExecutor) StartTask(ctx context.Context, req StartTaskRequest) (TaskHandle, error) {
+	handle, err := x.recordingExecutor.StartTask(ctx, req)
+	if err == nil {
+		x.afterStart()
+	}
+	return handle, err
+}
+
+func TestSchedulerObservesTaskAfterBindingWriteFailure(t *testing.T) {
+	exec := newRecordingExecutor()
+	e := newTestEngine(t, exec)
+	dir := filepath.Dir(workflowRunsPath(e.sessionDir))
+	backup := dir + ".backup"
+	e.exec = bindingFailureExecutor{exec, func() {
+		if err := os.Rename(dir, backup); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, []byte("blocked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	run, err := createAndDispatch(t.Context(), e, validDefinition(t), map[string]json.RawMessage{
+		"files": json.RawMessage(`["a.go"]`),
+	})
+	if err == nil || run == nil {
+		t.Fatalf("binding write did not fail after persisting intent: %+v, %v", run, err)
+	}
+	node := run.Nodes["inspect"]
+	if node.Status != NodeStatusDispatching || node.TaskID != "" {
+		t.Fatalf("failed write committed the binding: %+v", node)
+	}
+	taskID, found := exec.FindTaskBySemanticKey(node.SemanticKey)
+	if !found {
+		t.Fatal("worker not admitted before binding failed")
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backup, dir); err != nil {
+		t.Fatal(err)
+	}
+	e.exec = exec
+	state := exec.succeed(taskID, `{"findings":["sample finding"]}`)
+	state.SemanticKey = node.SemanticKey
+	if err := observeAndDispatch(t.Context(), e, state); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := LoadRuns(e.sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := runs[run.RunID]
+	if n := saved.Nodes["inspect"]; n.TaskID != taskID || n.Status != NodeStatusSucceeded {
+		t.Fatalf("did not settle original worker: %+v", n)
+	}
+	if n := saved.Nodes["verify"]; n.Status != NodeStatusRunning || !strings.Contains(string(n.Input), "sample finding") {
+		t.Fatalf("dependent did not receive the result: %+v", n)
+	}
+	if keys := exec.semanticKeys(); len(keys) != 2 || keys[0] != node.SemanticKey || keys[1] == node.SemanticKey {
+		t.Fatalf("unexpected admissions: %v", keys)
+	}
+}
+
+func TestSchedulerNoOpDoesNotRewriteRuns(t *testing.T) {
+	e := newTestEngine(t, nil)
+	run, _ := startTwoNodeRun(t, e)
+	path := workflowRunsPath(e.sessionDir)
+	stamp := time.Unix(1234567890, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Reconcile(func(ref TaskRef) (TaskState, error) {
+		return TaskState{TaskID: ref.TaskID}, nil
+	}); len(err) != 0 {
+		t.Fatal(err)
+	}
+	if err := e.Dispatch(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	stat, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stat.ModTime().Equal(stamp) {
+		t.Fatalf("no-op replaced persisted runs: mtime = %v, want %v", stat.ModTime(), stamp)
+	}
+	if got := e.Snapshot(run.RunID).UpdatedAt; !got.Equal(run.UpdatedAt) {
+		t.Fatalf("no-op changed run timestamp from %v to %v", run.UpdatedAt, got)
+	}
+}
+
 func TestSchedulerSkipsDescendantsOnFailure(t *testing.T) {
 	e := newTestEngine(t, nil)
 	run, exec := startTwoNodeRun(t, e)
@@ -154,8 +291,8 @@ func TestSchedulerSkipsDescendantsOnFailure(t *testing.T) {
 	exec.mu.Lock()
 	exec.states[first] = state
 	exec.mu.Unlock()
-	if err := e.OnTaskTerminal(context.Background(), first, state); err != nil {
-		t.Fatalf("OnTaskTerminal: %v", err)
+	if err := observeAndDispatch(t.Context(), e, state); err != nil {
+		t.Fatalf("observe terminal task: %v", err)
 	}
 	snapshot := e.Snapshot(run.RunID)
 	if snapshot.Status != RunStatusFailed {
@@ -174,8 +311,8 @@ func TestSchedulerRejectsSchemaViolatingResult(t *testing.T) {
 	run, exec := startTwoNodeRun(t, e)
 	first := run.Nodes["inspect"].TaskID
 	state := exec.succeed(first, `{"other":"value"}`)
-	if err := e.OnTaskTerminal(context.Background(), first, state); err != nil {
-		t.Fatalf("OnTaskTerminal: %v", err)
+	if err := observeAndDispatch(t.Context(), e, state); err != nil {
+		t.Fatalf("observe terminal task: %v", err)
 	}
 	snapshot := e.Snapshot(run.RunID)
 	if snapshot.Nodes["inspect"].Status != NodeStatusFailed {
@@ -191,11 +328,11 @@ func TestSchedulerDuplicateTerminalIsIgnored(t *testing.T) {
 	run, exec := startTwoNodeRun(t, e)
 	first := run.Nodes["inspect"].TaskID
 	state := exec.succeed(first, `{"findings":[]}`)
-	if err := e.OnTaskTerminal(context.Background(), first, state); err != nil {
+	if err := observeAndDispatch(t.Context(), e, state); err != nil {
 		t.Fatal(err)
 	}
 	bad := TaskState{TaskID: first, State: "failed", Summary: "late failure"}
-	if err := e.OnTaskTerminal(context.Background(), first, bad); err != nil {
+	if err := observeAndDispatch(t.Context(), e, bad); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := e.Snapshot(run.RunID)
@@ -213,8 +350,8 @@ func TestSchedulerDuplicateTerminalRetriesDispatch(t *testing.T) {
 	e.runs[run.RunID].Nodes["inspect"].Result = json.RawMessage(`{"findings":["bug"]}`)
 	e.mu.Unlock()
 	state := exec.succeed(first, `{"findings":["bug"]}`)
-	if err := e.OnTaskTerminal(context.Background(), first, state); err != nil {
-		t.Fatalf("retry OnTaskTerminal: %v", err)
+	if err := observeAndDispatch(t.Context(), e, state); err != nil {
+		t.Fatalf("retry dispatch: %v", err)
 	}
 	if got := e.Snapshot(run.RunID).Nodes["verify"].Status; got != NodeStatusRunning {
 		t.Fatalf("verify status = %s, want running after retry", got)
@@ -233,6 +370,31 @@ func TestSchedulerCancelStopsWorkers(t *testing.T) {
 	}
 	if len(exec.cancelled) != 1 || exec.cancelled[0] != run.Nodes["inspect"].TaskID {
 		t.Fatalf("cancelled tasks = %v", exec.cancelled)
+	}
+}
+
+func TestSchedulerCancelFailureDoesNotBlockOtherRuns(t *testing.T) {
+	e := newTestEngine(t, nil)
+	stopping, exec := startTwoNodeRun(t, e)
+	cancelErr := errors.New("worker cannot be stopped")
+	exec.failCancel = cancelErr
+	if err := e.Cancel(stopping.RunID, "stop"); !errors.Is(err, cancelErr) {
+		t.Fatalf("initial cancel error = %v", err)
+	}
+	ready, err := e.CreateRun(&Definition{Name: "other", Nodes: []Node{
+		{ID: "inspect", Agent: "worker", Prompt: "inspect"},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Dispatch(t.Context(), nil); !errors.Is(err, cancelErr) {
+		t.Fatalf("dispatch error = %v, want cancellation failure", err)
+	}
+	if got := e.Snapshot(ready).Nodes["inspect"].Status; got != NodeStatusRunning {
+		t.Fatalf("independent run node = %s, want running", got)
+	}
+	if got := e.Snapshot(stopping.RunID).Status; got != RunStatusCancelling {
+		t.Fatalf("blocked run = %s, want cancelling", got)
 	}
 }
 
@@ -264,8 +426,8 @@ func TestRestoreAdoptsTaskWithUnknownAdmissionResult(t *testing.T) {
 	exec.started = nil
 	exec.mu.Unlock()
 
-	if err := restored.Restore(context.Background(), exec.states); err != nil {
-		t.Fatalf("Restore: %v", err)
+	if err := reconcileAndDispatch(t.Context(), restored, exec); err != nil {
+		t.Fatalf("reconcile: %v", err)
 	}
 	if got := exec.startCount(); got != 0 {
 		t.Fatalf("Restore started %d new tasks, want 0", got)
@@ -309,8 +471,8 @@ func TestRestoreReissuesSameSemanticKey(t *testing.T) {
 	exec.started = nil
 	exec.mu.Unlock()
 
-	if err := freshEngine.Restore(context.Background(), exec.states); err != nil {
-		t.Fatalf("Restore: %v", err)
+	if err := reconcileAndDispatch(t.Context(), freshEngine, exec); err != nil {
+		t.Fatalf("reconcile and dispatch: %v", err)
 	}
 	if got := exec.startCount(); got != 1 {
 		t.Fatalf("Restore started %d tasks, want 1", got)
@@ -333,12 +495,12 @@ func TestWorkflowCapacityReleasedByOrdinaryTask(t *testing.T) {
 	x := newRecordingExecutor()
 	e := newTestEngine(t, capacityExecutor{x})
 	d := &Definition{Version: 1, Name: "batch", Nodes: []Node{{ID: "step", Agent: "worker", Prompt: "inspect"}}}
-	r, err := e.Start(context.Background(), d, nil)
-	if err != nil || r.Nodes["step"].Status != NodeStatusPending {
+	r, err := createAndDispatch(t.Context(), e, d, nil)
+	if err != nil || r.Nodes["step"].Status != NodeStatusDispatching {
 		t.Fatalf("busy: %+v, %v", r, err)
 	}
 	e.exec = x
-	if err := e.OnTaskTerminal(context.Background(), "ordinary", TaskState{State: "completed"}); err != nil {
+	if err := e.Dispatch(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if x.startCount() != 1 {
@@ -357,7 +519,7 @@ func TestWorkflowChangedRoleBlocksRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.succeed(r.Nodes["inspect"].TaskID, `{"findings":[]}`)
-	if err := e.Restore(context.Background(), x.states); err != nil {
+	if err := reconcileAndDispatch(t.Context(), e, x); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.Snapshot(r.RunID).Nodes["verify"]; n.Status != NodeStatusFailed || !strings.Contains(n.Error, "changed") || x.startCount() != 1 {
@@ -370,7 +532,7 @@ func TestRunRecordSurvivesProcessRestart(t *testing.T) {
 	exec := newRecordingExecutor()
 	e := NewEngine(dir, exec)
 	def := validDefinition(t)
-	if _, err := e.Start(context.Background(), def, map[string]json.RawMessage{
+	if _, err := createAndDispatch(t.Context(), e, def, map[string]json.RawMessage{
 		"files": json.RawMessage(`["a.go"]`),
 	}); err != nil {
 		t.Fatal(err)

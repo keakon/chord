@@ -488,33 +488,48 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 	if sessionDir == "" || record.MessageID == "" {
 		return nil
 	}
-	dir := filepath.Join(sessionDir, "subagents")
-	path := filepath.Join(dir, "mailbox-acks.jsonl")
+	a.mailboxAckMu.Lock()
+	defer a.mailboxAckMu.Unlock()
+	alreadyConsumed := a.isSubAgentMailboxConsumed(record.MessageID)
+	if record.Outcome == mailboxAckOutcomeRetryable && alreadyConsumed {
+		return nil
+	}
+	if record.Outcome == mailboxAckOutcomeConsumed && alreadyConsumed && !hasMailboxReplyMetadata(record) {
+		return nil
+	}
+	// The streaming encoder can expose part of a record to concurrent readers.
+	line, err := jsonx.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("encode mailbox ack: %w", err)
+	}
+	path := filepath.Join(sessionDir, "subagents", "mailbox-acks.jsonl")
 	f, err := privatefs.OpenFile(sessionDir, path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return fmt.Errorf("open mailbox ack log: %w", err)
 	}
-	if err := jsonx.Encode(f, record); err != nil {
+	if _, err := f.Write(append(line, '\n')); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("append mailbox ack: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close mailbox ack log: %w", err)
 	}
-	a.subAgentMailboxIDsMu.Lock()
-	if a.subAgentMailboxConsumed == nil {
-		a.subAgentMailboxConsumed = make(map[string]struct{})
-	}
 	if record.Outcome == mailboxAckOutcomeConsumed {
+		a.subAgentMailboxIDsMu.Lock()
+		if a.subAgentMailboxConsumed == nil {
+			a.subAgentMailboxConsumed = make(map[string]struct{})
+		}
 		a.subAgentMailboxConsumed[record.MessageID] = struct{}{}
-	} else {
-		delete(a.subAgentMailboxConsumed, record.MessageID)
-	}
-	a.subAgentMailboxIDsMu.Unlock()
-	if record.Outcome == mailboxAckOutcomeConsumed {
+		a.subAgentMailboxIDsMu.Unlock()
 		a.orchestrationMetrics.recordMailboxAck(record.MessageID)
 	}
 	return nil
+}
+
+func hasMailboxReplyMetadata(record SubAgentMailboxAckRecord) bool {
+	return record.InReplyTo != "" || record.ReplyMessageID != "" || record.ReplyToMailboxID != "" ||
+		record.ReplySummary != "" || record.ReplyKind != "" || record.ArtifactID != "" ||
+		record.ArtifactRelPath != "" || record.ArtifactType != ""
 }
 
 func loadSubAgentMailboxAcks(sessionPath string) (map[string]SubAgentMailboxAckRecord, error) {
@@ -540,7 +555,10 @@ func loadSubAgentMailboxAcks(sessionPath string) (map[string]SubAgentMailboxAckR
 		if strings.TrimSpace(ack.MessageID) == "" {
 			continue
 		}
-		out[ack.MessageID] = ack
+		// A later turn failure cannot undo confirmed delivery.
+		if ack.Outcome == mailboxAckOutcomeConsumed || out[ack.MessageID].Outcome != mailboxAckOutcomeConsumed {
+			out[ack.MessageID] = ack
+		}
 	}
 	return out, nil
 }

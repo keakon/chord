@@ -40,7 +40,7 @@ func (a *MainAgent) Run(ctx context.Context) error {
 			log.Debugf("startup resume ready timing session=%v loaded_to_ready_ms=%v", sessionID, time.Since(loadedAt).Milliseconds())
 		}
 		a.emitToTUI(SessionSwitchStartedEvent{Kind: "resume", SessionID: sessionID})
-		a.emitInteractiveToTUI(a.parentCtx, SessionRestoredEvent{})
+		a.emitInteractiveToTUI(a.parentCtx, SessionRestoredEvent{Epoch: a.sessionEpoch})
 	}
 	if skipped := a.consumeStartupSkippedLockedSessions(); len(skipped) > 0 {
 		a.emitToTUI(ToastEvent{Message: startupSkippedSessionsNotice(skipped), Level: "info"})
@@ -247,8 +247,10 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.handleSubAgentSendMessageEvent(evt)
 	case EventSubAgentStop:
 		a.handleSubAgentStopEvent(evt)
-	case EventWorkflowTaskTerminal:
-		a.handleWorkflowTaskTerminalEvent(evt)
+	case eventWorkflowTaskChanged:
+		a.handleWorkflowTaskChangedEvent(evt.Payload.(workflowTaskEvent))
+	case eventWorkflowDispatchRetry:
+		a.handleWorkflowDispatchRetry(evt.Payload.(workflowDispatchRetry))
 	case eventWorkflowApproval:
 		r := evt.Payload.(workflowApprovalResult)
 		if a.workflowAdapter.approvals[r.key] != r.entry {
@@ -257,12 +259,8 @@ func (a *MainAgent) dispatch(evt Event) {
 		r.entry.ready, r.entry.err = true, r.err
 		fallthrough
 	case eventWorkflowCapacity:
-		if a.workflowCatalog != nil && !a.admissionPaused.Load() && !a.sessionExecutionPaused() {
-			if err := a.workflowEngine.Dispatch(a.parentCtx); err != nil {
-				log.Warnf("workflow dispatch: %v", err)
-			}
-		}
-	case EventWorkflowControl:
+		a.dispatchWorkflowRuns()
+	case eventWorkflowControl:
 		a.handleWorkflowControlEvent(evt)
 	case eventExternalNavigationReady:
 		ready, ok := evt.Payload.(externalNavigationReady)
@@ -563,6 +561,16 @@ func (a *MainAgent) drainRunnableMailboxWork() {
 	if a.currentTurn() == nil {
 		a.drainSubAgentInbox()
 	}
+	a.drainQueuedOwnedSubAgentMailboxes()
+	if a.currentTurn() == nil {
+		// Forwarding a settled owner's mailbox into the main inbox does not
+		// start delivery on its own. Drain again so the forwarded message
+		// does not have to wait for another event to wake main.
+		a.drainSubAgentInbox()
+	}
+}
+
+func (a *MainAgent) drainQueuedOwnedSubAgentMailboxes() {
 	// The owner-queue maps are shared with TUI-facing goroutines, so the owner
 	// scan runs under subAgentMailboxIDsMu; the per-owner drains claim and
 	// mutate the queues under the same lock internally.
@@ -599,13 +607,6 @@ func (a *MainAgent) drainRunnableMailboxWork() {
 	a.subAgentMailboxIDsMu.Unlock()
 	for _, ownerID := range ownerIDs {
 		a.drainOwnedSubAgentMailboxes(ownerID)
-	}
-	if a.currentTurn() == nil {
-		// Forwarding a settled owner's mailbox into the main inbox does not
-		// start delivery on its own: without this second drain the forwarded
-		// message would wait for the next lifecycle sweep instead of riding
-		// the same dispatch that carried the releasing decision.
-		a.drainSubAgentInbox()
 	}
 }
 
@@ -735,6 +736,8 @@ func reliableOutputEventLog(evt AgentEvent) (string, []any, bool) {
 			"event_type", fmt.Sprintf("%T", evt),
 			"status", e.Status,
 		}, true
+	case WorkflowRunChangedEvent:
+		return "TUI output channel full, waiting to deliver workflow progress", []any{"run_id", e.Progress.RunID}, true
 	case SubAgentDisplayChangedEvent, QuestionWaitStateEvent, QuestionStateEvent, QuestionTranscriptEvent, ToolCallStartEvent, ToolCallDiscardEvent, ToolCallExecutionEvent, ToolResultEvent, SessionRestoredEvent, WorkDirChangedEvent, SessionTitleChangedEvent, PendingDraftConsumedEvent, ForkSessionEvent, ErrorEvent, AgentStatusEvent, AgentStartedEvent, AgentNotifyEvent, MailboxQueuedEvent, MailboxDeliveryDroppedEvent, MailboxTranscriptAppendedEvent, BackgroundResultAppendedEvent, AgentDoneEvent, GlobalIdleEvent, NotificationEvent, InfoEvent, ToastEvent, AssistantMessageEvent, LoopNoticeEvent, LoopStateChangedEvent, YoloModeChangedEvent, RunningModelChangedEvent, ContextNoticeEvent, ContextNoticeClearedEvent, ProgressNoticeEvent, LSPFollowupEvent, AgentTranscriptRebuiltEvent, HandoffEvent, HandoffCancelledEvent, StreamSegmentEndedEvent, StreamTextCommitEvent, SubAgentInputDeliveryEvent, ConfirmResolvedEvent, ToolAskPolicyDeniedEvent:
 		return "TUI output channel full, waiting to deliver critical event", []any{
 			"event_type", fmt.Sprintf("%T", evt),

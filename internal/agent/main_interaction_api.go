@@ -319,45 +319,31 @@ func (a *MainAgent) ContinueFromContextForTarget(conversation ConversationTarget
 		a.emitToTUI(ToastEvent{Message: fmt.Sprintf("Task %s has finished; delegate it again to continue", target.task.TaskID), Level: "warn", AgentID: target.task.LatestInstanceID})
 		return
 	}
-	if sub := target.sub; sub != nil {
-		// A settled worker that has not been parked yet must open a new attempt
-		// before it resumes, exactly like the parked branch below does through
-		// rehydration: reusing the settled attempt would make the continued
-		// run's completion collide with the immutable settlement already on
-		// record and leave the earlier outcome standing.
-		if err := a.beginNextTaskAttemptForLiveSub(sub); err != nil {
-			a.emitToTUI(ToastEvent{Message: err.Error(), Level: "warn", AgentID: sub.instanceID})
-			return
-		}
-		state := sub.State()
-		restartStoppedTurn := state != SubAgentStateRunning
-		switch state {
-		case SubAgentStateRunning:
-		default:
-			if err := a.acquireSubAgentSlot(sub); err != nil {
-				a.emitToTUI(ToastEvent{Message: err.Error(), Level: "warn", AgentID: sub.instanceID})
-				return
-			}
-			a.markSubAgentReactivated(sub, "Resumed from existing context")
-			a.saveRecoverySnapshot()
-			a.persistSubAgentMeta(sub)
-			a.syncTaskRecordFromSub(sub, "")
-		}
-		a.mailboxDeliveryPaused.Store(false)
-		sub.continueWithContextAppends(a.drainOwnedSubAgentMailboxes(sub.instanceID), restartStoppedTurn)
-		return
-	}
+	sub := target.sub
+	summary := "Resumed from existing context"
 	if rec := target.task; target.parked && rec != nil {
-		sub, _, err := a.rehydrateTask(rec)
+		var err error
+		sub, _, err = a.rehydrateTask(rec)
 		if err != nil {
 			a.emitToTUI(ToastEvent{Message: err.Error(), Level: "warn", AgentID: rec.LatestInstanceID})
 			return
 		}
-		if !a.reactivateFocusedSubAgentForManualInput(sub) {
+		summary = "Resumed from user input"
+	}
+	if sub != nil {
+		restarted, err := a.reactivateFocusedSubAgentForManualInput(sub, summary)
+		if err != nil {
+			a.emitToTUI(ToastEvent{Message: err.Error(), Level: "warn", AgentID: sub.instanceID})
 			return
 		}
 		a.mailboxDeliveryPaused.Store(false)
-		sub.continueWithContextAppends(a.drainOwnedSubAgentMailboxes(sub.instanceID), true)
+		drained := a.drainOwnedSubAgentMailboxes(sub.instanceID)
+		if !a.enqueueRegisteredSubAgent(sub, func(current *SubAgent) bool {
+			current.continueWithContextAppends(drained, restarted || target.parked)
+			return true
+		}) {
+			a.emitToTUI(ToastEvent{Message: "SubAgent is no longer available; retry the action", Level: "warn", AgentID: sub.instanceID})
+		}
 		return
 	}
 	a.sendEvent(Event{Type: EventContinue})

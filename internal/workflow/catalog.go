@@ -20,17 +20,25 @@ type Candidate struct {
 // Candidate discovery grants no authority. ReadProject rechecks the bytes
 // against the startup decision before they can become a definition.
 type Catalog struct {
-	GlobalDir, ProjectDir string
-	ProjectHashes         map[string]string
-	ReadProject           func(string) ([]byte, error)
-	CheckProject          func() error
-	mu                    sync.RWMutex
-	entries               []Candidate
+	GlobalDir, ProjectRoot string
+	ProjectHashes          map[string]string
+	ReadProject            func(string) ([]byte, error)
+	CheckProject           func() error
+	mu                     sync.RWMutex
+	entries                []Candidate
+}
+
+func (c *Catalog) projectDir() string {
+	if c.ProjectRoot == "" {
+		return ""
+	}
+	return SavedWorkflowDir(c.ProjectRoot)
 }
 
 func (c *Catalog) Refresh() error {
 	var choices []Candidate
-	for _, dir := range []string{c.GlobalDir, c.ProjectDir} {
+	projectDir := c.projectDir()
+	for _, dir := range []string{c.GlobalDir, projectDir} {
 		if dir == "" {
 			continue
 		}
@@ -46,7 +54,7 @@ func (c *Catalog) Refresh() error {
 			}
 			name := strings.TrimSuffix(entry.Name(), ".yaml")
 			hash := c.ProjectHashes[name]
-			project := dir == c.ProjectDir
+			project := dir == projectDir
 			if !entry.Type().IsRegular() {
 				// Keep previously authorized project symlinks available.
 				if !project || hash == "" || entry.Type()&os.ModeSymlink == 0 {
@@ -86,7 +94,7 @@ func (c *Catalog) FileRef(path string) string {
 	switch filepath.Dir(path) {
 	case c.GlobalDir:
 		return "global:" + name
-	case c.ProjectDir:
+	case c.projectDir():
 		return "project:" + name
 	}
 	return ""
@@ -99,7 +107,7 @@ func (c *Catalog) Path(scope, name string) (string, error) {
 	dir := c.GlobalDir
 	switch scope {
 	case "project":
-		dir = c.ProjectDir
+		dir = c.projectDir()
 	case "global":
 	default:
 		return "", fmt.Errorf("unknown workflow scope %q", scope)
@@ -157,6 +165,7 @@ func (c *Catalog) Save(scope, name string, def *Definition, overwrite bool) erro
 	if err != nil {
 		return err
 	}
+	opts := SaveOptions{Overwrite: overwrite}
 	if scope == "project" {
 		if c.CheckProject == nil {
 			return fmt.Errorf("project workflow save requires project trust")
@@ -164,8 +173,10 @@ func (c *Catalog) Save(scope, name string, def *Definition, overwrite bool) erro
 		if err := c.CheckProject(); err != nil {
 			return err
 		}
-	}
-	if err := saveIn(filepath.Dir(path), name, def, SaveOptions{Overwrite: overwrite}); err != nil {
+		if err := Save(c.ProjectRoot, name, def, opts); err != nil {
+			return err
+		}
+	} else if err := saveIn(filepath.Dir(path), name, def, opts); err != nil {
 		return err
 	}
 	return c.Refresh()

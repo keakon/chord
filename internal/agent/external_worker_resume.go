@@ -242,7 +242,7 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 		return nil, fmt.Errorf("external task changed during activation")
 	}
 	if isTerminalSubAgentState(SubAgentState(current.State)) && !current.SettlementDurable {
-		current, err = a.retryTaskSettlementDurability(record.TaskID)
+		current, err = a.retryTaskSettlementDurability(taskAttemptKey{TaskID: record.TaskID, Attempt: current.Attempt})
 		if err != nil || current == nil || !current.SettlementDurable {
 			return nil, fmt.Errorf("external task terminal settlement is not durable")
 		}
@@ -275,6 +275,7 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 		return nil, fmt.Errorf("external task activation superseded")
 	}
 	a.publishSubAgentLocked(w, record.TaskID, registration)
+	change := a.workflowTaskChange(registration, a.subs.sessionEpoch)
 	a.subs.mu.Unlock()
 	committed = true
 	a.migrateSubAgentOwnerIdentity(record.LatestInstanceID, w.instanceID)
@@ -282,5 +283,6 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 	a.emitToTUI(AgentStartedEvent{AgentID: w.instanceID, PreviousAgentID: record.LatestInstanceID,
 		TaskID: w.taskID, AgentType: w.agentDefName, Description: w.taskDesc,
 		ParentAgentID: controlPlaneAgentID(w.ownerAgentID), ParentTaskID: w.ownerTaskID})
+	a.notifyWorkflowTaskChanged(change)
 	return w, nil
 }

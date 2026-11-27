@@ -142,7 +142,7 @@ func renderProjectTrustAuthorization(out io.Writer, discovery *projectTrustDisco
 	fmt.Fprintln(out, "  1) Apply and remember this configuration")
 	fmt.Fprintln(out, "     Changes to these declaration files will ask again.")
 	fmt.Fprintln(out, "  2) Skip project configuration for this run")
-	fmt.Fprintln(out, "     Start with global settings; project agents, commands, and skills will not load.")
+	fmt.Fprintln(out, "     Start with global settings; project agents, commands, skills, and workflows will not load.")
 	if projectTrustHasMoreDetails(discovery) {
 		fmt.Fprintln(out, "  3) Inspect all files and configuration details")
 	}
@@ -215,7 +215,15 @@ type projectTrustStatus struct {
 // inspectProjectTrustStatus re-runs static discovery and compares the
 // fingerprint against the trust store. Read-only; used by doctor config.
 func inspectProjectTrustStatus(contentRoot, workDir, globalConfigPath string) (*projectTrustStatus, error) {
-	discovery, err := discoverProjectTrust(contentRoot, workDir)
+	globalData, readErr := os.ReadFile(globalConfigPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("read global config: %w", readErr)
+	}
+	resolved, err := config.LoadResolvedConfigData(globalConfigPath, globalData, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	discovery, err := discoverProjectTrust(contentRoot, workDir, projectWorkflowsEnabled(resolved.Global))
 	if err != nil {
 		return nil, err
 	}
@@ -229,17 +237,6 @@ func inspectProjectTrustStatus(contentRoot, workDir, globalConfigPath string) (*
 		return status, nil
 	}
 	status.Fingerprint = shortProjectTrustFingerprint(discovery.Inputs.Fingerprint())
-	globalData, readErr := os.ReadFile(globalConfigPath)
-	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		return nil, fmt.Errorf("read global config: %w", readErr)
-	}
-	if readErr != nil {
-		globalData = nil
-	}
-	resolved, err := config.LoadResolvedConfigData(globalConfigPath, globalData, "", nil)
-	if err != nil {
-		return nil, err
-	}
 	storePath, hasRecord, record, err := loadProjectTrustRecord(resolved.Global, contentRoot)
 	if err != nil {
 		return nil, err

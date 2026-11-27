@@ -12,9 +12,8 @@ func (a *MainAgent) stageNextSubAgentMailboxBatch() bool {
 	// urgent/normal queue message (FIFO within its priority class, urgent
 	// first) plus every current progress snapshot — so the next request carries
 	// all pending mailbox messages together instead of one message per request.
-	// Progress/notice is claimed at every request boundary, mid-turn included:
-	// like a queued user message it rides the next LLM request without
-	// interrupting the one in flight or starting a request of its own.
+	// Progress/notice rides the next request without interrupting an
+	// in-flight one; an idle inbox drain can start that request.
 	var progress []SubAgentMailboxMessage
 	// A deferred delivery retry only runs between turns: each due entry
 	// reloads the mailbox log and requeues, so re-running it on every mid-turn
@@ -96,6 +95,17 @@ func (a *MainAgent) stageNextSubAgentMailboxBatch() bool {
 	}
 	a.refreshSubAgentInboxSummary()
 	return true
+}
+
+func (a *MainAgent) stageSubAgentMailboxesForRequest() {
+	if a.sessionExecutionPaused() || a.mailboxDeliveryPaused.Load() || a.handoffDeliveryHeld() {
+		return
+	}
+	// Route mail released by this event (for example, mail to a settled
+	// owner on Continue) before taking the main inbox. A batch already
+	// staged before an async preparation barrier does not cover new arrivals.
+	a.drainQueuedOwnedSubAgentMailboxes()
+	a.stageNextSubAgentMailboxBatch()
 }
 
 func (a *MainAgent) prepareSubAgentMailboxBatchForTurnContinuation() bool {

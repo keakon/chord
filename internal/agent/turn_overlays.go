@@ -479,11 +479,7 @@ func (a *MainAgent) injectPendingMailboxMessagesForRequest(messages []message.Me
 	if a == nil || a.ctxMgr == nil {
 		return messages
 	}
-	// Drain the inbox first: a JOB RESULT that arrived mid-retry sits in the
-	// inbox queues, and without this stage a mailbox-only arrival (no queued
-	// user input to trigger consumePendingUserMessagesForRequest's own stage)
-	// would never reach the retry.
-	a.stageNextSubAgentMailboxBatch()
+	a.stageSubAgentMailboxesForRequest()
 	pending := a.takePendingSubAgentMailboxes()
 	if len(pending) == 0 {
 		return messages

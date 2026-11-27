@@ -31,9 +31,9 @@ type NodeStatusSnapshot struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// Runner is implemented by MainAgent. It keeps all run mutation on the agent
-// event loop; the tool only parses and validates arguments.
+// Runner validates definitions before queuing run mutation on the main loop.
 type Runner interface {
+	WorkflowAllowsCaller(ctx context.Context) bool
 	RunWorkflow(ctx context.Context, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error)
 	CancelWorkflow(ctx context.Context, runID, reason string) (*RunRecord, error)
 	WorkflowStatus(ctx context.Context, runID string) (*RunRecord, error)
@@ -144,6 +144,9 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 	if t == nil || t.runner == nil {
 		return "", fmt.Errorf("workflow runner is not configured")
 	}
+	if !t.runner.WorkflowAllowsCaller(ctx) {
+		return "", fmt.Errorf("workflow is only available to the main agent")
+	}
 	var args workflowArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
@@ -176,13 +179,6 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 			if loadErr != nil {
 				return "", loadErr
 			}
-		}
-		opts := ValidateOptions{
-			AvailableAgents:   t.runner.WorkflowAgents(),
-			GlobalMaxParallel: MaxParallelCap,
-		}
-		if err := Validate(def, opts); err != nil {
-			return "", err
 		}
 		run, err = t.runner.RunWorkflow(ctx, def, args.Inputs)
 	case "status":

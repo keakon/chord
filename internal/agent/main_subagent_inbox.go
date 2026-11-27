@@ -160,6 +160,9 @@ func (a *MainAgent) requeueSubAgentMailboxInMemory(msg SubAgentMailboxMessage) {
 // under subAgentMailboxIDsMu, which the caller must hold. It reports whether
 // the message landed in the durable spool.
 func (a *MainAgent) requeueSubAgentMailboxInMemoryLocked(msg SubAgentMailboxMessage) bool {
+	if _, consumed := a.subAgentMailboxConsumed[strings.TrimSpace(msg.MessageID)]; consumed {
+		return false
+	}
 	if msg.Kind == SubAgentMailboxKindProgress {
 		if msg.MessageID == "" {
 			return false

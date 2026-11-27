@@ -3,7 +3,9 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -48,10 +50,16 @@ type TaskHandle struct {
 // TaskState is the durable observation MainAgent supplies during restore.
 // Result is already resolved from either the inline result or result_ref.
 type TaskState struct {
-	TaskID  string
-	State   string // running, completed, failed, cancelled
-	Result  json.RawMessage
-	Summary string
+	TaskID      string
+	SemanticKey string
+	State       string
+	NeedsResume bool
+	Result      json.RawMessage
+	Summary     string
+}
+
+type TaskRef struct {
+	TaskID, SemanticKey string
 }
 
 // Engine owns run records and advances DAGs. It has no background goroutine:
@@ -62,6 +70,7 @@ type Engine struct {
 	sessionDir string
 	exec       Executor
 	runs       map[string]*RunRecord
+	progress   map[string]RunProgress
 	serial     uint64
 }
 
@@ -73,107 +82,98 @@ func (e *Engine) SetSessionDir(dir string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sessionDir, e.runs = dir, map[string]*RunRecord{}
+	e.progress = nil
 }
 
-// LoadRuns restores run records from session-owned state. A load failure
-// leaves the engine empty and is reported so the caller can degrade loudly.
+// LoadRuns restores run records from session-owned state.
 func (e *Engine) LoadRuns() error {
 	runs, err := LoadRuns(e.sessionDir)
-	if err != nil {
-		return err
+	if err == nil {
+		e.mu.Lock()
+		e.runs = runs
+		for _, run := range runs {
+			if !runTerminal(run.Status) {
+				e.recordProgress(run)
+			}
+		}
+		e.mu.Unlock()
 	}
+	return err
+}
+
+func (e *Engine) activeRuns() []*RunRecord {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.runs = runs
+	var runs []*RunRecord
+	for _, run := range e.runs {
+		if !runTerminal(run.Status) {
+			runs = append(runs, run)
+		}
+	}
+	slices.SortFunc(runs, func(a, b *RunRecord) int { return strings.Compare(a.RunID, b.RunID) })
+	return runs
+}
+
+func nodeTaskRef(node *NodeRun) TaskRef {
+	return TaskRef{TaskID: node.TaskID, SemanticKey: node.SemanticKey}
+}
+
+// Reconcile updates run records from durable task evidence without admitting
+// or cancelling work. A failed observation blocks that run until the next
+// reconciliation. An empty TaskID means an intent has no admitted task yet.
+func (e *Engine) Reconcile(observe func(TaskRef) (TaskState, error)) map[string]error {
+	var blocked map[string]error
+	for _, stored := range e.activeRuns() {
+		if stored.Status == RunStatusCancelling {
+			continue
+		}
+		if err := e.reconcileRun(stored, observe); err != nil {
+			if blocked == nil {
+				blocked = make(map[string]error)
+			}
+			blocked[stored.RunID] = fmt.Errorf("reconcile workflow %s: %w", stored.RunID, err)
+		}
+	}
+	return blocked
+}
+
+func (e *Engine) reconcileRun(stored *RunRecord, observe func(TaskRef) (TaskState, error)) error {
+	run := stored
+	for _, id := range slices.Sorted(maps.Keys(stored.Nodes)) {
+		node := run.Nodes[id]
+		if nodeTerminal(node.Status) || (node.TaskID == "" && (node.Status != NodeStatusDispatching || node.SemanticKey == "")) {
+			continue
+		}
+		state, err := observe(nodeTaskRef(node))
+		if err != nil {
+			return fmt.Errorf("observe node %q: %w", id, err)
+		}
+		if state.TaskID == "" || !observedNodeChange(node, state) {
+			continue
+		}
+		if run == stored {
+			run = editRun(stored)
+		}
+		applyObservation(run, run.Nodes[id], state)
+	}
+	if run != stored {
+		return e.persist(run)
+	}
 	return nil
 }
 
-// Restore reconciles every nonterminal run with durable task observations.
-// It adopts tasks admitted before a crash, applies terminal outcomes that
-// landed after the run write, and then dispatches newly ready nodes.
-func (e *Engine) Restore(ctx context.Context, states map[string]TaskState) error {
-	e.mu.Lock()
-	runs := cloneRuns(e.runs)
-	e.mu.Unlock()
-
-	for _, run := range runs {
-		if run.Status == RunStatusCancelling {
-			if err := e.Cancel(run.RunID, run.Reason); err != nil {
-				return err
-			}
-			continue
-		}
-		if runTerminal(run.Status) {
-			continue
-		}
-		changed := false
-		var resume []struct {
-			def  Node
-			node *NodeRun
-		}
-		for _, node := range run.Nodes {
-			if node == nil || nodeTerminal(node.Status) {
-				continue
-			}
-			if node.Status == NodeStatusDispatching && node.SemanticKey != "" && node.TaskID == "" {
-				if taskID, ok := e.exec.FindTaskBySemanticKey(node.SemanticKey); ok {
-					// Intent was persisted and admission succeeded before the
-					// crash: adopt the existing task instead of starting again.
-					node.TaskID = taskID
-					node.Status = NodeStatusRunning
-					changed = true
-				} else {
-					// Intent was persisted but admission never landed. Reissue
-					// the exact same key so the registry dedupes any task that
-					// a late writer may have admitted in the meantime.
-					def := templateFor(run, node)
-					if def == nil {
-						return fmt.Errorf("restore run %q: node %q has no template", run.RunID, node.ID)
-					}
-					resume = append(resume, struct {
-						def  Node
-						node *NodeRun
-					}{def: *def, node: node})
-				}
-			}
-			if node.TaskID == "" {
-				continue
-			}
-			if state, ok := states[node.TaskID]; ok && terminalTaskState(state.State) {
-				if err := e.applyTerminal(run, node, state); err != nil {
-					return err
-				}
-				changed = true
-			}
-		}
-		if changed {
-			recomputeRunStatus(run)
-			if err := e.persist(run); err != nil {
-				return err
-			}
-		}
-		for _, item := range resume {
-			if err := e.resumeDispatch(ctx, run, item.def, item.node); err != nil {
-				return err
-			}
-		}
-	}
-	return e.Dispatch(ctx)
-}
-
-// Start validates inputs, freezes the definition, persists the run, and
-// dispatches any ready nodes. No worker is admitted before the run record is
-// durable.
-func (e *Engine) Start(ctx context.Context, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error) {
+// CreateRun takes a structurally validated definition, rechecks agent
+// availability, and freezes the definition and inputs before dispatch.
+func (e *Engine) CreateRun(def *Definition, inputs map[string]json.RawMessage) (string, error) {
 	if def == nil {
-		return nil, fmt.Errorf("workflow definition is nil")
+		return "", fmt.Errorf("workflow definition is nil")
 	}
-	runID := e.nextRunID(def.Name)
+	runID := e.nextRunID()
 	run := &RunRecord{
 		RunID:      runID,
 		Name:       def.Name,
-		Definition: def,
-		Inputs:     inputs,
+		Definition: cloneDefinition(def),
+		Inputs:     cloneRawValues(inputs),
 		Agents:     map[string]AgentCapture{},
 		Status:     RunStatusRunning,
 		Nodes:      map[string]*NodeRun{},
@@ -184,7 +184,7 @@ func (e *Engine) Start(ctx context.Context, def *Definition, inputs map[string]j
 		node := def.Nodes[i]
 		capture, err := e.exec.ResolveAgentSnapshot(node.Agent, node.ModelPool)
 		if err != nil {
-			return nil, fmt.Errorf("node %q: %w", node.ID, err)
+			return "", fmt.Errorf("node %q: %w", node.ID, err)
 		}
 		run.Agents[node.Agent] = capture
 		run.Nodes[node.ID] = &NodeRun{
@@ -195,18 +195,15 @@ func (e *Engine) Start(ctx context.Context, def *Definition, inputs map[string]j
 		}
 	}
 	if err := e.validateInputValues(run); err != nil {
-		return nil, err
+		return "", err
 	}
 	if err := e.persist(run); err != nil {
-		return nil, err
+		return "", err
 	}
-	if err := e.Dispatch(ctx); err != nil {
-		return nil, err
-	}
-	return e.Snapshot(runID), nil
+	return runID, nil
 }
 
-func (e *Engine) nextRunID(name string) string {
+func (e *Engine) nextRunID() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.serial++
@@ -214,98 +211,117 @@ func (e *Engine) nextRunID(name string) string {
 }
 
 // Dispatch starts all ready nodes up to the workflow's own parallel limit.
-// It is idempotent: a node already dispatching/running is never re-admitted.
-func (e *Engine) Dispatch(ctx context.Context) error {
-	e.mu.Lock()
-	ids := make([]string, 0, len(e.runs))
-	for id := range e.runs {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	runs := make([]*RunRecord, 0, len(ids))
-	for _, id := range ids {
-		runs = append(runs, cloneRun(e.runs[id]))
-	}
-	e.mu.Unlock()
-
-	for _, run := range runs {
-		if run.Status != RunStatusRunning {
+// A durable dispatch intent always reuses the same semantic key.
+func (e *Engine) Dispatch(ctx context.Context, blocked map[string]error) error {
+	var failures []error
+	for _, stored := range e.activeRuns() {
+		if blocked[stored.RunID] != nil {
 			continue
 		}
-		active := 0
-		for _, node := range run.Nodes {
-			if node.Status == NodeStatusDispatching || node.Status == NodeStatusRunning {
-				active++
-			}
+		var err error
+		switch stored.Status {
+		case RunStatusCancelling:
+			err = e.Cancel(stored.RunID, stored.Reason)
+		case RunStatusRunning:
+			err = e.dispatchRun(ctx, stored)
 		}
-		limit := run.Definition.Limits.effectiveMaxParallel()
-		// A zero-worker transition (empty group or false condition) can
-		// unblock an earlier template in a non-topologically ordered plan.
-		for again := true; again; {
-			again = false
-			for _, def := range run.Definition.Nodes {
-				group := run.Nodes[def.ID]
-				if group == nil || nodeTerminal(group.Status) || !depsSucceeded(run, def.DependsOn) {
+		if err != nil {
+			failures = append(failures, fmt.Errorf("advance workflow %s: %w", stored.RunID, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (e *Engine) dispatchRun(ctx context.Context, stored *RunRecord) error {
+	run := stored
+	edit := func() {
+		if run == stored {
+			run = editRun(stored)
+		}
+	}
+	active := 0
+	for _, node := range run.Nodes {
+		if node.Status == NodeStatusDispatching || node.Status == NodeStatusRunning || node.Status == NodeStatusNeedsResume {
+			active++
+		}
+	}
+	limit := run.Definition.Limits.effectiveMaxParallel()
+	// A zero-worker transition (empty group or false condition) can
+	// unblock an earlier template in a non-topologically ordered plan.
+	for again := true; again; {
+		again = false
+		for _, def := range run.Definition.Nodes {
+			group := run.Nodes[def.ID]
+			if group == nil || nodeTerminal(group.Status) || !depsSucceeded(run, def.DependsOn) {
+				continue
+			}
+			if def.ForEach != nil && group.Status == NodeStatusPending {
+				edit()
+				group = run.Nodes[def.ID]
+				if err := e.expand(run, def, group); err != nil {
+					return err
+				}
+				if nodeTerminal(group.Status) {
+					again = true
 					continue
 				}
-				if def.ForEach != nil && group.Status == NodeStatusPending {
-					if err := e.expand(run, def, group); err != nil {
-						return err
-					}
-					if nodeTerminal(group.Status) {
-						continue
-					}
-				}
-				count := 1
-				if group.Status == NodeStatusExpanded {
-					count = group.Count
-				}
-				for i := 0; i < count && active < limit; i++ {
-					n := group
-					if group.Status == NodeStatusExpanded {
-						n = run.Nodes[elementID(def.ID, i)]
-					}
-					if n.Status != NodeStatusPending {
-						continue
-					}
-					if err := e.dispatchNode(ctx, run, def, n); err != nil {
-						return err
-					}
-					if n.Status == NodeStatusRunning {
-						active++
-					}
-				}
-				if group.Status == NodeStatusExpanded && collect(run, group) {
-					if group.Status == NodeStatusFailed {
-						if err := e.propagateSkips(run, group); err != nil {
-							return err
-						}
-					}
-					again = true
+				if err := e.persist(run); err != nil {
+					return err
 				}
 			}
-		}
-		recomputeRunStatus(run)
-		if err := e.persist(run); err != nil {
-			return err
+			count := 1
+			if group.Status == NodeStatusExpanded {
+				count = group.Count
+			}
+			for i := 0; i < count; i++ {
+				n := group
+				if group.Status == NodeStatusExpanded {
+					n = run.Nodes[elementID(def.ID, i)]
+				}
+				resume := n.Status == NodeStatusDispatching
+				if !resume && (n.Status != NodeStatusPending || active >= limit) {
+					continue
+				}
+				edit()
+				group = run.Nodes[def.ID]
+				n = run.Nodes[n.ID]
+				var err error
+				if resume {
+					err = e.admitNode(ctx, run, def, n, false)
+				} else {
+					err = e.dispatchNode(ctx, run, def, n)
+				}
+				if err != nil {
+					return err
+				}
+				if nodeTerminal(n.Status) {
+					again = true
+					if resume {
+						active--
+					}
+				} else if !resume {
+					active++
+				}
+			}
+			if group.Status == NodeStatusExpanded && groupReady(run, group) {
+				edit()
+				group = run.Nodes[def.ID]
+				collect(run, group)
+				if group.Status == NodeStatusFailed {
+					propagateSkips(run)
+				}
+				if err := e.persist(run); err != nil {
+					return err
+				}
+				again = true
+			}
 		}
 	}
 	return nil
 }
 
-// resumeDispatch retries a dispatch whose intent was persisted but whose task
-// was never found. It reuses the recorded semantic key and attempt so a task
-// admitted by a late writer is adopted rather than duplicated.
-func (e *Engine) resumeDispatch(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
-	if node.SemanticKey == "" {
-		node.Status = NodeStatusPending
-		return e.persist(run)
-	}
-	return e.admitNode(ctx, run, def, node)
-}
-
 // dispatchNode persists the intent before admission. If the process dies at
-// any point afterwards, Restore either finds the admitted task by semantic key
+// any point afterwards, reconciliation either finds the task by semantic key
 // or re-issues the same key, which the registry hard-dedupes.
 func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
 	if def.When != nil {
@@ -320,24 +336,24 @@ func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, nod
 		if !b {
 			node.Status = NodeStatusSkipped
 			node.UpdatedAt = time.Now()
-			return e.propagateSkips(run, node)
+			propagateSkips(run)
+			return e.persist(run)
 		}
 	}
 	node.Attempt++
 	node.SemanticKey = fmt.Sprintf("chordwf:%s:%s:%d:%s", run.RunID, node.ID, node.Attempt, node.Agent)
 	node.Status = NodeStatusDispatching
 	node.UpdatedAt = time.Now()
-	if err := e.persist(run); err != nil {
-		node.Status = NodeStatusPending
-		node.Attempt--
-		node.SemanticKey = ""
-		return err
-	}
-
-	return e.admitNode(ctx, run, def, node)
+	return e.admitNode(ctx, run, def, node, true)
 }
 
-func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
+func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun, newIntent bool) error {
+	if !newIntent {
+		if taskID, found := e.exec.FindTaskBySemanticKey(node.SemanticKey); found {
+			node.TaskID, node.Status, node.UpdatedAt = taskID, NodeStatusRunning, time.Now()
+			return e.persist(run)
+		}
+	}
 	capture, err := e.exec.ResolveAgentSnapshot(def.Agent, node.ModelPool)
 	if err != nil {
 		return e.failNode(run, node, err)
@@ -345,51 +361,44 @@ func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *
 	if capture != run.Agents[def.Agent] {
 		return e.failNode(run, node, fmt.Errorf("agent %q changed since workflow start", def.Agent))
 	}
-	input, err := buildNodeInput(run, def, node)
-	if err != nil {
-		return e.failNode(run, node, err)
+	if newIntent {
+		input, err := buildNodeInput(run, def, node)
+		if err != nil {
+			return e.failNode(run, node, err)
+		}
+		encoded, err := jsonx.Marshal(input)
+		if err != nil {
+			return e.failNode(run, node, fmt.Errorf("encode node input: %w", err))
+		}
+		node.Input = encoded
+		if err := e.persist(run); err != nil {
+			return err
+		}
 	}
-	encoded, err := jsonx.Marshal(input)
-	if err != nil {
-		return e.failNode(run, node, fmt.Errorf("encode node input: %w", err))
-	}
-	node.Input = encoded
 	description := def.Prompt
 	if len(node.Input) > 0 {
 		description += "\n\nStructured input (JSON):\n" + string(jsonx.EscapeForPrompt(node.Input))
 	}
-	if err := e.persist(run); err != nil {
-		return err
-	}
-
 	handle, err := e.exec.StartTask(ctx, StartTaskRequest{
 		Description:  description,
 		AgentType:    def.Agent,
 		ModelPool:    node.ModelPool,
 		SemanticKey:  node.SemanticKey,
-		ResultSchema: def.ResultSchema,
+		ResultSchema: slices.Clone(def.ResultSchema),
 	})
 	if err != nil {
 		return e.failNode(run, node, fmt.Errorf("start task: %w", err))
 	}
 	switch handle.Status {
-	case "already_exists":
-		node.TaskID = handle.TaskID
-		node.Status = NodeStatusRunning
-	case "started", "":
+	case "started", "already_exists", "":
 		if strings.TrimSpace(handle.TaskID) == "" {
 			return e.failNode(run, node, fmt.Errorf("task admission returned no task_id"))
 		}
 		node.TaskID = handle.TaskID
 		node.Status = NodeStatusRunning
 	case "child_limit_reached", "awaiting_approval":
-		// Capacity is a scheduling decision, not a node failure: keep the node
-		// pending and try again on the next Dispatch.
-		node.Status = NodeStatusPending
-		node.Attempt--
-		node.SemanticKey = ""
-		node.Input = nil
-		return e.persist(run)
+		// Admission has not committed. Keep the durable intent for the next wakeup.
+		return nil
 	default:
 		return e.failNode(run, node, fmt.Errorf("task admission status %q: %s", handle.Status, handle.Message))
 	}
@@ -397,49 +406,61 @@ func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *
 	return e.persist(run)
 }
 
-// OnTaskTerminal applies a settlement observation. Duplicate notifications for
-// an already terminal node are ignored; a worker's self-report never replaces
-// the durable settlement.
-func (e *Engine) OnTaskTerminal(ctx context.Context, taskID string, state TaskState) error {
+// findTask correlates either a committed binding or an outstanding admission
+// intent. The latter covers a failed binding write even without a restart.
+func (e *Engine) findTask(ref TaskRef) (*RunRecord, *NodeRun) {
 	e.mu.Lock()
-	runID, nodeID := "", ""
-	for id, run := range e.runs {
-		for nodeKey, node := range run.Nodes {
-			if node.TaskID == taskID {
-				runID, nodeID = id, nodeKey
-				break
+	defer e.mu.Unlock()
+	for _, run := range e.runs {
+		if runTerminal(run.Status) || run.Status == RunStatusCancelling {
+			continue
+		}
+		for _, node := range run.Nodes {
+			if (ref.TaskID != "" && node.TaskID == ref.TaskID) ||
+				(ref.SemanticKey != "" && node.Status == NodeStatusDispatching && node.TaskID == "" && node.SemanticKey == ref.SemanticKey) {
+				return run, node
 			}
 		}
-		if runID != "" {
-			break
-		}
 	}
-	run := e.runs[runID]
-	e.mu.Unlock()
-	if !terminalTaskState(state.State) {
-		return nil
-	}
-	if run == nil || nodeID == "" {
-		return e.Dispatch(ctx)
-	}
-	cloned := cloneRun(run)
-	node := cloned.Nodes[nodeID]
-	if node == nil || nodeTerminal(node.Status) {
-		return e.Dispatch(ctx)
-	}
-	if err := e.applyTerminal(cloned, node, state); err != nil {
-		return err
-	}
-	if cloned.Status != RunStatusCancelling {
-		recomputeRunStatus(cloned)
-	}
-	if err := e.persist(cloned); err != nil {
-		return err
-	}
-	return e.Dispatch(ctx)
+	return nil, nil
 }
 
-func (e *Engine) applyTerminal(run *RunRecord, node *NodeRun, state TaskState) error {
+func (e *Engine) TracksTask(ref TaskRef) bool {
+	_, node := e.findTask(ref)
+	return node != nil && !nodeTerminal(node.Status)
+}
+
+func (e *Engine) ObserveTask(state TaskState) error {
+	run, node := e.findTask(TaskRef{TaskID: state.TaskID, SemanticKey: state.SemanticKey})
+	if node == nil || nodeTerminal(node.Status) || !observedNodeChange(node, state) {
+		return nil
+	}
+	edited := editRun(run)
+	applyObservation(edited, edited.Nodes[node.ID], state)
+	return e.persist(edited)
+}
+
+func observedNodeChange(node *NodeRun, state TaskState) bool {
+	return node.TaskID == "" || terminalTaskState(state.State) ||
+		state.NeedsResume && node.Status == NodeStatusRunning ||
+		!state.NeedsResume && node.Status == NodeStatusNeedsResume
+}
+
+func applyObservation(run *RunRecord, node *NodeRun, state TaskState) {
+	node.TaskID = state.TaskID
+	node.UpdatedAt = time.Now()
+	if terminalTaskState(state.State) {
+		applyTerminal(run, node, state)
+		return
+	}
+	if state.NeedsResume {
+		node.Status = NodeStatusNeedsResume
+	} else {
+		node.Status = NodeStatusRunning
+	}
+}
+
+func applyTerminal(run *RunRecord, node *NodeRun, state TaskState) {
 	if state.State == "completed" {
 		def := templateFor(run, node)
 		if def != nil && len(def.ResultSchema) > 0 {
@@ -447,18 +468,21 @@ func (e *Engine) applyTerminal(run *RunRecord, node *NodeRun, state TaskState) e
 			if err != nil {
 				node.Status = NodeStatusFailed
 				node.Error = fmt.Sprintf("invalid result schema: %v", err)
-				return e.propagateSkips(run, node)
+				propagateSkips(run)
+				return
 			}
 			violations, err := schemaargs.ValidateResult(state.Result, schema)
 			if err != nil {
 				node.Status = NodeStatusFailed
 				node.Error = fmt.Sprintf("validate result: %v", err)
-				return e.propagateSkips(run, node)
+				propagateSkips(run)
+				return
 			}
 			if len(violations) > 0 {
 				node.Status = NodeStatusFailed
 				node.Error = fmt.Sprintf("result violates schema: %s", violations[0].Message)
-				return e.propagateSkips(run, node)
+				propagateSkips(run)
+				return
 			}
 		}
 		node.Status = NodeStatusSucceeded
@@ -473,15 +497,13 @@ func (e *Engine) applyTerminal(run *RunRecord, node *NodeRun, state TaskState) e
 		if node.Error == "" {
 			node.Error = "worker ended with state " + state.State
 		}
-		return e.propagateSkips(run, node)
+		propagateSkips(run)
 	}
-	node.UpdatedAt = time.Now()
-	return nil
 }
 
 // propagateSkips marks every node whose dependency chain includes a failed
 // node as skipped. Independent branches keep running.
-func (e *Engine) propagateSkips(run *RunRecord, failed *NodeRun) error {
+func propagateSkips(run *RunRecord) {
 	changed := true
 	for changed {
 		changed = false
@@ -502,7 +524,6 @@ func (e *Engine) propagateSkips(run *RunRecord, failed *NodeRun) error {
 			}
 		}
 	}
-	return nil
 }
 
 // Cancel stops all outstanding workers and marks the run cancelled. Nodes
@@ -515,17 +536,18 @@ func (e *Engine) Cancel(runID, reason string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("unknown workflow run %q", runID)
 	}
-	run := cloneRun(source)
+	run := editRun(source)
 	e.mu.Unlock()
 
 	if runTerminal(run.Status) {
 		return nil
 	}
-	run.Status = RunStatusCancelling
-	run.Reason = strings.TrimSpace(reason)
-	run.UpdatedAt = time.Now()
-	if err := e.persist(run); err != nil {
-		return err
+	if run.Status != RunStatusCancelling {
+		run.Status = RunStatusCancelling
+		run.Reason = strings.TrimSpace(reason)
+		if err := e.persist(run); err != nil {
+			return err
+		}
 	}
 	for _, node := range run.Nodes {
 		if nodeTerminal(node.Status) {
@@ -554,41 +576,28 @@ func (e *Engine) Snapshot(runID string) *RunRecord {
 	return cloneRun(e.runs[runID])
 }
 
-func (e *Engine) Snapshots() []*RunRecord {
-	e.mu.Lock()
-	ids := make([]string, 0, len(e.runs))
-	for id := range e.runs {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	out := make([]*RunRecord, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, cloneRun(e.runs[id]))
-	}
-	e.mu.Unlock()
-	return out
-}
-
 func (e *Engine) persist(run *RunRecord) error {
-	run.UpdatedAt = time.Now()
-	e.mu.Lock()
-	next := cloneRuns(e.runs)
-	next[run.RunID] = cloneRun(run)
-	err := SaveRuns(e.sessionDir, next)
-	if err == nil {
-		e.runs[run.RunID] = cloneRun(run)
+	if run.Status == RunStatusRunning {
+		recomputeRunStatus(run)
 	}
+	run.UpdatedAt = time.Now()
+	next := maps.Clone(e.runs)
+	next[run.RunID] = editRun(run)
+	if err := SaveRuns(e.sessionDir, next); err != nil {
+		return fmt.Errorf("persist workflow runs: %w", err)
+	}
+	e.mu.Lock()
+	e.runs = next
+	e.recordProgress(run)
 	e.mu.Unlock()
-	return err
+	return nil
 }
 
 func (e *Engine) failNode(run *RunRecord, node *NodeRun, err error) error {
 	node.Status = NodeStatusFailed
 	node.Error = err.Error()
 	node.UpdatedAt = time.Now()
-	if propErr := e.propagateSkips(run, node); propErr != nil {
-		return propErr
-	}
+	propagateSkips(run)
 	return e.persist(run)
 }
 

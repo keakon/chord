@@ -561,7 +561,7 @@ func TestInitialSkillLoadDirsExcludeUncoveredProjectDeclarations(t *testing.T) {
 	if err := os.WriteFile(alpha, []byte("---\nname: alpha\ndescription: alpha helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(projectRoot, projectRoot)
+	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)
 	if err != nil {
 		t.Fatalf("discover trusted project inputs: %v", err)
 	}

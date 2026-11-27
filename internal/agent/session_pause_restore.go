@@ -140,6 +140,7 @@ func (a *MainAgent) finishPausedSessionResume(result sessionPauseResult) {
 	a.setSessionPauseStatus(func(s *recovery.SessionPauseStatus) { s.State = "running" })
 	a.finishPausedFollowups(nil)
 	a.finishDeliveryResumeOperations(nil)
+	a.reconcileWorkflowRuns()
 	if a.pause.resumeContinue {
 		a.pause.resumeContinue = false
 		a.pause.resumeMain = false

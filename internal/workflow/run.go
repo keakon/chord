@@ -3,8 +3,10 @@ package workflow
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +33,7 @@ const (
 	NodeStatusDispatching = "dispatching"
 	NodeStatusExpanded    = "expanded"
 	NodeStatusRunning     = "running"
+	NodeStatusNeedsResume = "needs_resume"
 	NodeStatusSucceeded   = "succeeded"
 	NodeStatusFailed      = "failed"
 	NodeStatusSkipped     = "skipped"
@@ -124,6 +127,13 @@ func LoadRuns(sessionDir string) (map[string]*RunRecord, error) {
 			if node == nil || node.ID != nodeID || node.Count < 0 || node.Count > MaxNodesCap {
 				return nil, fmt.Errorf("validate workflow runs: run %q has invalid node %q", id, nodeID)
 			}
+			// Disk indentation must not change a reissued admission payload.
+			if len(node.Input) > 0 {
+				node.Input, err = jsonx.Marshal(node.Input)
+				if err != nil {
+					return nil, fmt.Errorf("restore input for node %q: %w", nodeID, err)
+				}
+			}
 			if node.Status == NodeStatusExpanded {
 				for i := 0; i < node.Count; i++ {
 					if run.Nodes[fmt.Sprintf("%s[%d]", nodeID, i)] == nil {
@@ -132,17 +142,23 @@ func LoadRuns(sessionDir string) (map[string]*RunRecord, error) {
 				}
 			}
 		}
-		for _, node := range run.Definition.Nodes {
+		for i := range run.Definition.Nodes {
+			node := &run.Definition.Nodes[i]
 			if run.Nodes[node.ID] == nil {
 				return nil, fmt.Errorf("validate workflow runs: run %q is missing node %q", id, node.ID)
+			}
+			if len(node.ResultSchema) > 0 {
+				node.ResultSchema, err = jsonx.Marshal(node.ResultSchema)
+				if err != nil {
+					return nil, fmt.Errorf("restore result schema for node %q: %w", node.ID, err)
+				}
 			}
 		}
 	}
 	return runs, nil
 }
 
-// SaveRuns atomically replaces the run index. Callers must pass a cloned map;
-// the engine serializes writes so two runs cannot overwrite each other.
+// SaveRuns atomically replaces the run index. The caller owns serialization.
 func SaveRuns(sessionDir string, runs map[string]*RunRecord) error {
 	path := workflowRunsPath(sessionDir)
 	data, err := jsonx.MarshalIndent(runs, "", "  ")
@@ -157,44 +173,58 @@ func cloneRun(in *RunRecord) *RunRecord {
 	if in == nil {
 		return nil
 	}
+	out := editRun(in)
+	out.Definition = cloneDefinition(in.Definition)
+	out.Inputs = cloneRawValues(in.Inputs)
+	out.Agents = maps.Clone(in.Agents)
+	for _, node := range out.Nodes {
+		node.Item = slices.Clone(node.Item)
+		node.Input = slices.Clone(node.Input)
+		node.Result = slices.Clone(node.Result)
+	}
+	return out
+}
+
+// Internal edits replace byte values rather than mutating their buffers.
+// The frozen definition, inputs, and agent captures never change.
+func editRun(in *RunRecord) *RunRecord {
 	out := *in
-	if in.Definition != nil {
-		def := *in.Definition
-		def.Nodes = append([]Node(nil), in.Definition.Nodes...)
-		out.Definition = &def
-	}
-	if len(in.Inputs) > 0 {
-		out.Inputs = make(map[string]json.RawMessage, len(in.Inputs))
-		for k, v := range in.Inputs {
-			out.Inputs[k] = append(json.RawMessage(nil), v...)
-		}
-	}
-	if len(in.Agents) > 0 {
-		out.Agents = make(map[string]AgentCapture, len(in.Agents))
-		for k, v := range in.Agents {
-			out.Agents[k] = v
-		}
-	}
-	if len(in.Nodes) > 0 {
-		out.Nodes = make(map[string]*NodeRun, len(in.Nodes))
-		for k, v := range in.Nodes {
-			if v == nil {
-				continue
-			}
-			node := *v
-			node.Item = append(json.RawMessage(nil), v.Item...)
-			node.Input = append(json.RawMessage(nil), v.Input...)
-			node.Result = append(json.RawMessage(nil), v.Result...)
-			out.Nodes[k] = &node
-		}
+	out.Nodes = make(map[string]*NodeRun, len(in.Nodes))
+	for k, v := range in.Nodes {
+		node := *v
+		out.Nodes[k] = &node
 	}
 	return &out
 }
 
-func cloneRuns(in map[string]*RunRecord) map[string]*RunRecord {
-	out := make(map[string]*RunRecord, len(in))
-	for id, run := range in {
-		out[id] = cloneRun(run)
+func cloneRawValues(values map[string]json.RawMessage) map[string]json.RawMessage {
+	out := maps.Clone(values)
+	for key, raw := range out {
+		out[key] = slices.Clone(raw)
 	}
 	return out
+}
+
+func cloneDefinition(in *Definition) *Definition {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Inputs = cloneRawValues(in.Inputs)
+	out.Nodes = slices.Clone(in.Nodes)
+	for i := range out.Nodes {
+		node := &out.Nodes[i]
+		node.DependsOn = slices.Clone(node.DependsOn)
+		node.Input = maps.Clone(node.Input)
+		node.ResultSchema = slices.Clone(node.ResultSchema)
+		if node.ForEach != nil {
+			value := *node.ForEach
+			node.ForEach = &value
+		}
+		if node.When != nil {
+			value := *node.When
+			node.When = &value
+		}
+	}
+	return &out
 }

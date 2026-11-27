@@ -18,18 +18,18 @@ var (
 	ErrWorkflowUnknownAction = errors.New("unknown workflow action")
 )
 
-// EventWorkflowTaskTerminal is queued after a durable settlement commits. It
-// carries only a task_id: the engine reads the settlement from the registry so
-// there is a single source of truth for terminal outcomes.
-const EventWorkflowTaskTerminal = "workflow_task_terminal"
-const workflowTaskTerminalRetryDelay = 250 * time.Millisecond
-const workflowTaskTerminalMaxRetryDelay = 30 * time.Second
-
-// EventWorkflowControl carries tool-side start/cancel/status requests onto the
-// main event loop, which owns all run mutation.
-const EventWorkflowControl = "workflow_control"
-const eventWorkflowApproval = "workflow_approval"
-const eventWorkflowCapacity = "workflow_capacity"
+const (
+	eventWorkflowTaskChanged   = "workflow_task_changed"
+	eventWorkflowControl       = "workflow_control"
+	eventWorkflowApproval      = "workflow_approval"
+	eventWorkflowCapacity      = "workflow_capacity"
+	eventWorkflowDispatchRetry = "workflow_dispatch_retry"
+	workflowRetryDelay         = 250 * time.Millisecond
+	workflowMaxRetryDelay      = 30 * time.Second
+	// Workflow admission creates a new durable task. Continuing that
+	// interrupted attempt is allowed; a subsequent redo is not its outcome.
+	workflowTaskAttempt = 1
+)
 
 type workflowControlPayload struct {
 	SessionDir string
@@ -48,112 +48,160 @@ type workflowControlResult struct {
 	Err error
 }
 
-type workflowTaskTerminalRetry struct {
-	taskID     string
-	sessionDir string
-	epoch      uint64
-	attempt    uint
+type workflowTaskEvent struct {
+	ref   workflow.TaskRef
+	epoch uint64
+	delay time.Duration
 }
 
-// notifyWorkflowTaskTerminal is called at the durable settlement commit point.
-// It never decides an outcome itself; the engine reconciles from the record.
-func (a *MainAgent) notifyWorkflowTaskTerminal(taskID string) {
-	if a == nil || a.workflowCatalog == nil || strings.TrimSpace(taskID) == "" {
+type WorkflowRunChangedEvent struct {
+	Progress workflow.RunProgress
+	Epoch    uint64
+	Restored bool
+}
+
+func (WorkflowRunChangedEvent) agentEvent() {}
+
+func (a *MainAgent) publishWorkflowProgress(restored bool) {
+	for _, progress := range a.workflowEngine.TakeProgressChanges() {
+		a.emitToTUI(WorkflowRunChangedEvent{Progress: progress, Epoch: a.sessionEpoch, Restored: restored})
+	}
+}
+
+// workflowTaskChange snapshots the notification before its source record is
+// shared or the registry lock is released.
+func (a *MainAgent) workflowTaskChange(rec *DurableTaskRecord, epoch uint64) workflowTaskEvent {
+	if a.workflowCatalog == nil || rec.SemanticTaskKey == "" || rec.Attempt != workflowTaskAttempt || rec.OwnerAgentID != "" || rec.OwnerTaskID != "" {
+		return workflowTaskEvent{}
+	}
+	return workflowTaskEvent{ref: workflow.TaskRef{TaskID: rec.TaskID, SemanticKey: rec.SemanticTaskKey}, epoch: epoch}
+}
+
+func (a *MainAgent) notifyWorkflowTaskChanged(change workflowTaskEvent) {
+	if change.ref.TaskID == "" || !a.workflowEngine.TracksTask(change.ref) {
 		return
 	}
-	a.queueLoopEvent(Event{Type: EventWorkflowTaskTerminal, Payload: taskID})
+	a.queueLoopEvent(Event{Type: eventWorkflowTaskChanged, Payload: change})
 }
 
-func (a *MainAgent) handleWorkflowTaskTerminalEvent(evt Event) {
-	taskID, retryAttempt, retrying := "", uint(0), false
-	switch payload := evt.Payload.(type) {
-	case string:
-		taskID = payload
-	case workflowTaskTerminalRetry:
-		if payload.sessionDir != a.sessionDir || payload.epoch != a.recoverySessionEpoch() {
+func (a *MainAgent) notifyWorkflowCapacity() {
+	if a.workflowCatalog != nil {
+		a.queueLoopEvent(Event{Type: eventWorkflowCapacity})
+	}
+}
+
+func (a *MainAgent) handleWorkflowTaskChangedEvent(payload workflowTaskEvent) {
+	if payload.epoch != a.sessionEpoch {
+		return
+	}
+	taskID := payload.ref.TaskID
+	if payload.delay != 0 {
+		if a.workflowAdapter.taskRetries[taskID] != payload.delay {
 			return
 		}
-		taskID, retryAttempt, retrying = payload.taskID, payload.attempt, true
-	default:
+		delete(a.workflowAdapter.taskRetries, taskID)
+	}
+	if !a.workflowEngine.TracksTask(payload.ref) {
 		return
 	}
-	if strings.TrimSpace(taskID) == "" {
+	state, err := a.workflowTaskState(payload.ref, !a.sessionExecutionPaused())
+	if err == nil {
+		err = a.workflowEngine.ObserveTask(state)
+	}
+	if err == nil {
+		a.publishWorkflowProgress(false)
+		a.dispatchWorkflowRuns()
 		return
 	}
-	a.subs.mu.RLock()
-	rec := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
-	var settlement *TaskSettlement
-	if rec != nil {
-		settlement = cloneTaskSettlement(a.subs.settlements[taskAttemptKey{
-			TaskID:  rec.TaskID,
-			Attempt: rec.Attempt,
-		}])
-	}
-	a.subs.mu.RUnlock()
-	if rec == nil || !rec.SettlementDurable || settlement == nil {
-		return
-	}
-
-	state := workflow.TaskState{
-		TaskID:  taskID,
-		State:   settlement.Outcome,
-		Summary: settlement.Summary,
-	}
-	if completion := settlement.Completion; completion != nil {
-		state.Result = append(json.RawMessage(nil), completion.Result...)
-		if completion.ResultRef != nil && len(state.Result) == 0 {
-			if resolved, err := tools.LoadResultContent(a.sessionDir, *completion.ResultRef); err == nil {
-				state.Result = resolved
-			} else {
-				state.Summary = strings.TrimSpace(state.Summary + " result_ref unavailable: " + err.Error())
-			}
+	if a.workflowAdapter.taskRetries[taskID] == 0 {
+		if payload.delay == 0 {
+			log.Warnf("reconcile workflow task %v: %v", taskID, err)
+			a.emitToTUI(ToastEvent{Level: "warn", Message: "工作流任务状态待重试: " + err.Error()})
 		}
-	}
-	if err := a.workflowEngine.OnTaskTerminal(a.parentCtx, taskID, state); err != nil {
-		log.Warnf("advance workflow for task %v: %v", taskID, err)
-		if !retrying {
-			a.emitToTUI(ErrorEvent{Err: err})
+		payload.delay = nextWorkflowRetryDelay(payload.delay)
+		if a.workflowAdapter.taskRetries == nil {
+			a.workflowAdapter.taskRetries = make(map[string]time.Duration)
 		}
-		a.scheduleWorkflowTaskTerminalRetry(taskID, retryAttempt)
+		a.workflowAdapter.taskRetries[taskID] = payload.delay
+		a.queueWorkflowRetry(Event{Type: eventWorkflowTaskChanged, Payload: payload}, payload.delay)
 	}
 }
 
-func (a *MainAgent) scheduleWorkflowTaskTerminalRetry(taskID string, attempt uint) {
-	ctx := a.parentCtx
-	if ctx == nil {
-		return
+func nextWorkflowRetryDelay(previous time.Duration) time.Duration {
+	if previous == 0 {
+		return workflowRetryDelay
 	}
-	delay := workflowTaskTerminalRetryDelay
-	for i := uint(0); i < attempt && delay < workflowTaskTerminalMaxRetryDelay; i++ {
-		if delay > workflowTaskTerminalMaxRetryDelay/2 {
-			delay = workflowTaskTerminalMaxRetryDelay
-			break
-		}
-		delay *= 2
-	}
-	if delay > workflowTaskTerminalMaxRetryDelay {
-		delay = workflowTaskTerminalMaxRetryDelay
-	}
-	nextAttempt := attempt
-	if nextAttempt < ^uint(0) {
-		nextAttempt++
-	}
-	retry := workflowTaskTerminalRetry{
-		taskID:     taskID,
-		sessionDir: a.sessionDir,
-		epoch:      a.recoverySessionEpoch(),
-		attempt:    nextAttempt,
-	}
+	return min(previous*2, workflowMaxRetryDelay)
+}
+
+func (a *MainAgent) queueWorkflowRetry(event Event, delay time.Duration) {
 	go func() {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			a.queueLoopEvent(Event{Type: EventWorkflowTaskTerminal, Payload: retry})
-		case <-ctx.Done():
+			a.queueLoopEvent(event)
+		case <-a.parentCtx.Done():
 		case <-a.stoppingCh:
 		}
 	}()
+}
+
+type workflowDispatchRetry struct {
+	epoch uint64
+	delay time.Duration
+}
+
+func (a *MainAgent) dispatchWorkflowRuns() {
+	if a.workflowCatalog == nil {
+		return
+	}
+	defer a.publishWorkflowProgress(false)
+	var blocked map[string]error
+	var failures []error
+	if a.workflowAdapter.reconcilePending {
+		blocked = a.workflowEngine.Reconcile(a.reconcileWorkflowTaskState)
+		a.publishWorkflowProgress(a.workflowAdapter.restoringProgress)
+		if len(blocked) == 0 {
+			a.workflowAdapter.reconcilePending = false
+			a.workflowAdapter.restoringProgress = false
+		} else {
+			for _, err := range blocked {
+				failures = append(failures, err)
+			}
+		}
+	}
+	if !a.admissionPaused.Load() && !a.sessionExecutionPaused() {
+		failures = append(failures, a.workflowEngine.Dispatch(a.parentCtx, blocked))
+	}
+	if err := errors.Join(failures...); err != nil {
+		a.retryWorkflowDispatch(err)
+	}
+}
+
+func (a *MainAgent) retryWorkflowDispatch(err error) {
+	if a.workflowAdapter.dispatchRetryQueued {
+		return
+	}
+	delay := nextWorkflowRetryDelay(a.workflowAdapter.dispatchRetryDelay)
+	if delay == workflowRetryDelay {
+		log.Warnf("advance workflows: %v", err)
+		a.emitToTUI(ToastEvent{Level: "warn", Message: "工作流调度待重试: " + err.Error()})
+	}
+	a.workflowAdapter.dispatchRetryDelay = delay
+	a.workflowAdapter.dispatchRetryQueued = true
+	a.queueWorkflowRetry(Event{Type: eventWorkflowDispatchRetry, Payload: workflowDispatchRetry{epoch: a.sessionEpoch, delay: delay}}, delay)
+}
+
+func (a *MainAgent) handleWorkflowDispatchRetry(retry workflowDispatchRetry) {
+	if retry.epoch != a.sessionEpoch || retry.delay != a.workflowAdapter.dispatchRetryDelay {
+		return
+	}
+	a.workflowAdapter.dispatchRetryQueued = false
+	a.dispatchWorkflowRuns()
+	if !a.workflowAdapter.dispatchRetryQueued {
+		a.workflowAdapter.dispatchRetryDelay = 0
+	}
 }
 
 func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
@@ -175,16 +223,26 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 		case "start":
 			if !a.CanRunWorkflow() || a.admissionPaused.Load() || a.sessionExecutionPaused() {
 				result.Err = errors.New("workflow cannot start in current session")
-			} else if err := workflow.Validate(payload.Definition, workflow.ValidateOptions{AvailableAgents: a.WorkflowAgents(), GlobalMaxParallel: cap(a.sem)}); err != nil {
+			} else if err := payload.Definition.Limits.CheckRuntimeCapacity(cap(a.sem)); err != nil {
 				result.Err = err
 			} else {
-				result.Run, result.Err = a.workflowEngine.Start(ctx, payload.Definition, payload.Inputs)
+				var runID string
+				runID, result.Err = a.workflowEngine.CreateRun(payload.Definition, payload.Inputs)
+				if result.Err == nil {
+					a.publishWorkflowProgress(false)
+					a.dispatchWorkflowRuns()
+					result.Run = a.workflowEngine.Snapshot(runID)
+				}
 			}
 		case "cancel":
 			result.Err = a.workflowEngine.Cancel(payload.RunID, payload.Reason)
-			a.workflowAdapter.forgetApprovals(payload.RunID)
+			a.publishWorkflowProgress(false)
 			if result.Err == nil {
 				result.Run = a.workflowEngine.Snapshot(payload.RunID)
+				a.workflowAdapter.forgetApprovals(payload.RunID)
+			} else if run := a.workflowEngine.Snapshot(payload.RunID); run != nil && run.Status == workflow.RunStatusCancelling {
+				a.workflowAdapter.forgetApprovals(payload.RunID)
+				a.retryWorkflowDispatch(result.Err)
 			}
 		case "status":
 			result.Run = a.workflowEngine.Snapshot(payload.RunID)
@@ -202,66 +260,98 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 	}
 }
 
-// workflowTaskStates builds the restore snapshot from durable task records and
-// settlements. It is the only input the engine gets about worker outcomes.
-func (a *MainAgent) workflowTaskStates() map[string]workflow.TaskState {
+// workflowTaskState copies only the fields used by the scheduler. Result
+// files and journal repair must not hold the task registry lock.
+func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workflow.TaskState, error) {
+	state := workflow.TaskState{TaskID: ref.TaskID, SemanticKey: ref.SemanticKey, NeedsResume: true}
+	key := taskAttemptKey{TaskID: ref.TaskID, Attempt: workflowTaskAttempt}
 	a.subs.mu.RLock()
-	defer a.subs.mu.RUnlock()
-	states := make(map[string]workflow.TaskState, len(a.subs.taskRecords))
-	for taskID, rec := range a.subs.taskRecords {
-		if rec == nil || !rec.SettlementDurable {
-			continue
+	rec := a.subs.taskRecords[ref.TaskID]
+	current := rec != nil && rec.Attempt == workflowTaskAttempt
+	settlement := a.subs.settlements[key]
+	var durable, terminal bool
+	if current {
+		workerState := SubAgentState(rec.State)
+		terminal = isTerminalSubAgentState(workerState)
+		// Rehydration registers a quiescent runtime before the caller
+		// activates it. Registration alone does not resume the node.
+		state.NeedsResume = rec.RuntimeParked || !terminal && workerState != SubAgentStateRunning
+		durable = rec.SettlementDurable
+	}
+	a.subs.mu.RUnlock()
+	if current && terminal && !durable && repair {
+		if _, err := a.retryTaskSettlementDurability(key); err != nil {
+			return state, err
 		}
-		state := workflow.TaskState{TaskID: taskID}
-		if settlement := a.subs.settlements[taskAttemptKey{TaskID: taskID, Attempt: rec.Attempt}]; settlement != nil {
-			state.State = settlement.Outcome
-			state.Summary = settlement.Summary
-			if completion := settlement.Completion; completion != nil {
-				state.Result = append(json.RawMessage(nil), completion.Result...)
-				if completion.ResultRef != nil && len(state.Result) == 0 {
-					if resolved, err := tools.LoadResultContent(a.sessionDir, *completion.ResultRef); err == nil {
-						state.Result = resolved
-					}
-				}
+		return a.workflowTaskState(ref, false)
+	}
+	if !current && settlement != nil {
+		// The worker may have advanced to another attempt before the event
+		// was consumed. Only the journal can attest to that older outcome.
+		a.settlementJournalMu.Lock()
+		journal, err := loadTaskSettlements(a.sessionDir)
+		a.settlementJournalMu.Unlock()
+		if err != nil {
+			return state, err
+		}
+		settlement, durable = journal[key], true
+	}
+	if durable && settlement != nil {
+		state.State, state.Summary = settlement.Outcome, settlement.Summary
+		resultRef := settlement.ResultRef
+		if completion := settlement.Completion; completion != nil {
+			state.Result = completion.Result
+			if resultRef == nil {
+				resultRef = completion.ResultRef
 			}
 		}
-		states[taskID] = state
+		if resultRef != nil && len(state.Result) == 0 && state.State == string(SubAgentStateCompleted) {
+			resolved, err := tools.LoadResultContent(a.sessionDir, *resultRef)
+			if err != nil {
+				state.State = string(SubAgentStateFailed)
+				state.Summary = strings.TrimSpace(state.Summary + " workflow result unavailable: " + err.Error())
+			} else {
+				state.Result = resolved
+			}
+		}
 	}
-	return states
+	return state, nil
 }
 
-// restoreWorkflowRuns reconciles run records with durable task evidence after
-// a session restore. A corrupt or unreadable run index degrades only workflow
-// coordination; the transcript and task registry still load.
 func (a *MainAgent) restoreWorkflowRuns() {
-	if a == nil || a.workflowEngine == nil {
-		return
-	}
-	a.workflowEngine.SetSessionDir(a.sessionDir)
-	a.workflowAdapter.forgetApprovals("")
+	a.resetWorkflowSession(a.sessionDir)
 	if err := a.workflowEngine.LoadRuns(); err != nil {
 		log.Warnf("failed to load workflow runs session=%v error=%v", a.sessionDir, err)
 		return
 	}
-	if a.workflowCatalog == nil || a.admissionPaused.Load() || !a.started.Load() {
-		return
-	}
-	a.reconcileWorkflowRuns()
+	a.workflowAdapter.restoringProgress = true
+	a.workflowAdapter.reconcilePending = true
+}
+
+func (a *MainAgent) resetWorkflowSession(dir string) {
+	a.workflowAdapter.forgetApprovals("")
+	clear(a.workflowAdapter.taskRetries)
+	a.workflowAdapter.dispatchRetryDelay = 0
+	a.workflowAdapter.dispatchRetryQueued = false
+	a.workflowAdapter.reconcilePending = false
+	a.workflowAdapter.restoringProgress = false
+	a.workflowEngine.SetSessionDir(dir)
 }
 
 func (a *MainAgent) reconcileWorkflowRuns() {
-	if a.workflowCatalog == nil || a.workflowEngine == nil || a.sessionExecutionPaused() {
+	if a.workflowCatalog == nil {
 		return
 	}
-	if err := a.workflowEngine.Restore(a.parentCtx, a.workflowTaskStates()); err != nil {
-		log.Warnf("failed to reconcile workflow runs session=%v error=%v", a.sessionDir, err)
-	}
+	a.workflowAdapter.reconcilePending = true
+	a.dispatchWorkflowRuns()
 }
 
-// WorkflowSnapshots exposes run projections for the TUI and headless readers.
-func (a *MainAgent) WorkflowSnapshots() []*workflow.RunRecord {
-	if a == nil || a.workflowEngine == nil {
-		return nil
+func (a *MainAgent) reconcileWorkflowTaskState(ref workflow.TaskRef) (workflow.TaskState, error) {
+	if ref.TaskID == "" {
+		ref.TaskID, _ = a.workflowAdapter.FindTaskBySemanticKey(ref.SemanticKey)
+		if ref.TaskID == "" {
+			return workflow.TaskState{}, nil
+		}
 	}
-	return a.workflowEngine.Snapshots()
+	return a.workflowTaskState(ref, !a.sessionExecutionPaused())
 }

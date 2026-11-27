@@ -773,9 +773,7 @@ func (a *MainAgent) setIdleAndDrainPending() {
 					continue
 				}
 				if !a.stagedActiveMailbox(msg) {
-					// As above: the claiming manual delivery owns this
-					// message's ack; writing a retryable ack after its
-					// consumed ack would make a restart replay it.
+					// The claiming delivery owns this message's ack.
 					continue
 				}
 				if err := a.markSubAgentMailboxRetryable(msg.MessageID, turnID); err != nil {

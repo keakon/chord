@@ -45,18 +45,12 @@ func clampSlashCompleteSelected(selected, n int) int {
 	return selected
 }
 
-func (m *Model) applySelectedSlashCompletion(matches []slashCommand) bool {
-	if len(matches) == 0 {
-		return false
-	}
-	m.slashCompleteSelected = clampSlashCompleteSelected(m.slashCompleteSelected, len(matches))
-	sel := matches[m.slashCompleteSelected]
+func (m *Model) applySlashCompletion(sel slashCommand) {
 	m.input.SetDisplayValueAndPastes(sel.Cmd+" ", nil, 0)
 	m.input.CursorEnd()
 	m.input.SyncHeight()
 	m.slashCompleteSelected = 0
 	m.recalcViewportSize()
-	return true
 }
 
 func (m *Model) maybeExportDiagnosticsShortcut(key string) tea.Cmd {
@@ -106,6 +100,13 @@ func (m *Model) sendSlashShortcut(key string, binding []string, command string) 
 func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 	var historyCmd tea.Cmd
 	defer func() { result = tea.Batch(result, historyCmd) }()
+	if drawn := m.workflowCompletion.drawn; drawn.cmd.Workflow {
+		defer func() {
+			if m.input.Value() != drawn.value || m.slashCompleteSelected != drawn.index || m.mode != ModeInsert {
+				m.workflowCompletion.drawn = drawnWorkflowChoice{}
+			}
+		}()
+	}
 	key := msg.String()
 	if keyMatches(key, m.keyMap.Stop) {
 		return m.stopCurrentOperation()
@@ -273,7 +274,8 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		}
 		currentValue := m.input.Value()
 		matches := m.getSlashCompletions(currentValue)
-		if workflowInput(currentValue) {
+		selected := m.selectedSlashCompletion(matches)
+		if workflowInput(currentValue) && (m.workflowCompletionAvailable() || !m.hasCustomWorkflowCommand()) {
 			w, ok := m.agent.(workflowController)
 			if !ok || m.focusedAgentID != "" || !w.CanRunWorkflow() {
 				return m.enqueueToast("当前角色无法运行工作流", "warn")
@@ -281,14 +283,13 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 			if len(m.attachments) > 0 || policy != recovery.InputDeliveryNextRequest {
 				return m.enqueueToast("工作流不接受附件或延迟提交", "warn")
 			}
-			if len(matches) == 0 {
+			if !selected.Workflow || selected.Cmd == workflowCommand {
 				query := strings.TrimSpace(strings.TrimPrefix(currentValue, workflowCommand))
 				if query == "" {
 					return m.enqueueToast("没有可用的工作流", "info")
 				}
 				return m.enqueueToast("未找到工作流: "+query, "warn")
 			}
-			selected := matches[clampSlashCompleteSelected(m.slashCompleteSelected, len(matches))]
 			name := strings.TrimPrefix(selected.Cmd, workflowCommand+" ")
 			m.input.SetDisplayValueAndPastes(selected.Cmd, nil, 0)
 			historyCmd = m.recordSubmittedInput(m.captureSubmittedInput())
@@ -302,15 +303,14 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 				return workflowNotice{"工作流已启动: " + id, "info"}
 			}
 		}
-		if len(matches) > 0 && policy == recovery.InputDeliveryNextRequest {
+		if selected.Cmd != "" && policy == recovery.InputDeliveryNextRequest {
 			trimmedInput := strings.TrimSpace(currentValue)
 			// Clamp the same way the dropdown does. Typing narrows the list
 			// without resetting the index, and an out-of-range index is the
 			// last highlighted row, not "no selection" (which would submit
 			// matches[0] instead of the highlighted command).
-			selected := matches[clampSlashCompleteSelected(m.slashCompleteSelected, len(matches))]
-			if selected.Cmd == workflowCommand {
-				m.applySelectedSlashCompletion(matches)
+			if selected.Workflow && selected.Cmd == workflowCommand {
+				m.applySlashCompletion(selected)
 				return m.refreshWorkflowNames()
 			}
 			if !strings.EqualFold(trimmedInput, strings.TrimSpace(selected.Cmd)) {
@@ -548,7 +548,8 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		return m.sendDraft(draft)
 
 	case len(m.getSlashCompletions(m.input.Value())) > 0 &&
-		(keyMatches(key, m.keyMap.InsertHistoryUp) || keyMatches(key, m.keyMap.InsertHistoryDown) || (!workflowInput(m.input.Value()) && (key == "j" || key == "k"))):
+		(keyMatches(key, m.keyMap.InsertHistoryUp) || keyMatches(key, m.keyMap.InsertHistoryDown) ||
+			(!(m.workflowCompletionAvailable() && workflowInput(m.input.Value())) && (key == "j" || key == "k"))):
 		matches := m.getSlashCompletions(m.input.Value())
 		if m.slashCompleteSelected >= len(matches) {
 			m.slashCompleteSelected = len(matches) - 1
@@ -617,7 +618,18 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 	default:
 		value := m.input.Value()
 		matches := m.getSlashCompletions(value)
-		if len(matches) > 0 && (key == "tab" || key == "down" || key == "up" || (!workflowInput(value) && (key == "j" || key == "k"))) {
+		if key == "tab" {
+			selected := m.selectedSlashCompletion(matches)
+			if selected.Cmd != "" {
+				m.applySlashCompletion(selected)
+				if selected.Workflow && selected.Cmd == workflowCommand {
+					return m.refreshWorkflowNames()
+				}
+				return nil
+			}
+		}
+		if len(matches) > 0 && (key == "down" || key == "up" ||
+			(!(m.workflowCompletionAvailable() && workflowInput(value)) && (key == "j" || key == "k"))) {
 			if m.slashCompleteSelected >= len(matches) {
 				m.slashCompleteSelected = len(matches) - 1
 			}
@@ -625,13 +637,6 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 				m.slashCompleteSelected = 0
 			}
 			switch key {
-			case "tab":
-				if m.applySelectedSlashCompletion(matches) {
-					if strings.TrimSpace(m.input.Value()) == workflowCommand {
-						return m.refreshWorkflowNames()
-					}
-					return nil
-				}
 			case "down", "j":
 				m.slashCompleteSelected++
 				if m.slashCompleteSelected >= len(matches) {

@@ -17,6 +17,8 @@ func (m *Model) setFocusedAgent(id string) {
 	}
 	prev := m.focusedAgentID
 	if prev != id {
+		m.workflowCompletion.drawn = drawnWorkflowChoice{}
+		m.slashCache = slashRenderCache{}
 		m.retireImageViewer()
 		m.inputImageClick = inputImageClickState{}
 		m.cancelClipboardAttachmentPaste()

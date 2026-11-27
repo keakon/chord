@@ -170,11 +170,12 @@ type visibilityState struct {
 // slashRenderCache memoizes the rendered slash-completion popup so identical
 // composer state reuses the previous output. All zero values mean "miss".
 type slashRenderCache struct {
-	width int
-	theme string
-	value string
-	sel   int
-	text  string
+	width  int
+	theme  string
+	value  string
+	sel    int
+	choice slashCommand
+	text   string
 }
 
 // viewCacheState aggregates render-layer caches that the draw loop invalidates

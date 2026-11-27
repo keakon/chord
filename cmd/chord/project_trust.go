@@ -105,7 +105,7 @@ type projectTrustDiscovery struct {
 	ConfigData     []byte
 	AgentFiles     map[string][]byte
 	CommandFiles   map[string][]byte
-	WorkflowFiles  map[string][]byte
+	WorkflowFiles  []string
 	SkillSnapshots []*skill.Snapshot
 	// Sources are the disclosed capability sources.
 	Sources []projectTrustSource
@@ -133,10 +133,9 @@ type projectTrustPlan struct {
 	LowRisk bool
 	// Inputs is the declaration input set covered by this run's trust decision;
 	// nil when the project layer is not applied.
-	Inputs        trust.InputSet
-	AgentFiles    map[string][]byte
-	CommandFiles  map[string][]byte
-	WorkflowFiles map[string][]byte
+	Inputs       trust.InputSet
+	AgentFiles   map[string][]byte
+	CommandFiles map[string][]byte
 	// SkillExtrasUnbound carries the discovery flag: the applied project
 	// config failed disclosure parsing and declared no extractable skill
 	// extras, so extra skill directories the runtime finds are not covered
@@ -172,7 +171,12 @@ func newProjectTrustGate(policy projectTrustPolicy) *projectTrustGate {
 // config bytes to merge (nil when no project config applies or the layer is
 // skipped).
 func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, contentRoot, workDir string) (*projectTrustPlan, []byte, error) {
-	discovery, err := discoverProjectTrust(contentRoot, workDir)
+	globalResolved, err := config.LoadResolvedConfigData(globalConfigPath, globalData, "", nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load global config: %w", err)
+	}
+	workflowsEnabled := projectWorkflowsEnabled(globalResolved.Global)
+	discovery, err := discoverProjectTrust(contentRoot, workDir, workflowsEnabled)
 	if err != nil {
 		// Skip mode ignores the project layer entirely: an unreadable or
 		// oversized declaration must not block a run that asked to ignore
@@ -191,7 +195,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		sameRoot := canonicalProjectTrustRoot(decision.ContentRoot) == canonicalProjectTrustRoot(contentRoot)
 		if sameRoot && decision.Plan.Inputs.Fingerprint() == discovery.Inputs.Fingerprint() {
 			if decision.Plan.ApplyProject {
-				if verifyErr := verifyProjectTrustInputs(decision.Plan.Inputs, contentRoot, workDir); verifyErr != nil {
+				if verifyErr := verifyProjectTrustInputs(decision.Plan.Inputs, contentRoot, workDir, workflowsEnabled); verifyErr != nil {
 					return nil, nil, verifyErr
 				}
 			}
@@ -214,7 +218,6 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 					Inputs:             discovery.Inputs,
 					AgentFiles:         discovery.AgentFiles,
 					CommandFiles:       discovery.CommandFiles,
-					WorkflowFiles:      discovery.WorkflowFiles,
 					SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 				}, discovery.ConfigData, nil
 			}
@@ -237,15 +240,10 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
-			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	}
 
-	globalResolved, err := config.LoadResolvedConfigData(globalConfigPath, globalData, "", nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load global config: %w", err)
-	}
 	storePath, hasRecord, record, err := loadProjectTrustRecord(globalResolved.Global, contentRoot)
 	if err != nil {
 		return nil, nil, err
@@ -258,7 +256,6 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
-			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	}
@@ -284,7 +281,6 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
-			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	}
@@ -303,7 +299,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 				Notice: fmt.Sprintf("project configuration in %s is not authorized; starting without the project layer", contentRoot),
 			}, nil, nil
 		}
-		if err := verifyProjectTrustInputs(discovery.Inputs, contentRoot, workDir); err != nil {
+		if err := verifyProjectTrustInputs(discovery.Inputs, contentRoot, workDir, workflowsEnabled); err != nil {
 			return nil, nil, err
 		}
 		if err := trust.Authorize(storePath, canonicalProjectTrustRoot(contentRoot), discovery.Inputs, time.Now()); err != nil {
@@ -320,7 +316,6 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			Inputs:             discovery.Inputs,
 			AgentFiles:         discovery.AgentFiles,
 			CommandFiles:       discovery.CommandFiles,
-			WorkflowFiles:      discovery.WorkflowFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
 	default:
@@ -328,8 +323,8 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 	}
 }
 
-func verifyProjectTrustInputs(inputs trust.InputSet, contentRoot, workDir string) error {
-	current, err := discoverProjectTrust(contentRoot, workDir)
+func verifyProjectTrustInputs(inputs trust.InputSet, contentRoot, workDir string, workflowsEnabled bool) error {
+	current, err := discoverProjectTrust(contentRoot, workDir, workflowsEnabled)
 	if err != nil {
 		return fmt.Errorf("recheck project configuration: %w", err)
 	}
@@ -396,14 +391,14 @@ func resolveProjectConfigForUse(ctx context.Context, workDir, mode, globalPath s
 	if err != nil {
 		return nil, nil, err
 	}
-	if plan != nil && plan.ApplyProject {
-		if verifyErr := verifyProjectTrustInputs(plan.Inputs, contentRoot, workDir); verifyErr != nil {
-			return nil, nil, verifyErr
-		}
-	}
 	resolved, err := config.LoadResolvedConfigData(globalPath, globalData, config.ProjectConfigPath(contentRoot), projectData, extraRefs...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
+	}
+	if plan != nil && plan.ApplyProject {
+		if verifyErr := verifyProjectTrustInputs(plan.Inputs, contentRoot, workDir, projectWorkflowsEnabled(resolved.Global)); verifyErr != nil {
+			return nil, nil, verifyErr
+		}
 	}
 	return resolved, &projectTrustDecision{ContentRoot: contentRoot, Plan: plan, ConfigData: projectData}, nil
 }
@@ -573,14 +568,12 @@ func readProjectDeclarationFile(path string, budget *int64) ([]byte, error) {
 }
 
 // discoverProjectTrust enumerates and hashes every project-level source:
-// the project config, agent definitions, custom command files, and the
-// project-scope skill declarations. Only files under project-controlled
-// roots count; global config-home sources are the user's own.
-func discoverProjectTrust(contentRoot, workDir string) (*projectTrustDiscovery, error) {
+// the project config, agents, commands, skills, and workflows when enabled.
+// Global config-home sources are the user's own.
+func discoverProjectTrust(contentRoot, workDir string, workflowsEnabled bool) (*projectTrustDiscovery, error) {
 	discovery := &projectTrustDiscovery{
-		AgentFiles:    make(map[string][]byte),
-		CommandFiles:  make(map[string][]byte),
-		WorkflowFiles: make(map[string][]byte),
+		AgentFiles:   make(map[string][]byte),
+		CommandFiles: make(map[string][]byte),
 	}
 	filesByRoot := map[string][]trust.FileHash{}
 	declarationBudget := int64(maxProjectDeclarationTotalBytes)
@@ -647,22 +640,22 @@ func discoverProjectTrust(contentRoot, workDir string) (*projectTrustDiscovery, 
 	}
 	discovery.Sources = append(discovery.Sources, commandDisclosureSources(contentRoot, commandFiles)...)
 
-	// Saved workflow declarations under .chord/workflows.
-	workflowFiles, err := listProjectWorkflowFiles(filepath.Join(contentRoot, ".chord", "workflows"))
-	if err != nil {
-		return nil, err
-	}
-	for _, path := range workflowFiles {
-		data, err := readProjectDeclarationFile(path, &declarationBudget)
+	if workflowsEnabled {
+		discovery.WorkflowFiles, err = listProjectWorkflowFiles(filepath.Join(contentRoot, ".chord", "workflows"))
 		if err != nil {
-			return nil, fmt.Errorf("read workflow declaration %s: %w", path, err)
-		}
-		discovery.WorkflowFiles[path] = data
-		if err := addProjectTrustData(filesByRoot, contentRoot, path, data); err != nil {
 			return nil, err
 		}
+		for _, path := range discovery.WorkflowFiles {
+			data, err := readProjectDeclarationFile(path, &declarationBudget)
+			if err != nil {
+				return nil, fmt.Errorf("read workflow declaration %s: %w", path, err)
+			}
+			if err := addProjectTrustData(filesByRoot, contentRoot, path, data); err != nil {
+				return nil, err
+			}
+		}
+		discovery.Sources = append(discovery.Sources, workflowDisclosureSources(contentRoot, discovery.WorkflowFiles)...)
 	}
-	discovery.Sources = append(discovery.Sources, workflowDisclosureSources(contentRoot, workflowFiles)...)
 
 	// Project-scope skill declarations (checkout, workdir chain, content
 	// root fallback, project-declared extra paths).
@@ -891,7 +884,11 @@ func workflowDisclosureSources(contentRoot string, paths []string) []projectTrus
 	}
 	sources := make([]projectTrustSource, 0, len(order))
 	for _, display := range order {
-		sources = append(sources, projectTrustSource{File: display, Items: byFile[display]})
+		sources = append(sources, projectTrustSource{
+			File:    display,
+			Items:   byFile[display],
+			Effects: []string{"Saved workflows can coordinate multiple SubAgent tasks when selected."},
+		})
 	}
 	return sources
 }

@@ -35,16 +35,23 @@ func TestSlashCompletionTabCompletesWithoutSubmitting(t *testing.T) {
 
 type workflowTestAgent struct {
 	sessionControlAgent
-	started      []string
-	refreshCalls int
+	started       []string
+	refreshCalls  int
+	snapshotCalls int
+	refreshed     []workflow.Candidate
+	disabled      bool
 }
 
-func (*workflowTestAgent) CanRunWorkflow() bool { return true }
+func (a *workflowTestAgent) CanRunWorkflow() bool { return !a.disabled }
 func (a *workflowTestAgent) RefreshWorkflowNames() error {
 	a.refreshCalls++
 	return nil
 }
-func (*workflowTestAgent) SavedWorkflowCandidates() []workflow.Candidate {
+func (a *workflowTestAgent) SavedWorkflowCandidates() []workflow.Candidate {
+	a.snapshotCalls++
+	if a.refreshCalls > 0 && a.refreshed != nil {
+		return a.refreshed
+	}
 	return []workflow.Candidate{{Ref: "global:review"}, {Ref: "project:review", PendingReview: true}}
 }
 func (*workflowTestAgent) WorkflowFileRef(path string) string {
@@ -101,6 +108,60 @@ func TestWorkflowCatalogRefreshRunsAsynchronously(t *testing.T) {
 	execWorkflowTestCmd(cmd)
 	if a.refreshCalls != 1 {
 		t.Fatalf("refresh calls = %d, want 1 after command execution", a.refreshCalls)
+	}
+}
+
+func TestWorkflowEnterUsesDrawnChoiceAfterRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		redraw bool
+		input  string
+		want   string
+	}{
+		{"before new frame", false, "", "global:review"},
+		{"after new frame", true, "", "global:build"},
+		{"new query", false, "/workflow b", "global:build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &workflowTestAgent{refreshed: []workflow.Candidate{{Ref: "global:build"}}}
+			m := NewModelWithSize(a, 100, 30)
+			m.mode = ModeInsert
+			m.input.SetValue("/workflow")
+			if view := terminaltext.StripANSI(m.View().Content); !strings.Contains(view, "/workflow global:review") {
+				t.Fatalf("workflow menu was not drawn:\n%s", view)
+			}
+			_, _ = m.Update(m.refreshWorkflowNames()())
+			if tc.redraw {
+				_ = m.View()
+			}
+			if tc.input != "" {
+				m.input.SetValue(tc.input)
+			}
+			cmd := m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+			if cmd == nil {
+				t.Fatal("Enter did not start a workflow")
+			}
+			execWorkflowTestCmd(cmd)
+			if len(a.started) != 1 || a.started[0] != tc.want {
+				t.Fatalf("started %v, want %s", a.started, tc.want)
+			}
+			if a.snapshotCalls != 2 {
+				t.Fatalf("candidate snapshots = %d, want one at startup and one at refresh", a.snapshotCalls)
+			}
+		})
+	}
+}
+
+func TestWorkflowDisabledKeepsCustomCommand(t *testing.T) {
+	a := &workflowTestAgent{disabled: true}
+	m := NewModel(a)
+	m.mode = ModeInsert
+	m.SetCustomCommands([]CustomCommand{{Cmd: "/workflow", Desc: "Custom instructions"}})
+	m.input.SetValue("/workf")
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if len(a.started) != 0 || a.refreshCalls != 0 || len(a.submittedInputs) != 1 ||
+		len(a.submittedInputs[0].Parts) != 1 || a.submittedInputs[0].Parts[0].Text != "/workflow" {
+		t.Fatalf("custom command not submitted: workflow=%v, refreshes=%d, inputs=%+v", a.started, a.refreshCalls, a.submittedInputs)
 	}
 }
 

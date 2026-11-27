@@ -7,17 +7,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/trust"
 )
 
 func TestWorkflowCatalogScopesAndTrust(t *testing.T) {
-	c := &Catalog{GlobalDir: t.TempDir(), ProjectDir: t.TempDir(), ReadProject: os.ReadFile, CheckProject: func() error { return nil }}
+	c := &Catalog{GlobalDir: t.TempDir(), ProjectRoot: t.TempDir(), ReadProject: os.ReadFile, CheckProject: func() error { return nil }}
 	d := validDefinition(t)
 	if err := c.Save("project", "review", d, false); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(c.ProjectDir, "review.yaml")
+	path := filepath.Join(c.projectDir(), "review.yaml")
 	sum, err := trust.HashFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +46,7 @@ func TestWorkflowCatalogScopesAndTrust(t *testing.T) {
 			t.Fatalf("wrong scope %s: %s", scope, res.Name)
 		}
 	}
-	later := filepath.Join(c.ProjectDir, "later.yaml")
+	later := filepath.Join(c.projectDir(), "later.yaml")
 	if err := os.WriteFile(later, []byte("not a definition"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -85,13 +86,20 @@ func TestWorkflowCatalogScopesAndTrust(t *testing.T) {
 func TestWorkflowConcurrentCreateNeverOverwrites(t *testing.T) {
 	dir := t.TempDir()
 	d := validDefinition(t)
+	c := &Catalog{ProjectRoot: dir, CheckProject: func() error { return nil }}
 	errs := make(chan error, 8)
 	for range cap(errs) {
-		go func() { errs <- saveIn(dir, "new", d, SaveOptions{}) }()
+		go func() { errs <- c.Save("project", "new", d, false) }()
 	}
 	created := 0
+	deadline := time.After(5 * time.Second)
 	for range cap(errs) {
-		err := <-errs
+		var err error
+		select {
+		case err = <-errs:
+		case <-deadline:
+			t.Fatal("concurrent saves did not finish")
+		}
 		if err == nil {
 			created++
 		} else if !errors.Is(err, ErrSavedWorkflowExists) {
@@ -101,7 +109,7 @@ func TestWorkflowConcurrentCreateNeverOverwrites(t *testing.T) {
 	if created != 1 {
 		t.Fatalf("%d writers reported success", created)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "new.yaml"))
+	data, err := os.ReadFile(filepath.Join(SavedWorkflowDir(dir), "new.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1047,6 +1047,7 @@ const sessionSwitchKindPlanExecution = "plan"
 // a persisted session (e.g. after /resume <id>). The TUI should rebuild
 // the viewport from the current messages so the restored history is visible.
 type SessionRestoredEvent struct {
+	Epoch                   uint64
 	PreserveRequestActivity bool
 	// PreserveComposerState marks a rebuild that rewrites only the current
 	// session's history (a durable compaction) instead of replacing the

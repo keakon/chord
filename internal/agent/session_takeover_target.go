@@ -155,7 +155,7 @@ func (a *MainAgent) handleTakeoverTarget(req sessionTakeoverTarget) {
 	// Publish restoration only after the new binding and input admission are
 	// ready, so event consumers and the caller observe the completed switch.
 	a.finishSessionSwitch()
-	a.emitToTUI(SessionRestoredEvent{})
+	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.publishRestoredQuestions()
 	a.setIdleForComposerEdit()
 	reply(nil)

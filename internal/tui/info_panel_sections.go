@@ -200,12 +200,15 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 	reminder, threshold := m.contextPressureLinesForFocusedModel()
 	reduction := m.agent.GetContextReductionStats()
 	currentBytes := m.agent.GetContextBytes()
-	if reduction.CurrentBytes > 0 {
-		currentBytes = reduction.CurrentBytes
-	}
 	msgCount := m.agent.GetContextMessageCount()
-	if reduction.CurrentMessages > 0 {
-		msgCount = reduction.CurrentMessages
+	isMain := m.focusedAgentID == ""
+	if isMain {
+		if reduction.CurrentBytes > 0 {
+			currentBytes = reduction.CurrentBytes
+		}
+		if reduction.CurrentMessages > 0 {
+			msgCount = reduction.CurrentMessages
+		}
 	}
 
 	usageLines := []string{currentStyles.InfoPanelLineBg.Width(lineW).Render(currentStyles.InfoPanelTitle.Render("USAGE"))}
@@ -221,7 +224,7 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 		)
 		if currentBytes > 0 && msgCount > 0 {
 			bytesValue := bytefmt.Short(int64(currentBytes))
-			if reduction.Bytes > 0 {
+			if isMain && reduction.Bytes > 0 {
 				requestBefore := currentBytes + reduction.Bytes
 				if requestBefore > 0 {
 					// Hide negligible savings: a sub-1% ratio would round to
@@ -237,6 +240,10 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 			messagesValue := formatTokens(msgCount)
 			usageLines = append(usageLines, renderInfoPanelKVLine(lineW, "Messages", currentStyles.InfoPanelValue.Render(messagesValue)))
 		}
+	}
+	if !isMain && reduction.TokensSaved > 0 {
+		lastCompact := "↓" + formatTokens(reduction.TokensSaved) + " tokens"
+		usageLines = append(usageLines, renderInfoPanelKVLine(lineW, "Last compact", currentStyles.InfoPanelValue.Render(lastCompact)))
 	}
 
 	if usageSummary := renderUsageSummaryLine(lineW, stats); usageSummary != "" {

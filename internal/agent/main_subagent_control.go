@@ -113,9 +113,7 @@ func (a *MainAgent) releaseRuntimeSlot(rt subAgentRuntime) {
 		return
 	}
 	a.governor.releaseRuntime(borrowed)
-	if a.workflowCatalog != nil {
-		a.queueLoopEvent(Event{Type: eventWorkflowCapacity})
-	}
+	a.notifyWorkflowCapacity()
 }
 
 func (a *MainAgent) markSubAgentReactivated(sub *SubAgent, summary string) {
@@ -306,14 +304,15 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 		return a.sendMessageToExternalTask(record, callerAgentID, callerTaskID, messageText, kind, trigger)
 	}
 	if isTerminalSubAgentState(SubAgentState(strings.TrimSpace(record.State))) && !record.SettlementDurable {
-		record, err = a.retryTaskSettlementDurability(taskID)
-		if err != nil || !record.SettlementDurable {
+		record, err = a.retryTaskSettlementDurability(taskAttemptKey{TaskID: taskID, Attempt: record.Attempt})
+		if err != nil {
 			return tools.TaskHandle{}, fmt.Errorf("task %s cannot start a new attempt until its terminal settlement is durable: %w", taskID, err)
 		}
 	}
 	sub := a.subAgentByTaskID(taskID)
 	rehydrated := false
 	previousAgentID := ""
+	startNextAttempt := sub != nil
 	// Admission is decided from the task's settlement state, not from whether a
 	// runtime happens to still be live. A settled task whose worker has not been
 	// parked yet must answer the same two questions a parked one does — may this
@@ -335,15 +334,19 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 		if err != nil {
 			return tools.TaskHandle{}, err
 		}
-	} else if err := a.beginNextTaskAttemptForLiveSub(sub); err != nil {
-		return tools.TaskHandle{}, err
 	}
 
-	status, statusMessage, err := a.deliverMessageToSubAgentWithMetadata(sub, messageText, kind, false, &message.MailboxMetadata{
+	metadata := &message.MailboxMetadata{
 		AgentID: controlPlaneAgentID(callerAgentID),
 		TaskID:  callerTaskID,
 		Kind:    kind,
-	})
+	}
+	var status, statusMessage string
+	if startNextAttempt {
+		status, statusMessage, err = a.deliverMessageToSubAgentWithNewAttempt(sub, messageText, kind, metadata)
+	} else {
+		status, statusMessage, err = a.deliverMessageToSubAgentWithMetadata(sub, messageText, kind, false, metadata)
+	}
 	if err != nil {
 		if rehydrated {
 			a.closeSubAgent(sub.instanceID)
@@ -423,10 +426,18 @@ func (a *MainAgent) deliverMessageToSubAgentWithMetadata(sub *SubAgent, message,
 }
 
 func (a *MainAgent) deliverMessageToSubAgentWithMetadataMode(sub *SubAgent, message, kind string, manual bool, metadata *message.MailboxMetadata, trackReply bool) (string, string, error) {
+	return a.deliverMessageToSubAgentWithMetadataModeAndAttempt(sub, message, kind, manual, metadata, trackReply, false)
+}
+
+func (a *MainAgent) deliverMessageToSubAgentWithNewAttempt(sub *SubAgent, message, kind string, metadata *message.MailboxMetadata) (string, string, error) {
+	return a.deliverMessageToSubAgentWithMetadataModeAndAttempt(sub, message, kind, false, metadata, true, true)
+}
+
+func (a *MainAgent) deliverMessageToSubAgentWithMetadataModeAndAttempt(sub *SubAgent, message, kind string, manual bool, metadata *message.MailboxMetadata, trackReply, startNextAttempt bool) (string, string, error) {
 	if sub == nil {
 		return "", "", fmt.Errorf("missing worker")
 	}
-	prep, err := a.prepareSubAgentDelivery(sub, message, kind, manual, metadata, trackReply)
+	prep, err := a.prepareSubAgentDelivery(sub, message, kind, manual, metadata, trackReply, startNextAttempt)
 	if err != nil {
 		return "", "", err
 	}
@@ -473,14 +484,20 @@ func (a *MainAgent) deliverMessageToSubAgentWithMetadataMode(sub *SubAgent, mess
 }
 
 // prepareSubAgentDelivery performs the lifecycleMu-guarded half of a delivery:
-// liveness check, slot acquisition, mailbox targeting, reply preparation, input
-// reservation, ack persistence, and reactivation. On success the caller owns
-// the returned reservation and must Commit or Cancel it.
-func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string, manual bool, metadata *message.MailboxMetadata, trackReply bool) (*subAgentDeliveryPrep, error) {
+// liveness check, optional new-attempt admission, slot acquisition, mailbox
+// targeting, reply preparation, input reservation, ack persistence, and
+// reactivation. On success the caller owns the returned reservation and must
+// Commit or Cancel it.
+func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string, manual bool, metadata *message.MailboxMetadata, trackReply, startNextAttempt bool) (*subAgentDeliveryPrep, error) {
 	sub.lifecycleMu.Lock()
 	defer sub.lifecycleMu.Unlock()
 	if !a.subs.withSubAgent(sub.instanceID, func(current *SubAgent) bool { return current == sub }) {
 		return nil, fmt.Errorf("SubAgent %s is no longer live; retry through task %s", sub.instanceID, sub.taskID)
+	}
+	if startNextAttempt {
+		if err := a.beginNextTaskAttemptForLiveSub(sub); err != nil {
+			return nil, err
+		}
 	}
 	if metadata != nil && sub.hasAcceptedMailbox(metadata.MessageID) {
 		return &subAgentDeliveryPrep{

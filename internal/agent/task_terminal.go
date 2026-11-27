@@ -191,6 +191,7 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 	rec.SettlementDurable = durable
 	a.subs.taskRecords[taskID] = rec
 	a.subs.settlements[key] = cloneTaskSettlement(settlement)
+	change := a.workflowTaskChange(rec, a.subs.sessionEpoch)
 	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 
@@ -206,7 +207,7 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 	if persistErr != nil {
 		log.Warnf("task settlement durability degraded task_id=%v attempt=%v error=%v", taskID, settlement.Attempt, persistErr)
 	}
-	a.notifyWorkflowTaskTerminal(taskID)
+	a.notifyWorkflowTaskChanged(change)
 	return cloneTaskSettlement(settlement), durable, persistErr
 }
 
@@ -371,6 +372,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 	next.UpdatedAt = time.Now()
 	a.subs.taskRecords[taskID] = next
 	a.subs.settlements[key] = cloneTaskSettlement(settlement)
+	change := a.workflowTaskChange(next, a.subs.sessionEpoch)
 	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 
@@ -380,12 +382,12 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 	if persistErr != nil {
 		log.Warnf("detached task settlement durability degraded task_id=%v attempt=%v error=%v", taskID, attempt, persistErr)
 	}
-	a.notifyWorkflowTaskTerminal(taskID)
+	a.notifyWorkflowTaskChanged(change)
 	return SubAgentState(settlement.Outcome)
 }
 
-func (a *MainAgent) retryTaskSettlementDurability(taskID string) (*DurableTaskRecord, error) {
-	taskID = strings.TrimSpace(taskID)
+func (a *MainAgent) retryTaskSettlementDurability(key taskAttemptKey) (*DurableTaskRecord, error) {
+	taskID := key.TaskID
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()
 	a.subs.mu.RLock()
@@ -393,6 +395,9 @@ func (a *MainAgent) retryTaskSettlementDurability(taskID string) (*DurableTaskRe
 	a.subs.mu.RUnlock()
 	if rec == nil {
 		return nil, fmt.Errorf("unknown task_id %q", taskID)
+	}
+	if rec.Attempt != key.Attempt {
+		return rec, fmt.Errorf("task %s attempt changed before settlement checkpoint", taskID)
 	}
 	if rec.SettlementDurable {
 		return rec, nil
@@ -443,11 +448,13 @@ func (a *MainAgent) retryTaskSettlementDurability(taskID string) (*DurableTaskRe
 		current.LifecycleRevision = settlement.TerminalRevision
 	}
 	a.subs.taskRecords[taskID] = current
-	a.subs.settlements[taskAttemptKey{TaskID: taskID, Attempt: settlement.Attempt}] = cloneTaskSettlement(settlement)
+	a.subs.settlements[key] = cloneTaskSettlement(settlement)
+	change := a.workflowTaskChange(current, a.subs.sessionEpoch)
 	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	if err := a.persistTaskRegistry(); err != nil {
 		log.Warnf("settlement journal recovered but task registry cache remains stale task_id=%v error=%v", taskID, err)
 	}
+	a.notifyWorkflowTaskChanged(change)
 	return cloneDurableTaskRecord(current), nil
 }

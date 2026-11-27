@@ -1,0 +1,95 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/keakon/chord/internal/workflow"
+)
+
+const sampleProjectWorkflow = `{"version":1,"name":"sample","nodes":[{"id":"read","agent":"reviewer","prompt":"Inspect the sample."}]}`
+
+func TestProjectWorkflowDiscoveryRequiresGlobalOptIn(t *testing.T) {
+	t.Setenv("CHORD_STATE_DIR", t.TempDir())
+	root := t.TempDir()
+	writeProjectConfigForTrustTest(t, root, "workflow:\n  enabled: true\n")
+	path := workflow.SavedWorkflowDir(root)
+	if err := os.WriteFile(path, []byte(sampleProjectWorkflow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeGlobalConfigForTrustTest(t)
+	globalPath := globalConfigPathForTrustTest(t)
+	plan, _, err := failClosedGate().resolve(globalPath, nil, root, root)
+	if err != nil || !plan.LowRisk {
+		t.Fatalf("disabled workflow directory affected startup: plan=%+v, err=%v", plan, err)
+	}
+	if err := verifyProjectTrustInputs(plan.Inputs, root, root, false); err != nil {
+		t.Fatalf("disabled workflow directory affected trust recheck: %v", err)
+	}
+	status, err := inspectProjectTrustStatus(root, root, globalPath)
+	if err != nil || slices.ContainsFunc(status.Sources, func(source projectTrustSource) bool {
+		return strings.HasPrefix(source.File, ".chord/workflows")
+	}) {
+		t.Fatalf("disabled workflow directory affected doctor: status=%+v, err=%v", status, err)
+	}
+	enabled := []byte("workflow:\n  enabled: true\n")
+	if _, _, err := failClosedGate().resolve(globalPath, enabled, root, root); err == nil || !strings.Contains(err.Error(), "read workflow directory") {
+		t.Fatalf("enabled gate did not inspect workflow directory: %v", err)
+	}
+}
+
+func TestProjectWorkflowTrustRechecksLaunchDirectory(t *testing.T) {
+	t.Setenv("CHORD_STATE_DIR", t.TempDir())
+	root := t.TempDir()
+	workDir := filepath.Join(root, "src")
+	skill := filepath.Join(workDir, ".agents", "skills", "sample", "SKILL.md")
+	path := filepath.Join(workflow.SavedWorkflowDir(root), "sample.yaml")
+	for file, contents := range map[string]string{
+		path:  sampleProjectWorkflow,
+		skill: "---\nname: sample\ndescription: Sample guidance\n---\nInspect the source.\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configHome := writeGlobalConfigForTrustTest(t)
+	globalPath := globalConfigPathForTrustTest(t)
+	enabled := []byte("workflow:\n  enabled: true\n")
+	if err := os.WriteFile(globalPath, enabled, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := failClosedGate().resolve(globalPath, enabled, root, workDir); err == nil || !strings.Contains(err.Error(), "not authorized") {
+		t.Fatalf("workflow did not require review: %v", err)
+	}
+	gate := newProjectTrustGate(projectTrustPolicyInteractive)
+	gate.prompt = func(discovery *projectTrustDiscovery, _ string) (bool, error) {
+		if len(discovery.WorkflowFiles) != 1 || !discovery.Risk.requiresTrust() {
+			t.Fatalf("workflow not disclosed as requiring review: %+v", discovery)
+		}
+		return true, nil
+	}
+	plan, _, err := gate.resolve(globalPath, enabled, root, workDir)
+	if err != nil || !plan.Authorized {
+		t.Fatalf("approve workflows: plan=%+v, err=%v", plan, err)
+	}
+	catalog := newWorkflowCatalog(configHome, &initAppStartupPlan{ContentRoot: root, WorkDir: workDir, TrustPlan: plan}, gate.policy)
+	def, err := catalog.Load("project:sample")
+	if err != nil || def.Name != "sample" {
+		t.Fatalf("load unchanged workflow: definition=%+v, err=%v", def, err)
+	}
+	if err := os.WriteFile(skill, []byte("---\nname: sample\ndescription: Changed guidance\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.Load("project:sample"); err == nil || !strings.Contains(err.Error(), "changed since discovery") {
+		t.Fatalf("load after project inputs changed: %v", err)
+	}
+	if err := catalog.Save("project", "another", def, false); err == nil || !strings.Contains(err.Error(), "changed since discovery") {
+		t.Fatalf("save after project inputs changed: %v", err)
+	}
+}

@@ -150,6 +150,8 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.exitRenderFreeze()
 		return true, effects
 	case agent.RoleChangedEvent:
+		m.resetWorkflowCompletion()
+		m.syncWorkflowCompletionCapability()
 		effects.refreshSidebar = true
 		m.invalidateDrawCaches()
 		return true, effects
@@ -389,6 +391,7 @@ func (m *Model) handleHygieneAgentEvent(event agent.AgentEvent) (bool, agentEven
 	var effects agentEventEffects
 	switch event.(type) {
 	case agent.EnvStatusUpdateEvent:
+		m.syncWorkflowCompletionCapability()
 		effects.refreshSidebar = true
 		if m.mode == ModeMCPSelect {
 			m.refreshMCPSelectItems()

@@ -17,7 +17,16 @@ type fakeRunner struct {
 	loaded    bool
 }
 
+const testWorkflowCaller = "main-1"
+
+func (*fakeRunner) WorkflowAllowsCaller(ctx context.Context) bool {
+	return tools.AgentIDFromContext(ctx) == testWorkflowCaller
+}
+
 func (f *fakeRunner) RunWorkflow(_ context.Context, def *Definition, _ map[string]json.RawMessage) (*RunRecord, error) {
+	if err := Validate(def, testOptions()); err != nil {
+		return nil, err
+	}
 	f.def = def
 	return f.run, nil
 }
@@ -65,7 +74,7 @@ func TestWorkflowToolStartValidatesAndReturnsHandle(t *testing.T) {
 		"inputs": map[string]any{"files": []string{"a.go"}},
 	}
 	raw, _ := json.Marshal(args)
-	out, err := tool.Execute(context.Background(), raw)
+	out, err := tool.Execute(tools.WithAgentID(t.Context(), testWorkflowCaller), raw)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -84,7 +93,7 @@ func TestWorkflowToolRejectsUnknownAgentPlan(t *testing.T) {
 	def.Nodes[0].Agent = "unknown"
 	plan, _ := EncodeDefinition(def)
 	args, _ := json.Marshal(map[string]any{"plan": json.RawMessage(plan)})
-	if _, err := tool.Execute(context.Background(), args); err == nil || !strings.Contains(err.Error(), "not an available SubAgent") {
+	if _, err := tool.Execute(tools.WithAgentID(t.Context(), testWorkflowCaller), args); err == nil || !strings.Contains(err.Error(), "not an available SubAgent") {
 		t.Fatalf("Execute error = %v, want agent rejection", err)
 	}
 }
@@ -97,7 +106,7 @@ func TestWorkflowToolSaveRequiresExplicitConfirmation(t *testing.T) {
 		"workflow_name": "review",
 		"plan":          json.RawMessage(twoNodeJSON),
 	})
-	if _, err := tool.Execute(context.Background(), args); err == nil || !strings.Contains(err.Error(), "confirm_save") {
+	if _, err := tool.Execute(tools.WithAgentID(t.Context(), testWorkflowCaller), args); err == nil || !strings.Contains(err.Error(), "confirm_save") {
 		t.Fatalf("Execute error = %v, want confirmation requirement", err)
 	}
 	if runner.saved {
@@ -115,7 +124,7 @@ func TestWorkflowToolSaveWithConfirmation(t *testing.T) {
 		"confirm_save":  true,
 		"overwrite":     true,
 	})
-	out, err := tool.Execute(context.Background(), args)
+	out, err := tool.Execute(tools.WithAgentID(t.Context(), testWorkflowCaller), args)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -135,7 +144,7 @@ func TestWorkflowToolLoadsSavedWorkflow(t *testing.T) {
 		"workflow_name": "review",
 		"inputs":        map[string]any{"files": []string{"a.go"}},
 	})
-	if _, err := tool.Execute(context.Background(), args); err != nil {
+	if _, err := tool.Execute(tools.WithAgentID(t.Context(), testWorkflowCaller), args); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if !runner.loaded {
@@ -145,7 +154,20 @@ func TestWorkflowToolLoadsSavedWorkflow(t *testing.T) {
 
 func TestWorkflowToolStatusRequiresRunID(t *testing.T) {
 	tool := NewWorkflowTool(&fakeRunner{run: testRunRecord()})
-	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"status"}`)); err == nil {
+	if _, err := tool.Execute(tools.WithAgentID(t.Context(), testWorkflowCaller), json.RawMessage(`{"action":"status"}`)); err == nil || !strings.Contains(err.Error(), "run_id is required") {
 		t.Fatal("status without run_id succeeded")
+	}
+}
+
+func TestWorkflowToolRejectsWorkerAndUnboundCallers(t *testing.T) {
+	tool := NewWorkflowTool(&fakeRunner{run: testRunRecord()})
+	for _, caller := range []string{"worker-2", ""} {
+		for _, action := range []string{"start", "status", "cancel", "save"} {
+			args := json.RawMessage(`{"action":"` + action + `","run_id":"wf-test"}`)
+			_, err := tool.Execute(tools.WithAgentID(t.Context(), caller), args)
+			if err == nil || !strings.Contains(err.Error(), "only available to the main agent") {
+				t.Errorf("caller %q action %q: got %v, want caller rejection", caller, action, err)
+			}
+		}
 	}
 }

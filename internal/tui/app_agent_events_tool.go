@@ -351,6 +351,9 @@ func (m *Model) handleToolResultEvent(evt agent.ToolResultEvent) agentEventEffec
 							verb = "已创建工作流"
 						}
 						effects.addFollowup(m.enqueueToast(verb+" "+ref+" · 未运行", "info"))
+						if workflowInput(m.input.Value()) {
+							effects.addFollowup(m.refreshWorkflowNames())
+						}
 					}
 				}
 			}

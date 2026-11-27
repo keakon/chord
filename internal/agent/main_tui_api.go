@@ -250,33 +250,27 @@ func (a *MainAgent) SendUserMessageWithPartsToTarget(conversation ConversationTa
 		a.sendEvent(Event{Type: EventSubAgentSendMessage, Payload: &SubAgentSendMessagePayload{TaskID: target.task.TaskID, Message: content.String(), Parts: cloneContentParts(parts), RequestID: requestID, Kind: "follow_up"}})
 		return
 	}
-	if focused := target.sub; focused != nil {
-		if !a.withRegisteredSubAgent(focused, func(sub *SubAgent) bool {
-			if !a.reactivateFocusedSubAgentForManualInput(sub) {
-				return false
-			}
-			a.mailboxDeliveryPaused.Store(false)
-			return sub.InjectManualUserMessageWithParts(parts, requestID, a.drainOwnedSubAgentMailboxes(sub.instanceID))
-		}) {
-			a.rejectTargetedUserMessage(conversation, requestID, "Focused SubAgent is no longer available; retry the message")
-		}
-		return
-	}
+	sub := target.sub
 	if rec := target.task; target.parked && rec != nil {
-		sub, _, err := a.rehydrateTask(rec)
+		var err error
+		sub, _, err = a.rehydrateTask(rec)
 		if err != nil {
 			a.rejectTargetedUserMessage(conversation, requestID, err.Error())
 			return
 		}
-		if !a.reactivateFocusedSubAgentForManualInput(sub) {
-			a.emitToTUI(SubAgentInputDeliveryEvent{AgentID: sub.instanceID, RequestID: requestID, Status: SubAgentInputDeliveryFailed})
+		conversation.AgentID = sub.instanceID
+	}
+	if sub != nil {
+		if _, err := a.reactivateFocusedSubAgentForManualInput(sub, "Resumed from user input"); err != nil {
+			a.rejectTargetedUserMessage(conversation, requestID, err.Error())
 			return
 		}
+		a.mailboxDeliveryPaused.Store(false)
+		drained := a.drainOwnedSubAgentMailboxes(sub.instanceID)
 		if !a.enqueueRegisteredSubAgent(sub, func(current *SubAgent) bool {
-			a.mailboxDeliveryPaused.Store(false)
-			return current.InjectManualUserMessageWithParts(parts, requestID, a.drainOwnedSubAgentMailboxes(current.instanceID))
+			return current.InjectManualUserMessageWithParts(parts, requestID, drained)
 		}) {
-			a.rejectTargetedUserMessage(conversation, requestID, "Rehydrated SubAgent is no longer available; retry the message")
+			a.rejectTargetedUserMessage(conversation, requestID, "SubAgent is no longer available; retry the message")
 		}
 		return
 	}
@@ -392,29 +386,29 @@ func (a *MainAgent) emitTerminalContextAppendRefused(state SubAgentState, taskID
 	a.emitToTUI(ToastEvent{Message: fmt.Sprintf("Task %s %s; context was not appended", taskID, outcome), Level: "warn", AgentID: agentID})
 }
 
-func (a *MainAgent) reactivateFocusedSubAgentForManualInput(sub *SubAgent) bool {
-	if sub == nil || sub.State() == SubAgentStateRunning {
-		return true
-	}
-	if isTerminalSubAgentState(sub.State()) {
-		// A settled runtime can only accept input again through the explicit
-		// new-attempt machinery (attempt bump plus reset to Idle), never by
-		// flipping it straight back to Running. A cancelled task keeps that
-		// attempt's settlement; the user's explicit input starts the next one.
-		if err := a.beginNextTaskAttemptForLiveSub(sub); err != nil {
-			a.emitToTUI(ToastEvent{Message: err.Error(), Level: "warn", AgentID: sub.instanceID})
+func (a *MainAgent) reactivateFocusedSubAgentForManualInput(sub *SubAgent, summary string) (restarted bool, err error) {
+	if !a.withRegisteredSubAgent(sub, func(sub *SubAgent) bool {
+		if sub.State() == SubAgentStateRunning {
+			return true
+		}
+		// A finished attempt keeps its settlement. Only explicit user input
+		// opens the next attempt before a terminal worker can run again.
+		if err = a.beginNextTaskAttemptForLiveSub(sub); err != nil {
 			return false
 		}
+		if err = a.acquireSubAgentSlot(sub); err != nil {
+			return false
+		}
+		a.markSubAgentReactivated(sub, summary)
+		a.saveRecoverySnapshot()
+		a.persistSubAgentMeta(sub)
+		a.syncTaskRecordFromSub(sub, "")
+		restarted = true
+		return true
+	}) && err == nil {
+		err = fmt.Errorf("SubAgent is no longer available; retry the action")
 	}
-	if err := a.acquireSubAgentSlot(sub); err != nil {
-		a.emitToTUI(ToastEvent{Message: err.Error(), Level: "warn", AgentID: sub.instanceID})
-		return false
-	}
-	a.markSubAgentReactivated(sub, "Resumed from user input")
-	a.saveRecoverySnapshot()
-	a.persistSubAgentMeta(sub)
-	a.syncTaskRecordFromSub(sub, "")
-	return true
+	return restarted, err
 }
 
 // Events returns a read-only channel of AgentEvents for the TUI to consume.

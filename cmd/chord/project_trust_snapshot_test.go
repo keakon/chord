@@ -135,7 +135,7 @@ func TestProjectTrustCommandUsesAuthorizedSnapshot(t *testing.T) {
 	if err != nil || !plan.Authorized {
 		t.Fatalf("plan=%+v error=%v", plan, err)
 	}
-	if err := verifyProjectTrustInputs(plan.Inputs, root, root); err != nil {
+	if err := verifyProjectTrustInputs(plan.Inputs, root, root, false); err != nil {
 		t.Fatal(err)
 	}
 	writeTrustDeclaration(t, path, "Changed instruction.")
@@ -154,7 +154,7 @@ func TestProjectTrustAssessmentUsesDeclarationSnapshots(t *testing.T) {
 	agentPath := filepath.Join(root, ".chord", "agents", "builder.yaml")
 	writeTrustDeclaration(t, agentPath, "permission: deny\n")
 	writeRiskSkill(t, root, "helper", "---\nname: helper\ndescription: A helper.\n---\nCaptured content.\n")
-	discovery, err := discoverProjectTrust(root, root)
+	discovery, err := discoverProjectTrust(root, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestProjectTrustAssessmentUsesDeclarationSnapshots(t *testing.T) {
 	if got := permission.ParsePermission(&agents["builder"].Permission).Evaluate(toolname.Shell, "echo ok"); got != permission.ActionDeny {
 		t.Fatalf("agent snapshot changed: %s", got)
 	}
-	if err := verifyProjectTrustInputs(discovery.Inputs, root, root); err == nil {
+	if err := verifyProjectTrustInputs(discovery.Inputs, root, root, false); err == nil {
 		t.Fatal("verification did not reject changed declarations")
 	}
 }

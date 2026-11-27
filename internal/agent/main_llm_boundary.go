@@ -26,7 +26,6 @@ func insertBoundaryMessages(messages, inputMessages []message.Message, tailOverl
 func (a *MainAgent) mergeBoundaryRequestInputs(messages, inputMessages []message.Message, tailOverlayCount int) []message.Message {
 	if len(inputMessages) > 0 {
 		messages = insertBoundaryMessages(messages, inputMessages, tailOverlayCount)
-		a.stageNextSubAgentMailboxBatch()
 	}
 	messages = a.consumePendingUserMessagesForRequest(messages, tailOverlayCount)
 	return a.injectPendingMailboxMessagesForRequest(messages, tailOverlayCount)

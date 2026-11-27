@@ -160,7 +160,7 @@ func (a *MainAgent) handleNewSessionCommand() {
 	// for the frozen session against its captured directory.
 	a.scheduleMemoryExtraction(oldSessionDir)
 
-	a.emitToTUI(SessionRestoredEvent{})
+	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.emitToTUI(ToastEvent{
 		Message: fmt.Sprintf("Started new session %s", filepath.Base(newSessionDir)),
 		Level:   "info",
@@ -408,8 +408,7 @@ func (a *MainAgent) installSessionTarget(sessionDir string) {
 	a.sessionDir = sessionDir
 	a.stateMu.Unlock()
 	if a.workflowEngine != nil {
-		a.workflowAdapter.forgetApprovals("")
-		a.workflowEngine.SetSessionDir(sessionDir)
+		a.resetWorkflowSession(sessionDir)
 	}
 	a.installPausedSession(&loadedSessionState{SessionPath: sessionDir})
 	a.ensureLLMSessionIdentity(a.llmClient)
@@ -590,7 +589,7 @@ func (a *MainAgent) editTailUserMessageInPlace(prefix []message.Message, forkMsg
 	a.todoItems = append([]tools.TodoItem(nil), todos...)
 	a.todoMu.Unlock()
 
-	a.emitToTUI(SessionRestoredEvent{})
+	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.publishRestoredQuestions()
 	a.emitToTUI(ForkSessionEvent{Parts: forkMsgParts(forkMsg)})
 	a.emitToTUI(ToastEvent{
@@ -743,7 +742,7 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		a.lspSessionLoadFn(prefix)
 	}
 
-	a.emitToTUI(SessionRestoredEvent{})
+	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.publishRestoredQuestions()
 	a.emitToTUI(ForkSessionEvent{Parts: forkMsgParts(forkMsg)})
 	a.emitToTUI(ToastEvent{

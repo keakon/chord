@@ -3,6 +3,10 @@ package agent
 import (
 	"fmt"
 	"testing"
+
+	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/llm"
+	"github.com/keakon/chord/internal/message"
 )
 
 // TestIdleMailboxDrainWakesWithoutUserInput pins that every mailbox message
@@ -46,5 +50,69 @@ func TestIdleMailboxDrainWakesWithoutUserInput(t *testing.T) {
 		a.turn = nil
 		a.turnMu.Unlock()
 		drainAgentEvents(a.outputCh)
+	}
+}
+
+func TestNextMainRequestCarriesDeliverableMailboxes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		send func(*testing.T, *MainAgent)
+		want []string
+	}{
+		{
+			name: "arrival during request preparation",
+			send: func(t *testing.T, a *MainAgent) {
+				t.Helper()
+				a.newTurn("")
+				deliverMainOwnedMailboxEvent(a, "mail-before-preparation")
+				a.mergePendingInputsForTurnContinuation()
+				if a.directoryPreparation != nil || len(a.pendingSubAgentMailboxes) != 1 {
+					t.Fatal("want one staged message before request preparation")
+				}
+				a.directoryInstructions.Swap(nil).cancel()
+				a.beginMainLLMAfterPreparation(a.turn.Ctx, a.turn.ID, "")
+				if a.directoryPreparation == nil {
+					t.Fatal("request did not wait for directory instructions")
+				}
+				deliverMainOwnedMailboxEvent(a, "mail-during-preparation")
+				a.dispatch(waitForAgentEventType(t, a.eventCh, eventDirectoryInstructionsPrepared))
+			},
+			want: []string{"mail-before-preparation", "mail-during-preparation"},
+		},
+		{
+			name: "continue with mail to a settled owner",
+			send: func(t *testing.T, a *MainAgent) {
+				t.Helper()
+				const owner, ownerTask, child, childTask = "worker-1", "task-1", "worker-2", "task-2"
+				seedTerminalOwnerAndLateChild(a, owner, ownerTask, child, childTask)
+				a.mailboxDeliveryPaused.Store(true)
+				a.enqueueSubAgentMailbox(lateChildCompletion(owner, ownerTask, child, childTask, "mail-to-settled-owner"))
+				if a.emitGlobalIdleIfReady(); a.currentTurn() != nil || len(a.ownedSubAgentMailboxes[owner]) != 1 {
+					t.Fatal("mail must remain queued under the owner while delivery is held")
+				}
+				a.dispatch(Event{Type: EventContinue})
+			},
+			want: []string{"mail-to-settled-owner"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newReadyTestMainAgent(t)
+			provider := &blockingStreamProvider{calls: []scriptedStreamCall{{
+				resp: &message.Response{Content: "Acknowledged.", StopReason: "stop"},
+			}}}
+			cfg := llm.NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeChatCompletions}, []string{"test-key"})
+			a.llmClient = llm.NewClient(cfg, provider, "test-model", 1024, "sys")
+			a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "Review the result."})
+			tc.send(t, a)
+
+			waitForBlockingStreamProviderCalls(t, provider, 1)
+			requests, _ := provider.snapshot()
+			for _, id := range tc.want {
+				if got := countSubAgentMailboxMessages(requests[0], id); got != 1 {
+					t.Errorf("first request has %d copies of %q, want 1", got, id)
+				}
+			}
+		})
 	}
 }

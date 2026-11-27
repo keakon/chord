@@ -377,11 +377,8 @@ func (m *Model) restoreTakeoverPendingInputs() {
 	}
 	m.takeover.status = reader.CurrentSessionPauseStatus()
 	m.takeover.sourceFrozen = false
-	// The session-switch handler drops the waiting mailbox rows, and restore
-	// replays them through MailboxQueuedEvent before that switch, so the rows
-	// must be re-projected here or a stopped job's result stays invisible until
-	// some later mailbox event re-adds it. The reader is optional so a backend
-	// without it still restores the pending inputs below.
+	// Supplement mailbox events with the current in-memory inbox when
+	// attaching to a session after its queued events were published.
 	if mailboxReader, ok := m.agent.(interface {
 		WaitingSubAgentMailboxMessages() []agent.SubAgentMailboxMessage
 	}); ok {

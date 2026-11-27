@@ -396,9 +396,10 @@ func (m *Model) renderInfoPanel(width int, height int) string {
 				}
 			}
 		}
-		// Transient sections render after every stable one: agents, jobs, and
-		// todos come and go during a session, and inserting them above would
+		// Transient sections render after every stable one: workflows, agents,
+		// jobs and todos come and go during a session, and inserting them above would
 		// shift the sections a user is reading or clicking.
+		appendBlock(infoPanelSectionWorkflows, m.buildInfoPanelWorkflowsBlock(lineW))
 		if agentBlock, agentRows := m.buildInfoPanelAgentListBlockWithHits(lineW); agentBlock != "" {
 			baseY := m.infoPanelRenderCursorY
 			appendBlock(infoPanelSectionAgents, agentBlock)

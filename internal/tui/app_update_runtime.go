@@ -17,6 +17,10 @@ func (m *Model) handleReconnected(msg reconnectedMsg) tea.Cmd {
 		closer.Close()
 	}
 	m.agent = msg.agent
+	m.workflowProgress = workflowProgressState{}
+	m.invalidateWorkflowProgress()
+	m.resetWorkflowCompletion()
+	m.syncWorkflowCompletionCapability()
 	m.syncWorkingDirFromAgent()
 	m.agentHadEvent = false
 	m.keyPoolTickGen++
