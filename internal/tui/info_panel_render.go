@@ -42,6 +42,8 @@ func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIn
 	appendSep()
 	appendInt(height)
 	appendSep()
+	appendBool(m.mode == ModeStatus)
+	appendSep()
 
 	// Model identity and provider data share the render pass's snapshot.
 	modelState := m.focusedModelState()
@@ -399,7 +401,12 @@ func (m *Model) renderInfoPanel(width int, height int) string {
 		// Transient sections render after every stable one: workflows, agents,
 		// jobs and todos come and go during a session, and inserting them above would
 		// shift the sections a user is reading or clicking.
-		appendBlock(infoPanelSectionWorkflows, m.buildInfoPanelWorkflowsBlock(lineW))
+		if m.mode == ModeStatus {
+			appendBlock(infoPanelSectionWorkflows, m.buildInfoPanelWorkflowsBlock(lineW))
+		} else if n := m.workflowProgress.needsResume; n > 0 {
+			text := "Workflow · resume needed: " + strconv.Itoa(n) + " · " + statusCommand
+			appendBlock("", currentStyles.InfoPanelTitle.Width(lineW).Render(text))
+		}
 		if agentBlock, agentRows := m.buildInfoPanelAgentListBlockWithHits(lineW); agentBlock != "" {
 			baseY := m.infoPanelRenderCursorY
 			appendBlock(infoPanelSectionAgents, agentBlock)

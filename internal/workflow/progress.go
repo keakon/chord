@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 )
 
@@ -10,13 +11,44 @@ import (
 type RunProgress struct {
 	RunID, Name, Status               string
 	Done, Total, Running, NeedsResume int
+	Nodes                             []NodeProgress
+}
+
+type NodeProgress struct {
+	ID, Status string
+	DependsOn  []string
+	WaitingFor []string
 }
 
 func (p RunProgress) Terminal() bool { return runTerminal(p.Status) }
 
 func (e *Engine) recordProgress(run *RunRecord) {
 	p := RunProgress{RunID: run.RunID, Name: run.Name, Status: run.Status, Total: len(run.Nodes)}
-	for _, node := range run.Nodes {
+	p.Nodes = make([]NodeProgress, 0, p.Total)
+	upstream := make(map[string][]string, len(run.Definition.Nodes))
+	for _, def := range run.Definition.Nodes {
+		upstream[def.ID] = slices.Clone(def.DependsOn)
+	}
+	for _, id := range slices.Sorted(maps.Keys(run.Nodes)) {
+		node := run.Nodes[id]
+		detail := NodeProgress{ID: id, Status: node.Status, DependsOn: upstream[id]}
+		if node.TemplateID != "" {
+			detail.DependsOn = upstream[node.TemplateID]
+		} else if node.Count > 0 {
+			// A fan-out group collects its elements, including skipped ones.
+			detail.DependsOn = make([]string, 0, node.Count)
+			for i := range node.Count {
+				detail.DependsOn = append(detail.DependsOn, elementID(id, i))
+			}
+		}
+		if node.Status == NodeStatusPending || node.Status == NodeStatusExpanded {
+			for _, dep := range detail.DependsOn {
+				if parent := run.Nodes[dep]; parent != nil && !nodeTerminal(parent.Status) {
+					detail.WaitingFor = append(detail.WaitingFor, dep)
+				}
+			}
+		}
+		p.Nodes = append(p.Nodes, detail)
 		switch {
 		case nodeTerminal(node.Status):
 			p.Done++

@@ -27,21 +27,40 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 		}
 	}
 	assertStatus("Workflow review 0/5 done")
+	panel := func() string { return terminaltext.StripANSI(m.renderInfoPanel(80, 80)) }
+	if text := panel(); strings.Contains(text, "WORKFLOWS") || strings.Contains(text, "review") {
+		t.Fatalf("running workflow in sidebar:\n%s", text)
+	}
 	welcome := terminaltext.StripANSI(m.View().Content)
 	if !strings.Contains(welcome, "Workflow running. You can continue chatting.") ||
 		!strings.Contains(welcome, "review · 0/5 tasks completed · 4 running") {
 		t.Fatalf("empty-session welcome should show active workflow progress:\n%s", welcome)
 	}
 	progress.Progress.Done, progress.Progress.Running, progress.Progress.NeedsResume = 3, 0, 1
+	progress.Progress.Nodes = []workflow.NodeProgress{
+		{ID: "inspect", Status: workflow.NodeStatusNeedsResume},
+		{ID: "combine", Status: workflow.NodeStatusPending, WaitingFor: []string{"inspect"}},
+	}
 	m.handleAgentEvent(agentEventMsg{event: progress})
 	assertStatus("3/5 done · resume")
 	welcome = terminaltext.StripANSI(m.View().Content)
 	if !strings.Contains(welcome, "review · 3/5 tasks completed · 1 need resume") {
 		t.Fatalf("empty-session welcome did not refresh workflow progress:\n%s", welcome)
 	}
-	body := terminaltext.StripANSI(m.buildInfoPanelWorkflowsBlock(34))
-	if !strings.Contains(body, "WORKFLOWS") || !strings.Contains(body, "3/5 tasks completed") {
-		t.Fatalf("missing workflow details:\n%s", body)
+	if text := panel(); !strings.Contains(text, "resume needed: 1") || strings.Contains(text, "WORKFLOWS") {
+		t.Fatalf("sidebar should only show resume notice:\n%s", text)
+	}
+	m.openStatusPanel()
+	for _, want := range []string{"WORKFLOWS · 1", "3/5", "inspect · needs resume", "combine · pending · waiting for inspect"} {
+		if text := panel(); !strings.Contains(text, want) {
+			t.Fatalf("missing %q in workflow details:\n%s", want, text)
+		}
+	}
+	m.closeStatusPanel()
+	progress.Progress.NeedsResume, progress.Progress.Running = 0, 1
+	m.handleAgentEvent(agentEventMsg{event: progress})
+	if text := panel(); strings.Contains(text, "resume needed") || strings.Contains(text, "WORKFLOWS") {
+		t.Fatalf("resumed workflow still in sidebar:\n%s", text)
 	}
 	if m.isFocusedAgentBusy() || len(m.viewport.blocks) != initialBlocks || m.activeToast != nil {
 		t.Fatal("active workflow changed main request state, transcript or toast")
@@ -56,6 +75,14 @@ func TestWorkflowProgressScopesTerminalNoticeToSession(t *testing.T) {
 	m.handleAgentEvent(agentEventMsg{event: done})
 	if m.activeToast == nil || !strings.Contains(m.activeToast.Message, "review: succeeded") {
 		t.Fatal("terminal notice missing")
+	}
+	m.openStatusPanel()
+	if text := terminaltext.StripANSI(m.renderInfoPanel(60, 80)); !strings.Contains(text, "✓ review") || !strings.Contains(text, "1/1") {
+		t.Fatalf("completed workflow missing from status:\n%s", text)
+	}
+	m.closeStatusPanel()
+	if text := terminaltext.StripANSI(m.renderInfoPanel(60, 80)); strings.Contains(text, "WORKFLOWS") || strings.Contains(text, "✓ review") {
+		t.Fatalf("completed workflow still in sidebar:\n%s", text)
 	}
 	m.handleAgentEvent(agentEventMsg{event: done})
 	if len(m.toastQueue) != 0 {

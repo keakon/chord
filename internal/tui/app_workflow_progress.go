@@ -15,11 +15,12 @@ import (
 )
 
 type workflowProgressState struct {
-	epoch     uint64
-	runs      map[string]workflow.RunProgress
-	active    int
-	laneName  string
-	laneCount string
+	epoch       uint64
+	runs        map[string]workflow.RunProgress
+	active      int
+	needsResume int
+	laneName    string
+	laneCount   string
 }
 
 func (m *Model) advanceWorkflowEpoch(epoch uint64) {
@@ -47,7 +48,7 @@ func (m *Model) applyWorkflowProgress(event agent.WorkflowRunChangedEvent) tea.C
 	}
 	m.advanceWorkflowEpoch(event.Epoch)
 	p := event.Progress
-	if previous, ok := m.workflowProgress.runs[p.RunID]; ok && (previous == p || previous.Terminal()) {
+	if previous, ok := m.workflowProgress.runs[p.RunID]; ok && previous.Terminal() {
 		return nil
 	}
 	if m.workflowProgress.runs == nil {
@@ -86,8 +87,9 @@ func workflowProgressStatus(status string) string {
 }
 
 func (s *workflowProgressState) updateLane() {
-	var done, total, needsResume, cancelling int
+	var done, total, cancelling int
 	s.active = 0
+	s.needsResume = 0
 	s.laneName = ""
 	for _, p := range s.runs {
 		if p.Terminal() {
@@ -96,7 +98,7 @@ func (s *workflowProgressState) updateLane() {
 		s.active++
 		done += p.Done
 		total += p.Total
-		needsResume += p.NeedsResume
+		s.needsResume += p.NeedsResume
 		if p.Status == workflow.RunStatusCancelling {
 			cancelling++
 		}
@@ -112,7 +114,7 @@ func (s *workflowProgressState) updateLane() {
 		s.laneName = strconv.Itoa(s.active) + " runs"
 	}
 	s.laneCount = fmt.Sprintf("%d/%d done", done, total)
-	if needsResume > 0 {
+	if s.needsResume > 0 {
 		s.laneCount += " · resume"
 	} else if cancelling == s.active {
 		s.laneCount += " · cancelling"
@@ -176,20 +178,35 @@ func (m *Model) buildInfoPanelWorkflowsBlock(lineW int) string {
 		return ""
 	}
 	expanded := !m.isInfoPanelSectionCollapsed(infoPanelSectionWorkflows)
-	lines := []string{renderInfoPanelCollapsibleHeader(lineW, expanded, "WORKFLOWS", fmt.Sprintf("%d active", state.active))}
+	lines := []string{renderInfoPanelCollapsibleHeader(lineW, expanded, "WORKFLOWS", strconv.Itoa(len(state.runs)))}
 	if expanded {
-		width := max(lineW-infoPanelCollapsibleContentInset, 1)
+		appendRow := func(inset int, text string, title bool) {
+			style := currentStyles.InfoPanelDim
+			if title {
+				style = currentStyles.InfoPanelValue
+			}
+			for _, part := range terminaltext.Wrap(terminaltext.Sanitize(text), max(lineW-inset, 1)) {
+				lines = append(lines, renderInfoPanelIndentedLine(lineW, inset, style.Render(part)))
+			}
+		}
 		for _, id := range slices.Sorted(maps.Keys(state.runs)) {
 			p := state.runs[id]
-			lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW, currentStyles.InfoPanelValue.Render(terminaltext.TruncateOneLine(workflowDisplayName(p), width))))
-			status := fmt.Sprintf("%d/%d tasks completed · %s", p.Done, p.Total, workflowProgressStatus(p.Status))
-			if p.NeedsResume > 0 {
-				status = fmt.Sprintf("%d/%d tasks completed · %d need resume", p.Done, p.Total, p.NeedsResume)
-			} else if p.Running > 0 && !p.Terminal() && p.Status == workflow.RunStatusRunning {
-				status = fmt.Sprintf("%d/%d tasks completed · %d running", p.Done, p.Total, p.Running)
+			title := fmt.Sprintf("%s  %d/%d", workflowDisplayName(p), p.Done, p.Total)
+			if p.Status == workflow.RunStatusSucceeded {
+				title = "✓ " + title
+			} else {
+				title += " · " + workflowProgressStatus(p.Status)
 			}
-			lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW,
-				currentStyles.InfoPanelDim.Render(terminaltext.TruncateOneLine(status, width))))
+			appendRow(infoPanelCollapsibleContentInset, title, true)
+			for _, node := range p.Nodes {
+				row := node.ID + " · " + strings.ReplaceAll(node.Status, "_", " ")
+				if len(node.WaitingFor) != 0 {
+					row += " · waiting for " + strings.Join(node.WaitingFor, ", ")
+				} else if len(node.DependsOn) != 0 {
+					row += " · after " + strings.Join(node.DependsOn, ", ")
+				}
+				appendRow(2*infoPanelCollapsibleContentInset, row, false)
+			}
 		}
 	}
 	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(lines))

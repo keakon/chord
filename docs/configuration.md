@@ -1624,7 +1624,7 @@ Create or edit the YAML with `write`, `edit`, `apply_patch`, or your editor. Use
 
 Type `/workflow` in the main TUI to list saved definitions. Type part of a name to filter the list, or use the arrow keys to highlight a workflow. Enter runs the highlighted workflow; Tab fills in its name without running it. If both scopes contain `review`, select `project:review` or `global:review`. Chord asks for declared inputs before starting. For a one-time run, ask the main agent to run a workflow without saving it. The agent calls `workflow` with `action: "start"` and an inline `plan` instead of a saved `workflow_name`.
 
-While the main agent is idle, the status bar shows the number of finished nodes out of the total. Open `/status` and look under `WORKFLOWS` to see each active run. Chord shows a notification when a run ends. If a workflow needs resume after restoring the session, use `Shift+Tab` to focus the interrupted worker and press Enter with an empty input to continue it. Chord reuses that task and does not rerun completed nodes.
+While the main agent is idle, the status bar shows the number of finished nodes out of the total. Open `/status` and look under `WORKFLOWS` for each node's state and dependencies. A pending node lists the upstream nodes it is still waiting for. Chord shows a notification when a run ends. The sidebar shows a workflow reminder only when a node needs to resume. Use `Shift+Tab` to focus the interrupted worker and press Enter with an empty input to continue it. Chord reuses that task and does not rerun completed nodes.
 
 If the interrupted worker's role definition has changed, the task cannot resume. Restore the role definition it started with, or start a new workflow run to use the changed role.
 
