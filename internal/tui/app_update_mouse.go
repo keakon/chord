@@ -398,6 +398,16 @@ func (m *Model) handleStatusCopyClick(x, y int) (tea.Cmd, bool) {
 	return nil, false
 }
 
+// handleStatusSessionRightClick copies the on-disk session directory when the
+// SID is right-clicked. The left-click double-click gesture still copies only
+// the ID, so the two gestures never share click state.
+func (m *Model) handleStatusSessionRightClick(x, y int) tea.Cmd {
+	if !m.statusSessionContainsPoint(x, y) {
+		return nil
+	}
+	return writeStatusSessionPathClipboardCmd(m.deliverySessionDir())
+}
+
 func (m *Model) handleStatusClipboardClick(x, y int, value string, copyCmd func(string) tea.Cmd) tea.Cmd {
 	m.clearFocusedBlock()
 	now := time.Now()
@@ -504,6 +514,9 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) tea.Cmd {
 }
 
 func (m *Model) handleMouseClick(mouse tea.Mouse, hits mouseHitZones) tea.Cmd {
+	if mouse.Button == tea.MouseRight {
+		return m.handleStatusSessionRightClick(mouse.X, mouse.Y)
+	}
 	if mouse.Button != tea.MouseLeft {
 		return nil
 	}

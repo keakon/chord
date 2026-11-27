@@ -178,3 +178,11 @@ func writeStatusSessionClipboardCmd(text string) tea.Cmd {
 	}
 	return writeClipboardCmd(text, "Session ID copied to clipboard")
 }
+
+func writeStatusSessionPathClipboardCmd(text string) tea.Cmd {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	return writeClipboardCmd(filepath.Clean(text), "Session path copied to clipboard")
+}
