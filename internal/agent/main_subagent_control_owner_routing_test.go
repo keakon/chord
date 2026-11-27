@@ -34,16 +34,27 @@ func TestSendMessageToWaitingMainWorkerResumesExecution(t *testing.T) {
 		t.Fatalf("handle.Status = %q, want resumed", handle.Status)
 	}
 	foundNotify := false
+	foundMailboxResolution := false
 	for len(a.outputCh) > 0 {
-		if notify, ok := (<-a.outputCh).(AgentNotifyEvent); ok {
+		switch evt := (<-a.outputCh).(type) {
+		case AgentNotifyEvent:
+			notify := evt
 			if notify.AgentID != "main" || notify.TargetAgentID != sub.instanceID || notify.TargetTaskID != sub.taskID || notify.Kind != "reply" || notify.Message != "continue with option B" {
 				t.Fatalf("notify event = %#v", notify)
 			}
 			foundNotify = true
+		case MailboxDeliveryResolvedEvent:
+			if evt.MessageID != "worker-1-1" {
+				t.Fatalf("resolved mailbox message ID = %q, want worker-1-1", evt.MessageID)
+			}
+			foundMailboxResolution = true
 		}
 	}
 	if !foundNotify {
 		t.Fatal("expected targeted AgentNotifyEvent")
+	}
+	if !foundMailboxResolution {
+		t.Fatal("expected mailbox resolution event after replying to the waiting worker")
 	}
 	if sub.State() != SubAgentStateRunning {
 		t.Fatalf("sub.State() = %q, want running", sub.State())

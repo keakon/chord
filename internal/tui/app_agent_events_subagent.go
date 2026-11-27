@@ -71,6 +71,9 @@ func (m *Model) handleSubAgentEvent(event agent.AgentEvent) (bool, agentEventEff
 		// reason, and the durable row is left for a later restore to replay.
 		m.removeQueuedMailbox(evt.MessageID)
 		return true, effects
+	case agent.MailboxDeliveryResolvedEvent:
+		m.removeQueuedMailbox(evt.MessageID)
+		return true, effects
 	case agent.MailboxTranscriptAppendedEvent:
 		if evt.Message.Mailbox == nil || strings.TrimSpace(evt.Message.Mailbox.MessageID) == "" {
 			return true, effects

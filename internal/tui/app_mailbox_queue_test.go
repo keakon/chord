@@ -154,6 +154,21 @@ func TestMailboxDeliveryDroppedEventUnknownIDIsNoop(t *testing.T) {
 	}
 }
 
+func TestMailboxDeliveryResolvedEventRemovesQueueRow(t *testing.T) {
+	m := NewModelWithSize(nil, 140, 24)
+	_ = m.handleAgentEvent(agentEventMsg{event: mailboxQueuedEvent("m1", "agent-1", "agent-1", "working")})
+	_ = m.handleAgentEvent(agentEventMsg{event: agent.MailboxDeliveryResolvedEvent{MessageID: "m1"}})
+
+	if len(m.mailboxQueue) != 0 {
+		t.Fatalf("mailboxQueue length = %d, want the resolved row removed", len(m.mailboxQueue))
+	}
+	for _, block := range m.viewport.blocks {
+		if block != nil && block.MailboxMessageID == "m1" {
+			t.Fatal("resolving a mailbox queue row must not create a transcript card")
+		}
+	}
+}
+
 func TestQueuedMailboxLineCountMatchesVisibleRows(t *testing.T) {
 	m := NewModelWithSize(nil, 140, 24)
 	_ = m.handleAgentEvent(agentEventMsg{event: mailboxQueuedEvent("m1", "agent-1", "agent-1", "first")})

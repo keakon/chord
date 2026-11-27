@@ -467,6 +467,7 @@ func (a *MainAgent) deliverMessageToSubAgentWithMetadataModeAndAttempt(sub *SubA
 	}
 	if prep.replyRecord.MessageID != "" {
 		a.applySubAgentMailboxReply(sub.instanceID, prep.replyRecord, prep.replyArtifact)
+		a.emitToTUI(MailboxDeliveryResolvedEvent{MessageID: prep.replyRecord.MessageID})
 	} else if prep.trackReply {
 		sub.setReplyThread(prep.replyMessageID, "", prep.replyKind, prep.replySummary)
 		if prep.replyArtifact.RelPath != "" {

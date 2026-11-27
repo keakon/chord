@@ -825,6 +825,14 @@ type MailboxDeliveryDroppedEvent struct {
 
 func (MailboxDeliveryDroppedEvent) agentEvent() {}
 
+// MailboxDeliveryResolvedEvent tells the TUI that a mailbox message was
+// acknowledged through a worker follow-up and is no longer waiting.
+type MailboxDeliveryResolvedEvent struct {
+	MessageID string
+}
+
+func (MailboxDeliveryResolvedEvent) agentEvent() {}
+
 // MailboxTranscriptAppendedEvent tells the TUI that a mailbox message was
 // appended to the target conversation and its transcript write completed.
 type MailboxTranscriptAppendedEvent struct {
