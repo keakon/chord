@@ -831,7 +831,9 @@ func (a *MainAgent) emitToTUI(evt AgentEvent) {
 			return
 		}
 	case StreamTextCommitEvent:
-		if strings.TrimSpace(e.AgentID) != "" && !a.shouldEmitSubAgentStreaming(e.AgentID) {
+		// A card created while focused can survive a focus switch. An empty
+		// commit only retracts that card; it cannot create unfocused output.
+		if e.Text != "" && strings.TrimSpace(e.AgentID) != "" && !a.shouldEmitSubAgentStreaming(e.AgentID) {
 			return
 		}
 	}

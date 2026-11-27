@@ -16,7 +16,7 @@ import (
 
 const maxLengthRecoveryAttempts = 2
 
-func truncatedToolName(calls []string) string {
+func firstToolName(calls []string) string {
 	for _, name := range calls {
 		if strings.TrimSpace(name) != "" {
 			return name

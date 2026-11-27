@@ -60,6 +60,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- When a reply contains only invalid tool calls, Chord asks for one call at a time on retry and stops after repeated failures. Discarded attempts no longer leave their progress messages in the conversation view.
 - Markdown links containing characters such as `期` now display their full address without leaving gaps in the message card background.
 - Full Responses requests preserve the completion status returned for function calls when resending conversation history, including after a session resume.
 - A truncated Responses reply whose final event omits a completed tool call's arguments can still continue over WebSocket without resending the conversation. Chord keeps the arguments from the completed call.

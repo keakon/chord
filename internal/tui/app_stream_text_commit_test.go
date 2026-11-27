@@ -196,6 +196,104 @@ func TestStreamTextCommitLateEmptyRemovesSettledCard(t *testing.T) {
 	}
 }
 
+func TestStreamTextCommitMalformedRetryRetractionIsRequestScoped(t *testing.T) {
+	for _, agentID := range []string{"", "sub-1"} {
+		for _, tc := range []struct {
+			name             string
+			endBeforeRetract bool
+		}{
+			{name: "retract before late end"},
+			{name: "retract after end", endBeforeRetract: true},
+		} {
+			t.Run(agentID+"/"+tc.name, func(t *testing.T) {
+				m := NewModelWithSize(nil, 80, 24)
+				m.focusedAgentID = "focused-agent"
+				m.handleStreamingAgentEvent(agent.StreamTextEvent{
+					AgentID: "focused-agent", Text: "focused reply", TurnID: 9, RequestSeq: 1,
+				})
+
+				m.handleStreamingAgentEvent(agent.StreamTextEvent{
+					AgentID: agentID, Text: "previous valid reply", TurnID: 1, RequestSeq: 1,
+				})
+				m.handleStreamingAgentEvent(agent.StreamTextCommitEvent{
+					AgentID: agentID, Text: "previous valid reply", TurnID: 1, RequestSeq: 1,
+				})
+				m.handleStreamingAgentEvent(agent.StreamSegmentEndedEvent{
+					AgentID: agentID, TurnID: 1, RequestSeq: 1,
+				})
+
+				// The malformed attempt's body can arrive in multiple deltas, but
+				// they belong to one request-scoped assistant card.
+				m.handleStreamingAgentEvent(agent.StreamTextEvent{
+					AgentID: agentID, Text: "discarded ", TurnID: 1, RequestSeq: 2,
+				})
+				m.handleStreamingAgentEvent(agent.StreamTextEvent{
+					AgentID: agentID, Text: "body", TurnID: 1, RequestSeq: 2,
+				})
+				m.handleStreamingAgentEvent(agent.StreamTextCommitEvent{
+					AgentID: agentID, Text: "discarded body", TurnID: 1, RequestSeq: 2,
+				})
+
+				retract := func() {
+					m.handleStreamingAgentEvent(agent.StreamTextCommitEvent{
+						AgentID: agentID, TurnID: 1, RequestSeq: 2,
+					})
+				}
+				end := func() {
+					m.handleStreamingAgentEvent(agent.StreamSegmentEndedEvent{
+						AgentID: agentID, TurnID: 1, RequestSeq: 2,
+					})
+				}
+				retry := func() {
+					m.handleStreamingAgentEvent(agent.StreamTextEvent{
+						AgentID: agentID, Text: "normal retry output", TurnID: 1, RequestSeq: 3,
+					})
+				}
+				if tc.endBeforeRetract {
+					end()
+					retry()
+					retract()
+				} else {
+					retract()
+					retry()
+					// Some handlers can consume the queued result before its
+					// producer's deferred segment-end event is delivered.
+					end()
+				}
+
+				var sawPrevious, sawRetry, sawFocused bool
+				for _, block := range m.viewport.blocks {
+					if block == nil || block.Type != BlockAssistant {
+						continue
+					}
+					switch {
+					case block.AgentID == agentID && block.StreamTurnID == 1 && block.StreamRequestSeq == 1:
+						sawPrevious = true
+						if block.Content != "previous valid reply" {
+							t.Fatalf("previous reply content = %q, want it unchanged", block.Content)
+						}
+					case block.AgentID == agentID && block.StreamTurnID == 1 && block.StreamRequestSeq == 2:
+						t.Fatalf("discarded request card remains: %+v", block)
+					case block.AgentID == agentID && block.StreamTurnID == 1 && block.StreamRequestSeq == 3:
+						sawRetry = true
+						if block.streamAccumulatedContent() != "normal retry output" {
+							t.Fatalf("retry content = %q, want its own output", block.streamAccumulatedContent())
+						}
+					case block.AgentID == "focused-agent" && block.StreamTurnID == 9 && block.StreamRequestSeq == 1:
+						sawFocused = true
+						if block.streamAccumulatedContent() != "focused reply" {
+							t.Fatalf("focused content = %q, want it unchanged", block.streamAccumulatedContent())
+						}
+					}
+				}
+				if !sawPrevious || !sawRetry || !sawFocused {
+					t.Fatalf("visible cards: previous=%v retry=%v focused=%v", sawPrevious, sawRetry, sawFocused)
+				}
+			})
+		}
+	}
+}
+
 // Empty tool replies must not scan a growing conversation. Setup is outside
 // timing; each iteration confirms a response with no assistant card.
 func BenchmarkStreamTextCommitToolOnly(b *testing.B) {

@@ -156,9 +156,15 @@ type Turn struct {
 	PendingModelDrivenCompaction *subModelDrivenRequest
 	// MalformedCount tracks consecutive LLM rounds where tool calls had
 	// abnormal arguments — either the malformed sentinel (invalid JSON) or
-	// empty "{}" for tools with required parameters (output truncation).
-	// When this reaches maxMalformedToolCalls the turn is aborted.
+	// empty "{}" for tools with required parameters. A non-truncated round
+	// with no valid client tool call also increments it. When this reaches
+	// maxMalformedToolCalls the turn is aborted.
 	MalformedCount int
+	// pendingInvalidToolCallPrompt is a one-shot request overlay for a
+	// non-truncated response with no valid client tool call. The event loop
+	// writes it before the retry request starts; request assembly consumes it.
+	// Never persisted to ctxmgr.
+	pendingInvalidToolCallPrompt string
 	// notifyProtocolStreak counts consecutive notify response-protocol
 	// failures (missing/unknown/mismatched response correlation) per target
 	// task in this turn. The second failure appends corrective guidance; the

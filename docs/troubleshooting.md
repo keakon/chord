@@ -129,6 +129,8 @@ An SSE event ends with a blank line. Multiple `data:` lines within that event ar
 
 For repeated JSON parse errors or missing events, inspect the gateway's raw HTTP stream, including blank lines; parsed LLM dumps do not retain the original framing. An MCP result requires a complete SSE event. If it is interrupted or invalid and the call reports outcome unknown, check the external service before retrying.
 
+If a Chat Completions gateway repeatedly returns invalid arguments for parallel tool calls, check `tool_calls[].index` in the session dump. Argument fragments at the same index must form one JSON object. If the gateway joins arguments for two file reads, try `parallel_tool_calls: false` on the affected model. The gateway should preserve a separate index and call ID for each call.
+
 ### `prompt_cache_options is not supported on this model`
 
 Chord does not send explicit prompt-cache fields by default. If you enabled the explicit prompt-cache switches on a GPT-5.6-or-later Responses model and the endpoint does not implement them, it rejects `prompt_cache_options` or `prompt_cache_breakpoint` and fails the request. Set `send_prompt_cache_breakpoint: false` to drop the markers and the top-level field together, or `send_prompt_cache_options: false` to drop only the top-level field while keeping the markers. The endpoint's automatic (implicit) caching still applies. See the `compat.responses.*` rows in [Provider field reference](./configuration.md#provider-field-reference).

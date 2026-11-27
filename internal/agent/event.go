@@ -71,6 +71,7 @@ type Event struct {
 
 // LLMResponsePayload wraps an LLM response for the internal event bus.
 type LLMResponsePayload struct {
+	streamRequestSeq          uint64
 	NativeTools               *message.NativeToolHistory
 	QuestionResults           []string
 	Content                   string
@@ -275,15 +276,10 @@ type StreamTextEvent struct {
 
 func (StreamTextEvent) agentEvent() {}
 
-// StreamTextCommitEvent carries the authoritative final text of a request's
-// streamed assistant reply. It is emitted once after the response is finalized
-// and sanitized — the same string that will be persisted — and replaces the
-// streaming card's accumulated text, which may hold upstream damage the deltas
-// alone cannot recover from (e.g. a relay that cuts multi-byte characters and
-// re-encodes them as U+FFFD inside delta payloads). The identity fields carry
-// the same streaming segment identity as StreamTextEvent, and the event
-// arrives before that segment's StreamSegmentEndedEvent. Empty Text explicitly
-// retracts streamed content; a missing event is not an empty confirmation.
+// StreamTextCommitEvent replaces a request's accumulated deltas with its
+// sanitized final text before StreamSegmentEndedEvent. If the agent later
+// discards that response, an empty commit retracts the same segment even
+// after it has ended. A missing event is not an empty confirmation.
 type StreamTextCommitEvent struct {
 	Text       string
 	AgentID    string // originating agent ("" = main agent)

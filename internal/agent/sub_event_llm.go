@@ -118,6 +118,10 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		return
 	}
 	isTruncated := resp.StopReason == "max_tokens" || resp.StopReason == "length"
+	malformedToolNames := make([]string, 0, len(malformedCalls))
+	for _, tc := range malformedCalls {
+		malformedToolNames = append(malformedToolNames, tc.Name)
+	}
 	if len(malformedCalls) > 0 {
 		log.Warnf("SubAgent: malformed tool calls detected in LLM response agent=%v total_tool_calls=%v malformed_count=%v valid_count=%v stop_reason=%v last_input_tokens=%v", s.instanceID, len(resp.ToolCalls), len(malformedCalls), len(validCalls), resp.StopReason, s.ctxMgr.LastInputTokens())
 	}
@@ -126,6 +130,9 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	// If the response was truncated and has malformed calls, or if ALL calls
 	// are malformed, discard the entire response and retry the LLM call.
 	if len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
+		if resp.Content != "" {
+			s.parent.emitToTUI(StreamTextCommitEvent{AgentID: s.instanceID, TurnID: result.turnID, RequestSeq: result.requestSeq})
+		}
 		s.turn.MalformedCount++
 
 		if isTruncated {
@@ -138,17 +145,29 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		if s.turn.MalformedCount >= maxMalformedToolCalls {
 			log.Warnf("SubAgent: aborting turn due to repeated malformed tool call args agent=%v count=%v threshold=%v", s.instanceID, s.turn.MalformedCount, maxMalformedToolCalls)
 			s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "args_invalid")
-			s.sendEvent(Event{
-				Type: EventAgentError,
-				Payload: fmt.Errorf(
+			var err error
+			if isTruncated {
+				err = fmt.Errorf(
 					"SubAgent %s aborted: the model produced malformed tool call arguments "+
 						"%d times in a row (output truncation)",
 					s.instanceID, s.turn.MalformedCount,
-				),
-			})
+				)
+			} else {
+				err = fmt.Errorf(
+					"SubAgent %s aborted: the model returned no valid client tool call "+
+						"%d times in a row: every tool call had malformed or incomplete "+
+						"JSON arguments and was not accepted",
+					s.instanceID, s.turn.MalformedCount,
+				)
+			}
+			s.sendEvent(Event{Type: EventAgentError, Payload: err})
 			return
 		}
 
+		if !isTruncated {
+			s.beginInvalidToolCallRetry(invalidToolCallRecoveryPrompt(firstToolName(malformedToolNames)))
+			return
+		}
 		s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "args_invalid")
 		// Retry without storing the malformed response.
 		s.continueLLMWithPendingUserMessages()

@@ -109,6 +109,8 @@ SSE 事件以空行结束。同一事件内的多条 `data:` 行会以换行拼�
 
 反复出现 JSON 解析错误或事件缺失时，请检查网关原始 HTTP 流中的空行；解析后的模型请求转储不保留原始分帧。MCP 结果必须来自完整 SSE 事件。事件中断或数据无效、调用显示结果未知时，重试前先核对外部服务是否已经执行。
 
+如果 Chat Completions 网关在并行调用工具时反复返回无效参数，请检查会话转储中各个 `tool_calls[].index`。同一索引下的参数片段拼接后必须是一个 JSON 对象。如果两个文件的读取参数被拼在一起，可在受影响的模型上尝试 `parallel_tool_calls: false`。网关应为每个独立调用保留不同的索引和调用 ID。
+
 ### `prompt_cache_options is not supported on this model`
 
 Chord 默认不发送显式缓存字段。如果你在 GPT-5.6 及之后的 Responses 模型上开启了显式缓存开关，而端点不实现这些字段，它会拒绝 `prompt_cache_options` 或 `prompt_cache_breakpoint`，导致请求失败。设置 `send_prompt_cache_breakpoint: false` 可同时去掉标记和顶层字段；设置 `send_prompt_cache_options: false` 则只去掉顶层字段、保留标记。此时端点的自动（隐式）缓存仍然生效。参见[Provider 字段参考](./configuration_CN.md#provider-字段参考)中的 `compat.responses.*` 条目。

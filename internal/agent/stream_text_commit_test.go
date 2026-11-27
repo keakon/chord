@@ -313,3 +313,56 @@ func TestSubAgentCommitsEmptyFinalText(t *testing.T) {
 		t.Fatal("empty final text must retract streamed text")
 	}
 }
+
+func TestDiscardedMalformedResponseRetractsStreamedText(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"main", "sub"} {
+		t.Run(role, func(t *testing.T) {
+			const preamble = "Checking the files."
+			call := scriptedStreamCall{
+				streams: []message.StreamDelta{textDelta(preamble)},
+				resp: &message.Response{Content: preamble, StopReason: "tool_calls",
+					ToolCalls: malformedToolCallResponse("tool_calls").ToolCalls},
+			}
+			var a *MainAgent
+			var agentID string
+			if role == "main" {
+				a, _, _ = newContinuationTestAgent(t, config.ProviderTypeChatCompletions, []string{"test-key"}, call)
+				a.turn.MalformedCount = maxMalformedToolCalls - 1
+				a.spawnMainLLMResponseGoroutine(a.turn.Ctx, a.turn.ID, llmRequestInput{Messages: []message.Message{{Role: message.RoleUser, Content: "Check the files."}}}, "")
+				evt := waitForMainLLMOutcome(t, a, 2*time.Second)
+				llmResponseFromEvent(t, evt)
+				a.outputWg.Wait()
+				a.handleLLMResponse(evt)
+			} else {
+				var s *SubAgent
+				a, s = newMixedBatchTestSubAgent(t)
+				agentID = s.instanceID
+				a.focusedAgent.Store(s)
+				cfg := llm.NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeChatCompletions}, []string{"test-key"})
+				s.llmClient = llm.NewClient(cfg, &blockingStreamProvider{calls: []scriptedStreamCall{call}}, "test-model", 1024, "")
+				s.turn.MalformedCount = maxMalformedToolCalls - 1
+				s.asyncCallLLMWithFlightMarked(s.turn)
+				result := waitForSubAgentLLMResult(t, s, 2*time.Second)
+				s.llmWG.Wait()
+				a.focusedAgent.Store(nil)
+				s.handleLLMResponse(result)
+			}
+
+			var commits []StreamTextCommitEvent
+			for _, evt := range drainAgentEvents(a.Events()) {
+				if commit, ok := evt.(StreamTextCommitEvent); ok {
+					commits = append(commits, commit)
+				}
+			}
+			if len(commits) != 2 || commits[0].Text != preamble || commits[0].AgentID != agentID || commits[0].TurnID == 0 || commits[0].RequestSeq == 0 {
+				t.Fatalf("want final text followed by its retraction, got %+v", commits)
+			}
+			want := commits[0]
+			want.Text = ""
+			if commits[1] != want {
+				t.Fatalf("retraction = %+v, want %+v", commits[1], want)
+			}
+		})
+	}
+}

@@ -140,6 +140,29 @@ func TestParseOpenAISSEStream_NormalToolCallsWithoutReasoning_LeavesReasoningCon
 	}
 }
 
+func TestParseOpenAISSEStream_RejectsMultipleArgumentObjectsForOneCall(t *testing.T) {
+	stream := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"Reading two files."}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":""}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.md\"}"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"b.md\"}"}}]}}]}`,
+		`data: {"choices":[{"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+		"",
+	}, "\n\n")
+
+	resp, err := parseOpenAISSEStreamOptions(strings.NewReader(stream), nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StopReason != "tool_calls" || len(resp.ToolCalls) != 1 {
+		t.Fatalf("stop=%q calls=%v, want a single malformed call", resp.StopReason, resp.ToolCalls)
+	}
+	if call := resp.ToolCalls[0]; call.ID != "call_1" || string(call.Args) != MalformedArgsSentinel {
+		t.Fatalf("call = %#v, want the original ID with rejected arguments", call)
+	}
+}
+
 func TestParseOpenAISSEStream_DoesNotEmitToolCallbacksForMalformedToolCall(t *testing.T) {
 	stream := strings.Join([]string{
 		`data: {"id":"chatcmpl-test","model":"glm","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","type":"function","function":{"name":""}}]}}]}`,

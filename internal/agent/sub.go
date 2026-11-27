@@ -35,9 +35,10 @@ import (
 // The turnID field is used for staleness detection: results from cancelled
 // turns are silently discarded.
 type llmResult struct {
-	resp   *message.Response
-	err    error
-	turnID uint64
+	resp       *message.Response
+	err        error
+	turnID     uint64
+	requestSeq uint64
 }
 
 // toolResult carries a single tool execution result back to the event loop.
@@ -1090,6 +1091,10 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 	if transient := s.takeCompactionTransient(); transient != "" {
 		messages = append(messages, message.Message{Role: message.RoleUser, Kind: message.KindTurnOverlay, Content: message.SystemReminderOverlayText(transient)})
 	}
+	invalidPrompt := turn.takeInvalidToolCallPrompt()
+	if invalidPrompt != "" {
+		messages = append(messages, message.Message{Role: message.RoleUser, Kind: message.KindTurnOverlay, Content: message.SystemReminderOverlayText(invalidPrompt)})
+	}
 	llmClient, modelName := s.llmSnapshot()
 	if llmClient == nil {
 		select {
@@ -1101,6 +1106,11 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 	}
 	if providerSupportsRequiredToolChoice(llmClient.ProviderConfig()) {
 		llmClient.MergeNextRequestTuningOverride(requiredToolChoiceTuning(llm.RequestTuning{}))
+	}
+	if invalidPrompt != "" {
+		llmClient.MergeNextRequestTuningOverride(llm.RequestTuning{
+			OpenAI: llm.OpenAITuning{ParallelToolCalls: new(false)},
+		})
 	}
 	filtered, dropped := filterUnsupportedBinaryPartsForModel(messages, llmClient)
 	messages = filtered
@@ -1340,7 +1350,7 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 		}
 
 		select {
-		case s.llmCh <- &llmResult{resp: resp, err: err, turnID: turn.ID}:
+		case s.llmCh <- &llmResult{resp: resp, err: err, turnID: turn.ID, requestSeq: requestSeq}:
 			resultQueued = true
 		case <-s.parentCtx.Done():
 		}

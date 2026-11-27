@@ -305,8 +305,11 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// This prevents the context from growing with useless malformed entries
 	// that cause further truncation on the next round.
 	if len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
+		if payload.Content != "" {
+			a.emitToTUI(StreamTextCommitEvent{TurnID: evt.TurnID, RequestSeq: payload.streamRequestSeq})
+		}
 		if isTruncated {
-			a.turn.LastTruncatedToolName = truncatedToolName(malformedToolNames)
+			a.turn.LastTruncatedToolName = firstToolName(malformedToolNames)
 			if a.turn.LengthRecoveryCount < maxLengthRecoveryAttempts {
 				a.turn.LengthRecoveryCount++
 				log.Warnf("LLM output truncated during tool argument generation; retrying with recovery prompt tool=%v recovery_attempt=%v max_attempts=%v stop_reason=%v", a.turn.LastTruncatedToolName, a.turn.LengthRecoveryCount, maxLengthRecoveryAttempts, payload.StopReason)
@@ -321,16 +324,11 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 				return
 			}
 			a.turn.MalformedCount++
-
-			if isTruncated {
-				log.Warnf("LLM output truncated with malformed tool calls; discarding response and retrying malformed_count=%v valid_count=%v consecutive_rounds=%v stop_reason=%v", len(malformedCalls), len(validCalls), a.turn.MalformedCount, payload.StopReason)
-			} else {
-				log.Warnf("all tool calls malformed; discarding response and retrying malformed_count=%v consecutive_rounds=%v", len(malformedCalls), a.turn.MalformedCount)
-			}
+			log.Warnf("LLM output truncated with malformed tool calls; discarding response and retrying malformed_count=%v valid_count=%v consecutive_rounds=%v stop_reason=%v", len(malformedCalls), len(validCalls), a.turn.MalformedCount, payload.StopReason)
 
 			// Abort the turn if too many consecutive retries.
 			if a.turn.MalformedCount >= maxMalformedToolCalls {
-				if isTruncated && a.scheduleCompactionForLengthRecovery() {
+				if a.scheduleCompactionForLengthRecovery() {
 					a.emitToTUI(ToastEvent{Message: "Response still hit the output limit; compacting context before retry", Level: "warn"})
 					a.applyPendingModelPoolSwitchesAtRequestBoundary()
 					a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "length_recovery")
@@ -362,6 +360,32 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 				return
 			}
 
+		}
+		if !isTruncated {
+			a.turn.MalformedCount++
+			log.Warnf("all tool calls malformed; discarding response and retrying malformed_count=%v consecutive_rounds=%v", len(malformedCalls), a.turn.MalformedCount)
+			if a.turn.MalformedCount >= maxMalformedToolCalls {
+				err := fmt.Errorf(
+					"turn aborted: the model returned no valid client tool call %d times "+
+						"in a row: every tool call had malformed or incomplete JSON "+
+						"arguments and was not accepted. Please retry, switch models, "+
+						"or start a new conversation",
+					a.turn.MalformedCount,
+				)
+				log.Warnf("aborting turn: no valid client tool call count=%v threshold=%v", a.turn.MalformedCount, maxMalformedToolCalls)
+				a.pendingRecoveryPrompt = ""
+				a.emitToTUI(ErrorEvent{Err: err})
+				a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "args_invalid")
+				a.applyPendingModelPoolSwitchesAtRequestBoundary()
+				a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkFailed)
+				a.setIdleAndDrainPending()
+				return
+			}
+			a.applyPendingModelPoolSwitchesAtRequestBoundary()
+			turnID := a.turn.ID
+			turnCtx := a.turn.Ctx
+			a.beginInvalidToolCallRetry(invalidToolCallRecoveryPrompt(firstToolName(malformedToolNames)), turnID, turnCtx)
+			return
 		}
 		a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "args_invalid")
 		// Align with the tool-batch closeout: the retry request must carry both
