@@ -158,8 +158,11 @@ type Turn struct {
 	// abnormal arguments — either the malformed sentinel (invalid JSON) or
 	// empty "{}" for tools with required parameters. A non-truncated round
 	// with no valid client tool call also increments it. When this reaches
-	// maxMalformedToolCalls the turn is aborted.
-	MalformedCount int
+	// maxMalformedToolCalls the turn is aborted. The cause counts keep terminal
+	// diagnostics accurate when truncation and fully invalid calls are mixed.
+	MalformedCount              int
+	malformedTruncatedCallCount int
+	malformedNoValidCallCount   int
 	// pendingInvalidToolCallPrompt is a one-shot request overlay for a
 	// non-truncated response with no valid client tool call. The event loop
 	// writes it before the retry request starts; request assembly consumes it.

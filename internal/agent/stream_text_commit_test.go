@@ -329,6 +329,7 @@ func TestDiscardedMalformedResponseRetractsStreamedText(t *testing.T) {
 			if role == "main" {
 				a, _, _ = newContinuationTestAgent(t, config.ProviderTypeChatCompletions, []string{"test-key"}, call)
 				a.turn.MalformedCount = maxMalformedToolCalls - 1
+				a.turn.malformedNoValidCallCount = maxMalformedToolCalls - 1
 				a.spawnMainLLMResponseGoroutine(a.turn.Ctx, a.turn.ID, llmRequestInput{Messages: []message.Message{{Role: message.RoleUser, Content: "Check the files."}}}, "")
 				evt := waitForMainLLMOutcome(t, a, 2*time.Second)
 				llmResponseFromEvent(t, evt)
@@ -342,6 +343,7 @@ func TestDiscardedMalformedResponseRetractsStreamedText(t *testing.T) {
 				cfg := llm.NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeChatCompletions}, []string{"test-key"})
 				s.llmClient = llm.NewClient(cfg, &blockingStreamProvider{calls: []scriptedStreamCall{call}}, "test-model", 1024, "")
 				s.turn.MalformedCount = maxMalformedToolCalls - 1
+				s.turn.malformedNoValidCallCount = maxMalformedToolCalls - 1
 				s.asyncCallLLMWithFlightMarked(s.turn)
 				result := waitForSubAgentLLMResult(t, s, 2*time.Second)
 				s.llmWG.Wait()

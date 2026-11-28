@@ -134,6 +134,11 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			s.parent.emitToTUI(StreamTextCommitEvent{AgentID: s.instanceID, TurnID: result.turnID, RequestSeq: result.requestSeq})
 		}
 		s.turn.MalformedCount++
+		if isTruncated {
+			s.turn.malformedTruncatedCallCount++
+		} else {
+			s.turn.malformedNoValidCallCount++
+		}
 
 		if isTruncated {
 			log.Warnf("SubAgent: LLM output truncated with malformed tool calls; discarding response and retrying agent=%v malformed_count=%v valid_count=%v consecutive_rounds=%v stop_reason=%v", s.instanceID, len(malformedCalls), len(validCalls), s.turn.MalformedCount, resp.StopReason)
@@ -145,21 +150,10 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		if s.turn.MalformedCount >= maxMalformedToolCalls {
 			log.Warnf("SubAgent: aborting turn due to repeated malformed tool call args agent=%v count=%v threshold=%v", s.instanceID, s.turn.MalformedCount, maxMalformedToolCalls)
 			s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "args_invalid")
-			var err error
-			if isTruncated {
-				err = fmt.Errorf(
-					"SubAgent %s aborted: the model produced malformed tool call arguments "+
-						"%d times in a row (output truncation)",
-					s.instanceID, s.turn.MalformedCount,
-				)
-			} else {
-				err = fmt.Errorf(
-					"SubAgent %s aborted: the model returned no valid client tool call "+
-						"%d times in a row: every tool call had malformed or incomplete "+
-						"JSON arguments and was not accepted",
-					s.instanceID, s.turn.MalformedCount,
-				)
-			}
+			err := fmt.Errorf(
+				"SubAgent %s aborted: %s",
+				s.instanceID, malformedToolCallAbortReason(s.turn.MalformedCount, s.turn.malformedTruncatedCallCount, s.turn.malformedNoValidCallCount),
+			)
 			s.sendEvent(Event{Type: EventAgentError, Payload: err})
 			return
 		}

@@ -25,6 +25,18 @@ func invalidToolCallRetryToast(agentID string, attempt int) ToastEvent {
 		Message: fmt.Sprintf("Invalid tool arguments; retrying with one call (%d/%d)", attempt, maxMalformedToolCalls-1)}
 }
 
+func malformedToolCallAbortReason(total, truncated, noValidCall int) string {
+	other := total - truncated - noValidCall
+	switch {
+	case truncated == total:
+		return fmt.Sprintf("the model produced malformed tool call arguments %d times in a row (output truncation)", total)
+	case noValidCall == total:
+		return fmt.Sprintf("the model returned no valid client tool call %d times in a row: every tool call had malformed or incomplete JSON arguments and was not accepted", total)
+	default:
+		return fmt.Sprintf("the model produced malformed tool-call responses %d times in a row: %d with output truncation, %d with no valid client tool call, and %d with other malformed arguments", total, truncated, noValidCall, other)
+	}
+}
+
 // beginInvalidToolCallRetry retries a non-truncated response that produced no
 // valid client tool call. It deliberately clears length-recovery state: the
 // response was not truncated, so a length-recovery prompt and its resume state

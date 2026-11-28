@@ -793,6 +793,8 @@ func (a *MainAgent) handleToolResult(evt Event) {
 			log.Warnf("batch contained abnormal tool call arguments abnormal_count=%v consecutive_rounds=%v", abnormalInBatch, a.turn.MalformedCount)
 		} else {
 			a.turn.MalformedCount = 0
+			a.turn.malformedTruncatedCallCount = 0
+			a.turn.malformedNoValidCallCount = 0
 		}
 		a.turn.malformedInBatch = 0
 		if a.turn.MalformedCount >= maxMalformedToolCalls {

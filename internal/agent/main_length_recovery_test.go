@@ -132,6 +132,7 @@ func TestHandleLLMResponseTruncatedMalformedAbortMentionsCompactWhenCompactionUn
 	a.newTurn("")
 	a.turn.LengthRecoveryCount = maxLengthRecoveryAttempts
 	a.turn.MalformedCount = maxMalformedToolCalls - 1
+	a.turn.malformedTruncatedCallCount = maxMalformedToolCalls - 1
 	a.turn.LengthRecoveryAutoCompactAttempted = true
 	a.autoCompactRequested.Store(true)
 
@@ -172,6 +173,7 @@ func TestHandleLLMResponseTruncatedMalformedSchedulesCompactionBeforeAbort(t *te
 	a.newTurn("")
 	a.turn.LengthRecoveryCount = maxLengthRecoveryAttempts
 	a.turn.MalformedCount = maxMalformedToolCalls - 1
+	a.turn.malformedTruncatedCallCount = maxMalformedToolCalls - 1
 
 	payload := &LLMResponsePayload{
 		ToolCalls: []message.ToolCall{{

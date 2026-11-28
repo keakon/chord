@@ -159,6 +159,7 @@ func TestMainAgentInvalidToolCallsAbortWithAccurateError(t *testing.T) {
 	a, provider := scenarioAgent(t, scriptedStreamCall{resp: &message.Response{Content: "ok", StopReason: "stop"}})
 	a.newTurn("")
 	a.turn.MalformedCount = maxMalformedToolCalls - 1
+	a.turn.malformedNoValidCallCount = maxMalformedToolCalls - 1
 
 	a.handleLLMResponse(Event{Type: EventLLMResponse, TurnID: a.turn.ID, Payload: invalidToolCallResponse("stop")})
 
@@ -197,6 +198,40 @@ func TestMainAgentInvalidToolCallsAbortWithAccurateError(t *testing.T) {
 		if msg.Role == message.RoleAssistant && len(msg.ToolCalls) > 0 {
 			t.Fatalf("invalid tool calls were persisted or scheduled: %#v", msg)
 		}
+	}
+}
+
+func TestMainAgentMixedMalformedResponsesAbortWithAccurateError(t *testing.T) {
+	t.Parallel()
+	a, provider := scenarioAgent(t, scriptedStreamCall{resp: &message.Response{Content: "ok", StopReason: "stop"}})
+	a.newTurn("")
+	a.turn.MalformedCount = maxMalformedToolCalls - 1
+	a.turn.malformedTruncatedCallCount = 1
+	a.turn.malformedNoValidCallCount = 1
+
+	a.handleLLMResponse(Event{Type: EventLLMResponse, TurnID: a.turn.ID, Payload: invalidToolCallResponse("stop")})
+
+	var gotErr error
+	for len(a.outputCh) > 0 {
+		if errEvt, ok := (<-a.outputCh).(ErrorEvent); ok {
+			gotErr = errEvt.Err
+			break
+		}
+	}
+	if gotErr == nil {
+		t.Fatal("expected an error event after the threshold")
+	}
+	if !strings.Contains(gotErr.Error(), "1 with output truncation") || !strings.Contains(gotErr.Error(), "2 with no valid client tool call") {
+		t.Fatalf("mixed failure error %q does not report both failure kinds", gotErr)
+	}
+	if strings.Contains(gotErr.Error(), "no valid client tool call 3 times") {
+		t.Fatalf("mixed failure error %q falsely describes every attempt as fully invalid", gotErr)
+	}
+	if a.turn != nil {
+		t.Fatal("expected the turn to stop after the threshold")
+	}
+	if messages, tunes := provider.snapshot(); len(messages) != 0 || len(tunes) != 0 {
+		t.Fatalf("aborted turn dispatched a retry request: %#v", messages)
 	}
 }
 
@@ -358,6 +393,7 @@ func TestSubAgentInvalidToolCallsAbortWithAccurateError(t *testing.T) {
 	parent, sub := newMixedBatchTestSubAgent(t)
 	provider := installRecordingSubProvider(t, sub, scriptedStreamCall{resp: &message.Response{Content: "ok", StopReason: "stop"}})
 	sub.turn.MalformedCount = maxMalformedToolCalls - 1
+	sub.turn.malformedNoValidCallCount = maxMalformedToolCalls - 1
 
 	sub.handleLLMResponse(&llmResult{
 		turnID: sub.turn.ID,
@@ -394,6 +430,46 @@ func TestSubAgentInvalidToolCallsAbortWithAccurateError(t *testing.T) {
 	}
 	if sub.turn.PendingToolCalls.Load() != 0 || len(sub.turn.toolExecutionBatches) != 0 {
 		t.Fatalf("invalid tool calls were scheduled: pending=%d batches=%d", sub.turn.PendingToolCalls.Load(), len(sub.turn.toolExecutionBatches))
+	}
+	if messages, tunes := provider.snapshot(); len(messages) != 0 || len(tunes) != 0 {
+		t.Fatalf("aborted SubAgent dispatched a retry request: %#v", messages)
+	}
+}
+
+func TestSubAgentMixedMalformedResponsesAbortWithAccurateError(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	provider := installRecordingSubProvider(t, sub, scriptedStreamCall{resp: &message.Response{Content: "ok", StopReason: "stop"}})
+	sub.turn.MalformedCount = maxMalformedToolCalls - 1
+	sub.turn.malformedTruncatedCallCount = 1
+	sub.turn.malformedNoValidCallCount = 1
+
+	sub.handleLLMResponse(&llmResult{
+		turnID: sub.turn.ID,
+		resp: &message.Response{
+			Content:    "Partial response",
+			ToolCalls:  []message.ToolCall{{ID: "call-1", Name: tools.NameShell, Args: json.RawMessage(llm.MalformedArgsSentinel)}},
+			StopReason: "stop",
+		},
+	})
+
+	var gotErr error
+	deadline := time.After(time.Second)
+	for gotErr == nil {
+		select {
+		case evt := <-parent.eventCh:
+			if evt.Type == EventAgentError {
+				gotErr, _ = evt.Payload.(error)
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for the SubAgent error event")
+		}
+	}
+	if !strings.Contains(gotErr.Error(), "1 with output truncation") || !strings.Contains(gotErr.Error(), "2 with no valid client tool call") {
+		t.Fatalf("mixed failure error %q does not report both failure kinds", gotErr)
+	}
+	if strings.Contains(gotErr.Error(), "no valid client tool call 3 times") {
+		t.Fatalf("mixed failure error %q falsely describes every attempt as fully invalid", gotErr)
 	}
 	if messages, tunes := provider.snapshot(); len(messages) != 0 || len(tunes) != 0 {
 		t.Fatalf("aborted SubAgent dispatched a retry request: %#v", messages)

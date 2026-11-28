@@ -324,6 +324,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 				return
 			}
 			a.turn.MalformedCount++
+			a.turn.malformedTruncatedCallCount++
 			log.Warnf("LLM output truncated with malformed tool calls; discarding response and retrying malformed_count=%v valid_count=%v consecutive_rounds=%v stop_reason=%v", len(malformedCalls), len(validCalls), a.turn.MalformedCount, payload.StopReason)
 
 			// Abort the turn if too many consecutive retries.
@@ -343,12 +344,11 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 				}
 				a.emitToTUI(ErrorEvent{
 					Err: fmt.Errorf(
-						"turn aborted: the model produced malformed tool call arguments "+
-							"%d times in a row (output truncation). This usually indicates "+
+						"turn aborted: %s. This usually indicates "+
 							"the context is too large. Please start a new conversation or "+
 							"reduce the complexity of your request. You can also increase "+
 							"max_output_tokens in config to allow longer outputs.%s",
-						a.turn.MalformedCount,
+						malformedToolCallAbortReason(a.turn.MalformedCount, a.turn.malformedTruncatedCallCount, a.turn.malformedNoValidCallCount),
 						compactHint,
 					),
 				})
@@ -363,14 +363,12 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 		}
 		if !isTruncated {
 			a.turn.MalformedCount++
+			a.turn.malformedNoValidCallCount++
 			log.Warnf("all tool calls malformed; discarding response and retrying malformed_count=%v consecutive_rounds=%v", len(malformedCalls), a.turn.MalformedCount)
 			if a.turn.MalformedCount >= maxMalformedToolCalls {
 				err := fmt.Errorf(
-					"turn aborted: the model returned no valid client tool call %d times "+
-						"in a row: every tool call had malformed or incomplete JSON "+
-						"arguments and was not accepted. Please retry, switch models, "+
-						"or start a new conversation",
-					a.turn.MalformedCount,
+					"turn aborted: %s. Please retry, switch models, or start a new conversation",
+					malformedToolCallAbortReason(a.turn.MalformedCount, a.turn.malformedTruncatedCallCount, a.turn.malformedNoValidCallCount),
 				)
 				log.Warnf("aborting turn: no valid client tool call count=%v threshold=%v", a.turn.MalformedCount, maxMalformedToolCalls)
 				a.pendingRecoveryPrompt = ""

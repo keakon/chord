@@ -556,6 +556,8 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 		log.Warnf("SubAgent: batch contained abnormal tool call arguments agent=%v abnormal_count=%v consecutive_rounds=%v", s.instanceID, abnormalInBatch, s.turn.MalformedCount)
 	} else {
 		s.turn.MalformedCount = 0
+		s.turn.malformedTruncatedCallCount = 0
+		s.turn.malformedNoValidCallCount = 0
 	}
 	s.turn.malformedInBatch = 0
 
