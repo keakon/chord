@@ -114,6 +114,20 @@ func TestValidateRejectsInvalidArrayPointerIndex(t *testing.T) {
 	}
 }
 
+func TestNestedWorkflowInputPointer(t *testing.T) {
+	def := validDefinition(t)
+	src := InputSource{From: inputsSource, Path: "/files/0"}
+	def.Nodes[0].Input["file"] = src
+	if err := Validate(def, testOptions()); err != nil {
+		t.Fatal(err)
+	}
+	run := &RunRecord{Inputs: map[string]json.RawMessage{"files": json.RawMessage(`["sample"]`)}}
+	got, err := sourceValue(run, nil, src)
+	if err != nil || got != "sample" {
+		t.Fatalf("nested input = %v, %v", got, err)
+	}
+}
+
 func TestValidateRejectsPointerInjection(t *testing.T) {
 	def := validDefinition(t)
 	def.Nodes[1].Input["findings"] = InputSource{From: "inspect", Path: "findings"}

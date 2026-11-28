@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/message"
 )
@@ -232,7 +233,7 @@ func TestTakeOutstandingMailboxForSubPreservesSiblingCompletedMailboxes(t *testi
 	a.activeSubAgentMailbox = a.activeSubAgentMailboxes[0]
 	a.pendingSubAgentMailboxes = append([]*SubAgentMailboxMessage(nil), a.activeSubAgentMailboxes...)
 
-	got := a.takeOutstandingMailboxForSub(subA)
+	got, _ := a.takeOutstandingMailboxForSub(subA)
 	if got == nil || got.MessageID != "a-1" {
 		t.Fatalf("takeOutstandingMailboxForSub() = %#v, want mailbox a-1", got)
 	}
@@ -244,6 +245,40 @@ func TestTakeOutstandingMailboxForSubPreservesSiblingCompletedMailboxes(t *testi
 	}
 	if len(a.pendingSubAgentMailboxes) != 1 || a.pendingSubAgentMailboxes[0].MessageID != "b-1" {
 		t.Fatalf("pending mailbox batch = %#v, want only b-1 remaining", a.pendingSubAgentMailboxes)
+	}
+}
+
+func TestIdleAckOwnsMailboxBeforeJournalAppend(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "task-a")
+	msg := &SubAgentMailboxMessage{MessageID: "reply-1", TaskID: sub.taskID, AgentID: sub.instanceID}
+	sub.setLastMailboxID(msg.MessageID)
+	a.activeSubAgentMailboxes = []*SubAgentMailboxMessage{msg}
+	a.activeSubAgentMailbox = msg
+	a.activeSubAgentMailboxAck = true
+	before := a.subAgentMailboxSeq.Load()
+	a.mailboxAckMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.setIdleAndDrainPending()
+	}()
+	// Reply IDs are allocated after the automatic closeout chooses a message,
+	// before it can enter the journal (held above).
+	deadline := time.Now().Add(5 * time.Second)
+	for a.subAgentMailboxSeq.Load() == before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	ready := a.subAgentMailboxSeq.Load() != before
+	claimed, targetID := a.takeOutstandingMailboxForSub(sub)
+	a.mailboxAckMu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("automatic ack did not finish")
+	}
+	if !ready || claimed != nil || targetID != "" {
+		t.Fatalf("automatic ack ready=%v; manual delivery claimed %v, target %q", ready, claimed, targetID)
 	}
 }
 
@@ -531,7 +566,7 @@ func TestConcurrentMailboxQueueDeliveryKeepsStateConsistent(t *testing.T) {
 	}
 	wg.Go(func() {
 		for range messagesPerProducer * producerAgents {
-			if msg := a.takeOutstandingMailboxForSub(sub); msg != nil {
+			if msg, _ := a.takeOutstandingMailboxForSub(sub); msg != nil {
 				removed.Add(1)
 			}
 		}
@@ -583,7 +618,7 @@ func TestRequeueActiveSubAgentMailboxSkipsClaimedMessages(t *testing.T) {
 	a.activeSubAgentMailboxAck = false
 
 	// The manual-delivery path claims m1 for the worker's follow-up reply.
-	if got := a.takeOutstandingMailboxForSub(sub); got != m1 {
+	if got, _ := a.takeOutstandingMailboxForSub(sub); got != m1 {
 		t.Fatalf("takeOutstandingMailboxForSub() = %#v, want m1", got)
 	}
 

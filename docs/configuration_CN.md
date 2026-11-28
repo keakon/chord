@@ -1291,6 +1291,8 @@ input:
 
 如果中断任务的角色定义已变更，任务无法续跑。恢复它开始时使用的角色定义，或用变更后的角色开始一次新的工作流运行。
 
+Headless 客户端可以订阅 `workflow_run_changed` 接收进度和完成事件，也可以从 `status` 响应的 `workflow_runs` 读取当前会话的工作流状态。
+
 [按模块审查的工作流示例](examples/workflows/module-review.yaml)使用同一个 `reviewer`，要求它有 `fast` 和 `deep` 两个模型池。节点的 `model_pool` 只对本次任务生效，不改变角色的 `/models` 设置；省略时沿用角色当前选池。外部 backend 不支持这个覆盖。
 
 `for_each: {from: discover, path: /modules}` 为数组里的每一项创建一个任务，任务的结构化输入包含 `item`。用 `when: {from: $item, path: /needs_review}` 只派发字段为 `true` 的项。上游节点仍须列在 `depends_on` 中。组完成后，下游可从 `/items` 读取按输入顺序排列的成功结果；空数组产生 `{"items":[]}`，任一项失败则该组失败。展开前按整个数组检查 `max_nodes`，被条件过滤的项也计入上限。

@@ -144,7 +144,10 @@ func mergeConfigOverrideData(base *Config, overrideData []byte, overridePath str
 	// Keys outside both sets are not recognized at the project layer; log and
 	// drop them so the rest of the override still applies.
 	for _, key := range unsupportedProjectTopLevelKeys(overrideMap) {
-		log.Warnf("config %s: ignoring unsupported project field %q", overridePath, key)
+		issue := fmt.Sprintf("unsupported project field %q", key)
+		if shouldLogConfigLoadIssue(overridePath, overrideData, issue) {
+			log.Warnf("config %s: ignoring %s", overridePath, issue)
+		}
 		appendLoadDiagnostic(diagnostics, overridePath, key, fmt.Sprintf("field %q is not supported in project config", key), "field ignored")
 		delete(overrideMap, key)
 	}

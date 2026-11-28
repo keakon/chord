@@ -1628,6 +1628,8 @@ While the main agent is idle, the status bar shows the number of finished nodes 
 
 If the interrupted worker's role definition has changed, the task cannot resume. Restore the role definition it started with, or start a new workflow run to use the changed role.
 
+Headless clients can subscribe to `workflow_run_changed` for progress and completion, or read `workflow_runs` from the `status` response for the current session.
+
 The [module review example](examples/workflows/module-review.yaml) uses one `reviewer` with two configured pools, `fast` and `deep`. A node's `model_pool` applies only to that task. Omit it to use the role's current pool. External backends do not accept this override.
 
 `for_each: {from: discover, path: /modules}` starts a task for each array element and passes the element as `item`. Add `when: {from: $item, path: /needs_review}` to start workers only for items whose field is `true`. Declare upstream nodes in `depends_on`. The group returns successful results under `/items` in input order; an empty group returns `{"items":[]}` and a failed item fails the group. The whole array, including filtered items, must fit `max_nodes` before any worker in the group starts.

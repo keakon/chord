@@ -102,6 +102,7 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 		workDir := state.workDir
 		workspace := state.workspace
 		mcpSnapshot := state.mcp.Clone()
+		workflowRuns := headlessWorkflowProgressSnapshots(state.workflowRuns)
 		runtimeID := state.runtimeID
 		sessionEpoch := state.sessionEpoch
 		inputQueue := state.inputQueue
@@ -130,6 +131,7 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 				"updated_at":              updatedAt.Format(time.RFC3339),
 				"workdir":                 headlessWorkDirPayload(workDir),
 				"mcp":                     mcpSnapshot,
+				"workflow_runs":           workflowRuns,
 				"running_jobs":            headlessRunningJobs(backend),
 				"paused_inputs":           headlessPausedInputProjection(backend),
 				"input_queue":             inputQueue,

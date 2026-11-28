@@ -18,7 +18,7 @@ type Config struct {
 	// Workflow gates the declarative workflow tool. It is global-only: a
 	// project checkout must not be able to turn on expensive orchestration
 	// merely by shipping a config file. Nil (unset) defaults to false.
-	Workflow                  WorkflowConfig `json:"workflow,omitempty" yaml:"workflow,omitempty"`
+	Workflow                  WorkflowConfig `json:"workflow,omitzero" yaml:"workflow,omitempty"`
 	Context                   ContextConfig  `json:"context" yaml:"context"`                 // context compression settings
 	Skills                    SkillsConfig   `json:"skills" yaml:"skills"`                   // additional skill paths
 	ConfirmTimeout            int            `json:"confirm_timeout" yaml:"confirm_timeout"` // confirmation timeout in seconds (0 = infinite, default)

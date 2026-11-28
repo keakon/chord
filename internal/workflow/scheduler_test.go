@@ -428,6 +428,20 @@ func TestSchedulerWaitsForDurableCancellation(t *testing.T) {
 		pending.Nodes["verify"].Status != NodeStatusCancelled {
 		t.Fatalf("pending cancellation state = %+v", pending)
 	}
+	beforeRetry, err := os.ReadFile(workflowRunsPath(e.sessionDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Cancel(run.RunID, "user stopped"); !errors.Is(err, ErrCancellationPending) {
+		t.Fatalf("retry Cancel error = %v, want pending cancellation", err)
+	}
+	afterRetry, err := os.ReadFile(workflowRunsPath(e.sessionDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterRetry) != string(beforeRetry) {
+		t.Fatal("unchanged cancellation retry rewrote runs.json")
+	}
 	state := TaskState{TaskID: run.Nodes["inspect"].TaskID, State: "cancelled", Summary: "user stopped"}
 	if err := e.ObserveTask(state); err != nil {
 		t.Fatal(err)

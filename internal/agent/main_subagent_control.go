@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,9 +170,9 @@ func respondSubAgentControl(reply chan subAgentControlResult, handle tools.TaskH
 	reply <- subAgentControlResult{Handle: handle, Err: err}
 }
 
-func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) *SubAgentMailboxMessage {
+func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) (*SubAgentMailboxMessage, string) {
 	if a == nil || sub == nil {
-		return nil
+		return nil, ""
 	}
 	match := func(msg *SubAgentMailboxMessage) bool {
 		if msg == nil {
@@ -195,7 +196,7 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) *SubAgentMailbox
 	// subAgentMailboxIDsMu and the summary refresh happens after it.
 	var msg *SubAgentMailboxMessage
 	a.subAgentMailboxIDsMu.Lock()
-	if len(a.activeSubAgentMailboxes) > 0 || match(a.activeSubAgentMailbox) {
+	if !a.closingMailboxBatch && (len(a.activeSubAgentMailboxes) > 0 || match(a.activeSubAgentMailbox)) {
 		var taken *SubAgentMailboxMessage
 		a.activeSubAgentMailboxes, taken = removeFirstMatch(a.activeSubAgentMailboxes)
 		if taken == nil && match(a.activeSubAgentMailbox) {
@@ -212,7 +213,7 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) *SubAgentMailbox
 			msg = taken
 		}
 	}
-	if msg == nil && len(a.pendingSubAgentMailboxes) > 0 {
+	if !a.closingMailboxBatch && msg == nil && len(a.pendingSubAgentMailboxes) > 0 {
 		a.pendingSubAgentMailboxes, msg = removeFirstMatch(a.pendingSubAgentMailboxes)
 	}
 	if msg == nil {
@@ -239,11 +240,25 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) *SubAgentMailbox
 			break
 		}
 	}
+	var targetID string
+	if msg != nil {
+		targetID = strings.TrimSpace(msg.MessageID)
+	} else {
+		targetID = strings.TrimSpace(sub.LastMailboxID())
+		// A follow-up may reference an older mailbox, but not one whose
+		// automatic acknowledgement already owns this delivery.
+		if a.closingMailboxBatch && (a.activeSubAgentMailbox != nil && a.activeSubAgentMailbox.MessageID == targetID ||
+			slices.ContainsFunc(a.activeSubAgentMailboxes, func(m *SubAgentMailboxMessage) bool {
+				return m != nil && m.MessageID == targetID
+			})) {
+			targetID = ""
+		}
+	}
 	a.subAgentMailboxIDsMu.Unlock()
 	if msg != nil {
 		a.refreshSubAgentInboxSummary()
 	}
-	return msg
+	return msg, targetID
 }
 
 func (a *MainAgent) canCallerControlTask(callerAgentID, callerTaskID, taskID string) (*DurableTaskRecord, error) {
@@ -547,8 +562,7 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 	var targetMailboxID string
 	var targetMailbox *SubAgentMailboxMessage
 	if trackReply {
-		targetMailboxID = strings.TrimSpace(sub.LastMailboxID())
-		targetMailbox = a.takeOutstandingMailboxForSub(sub)
+		targetMailbox, targetMailboxID = a.takeOutstandingMailboxForSub(sub)
 	}
 	if targetMailbox != nil {
 		if !a.ensureSubAgentMailboxPersisted(targetMailbox) {
@@ -558,7 +572,6 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 			}
 			return nil, fmt.Errorf("persist target mailbox before reply acknowledgement")
 		}
-		targetMailboxID = strings.TrimSpace(targetMailbox.MessageID)
 	}
 
 	if targetMailboxID != "" {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 // filterHeadlessEvent converts an AgentEvent to one or more headlessEnvelopes.
@@ -478,6 +480,8 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 			clearHeadlessMCPStateLocked(state)
 		}
 		state.sessionID = sessionID
+		state.workflowRuns = nil
+		state.sessionEpoch = e.Epoch
 		if queue, ok := backend.(headlessInputQueueBackend); ok {
 			target := queue.InputDeliveryTarget()
 			state.runtimeID, state.sessionEpoch = target.RuntimeID, target.SessionEpoch
@@ -560,6 +564,26 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 				"message_index": e.MessageIndex,
 			}})
 		}
+	case agent.WorkflowRunChangedEvent:
+		if e.Epoch != state.sessionEpoch {
+			break
+		}
+		if strings.TrimSpace(e.Progress.RunID) == "" {
+			break
+		}
+		if state.workflowRuns == nil {
+			state.workflowRuns = make(map[string]workflow.RunProgress)
+		}
+		progress := cloneHeadlessWorkflowProgress(e.Progress)
+		state.workflowRuns[progress.RunID] = progress
+		touch()
+		if state.isSubscribed(headlessWorkflowRunChanged) {
+			out = append(out, &headlessEnvelope{Type: headlessWorkflowRunChanged, Payload: map[string]any{
+				"session_id": state.sessionID,
+				"progress":   progress,
+				"restored":   e.Restored,
+			}})
+		}
 	}
 	if len(out) == 0 {
 		if mutated {
@@ -568,6 +592,28 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 		return nil
 	}
 	state.stampHeadlessSeq(true, out...)
+	return out
+}
+
+func cloneHeadlessWorkflowProgress(progress workflow.RunProgress) workflow.RunProgress {
+	progress.Nodes = slices.Clone(progress.Nodes)
+	for i := range progress.Nodes {
+		progress.Nodes[i].DependsOn = slices.Clone(progress.Nodes[i].DependsOn)
+		progress.Nodes[i].WaitingFor = slices.Clone(progress.Nodes[i].WaitingFor)
+	}
+	return progress
+}
+
+func headlessWorkflowProgressSnapshots(runs map[string]workflow.RunProgress) []workflow.RunProgress {
+	ids := make([]string, 0, len(runs))
+	for id := range runs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]workflow.RunProgress, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, cloneHeadlessWorkflowProgress(runs[id]))
+	}
 	return out
 }
 

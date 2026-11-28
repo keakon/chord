@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/trust"
@@ -25,6 +26,37 @@ func newWorkflowCatalog(configHome string, startup *initAppStartupPlan, policy p
 	root, workDir := startup.ContentRoot, startup.WorkDir
 	catalog.ProjectRoot = root
 	if plan == nil || !plan.ApplyProject {
+		if plan != nil && plan.Inputs.Empty() && plan.Notice == "" {
+			inputs := plan.Inputs
+			var mu sync.Mutex
+			catalog.CheckProject = func() error {
+				mu.Lock()
+				defer mu.Unlock()
+				if inputs.Empty() {
+					return verifyEmptyProjectTrustInputs(root, workDir, true)
+				}
+				return verifyProjectTrustInputs(inputs, root, workDir, true)
+			}
+			catalog.ProjectSaveCommitted = func(name string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				current, err := discoverProjectTrust(root, workDir, true)
+				if err != nil {
+					return err
+				}
+				rel, err := filepath.Rel(root, filepath.Join(workflow.SavedWorkflowDir(root), name+".yaml"))
+				if err != nil {
+					return fmt.Errorf("resolve saved workflow path: %w", err)
+				}
+				rel = filepath.ToSlash(rel)
+				if !hasWorkflowTrustInput(current.Inputs, root, rel) ||
+					withoutWorkflowTrustInput(inputs, root, rel).Fingerprint() != withoutWorkflowTrustInput(current.Inputs, root, rel).Fingerprint() {
+					return fmt.Errorf("unexpected project declaration change")
+				}
+				inputs = current.Inputs
+				return nil
+			}
+		}
 		return catalog
 	}
 	inputs := plan.Inputs
@@ -49,6 +81,50 @@ func newWorkflowCatalog(configHome string, startup *initAppStartupPlan, policy p
 		return readTrustedWorkflowFile(inputs, root, path)
 	}
 	return catalog
+}
+
+func verifyEmptyProjectTrustInputs(contentRoot, workDir string, workflowsEnabled bool) error {
+	current, err := discoverProjectTrust(contentRoot, workDir, workflowsEnabled)
+	if err != nil {
+		return fmt.Errorf("recheck project configuration: %w", err)
+	}
+	if !current.Inputs.Empty() {
+		return fmt.Errorf("project configuration changed since discovery; restart chord to review it")
+	}
+	return nil
+}
+
+func hasWorkflowTrustInput(inputs trust.InputSet, root, path string) bool {
+	root = canonicalProjectTrustRoot(root)
+	for _, input := range inputs {
+		if input.Root != root {
+			continue
+		}
+		for _, file := range input.Files {
+			if file.Path == path {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func withoutWorkflowTrustInput(inputs trust.InputSet, root, path string) trust.InputSet {
+	root = canonicalProjectTrustRoot(root)
+	out := make(trust.InputSet, 0, len(inputs))
+	for _, input := range inputs {
+		files := make([]trust.FileHash, 0, len(input.Files))
+		for _, file := range input.Files {
+			if input.Root == root && file.Path == path {
+				continue
+			}
+			files = append(files, file)
+		}
+		if len(files) > 0 {
+			out = append(out, trust.Input{Root: input.Root, Files: files})
+		}
+	}
+	return out
 }
 
 // workflowTrustCovers reports whether one saved workflow file is part of the

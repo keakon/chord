@@ -107,11 +107,6 @@ type projectTrustDiscovery struct {
 	CommandFiles   map[string][]byte
 	WorkflowFiles  map[string][]byte
 	SkillSnapshots []*skill.Snapshot
-	// PriorInputs and PriorRecord capture the authorization that was in
-	// effect before this launch so the prompt can name newly added or
-	// changed declarations. They are populated by the gate, not discovery.
-	PriorInputs trust.InputSet
-	PriorRecord bool
 	// TrustOnce is set by the interactive prompt when the user chose to
 	// apply this layer without saving an authorization.
 	TrustOnce bool
@@ -200,7 +195,6 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 	if err != nil {
 		return nil, nil, err
 	}
-	discovery.PriorInputs, discovery.PriorRecord = record.Inputs, hasRecord
 	// A low-risk decision is recomputed from the baseline on every start, so a
 	// worktree switch must not reuse or lock it like a pending authorization.
 	if decision := g.preflight; decision != nil && decision.Plan != nil &&

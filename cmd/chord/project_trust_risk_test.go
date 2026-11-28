@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/trust"
 )
@@ -226,13 +227,53 @@ func TestRiskNewAgentIsLowRisk(t *testing.T) {
 	if err := os.MkdirAll(agents, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agents, "explorer.yaml"), []byte("name: explorer\npermission:\n  shell: deny\n  read: allow\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(agents, "explorer.yaml"), []byte("name: explorer\npermission:\n  shell: deny\n  read: ask\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	risk := assessForTest(t, root)
 	if risk.requiresTrust() {
 		t.Fatalf("new agent without MCP must be low risk: hazards=%v unreadable=%v", risk.Hazards, risk.Unreadable)
+	}
+}
+
+func TestTrustDisclosureRemovedDenyAndBackendEnvironment(t *testing.T) {
+	deny := permission.Rule{Permission: "shell", Pattern: "sample *", Action: permission.ActionDeny}
+	if got := permittedToolsDelta(nil, permission.Ruleset{deny}); !strings.Contains(got, "removed deny rules: shell sample *") {
+		t.Fatalf("removed rule disclosure = %q", got)
+	}
+	before := &config.AgentConfig{Backend: &config.BackendConfig{Kind: config.BackendKindClaudeCode, Env: map[string]string{"ANTHROPIC_API_KEY": "before"}}}
+	base := riskBaseline{agents: map[string]*config.AgentConfig{"worker": before}}
+	hazards, unreadable := compareAgentHazards(&base, map[string][]byte{"worker.yaml": []byte("name: worker\nmode: subagent\nbackend:\n  kind: claude-code\n  env:\n    ANTHROPIC_API_KEY: after-secret\n")})
+	if unreadable || len(hazards) == 0 {
+		t.Fatalf("backend hazards = %v, unreadable = %v", hazards, unreadable)
+	}
+	detail := hazards[0].display()
+	if !strings.Contains(detail, "ANTHROPIC_API_KEY") || strings.Contains(detail, "after-secret") || strings.Contains(detail, "before") {
+		t.Fatalf("backend disclosure = %q", detail)
+	}
+}
+
+func TestRiskNewAgentAutomaticPermissionRequiresTrust(t *testing.T) {
+	_, root := riskFixture(t)
+	agents := filepath.Join(root, ".chord", "agents")
+	if err := os.MkdirAll(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "worker.yaml"), []byte("name: worker\npermission:\n  shell: allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	risk := assessForTest(t, root)
+	found := false
+	for _, hazard := range risk.Hazards {
+		if strings.Contains(hazard.Text, `new agent "worker" grants automatic tool permissions`) &&
+			strings.Contains(hazard.Detail, "shell *") {
+			found = true
+		}
+	}
+	if !risk.requiresTrust() || !found {
+		t.Fatalf("new agent with automatic permission must require trust: hazards=%v", risk.Hazards)
 	}
 }
 

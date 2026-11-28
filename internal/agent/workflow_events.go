@@ -324,11 +324,9 @@ func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workfl
 		if resultRef != nil && len(state.Result) == 0 && state.State == string(SubAgentStateCompleted) {
 			resolved, err := tools.LoadResultContent(a.sessionDir, *resultRef)
 			if err != nil {
-				state.State = string(SubAgentStateFailed)
-				state.Summary = strings.TrimSpace(state.Summary + " workflow result unavailable: " + err.Error())
-			} else {
-				state.Result = resolved
+				return state, fmt.Errorf("load workflow task result %q: %w", ref.TaskID, err)
 			}
+			state.Result = resolved
 		}
 	}
 	return state, nil

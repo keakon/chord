@@ -28,10 +28,14 @@ func sourceValue(run *RunRecord, n *NodeRun, src InputSource) (any, error) {
 		data = n.Item
 	case inputsSource:
 		parts, err := parsePointer(src.Path)
-		if err != nil || len(parts) != 1 {
+		if err != nil || len(parts) == 0 {
 			return nil, fmt.Errorf("invalid workflow input pointer %q", src.Path)
 		}
-		return decodeJSONValue(run.Inputs[parts[0]], "input "+parts[0])
+		root, err := decodeJSONValue(run.Inputs[parts[0]], "input "+parts[0])
+		if err != nil {
+			return nil, err
+		}
+		return resolveSegments(root, parts[1:], src.Path)
 	default:
 		parent := run.Nodes[src.From]
 		if parent == nil || parent.Status != NodeStatusSucceeded {

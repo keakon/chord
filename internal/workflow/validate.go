@@ -264,14 +264,14 @@ func validateMappings(def *Definition, byID map[string]*Node) error {
 				return schemaAt(itemSchema, segments, src.Path)
 			}
 			if src.From == inputsSource {
-				if len(segments) != 1 {
-					return nil, fmt.Errorf("workflow input path must contain exactly one segment")
+				if len(segments) == 0 {
+					return nil, fmt.Errorf("workflow input path must name an input")
 				}
 				schema, ok := inputSchemas[segments[0]]
 				if !ok {
 					return nil, fmt.Errorf("unknown workflow input %q", segments[0])
 				}
-				return schema, nil
+				return schemaAt(schema, segments[1:], src.Path)
 			}
 			upstream, ok := byID[src.From]
 			if !ok {

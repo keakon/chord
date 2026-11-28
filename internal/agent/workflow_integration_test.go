@@ -267,6 +267,29 @@ func TestWorkflowTerminalRequiresDurableSettlement(t *testing.T) {
 	}
 }
 
+func TestWorkflowResultReadFailureRemainsRetryable(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	task := "adhoc-result"
+	ref := workflow.TaskRef{TaskID: task}
+	a.subs.mu.Lock()
+	a.subs.taskRecords[task] = &DurableTaskRecord{
+		TaskID: task, Attempt: workflowTaskAttempt, State: string(SubAgentStateCompleted), SettlementDurable: true,
+	}
+	a.subs.settlements[taskAttemptKey{TaskID: task, Attempt: workflowTaskAttempt}] = &TaskSettlement{
+		TaskID: task, Attempt: workflowTaskAttempt, Outcome: string(SubAgentStateCompleted),
+		ResultRef: &tools.ResultRef{ID: "result", ResultType: "json", RelPath: "results/missing.json"},
+	}
+	a.subs.mu.Unlock()
+
+	state, err := a.workflowTaskState(ref, false)
+	if err == nil {
+		t.Fatal("missing durable result did not request a retry")
+	}
+	if state.State != string(SubAgentStateCompleted) {
+		t.Fatalf("worker terminal state = %q, want completed", state.State)
+	}
+}
+
 func TestWorkflowTerminalPersistenceFailureRetries(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	task := "adhoc-2"

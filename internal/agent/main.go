@@ -659,6 +659,7 @@ type MainAgent struct {
 	activeSubAgentMailboxes  []*SubAgentMailboxMessage
 	activeSubAgentMailbox    *SubAgentMailboxMessage
 	activeSubAgentMailboxAck bool
+	closingMailboxBatch      bool // protected by subAgentMailboxIDsMu
 	subAgentMailboxSeq       atomic.Uint64
 	subAgentInboxSummaryMu   sync.RWMutex
 	subAgentUrgentCounts     map[string]int

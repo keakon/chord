@@ -600,6 +600,7 @@ func (e *Engine) Cancel(runID, reason string) error {
 			return err
 		}
 	}
+	changed := false
 	pending := false
 	var failures []error
 	for _, node := range run.Nodes {
@@ -607,7 +608,11 @@ func (e *Engine) Cancel(runID, reason string) error {
 			continue
 		}
 		if node.TaskID == "" && node.SemanticKey != "" {
-			node.TaskID, _ = e.exec.FindTaskBySemanticKey(node.SemanticKey)
+			taskID, _ := e.exec.FindTaskBySemanticKey(node.SemanticKey)
+			if taskID != "" {
+				node.TaskID = taskID
+				changed = true
+			}
 		}
 		if node.TaskID != "" {
 			state, err := e.exec.CancelTask(node.TaskID, "workflow cancelled: "+run.Reason)
@@ -620,6 +625,7 @@ func (e *Engine) Cancel(runID, reason string) error {
 				state.TaskID = node.TaskID
 				applyTerminal(run, node, state)
 				node.UpdatedAt = time.Now()
+				changed = true
 			} else {
 				pending = true
 			}
@@ -628,12 +634,16 @@ func (e *Engine) Cancel(runID, reason string) error {
 		node.Status = NodeStatusCancelled
 		node.Error = run.Reason
 		node.UpdatedAt = time.Now()
+		changed = true
 	}
 	if !pending && allNodesTerminal(run) {
 		run.Status = RunStatusCancelled
+		changed = true
 	}
-	if err := e.persist(run); err != nil {
-		failures = append(failures, err)
+	if changed {
+		if err := e.persist(run); err != nil {
+			failures = append(failures, err)
+		}
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)

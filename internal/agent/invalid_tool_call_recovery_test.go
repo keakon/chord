@@ -224,7 +224,7 @@ func TestMainAgentMixedMalformedResponsesAbortWithAccurateError(t *testing.T) {
 	if !strings.Contains(gotErr.Error(), "1 with output truncation") || !strings.Contains(gotErr.Error(), "2 with no valid client tool call") {
 		t.Fatalf("mixed failure error %q does not report both failure kinds", gotErr)
 	}
-	if strings.Contains(gotErr.Error(), "no valid client tool call 3 times") {
+	if strings.Contains(gotErr.Error(), "no valid client tool call 3 times") || strings.Contains(gotErr.Error(), "0 with") {
 		t.Fatalf("mixed failure error %q falsely describes every attempt as fully invalid", gotErr)
 	}
 	if a.turn != nil {

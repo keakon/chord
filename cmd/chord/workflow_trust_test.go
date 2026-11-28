@@ -26,8 +26,8 @@ func TestProjectWorkflowDiscoveryRequiresGlobalOptIn(t *testing.T) {
 	if err != nil || !plan.LowRisk {
 		t.Fatalf("disabled workflow directory affected startup: plan=%+v, err=%v", plan, err)
 	}
-	if err := verifyProjectTrustInputs(plan.Inputs, root, root, false); err != nil {
-		t.Fatalf("disabled workflow directory affected trust recheck: %v", err)
+	if verifyErr := verifyProjectTrustInputs(plan.Inputs, root, root, false); verifyErr != nil {
+		t.Fatalf("disabled workflow directory affected trust recheck: %v", verifyErr)
 	}
 	status, err := inspectProjectTrustStatus(root, root, globalPath)
 	if err != nil || slices.ContainsFunc(status.Sources, func(source projectTrustSource) bool {
@@ -91,5 +91,51 @@ func TestProjectWorkflowTrustRechecksLaunchDirectory(t *testing.T) {
 	}
 	if err := catalog.Save("project", "another", def, false); err == nil || !strings.Contains(err.Error(), "changed since discovery") {
 		t.Fatalf("save after project inputs changed: %v", err)
+	}
+}
+
+func TestEmptyProjectCanSaveWorkflowWithoutTrustingItForLoad(t *testing.T) {
+	t.Setenv("CHORD_STATE_DIR", t.TempDir())
+	root := t.TempDir()
+	configHome := writeGlobalConfigForTrustTest(t)
+	globalPath := globalConfigPathForTrustTest(t)
+	enabled := []byte("workflow:\n  enabled: true\n")
+	if err := os.WriteFile(globalPath, enabled, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := failClosedGate().resolve(globalPath, enabled, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ApplyProject || !plan.Inputs.Empty() || plan.Notice != "" {
+		t.Fatalf("empty project plan = %+v", plan)
+	}
+
+	catalog := newWorkflowCatalog(configHome, &initAppStartupPlan{
+		ContentRoot: root,
+		WorkDir:     root,
+		TrustPlan:   plan,
+	}, projectTrustPolicyFailClosed)
+	def, err := workflow.ParseJSON([]byte(sampleProjectWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		if err := catalog.Save("project", name, def, false); err != nil {
+			t.Fatalf("save %s: %v", name, err)
+		}
+	}
+	if _, err := catalog.Load("project:first"); err == nil || !strings.Contains(err.Error(), "restart chord") {
+		t.Fatalf("new workflow was treated as trusted for loading: %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, ".chord", "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".chord", "agents", "external.yaml"), []byte("name: external\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.Save("project", "third", def, false); err == nil || !strings.Contains(err.Error(), "project configuration changed since discovery") {
+		t.Fatalf("save after an external declaration change = %v", err)
 	}
 }

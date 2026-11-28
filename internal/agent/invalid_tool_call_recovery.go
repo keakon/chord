@@ -33,7 +33,17 @@ func malformedToolCallAbortReason(total, truncated, noValidCall int) string {
 	case noValidCall == total:
 		return fmt.Sprintf("the model returned no valid client tool call %d times in a row: every tool call had malformed or incomplete JSON arguments and was not accepted", total)
 	default:
-		return fmt.Sprintf("the model produced malformed tool-call responses %d times in a row: %d with output truncation, %d with no valid client tool call, and %d with other malformed arguments", total, truncated, noValidCall, other)
+		var causes []string
+		if truncated > 0 {
+			causes = append(causes, fmt.Sprintf("%d with output truncation", truncated))
+		}
+		if noValidCall > 0 {
+			causes = append(causes, fmt.Sprintf("%d with no valid client tool call", noValidCall))
+		}
+		if other > 0 {
+			causes = append(causes, fmt.Sprintf("%d with other malformed arguments", other))
+		}
+		return fmt.Sprintf("the model produced malformed tool-call responses %d times in a row: %s", total, strings.Join(causes, ", "))
 	}
 }
 

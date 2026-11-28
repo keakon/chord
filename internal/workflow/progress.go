@@ -9,15 +9,21 @@ import (
 // RunProgress is the display projection of a committed run, without its
 // definition, prompts, inputs or results.
 type RunProgress struct {
-	RunID, Name, Status               string
-	Done, Total, Running, NeedsResume int
-	Nodes                             []NodeProgress
+	RunID       string         `json:"run_id"`
+	Name        string         `json:"name"`
+	Status      string         `json:"status"`
+	Done        int            `json:"done"`
+	Total       int            `json:"total"`
+	Running     int            `json:"running"`
+	NeedsResume int            `json:"needs_resume"`
+	Nodes       []NodeProgress `json:"nodes"`
 }
 
 type NodeProgress struct {
-	ID, Status string
-	DependsOn  []string
-	WaitingFor []string
+	ID         string   `json:"id"`
+	Status     string   `json:"status"`
+	DependsOn  []string `json:"depends_on,omitempty"`
+	WaitingFor []string `json:"waiting_for,omitempty"`
 }
 
 func (p RunProgress) Terminal() bool { return runTerminal(p.Status) }

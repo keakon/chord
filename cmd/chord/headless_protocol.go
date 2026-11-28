@@ -9,6 +9,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 const (
@@ -21,7 +22,8 @@ const (
 	// headlessGenesisSeq is the version of state that has never been pushed.
 	// Status snapshots copy it; the first push bumps past it so a snapshot
 	// taken before that push is strictly older.
-	headlessGenesisSeq uint64 = 1
+	headlessGenesisSeq         uint64 = 1
+	headlessWorkflowRunChanged        = "workflow_run_changed"
 )
 
 type headlessStdinLine struct {
@@ -98,6 +100,7 @@ type headlessState struct {
 	mcpSession     string
 	mcp            mcp.RuntimeSnapshot
 	inputQueue     *headlessInputQueue
+	workflowRuns   map[string]workflow.RunProgress
 	mu             sync.Mutex
 	busy           bool
 	phase          string
@@ -265,4 +268,5 @@ var headlessEventTypes = map[string]bool{
 	message.KindProgressNotice:   true,
 	headlessMCPStatusChanged:     true,
 	"input_queue_changed":        true,
+	headlessWorkflowRunChanged:   true,
 }

@@ -12,7 +12,42 @@ import (
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
+
+func TestHeadlessWorkflowPushAndStatus(t *testing.T) {
+	state := &headlessState{sessionID: "first", sessionEpoch: 1, subscriptions: map[string]bool{}}
+	evt := agent.WorkflowRunChangedEvent{Epoch: 1, Progress: workflow.RunProgress{
+		RunID: "run", Name: "review", Status: workflow.RunStatusRunning, Total: 1, Running: 1,
+	}}
+	if envs := filterHeadlessEvent(evt, state); len(envs) != 0 || state.workflowRuns["run"].Running != 1 {
+		t.Fatalf("unsubscribed progress: pushes=%v, cached=%v", envs, state.workflowRuns)
+	}
+	state.subscriptions[headlessWorkflowRunChanged] = true
+	evt.Progress.Status, evt.Progress.Running, evt.Progress.Done = workflow.RunStatusSucceeded, 0, 1
+	env := findHeadlessEnvelope(filterHeadlessEvent(evt, state), headlessWorkflowRunChanged)
+	if env == nil {
+		t.Fatal("terminal workflow state not pushed")
+	}
+	push := headlessPayloadMap(t, env.Payload)
+	if push["session_id"] != "first" || push["progress"].(map[string]any)["status"] != workflow.RunStatusSucceeded {
+		t.Fatalf("terminal push = %v", push)
+	}
+	out := newTestOut(t)
+	handleHeadlessCommand(headlessCommand{Type: "status"}, &mockBackend{}, state, out.writer())
+	status := findHeadlessEnvelopeValue(out.drain(), "status_response")
+	if status == nil || status.Seq != env.Seq {
+		t.Fatalf("status = %+v, want terminal version %d", status, env.Seq)
+	}
+	runs := headlessPayloadMap(t, status.Payload)["workflow_runs"].([]any)
+	if len(runs) != 1 || runs[0].(map[string]any)["status"] != workflow.RunStatusSucceeded {
+		t.Fatalf("status workflow_runs = %v", runs)
+	}
+	filterHeadlessEvent(agent.SessionRestoredEvent{Epoch: 2}, state, sessionDirBackend{mockBackend: &mockBackend{}, dir: "/tmp/second"})
+	if len(state.workflowRuns) != 0 || len(filterHeadlessEvent(evt, state)) != 0 {
+		t.Fatal("old session progress survived session switch")
+	}
+}
 
 // sessionDirBackend wraps mockBackend with a configurable session directory so
 // session-switch contract tests can drive headlessBackendSessionID without

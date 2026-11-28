@@ -400,11 +400,28 @@ func compareAgentHazards(b *riskBaseline, files map[string][]byte) ([]projectTru
 		if cfg.IsExternalBackend() && (!exists || !sameBackendLaunch(baseCfg.Backend, cfg.Backend)) {
 			detail := fmt.Sprintf("agent %q starts an external backend process", cfg.Name)
 			if command := cfg.Backend.EffectiveCommand(); strings.TrimSpace(command) != "" {
-				detail = fmt.Sprintf("agent %q starts external backend %s", cfg.Name, strings.Fields(command)[0])
+				detail = fmt.Sprintf("agent %q starts an external backend process using %s", cfg.Name, strings.Fields(command)[0])
+			}
+			if exists && sameBackendCommand(baseCfg.Backend, cfg.Backend) {
+				detail = fmt.Sprintf("agent %q changes external backend launch configuration", cfg.Name)
+			}
+			var oldEnv map[string]string
+			if exists && baseCfg.Backend != nil {
+				oldEnv = baseCfg.Backend.Env
+				if !slices.Equal(baseCfg.Backend.LaunchArgs, cfg.Backend.LaunchArgs) {
+					detail += "; launch arguments changed"
+				}
+			}
+			if keys := changedEnvironmentKeys(oldEnv, cfg.Backend.Env); len(keys) != 0 {
+				detail += "; changed environment keys: " + strings.Join(keys, ", ")
 			}
 			add(name, fmt.Sprintf("agent %q adds or changes an external backend process", cfg.Name), detail)
 		}
 		if !exists {
+			projectRules := permission.ParsePermission(&cfg.Permission)
+			if hasAutomaticPermission(projectRules) {
+				add(name, fmt.Sprintf("new agent %q grants automatic tool permissions", cfg.Name), permittedToolsDelta(projectRules, nil))
+			}
 			continue
 		}
 		projectRules := permission.ParsePermission(&cfg.Permission)
@@ -416,29 +433,63 @@ func compareAgentHazards(b *riskBaseline, files map[string][]byte) ([]projectTru
 	return out, false
 }
 
-func permittedToolsDelta(project, base permission.Ruleset) string {
-	baseAllow := make(map[string]bool)
-	for _, rule := range base {
+func hasAutomaticPermission(rules permission.Ruleset) bool {
+	for _, rule := range rules {
 		if rule.Action == permission.ActionAllow {
-			baseAllow[rule.Permission+":"+rule.Pattern] = true
+			return true
 		}
 	}
+	return false
+}
+
+func permittedToolsDelta(project, base permission.Ruleset) string {
 	var added []string
 	for _, rule := range project {
-		key := rule.Permission + ":" + rule.Pattern
-		if rule.Action == permission.ActionAllow && !baseAllow[key] {
+		if rule.Action == permission.ActionAllow && !slices.Contains(base, rule) {
 			added = append(added, rule.Permission+" "+rule.Pattern)
 		}
 	}
-	if len(added) == 0 {
+	var details, removed []string
+	for _, rule := range base {
+		if rule.Action == permission.ActionDeny && !slices.Contains(project, rule) {
+			removed = append(removed, rule.Permission+" "+rule.Pattern)
+		}
+	}
+	if len(added) != 0 {
+		details = append(details, "newly allowed tools: "+strings.Join(added, ", "))
+	}
+	if len(removed) != 0 {
+		details = append(details, "removed deny rules: "+strings.Join(removed, ", "))
+	}
+	if len(details) == 0 {
 		return "newly allowed or unrestricted tools cannot be proven narrower than the existing role"
 	}
-	return "newly allowed tools: " + strings.Join(added, ", ")
+	return strings.Join(details, "; ")
+}
+
+func changedEnvironmentKeys(before, after map[string]string) []string {
+	var keys []string
+	for key, value := range after {
+		if old, ok := before[key]; !ok || old != value {
+			keys = append(keys, key)
+		}
+	}
+	for key := range before {
+		if _, ok := after[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func sameBackendCommand(base, project *config.BackendConfig) bool {
+	return base != nil && strings.TrimSpace(base.Kind) == strings.TrimSpace(project.Kind) &&
+		base.EffectiveCommand() == project.EffectiveCommand()
 }
 
 func sameBackendLaunch(base, project *config.BackendConfig) bool {
-	return base != nil && strings.TrimSpace(base.Kind) == strings.TrimSpace(project.Kind) &&
-		base.EffectiveCommand() == project.EffectiveCommand() &&
+	return sameBackendCommand(base, project) &&
 		slices.Equal(base.LaunchArgs, project.LaunchArgs) && maps.Equal(base.Env, project.Env)
 }
 

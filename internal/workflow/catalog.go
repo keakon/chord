@@ -17,14 +17,16 @@ type Candidate struct {
 	PendingReview bool
 }
 
-// Candidate discovery grants no authority. ReadProject rechecks the bytes
-// against the startup decision before they can become a definition.
+// Catalog discovers saved workflows; candidates grant no authority.
+// ReadProject rechecks bytes against the startup decision before loading.
 type Catalog struct {
 	GlobalDir, ProjectRoot string
 	ProjectHashes          map[string]string
 	ReadProject            func(string) ([]byte, error)
 	CheckProject           func() error
+	ProjectSaveCommitted   func(string) error
 	mu                     sync.RWMutex
+	saveMu                 sync.Mutex
 	entries                []Candidate
 }
 
@@ -161,6 +163,8 @@ func (c *Catalog) Load(ref string) (*Definition, error) {
 }
 
 func (c *Catalog) Save(scope, name string, def *Definition, overwrite bool) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	path, err := c.Path(scope, name)
 	if err != nil {
 		return err
@@ -175,6 +179,11 @@ func (c *Catalog) Save(scope, name string, def *Definition, overwrite bool) erro
 		}
 		if err := Save(c.ProjectRoot, name, def, opts); err != nil {
 			return err
+		}
+		if c.ProjectSaveCommitted != nil {
+			if err := c.ProjectSaveCommitted(name); err != nil {
+				return fmt.Errorf("workflow %q was saved, but project declarations changed during save: %w", name, err)
+			}
 		}
 	} else if err := saveIn(filepath.Dir(path), name, def, opts); err != nil {
 		return err

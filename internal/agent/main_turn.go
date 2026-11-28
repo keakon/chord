@@ -724,6 +724,7 @@ func (a *MainAgent) setIdleAndDrainPending() {
 	// requeue (which locks internally) run outside it.
 	a.subAgentMailboxIDsMu.Lock()
 	hasActiveBatch := len(a.activeSubAgentMailboxes) > 0 || a.activeSubAgentMailbox != nil
+	a.closingMailboxBatch = hasActiveBatch
 	activeAck := a.activeSubAgentMailboxAck
 	var batch []*SubAgentMailboxMessage
 	if hasActiveBatch {
@@ -788,6 +789,7 @@ func (a *MainAgent) setIdleAndDrainPending() {
 		a.activeSubAgentMailbox = nil
 		a.activeSubAgentMailboxAck = false
 		a.pendingSubAgentMailboxes = nil
+		a.closingMailboxBatch = false
 		a.subAgentMailboxIDsMu.Unlock()
 		a.refreshSubAgentInboxSummary()
 	}
