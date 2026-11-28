@@ -212,7 +212,7 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 	}
 
 	usageLines := []string{currentStyles.InfoPanelLineBg.Width(lineW).Render(currentStyles.InfoPanelTitle.Render("USAGE"))}
-	if current > 0 || limit > 0 {
+	if current > 0 || limit > 0 || currentBytes > 0 || msgCount > 0 {
 		gauge := m.renderContextGauge(width-6, percent, reminder, threshold)
 		contextValueStr := fmt.Sprintf("%s (%s)", formatTokens(current), formatPercent(percent))
 		if usageState == ctxmgr.ContextUsageEstimated || usageState == ctxmgr.ContextUsageStale {
@@ -240,10 +240,6 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 			messagesValue := formatTokens(msgCount)
 			usageLines = append(usageLines, renderInfoPanelKVLine(lineW, "Messages", currentStyles.InfoPanelValue.Render(messagesValue)))
 		}
-	}
-	if !isMain && reduction.TokensSaved > 0 {
-		lastCompact := "↓" + formatTokens(reduction.TokensSaved) + " tokens"
-		usageLines = append(usageLines, renderInfoPanelKVLine(lineW, "Last compact", currentStyles.InfoPanelValue.Render(lastCompact)))
 	}
 
 	if usageSummary := renderUsageSummaryLine(lineW, stats); usageSummary != "" {

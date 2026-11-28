@@ -133,8 +133,6 @@ func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIn
 	appendSep()
 	appendInt(reduction.CurrentMessages)
 	appendSep()
-	appendInt(reduction.TokensSaved)
-	appendSep()
 	appendBool(reduction.Protected)
 	appendSep()
 	appendBool(reduction.ReusedStable)

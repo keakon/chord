@@ -79,7 +79,7 @@ func TestInfoPanelShowsContextBytesAndReducedRatio(t *testing.T) {
 
 func TestInfoPanelSubAgentUsageKeepsGrowingAfterCheckpoint(t *testing.T) {
 	backend := newInfoPanelAgent()
-	backend.contextCurrent = 8_700
+	backend.contextLimit = 0
 	backend.contextBytes = 4_096
 	backend.contextMessageCount = 4
 	backend.contextReduction = agent.ContextReductionStats{
@@ -88,14 +88,16 @@ func TestInfoPanelSubAgentUsageKeepsGrowingAfterCheckpoint(t *testing.T) {
 	m := NewModel(backend)
 	m.setFocusedAgent("worker-1")
 	first := terminaltext.StripANSI(m.renderInfoPanel(50, 24))
-	if !strings.Contains(first, "Bytes: 4.0 KB") || !strings.Contains(first, "Messages: 4") {
+	if !strings.Contains(first, "Context: 0 (0%)") ||
+		!strings.Contains(first, "Bytes: 4.0 KB") ||
+		!strings.Contains(first, "Messages: 4") {
 		t.Fatalf("incorrect initial sidebar:\n%s", first)
 	}
 	backend.contextBytes = 44_032
 	backend.contextMessageCount = 19
 	grown := terminaltext.StripANSI(m.renderInfoPanel(50, 24))
 	if !strings.Contains(grown, "Bytes: 43.0 KB") || !strings.Contains(grown, "Messages: 19") ||
-		!strings.Contains(grown, "Last compact: ↓27.0k tokens") || strings.Contains(grown, "KB (") {
+		strings.Contains(grown, "Last compact") || strings.Contains(grown, "KB (") {
 		t.Fatalf("incorrect sidebar after messages grew:\n%s", grown)
 	}
 }
