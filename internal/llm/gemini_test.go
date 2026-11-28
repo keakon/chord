@@ -204,6 +204,44 @@ func TestParseGeminiSSEStream(t *testing.T) {
 	}
 }
 
+func TestParseGeminiSSEStreamMergesFunctionCallParts(t *testing.T) {
+	stream := strings.Join([]string{
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"shell","args":{}}}]}}]}`,
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"command":"git status"}}}]}}]}`,
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"description":"Check repository status"}}}]}}]}`,
+		`data: {"candidates":[{"finishReason":"STOP"}]}`,
+		``,
+	}, "\n\n")
+
+	var starts, ends int
+	var streamedArgs strings.Builder
+	resp, err := parseGeminiSSEStream(strings.NewReader(stream), func(delta message.StreamDelta) {
+		switch delta.Type {
+		case message.StreamDeltaToolUseStart:
+			starts++
+		case message.StreamDeltaToolUseDelta:
+			if delta.ToolCall != nil {
+				streamedArgs.WriteString(delta.ToolCall.Input)
+			}
+		case message.StreamDeltaToolUseEnd:
+			ends++
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("parseGeminiSSEStream() error = %v", err)
+	}
+	wantArgs := `{"command":"git status","description":"Check repository status"}`
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "shell" || string(resp.ToolCalls[0].Args) != wantArgs {
+		t.Fatalf("tool calls = %#v, want one complete shell call", resp.ToolCalls)
+	}
+	if starts != 1 || ends != 1 || streamedArgs.String() != wantArgs {
+		t.Fatalf("stream events = starts %d, args %q, ends %d; want one start, complete args once, and one end", starts, streamedArgs.String(), ends)
+	}
+	if len(resp.GeminiParts) != 1 || resp.GeminiParts[0].ToolCallID != resp.ToolCalls[0].ID {
+		t.Fatalf("Gemini replay parts = %#v, want one part for the merged call", resp.GeminiParts)
+	}
+}
+
 func TestParseGeminiSSEStreamSkipsFunctionCallWithEmptyName(t *testing.T) {
 	stream := strings.Join([]string{
 		`data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"q":"x"}}}]}}, {"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"y"}}}]}}, {"finishReason":"STOP"}]}`,

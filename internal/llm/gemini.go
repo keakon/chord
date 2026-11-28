@@ -1019,6 +1019,7 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 	var textParts = newGeminiTextPartAccumulator(&resp)
 	var inThinking bool
 	var toolCalls = make(map[int]*openAIToolAccumulator)
+	var latestToolCallByCandidate = make(map[int]int)
 	var nextToolIndex int
 	var continuationToken string
 	var sawDataLine bool
@@ -1089,7 +1090,7 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 			}
 
 		}
-		for _, candidate := range chunk.Candidates {
+		for candidateIndex, candidate := range chunk.Candidates {
 			for _, part := range candidate.Content.Parts {
 				if part.FunctionCall == nil {
 					textParts.append(part)
@@ -1116,14 +1117,36 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 				}
 				if part.FunctionCall != nil {
 					finishThinking()
+					name := part.FunctionCall.Name
+					if name == "" {
+						idx, ok := latestToolCallByCandidate[candidateIndex]
+						acc := toolCalls[idx]
+						if !ok || acc == nil {
+							log.Warnf("discarding Gemini tool-call arguments without a preceding named call candidate=%v", candidateIndex)
+							continue
+						}
+						if len(part.FunctionCall.Args) > 0 {
+							args, err := mergeGeminiFunctionCallArgs(json.RawMessage(acc.args.String()), part.FunctionCall.Args)
+							if err != nil {
+								return nil, fmt.Errorf("merge Gemini function call arguments: %w", err)
+							}
+							acc.args.Reset()
+							acc.args.Write(args)
+						}
+						if part.ThoughtSignature != "" {
+							acc.thoughtSignature = part.ThoughtSignature
+							for i := range resp.GeminiParts {
+								if resp.GeminiParts[i].Type == "function_call" && resp.GeminiParts[i].ToolCallID == acc.id {
+									resp.GeminiParts[i].ThoughtSignature = part.ThoughtSignature
+									break
+								}
+							}
+						}
+						continue
+					}
 					idx := nextToolIndex
 					nextToolIndex++
 					id := fmt.Sprintf("gemini_%x_%d", streamToken, idx)
-					name := part.FunctionCall.Name
-					if name == "" {
-						log.Warnf("discarding Gemini tool call with empty id or name tool=%v id=%v", name, id)
-						continue
-					}
 					args := part.FunctionCall.Args
 					if len(args) == 0 {
 						args = json.RawMessage("{}")
@@ -1131,11 +1154,11 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 					acc := &openAIToolAccumulator{id: id, name: name, thoughtSignature: part.ThoughtSignature}
 					acc.args.Write(args)
 					toolCalls[idx] = acc
+					latestToolCallByCandidate[candidateIndex] = idx
 					textParts.Flush()
 					resp.GeminiParts = append(resp.GeminiParts, message.GeminiReplayPart{Type: "function_call", ToolCallID: id, ThoughtSignature: acc.thoughtSignature})
 					if cb != nil {
 						cb(message.StreamDelta{Type: message.StreamDeltaToolUseStart, ToolCall: &message.ToolCallDelta{ID: id, Name: acc.name}})
-						cb(message.StreamDelta{Type: message.StreamDeltaToolUseDelta, ToolCall: &message.ToolCallDelta{ID: id, Name: acc.name, Input: acc.args.String()}})
 					}
 				}
 			}
@@ -1144,6 +1167,7 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 				// Truncation may remove replay parts and invalidate the open index.
 				textParts.Flush()
 				finalizeGeminiToolCalls(toolCalls, &resp, cb, candidate.FinishReason == "MAX_TOKENS")
+				clear(latestToolCallByCandidate)
 			}
 		}
 		if usage := geminiChunkUsage(chunk); usage != nil {
@@ -1223,14 +1247,50 @@ func finalizeGeminiToolCalls(toolCalls map[int]*openAIToolAccumulator, resp *mes
 		}
 		resp.ToolCalls = append(resp.ToolCalls, message.ToolCall{ID: acc.id, Name: acc.name, Args: args, ThoughtSignature: acc.thoughtSignature})
 		if cb != nil {
-			// The arguments already streamed as a ToolUseDelta fragment when the
-			// functionCall part arrived; the end delta carries identity only, so
-			// the fragment contract holds (a second copy of the args would be
-			// counted twice by consumers that sum fragment bytes).
+			// Gemini streams structured argument objects, not append-only text
+			// fragments. Emit the merged snapshot once so consumers can accumulate
+			// it using the shared tool-argument fragment contract.
+			cb(message.StreamDelta{Type: message.StreamDeltaToolUseDelta, ToolCall: &message.ToolCallDelta{ID: acc.id, Name: acc.name, Input: string(args)}})
 			cb(message.StreamDelta{Type: message.StreamDeltaToolUseEnd, ToolCall: &message.ToolCallDelta{ID: acc.id, Name: acc.name}})
 		}
 		delete(toolCalls, idx)
 	}
+}
+
+func mergeGeminiFunctionCallArgs(previous, update json.RawMessage) (json.RawMessage, error) {
+	previous = bytes.TrimSpace(previous)
+	update = bytes.TrimSpace(update)
+	if len(update) == 0 || update[0] != '{' {
+		return update, nil
+	}
+	if len(previous) == 0 || previous[0] != '{' || string(previous) == "{}" {
+		return update, nil
+	}
+
+	var previousFields, updateFields map[string]json.RawMessage
+	if err := json.Unmarshal(previous, &previousFields); err != nil {
+		return nil, fmt.Errorf("decode previous argument object: %w", err)
+	}
+	if err := json.Unmarshal(update, &updateFields); err != nil {
+		return nil, fmt.Errorf("decode updated argument object: %w", err)
+	}
+	for key, updatedValue := range updateFields {
+		previousValue, ok := previousFields[key]
+		if !ok {
+			previousFields[key] = updatedValue
+			continue
+		}
+		mergedValue, err := mergeGeminiFunctionCallArgs(previousValue, updatedValue)
+		if err != nil {
+			return nil, err
+		}
+		previousFields[key] = mergedValue
+	}
+	merged, err := jsonx.Marshal(previousFields)
+	if err != nil {
+		return nil, fmt.Errorf("encode merged argument object: %w", err)
+	}
+	return merged, nil
 }
 
 // geminiTextPartAccumulator merges consecutive unsigned streaming text parts
