@@ -9,6 +9,7 @@ import (
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 type toolPermissionDecision struct {
@@ -65,12 +66,16 @@ func permissionRuleTargetsTool(rule permission.Rule, toolName string) bool {
 // permission-matching argument, so any rule naming one applies, and the last
 // such rule wins.
 func specificToolRuleAction(ruleset permission.Ruleset, toolName string, fallback permission.Action) permission.Action {
+	return specificToolRule(ruleset, toolName, fallback).Action
+}
+
+func specificToolRule(ruleset permission.Ruleset, toolName string, fallback permission.Action) permission.Rule {
 	for _, rule := range slices.Backward(ruleset) {
 		if permissionRuleTargetsTool(rule, toolName) {
-			return rule.Action
+			return rule
 		}
 	}
-	return fallback
+	return permission.Rule{Action: fallback}
 }
 
 // compactContextPermissionAction resolves the effective permission action for
@@ -92,6 +97,16 @@ func compactContextPermissionAction(ruleset permission.Ruleset) permission.Actio
 // rule naming workflow still wins: an explicit deny or ask is respected.
 func workflowPermissionAction(ruleset permission.Ruleset) permission.Action {
 	return specificToolRuleAction(ruleset, tools.NameWorkflow, permission.ActionAllow)
+}
+
+func cancelPermissionRule(ruleset permission.Ruleset) permission.Rule {
+	if ruleset.IsDisabled(tools.NameDelegate) {
+		return permission.Rule{Action: permission.ActionDeny}
+	}
+	if match := ruleset.LastEvaluatedMatch(tools.NameCancel, "*"); match.Found {
+		return match.Rule
+	}
+	return permission.Rule{Action: permission.ActionDeny}
 }
 
 // donePermissionAction resolves the effective permission action for the done
@@ -210,9 +225,6 @@ func evaluateToolPermissionInDirWithContext(ruleset permission.Ruleset, toolName
 	if strings.TrimSpace(toolName) == "" {
 		return decision
 	}
-	if toolName == tools.NameCancel && ruleset.IsDisabled(tools.NameDelegate) {
-		return decision
-	}
 	if toolName == tools.NameDone && pctx.LoopExitAuthorized {
 		// Loop mode is the user's authorization for the loop's own exit
 		// signal, so wildcard-only rules do not reject it. A rule naming done
@@ -298,7 +310,27 @@ func evaluateToolPermissionInDirWithContext(ruleset permission.Ruleset, toolName
 	case tools.NameWebFetch:
 		return evaluateWebFetchToolPermission(ruleset, unwrapped)
 	case tools.NameWorkflow:
-		return toolPermissionDecision{Action: workflowPermissionAction(ruleset), MatchArgument: "*"}
+		workflowRule := specificToolRule(ruleset, toolName, permission.ActionAllow)
+		decision.Action = workflowRule.Action
+		var cancelRule permission.Rule
+		if action, _ := workflow.ToolAction(unwrapped); action == workflow.ActionCancel {
+			cancelRule = cancelPermissionRule(ruleset)
+			decision.Action = permission.StricterAction(decision.Action, cancelRule.Action)
+		}
+		if decision.Action == permission.ActionAsk {
+			if workflowRule.Action == permission.ActionAsk {
+				workflowRule.MatchedTool = toolName
+				decision.NeedsApprovalRules = append(decision.NeedsApprovalRules, workflowRule)
+			}
+			if cancelRule.Action == permission.ActionAsk {
+				cancelRule.MatchedTool = tools.NameCancel
+				decision.NeedsApprovalRules = append(decision.NeedsApprovalRules, cancelRule)
+			}
+		}
+		return decision
+	case tools.NameCancel:
+		decision.Action = cancelPermissionRule(ruleset).Action
+		return decision
 	case tools.NameCompactContext:
 		// The tool is registered only while the model-driven compaction
 		// feature is enabled, so registration is the user's authorization:

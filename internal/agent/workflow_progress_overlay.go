@@ -31,7 +31,7 @@ func (a *MainAgent) buildWorkflowProgressOverlay() string {
 	omittedRuns, omittedNodes := 0, 0
 	includedRuns := 0
 	for runIndex, run := range runs {
-		header := fmt.Sprintf("- run_id=%s name=%s status=%s tasks=%d/%d done, running=%d, needs_resume=%d",
+		header := fmt.Sprintf("- run_id=%s name=%s status=%s nodes=%d/%d finished, running=%d, needs_resume=%d",
 			quoteWorkflowSnapshotField(run.RunID),
 			quoteWorkflowSnapshotField(run.Name),
 			quoteWorkflowSnapshotField(run.Status),

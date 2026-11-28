@@ -236,7 +236,7 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 					result.Run = a.workflowEngine.Snapshot(runID)
 				}
 			}
-		case "cancel":
+		case workflow.ActionCancel:
 			result.Err = a.workflowEngine.Cancel(payload.RunID, payload.Reason)
 			a.publishWorkflowProgress(false)
 			if errors.Is(result.Err, workflow.ErrCancellationPending) {

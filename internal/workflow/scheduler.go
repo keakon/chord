@@ -73,6 +73,7 @@ type Engine struct {
 	sessionDir  string
 	exec        Executor
 	runs        map[string]*RunRecord
+	active      map[string]*RunRecord
 	runsLoadErr error
 	progress    map[string]RunProgress
 	serial      uint64
@@ -87,22 +88,23 @@ func (e *Engine) SetSessionDir(dir string) {
 	defer e.mu.Unlock()
 	e.sessionDir, e.runs = dir, map[string]*RunRecord{}
 	e.runsLoadErr = nil
+	e.active = nil
 	e.progress = nil
 }
 
-// RestoreRuns installs the session's loaded index or remembers its load error.
+// RestoreRuns installs the session's run records or remembers their load error.
 func (e *Engine) RestoreRuns(runs map[string]*RunRecord, err error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.runsLoadErr = err
 	if err == nil {
-		if runs == nil {
-			runs = make(map[string]*RunRecord)
-		}
-		e.runs = runs
+		e.runs = make(map[string]*RunRecord, len(runs))
+		e.active = nil
 		e.progress = nil
-		for _, run := range runs {
+		for id, run := range runs {
+			e.runs[id] = run
 			if !runTerminal(run.Status) {
+				e.indexActiveRun(run)
 				e.recordProgress(run)
 			}
 		}
@@ -130,20 +132,27 @@ func CancellingTaskRefs(runs map[string]*RunRecord) []TaskRef {
 func (e *Engine) CancellingTaskRefs() []TaskRef {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return CancellingTaskRefs(e.runs)
+	return CancellingTaskRefs(e.active)
+}
+
+func (e *Engine) indexActiveRun(run *RunRecord) {
+	if runTerminal(run.Status) {
+		delete(e.active, run.RunID)
+		return
+	}
+	if e.active == nil {
+		e.active = make(map[string]*RunRecord)
+	}
+	e.active[run.RunID] = run
 }
 
 func (e *Engine) activeRuns() []*RunRecord {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var runs []*RunRecord
-	for _, run := range e.runs {
-		if !runTerminal(run.Status) {
-			runs = append(runs, run)
-		}
-	}
-	slices.SortFunc(runs, func(a, b *RunRecord) int { return strings.Compare(a.RunID, b.RunID) })
-	return runs
+	// Persist replaces records rather than changing the stored snapshots.
+	return slices.SortedFunc(maps.Values(e.active), func(a, b *RunRecord) int {
+		return strings.Compare(a.RunID, b.RunID)
+	})
 }
 
 func nodeTaskRef(node *NodeRun) TaskRef {
@@ -443,10 +452,7 @@ func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *
 func (e *Engine) findTask(ref TaskRef) (*RunRecord, *NodeRun) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, run := range e.runs {
-		if runTerminal(run.Status) {
-			continue
-		}
+	for _, run := range e.active {
 		for _, node := range run.Nodes {
 			if (ref.TaskID != "" && node.TaskID == ref.TaskID) ||
 				(ref.SemanticKey != "" && node.Status == NodeStatusDispatching && node.TaskID == "" && node.SemanticKey == ref.SemanticKey) {
@@ -678,14 +684,14 @@ func (e *Engine) persist(run *RunRecord) error {
 	if e.runsLoadErr != nil {
 		return fmt.Errorf("load workflow runs before persisting: %w", e.runsLoadErr)
 	}
-	next := maps.Clone(e.runs)
-	next[run.RunID] = editRun(run)
-	if err := SaveRuns(e.sessionDir, next); err != nil {
-		return fmt.Errorf("persist workflow runs: %w", err)
+	if err := SaveRun(e.sessionDir, run); err != nil {
+		return fmt.Errorf("persist workflow run %q: %w", run.RunID, err)
 	}
+	committed := editRun(run)
 	e.mu.Lock()
-	e.runs = next
-	e.recordProgress(run)
+	e.runs[run.RunID] = committed
+	e.indexActiveRun(committed)
+	e.recordProgress(committed)
 	e.mu.Unlock()
 	return nil
 }

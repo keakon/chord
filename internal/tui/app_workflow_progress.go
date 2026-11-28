@@ -17,7 +17,7 @@ import (
 type workflowProgressState struct {
 	epoch       uint64
 	runs        map[string]workflow.RunProgress
-	active      int
+	active      map[string]struct{}
 	needsResume int
 }
 
@@ -45,14 +45,26 @@ func (m *Model) applyWorkflowProgress(event agent.WorkflowRunChangedEvent) tea.C
 	}
 	m.advanceWorkflowEpoch(event.Epoch)
 	p := event.Progress
-	if previous, ok := m.workflowProgress.runs[p.RunID]; ok && previous.Terminal() {
-		return nil
+	state := &m.workflowProgress
+	if previous, ok := state.runs[p.RunID]; ok {
+		if previous.Terminal() {
+			return nil
+		}
+		state.needsResume -= previous.NeedsResume
 	}
-	if m.workflowProgress.runs == nil {
-		m.workflowProgress.runs = make(map[string]workflow.RunProgress)
+	if state.runs == nil {
+		state.runs = make(map[string]workflow.RunProgress)
 	}
-	m.workflowProgress.runs[p.RunID] = p
-	m.workflowProgress.updateCounts()
+	state.runs[p.RunID] = p
+	if p.Terminal() {
+		delete(state.active, p.RunID)
+	} else {
+		if state.active == nil {
+			state.active = make(map[string]struct{})
+		}
+		state.active[p.RunID] = struct{}{}
+		state.needsResume += p.NeedsResume
+	}
 	m.invalidateWorkflowProgress()
 	if !p.Terminal() || event.Restored {
 		return nil
@@ -83,35 +95,19 @@ func workflowProgressStatus(status string) string {
 	}
 }
 
-func (s *workflowProgressState) updateCounts() {
-	s.active = 0
-	s.needsResume = 0
-	for _, p := range s.runs {
-		if p.Terminal() {
-			continue
-		}
-		s.active++
-		s.needsResume += p.NeedsResume
-	}
-}
-
 func (m *Model) renderWelcomeWorkflowLines(width int) []string {
-	if width <= 0 || m.workflowProgress.active == 0 {
+	state := m.workflowProgress
+	active := len(state.active)
+	if width <= 0 || active == 0 {
 		return nil
 	}
 	const maxVisibleRuns = 3
-	ids := slices.Sorted(maps.Keys(m.workflowProgress.runs))
-	lines := []string{currentStyles.InfoPanelTitle.Render(fmt.Sprintf("ACTIVE WORKFLOWS · %d", m.workflowProgress.active))}
-	shown := 0
-	for _, id := range ids {
-		p := m.workflowProgress.runs[id]
-		if p.Terminal() {
-			continue
-		}
-		if shown == maxVisibleRuns {
-			break
-		}
-		status := fmt.Sprintf("%d/%d tasks completed", p.Done, p.Total)
+	ids := slices.Sorted(maps.Keys(state.active))
+	lines := []string{currentStyles.InfoPanelTitle.Render(fmt.Sprintf("ACTIVE WORKFLOWS · %d", active))}
+	shown := min(maxVisibleRuns, active)
+	for _, id := range ids[:shown] {
+		p := state.runs[id]
+		status := fmt.Sprintf("%d/%d nodes finished", p.Done, p.Total)
 		if p.Running > 0 {
 			status += fmt.Sprintf(" · %d running", p.Running)
 		}
@@ -123,10 +119,9 @@ func (m *Model) renderWelcomeWorkflowLines(width int) []string {
 		}
 		line := "  " + workflowDisplayName(p) + " · " + status
 		lines = append(lines, currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(line, width)))
-		shown++
 	}
-	if m.workflowProgress.active > shown {
-		more := fmt.Sprintf("  … and %d more active", m.workflowProgress.active-shown)
+	if active > shown {
+		more := fmt.Sprintf("  … and %d more active", active-shown)
 		lines = append(lines, currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(more, width)))
 	}
 	return lines

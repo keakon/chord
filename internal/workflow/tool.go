@@ -60,6 +60,13 @@ func NewWorkflowTool(runner Runner) *WorkflowTool {
 
 func (WorkflowTool) Name() string { return toolname.Workflow }
 
+const (
+	actionStart  = "start"
+	actionStatus = "status"
+	ActionCancel = "cancel"
+	actionSave   = "save"
+)
+
 func (WorkflowTool) Description() string {
 	return "Run a validated DAG of SubAgent tasks with explicit dependencies, structured results and resumable state. " +
 		"Only use this when the user explicitly asked for a workflow or named a saved workflow; for a single delegation use delegate instead. " +
@@ -84,7 +91,7 @@ func (t *WorkflowTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"start", "status", "cancel", "save"},
+				"enum":        []string{actionStart, actionStatus, ActionCancel, actionSave},
 				"description": "start creates and advances a run; status reads a run projection; cancel stops outstanding workers; save writes a definition to the selected scope after user confirmation. Defaults to start.",
 			},
 			"plan": map[string]any{
@@ -129,7 +136,6 @@ func (t *WorkflowTool) IsAvailable() bool {
 }
 
 type workflowArgs struct {
-	Action       string                     `json:"action,omitempty"`
 	Plan         json.RawMessage            `json:"plan,omitzero"`
 	WorkflowName string                     `json:"workflow_name,omitempty"`
 	Inputs       map[string]json.RawMessage `json:"inputs,omitempty"`
@@ -140,6 +146,25 @@ type workflowArgs struct {
 	Overwrite    bool                       `json:"overwrite,omitzero"`
 }
 
+// ToolAction reads the same case-sensitive key as schema validation. A
+// different spelling may be stripped between the permission check and execution.
+func ToolAction(raw json.RawMessage) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	if value, ok := fields["action"]; ok {
+		var action string
+		if err := json.Unmarshal(value, &action); err != nil {
+			return "", err
+		}
+		if action = strings.TrimSpace(action); action != "" {
+			return action, nil
+		}
+	}
+	return actionStart, nil
+}
+
 func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
 	if t == nil || t.runner == nil {
 		return "", fmt.Errorf("workflow runner is not configured")
@@ -147,19 +172,18 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 	if !t.runner.WorkflowAllowsCaller(ctx) {
 		return "", fmt.Errorf("workflow is only available to the main agent")
 	}
+	action, err := ToolAction(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
 	var args workflowArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	action := strings.TrimSpace(args.Action)
-	if action == "" {
-		action = "start"
-	}
 
 	var run *RunRecord
-	var err error
 	switch action {
-	case "start":
+	case actionStart:
 		if len(args.Plan) == 0 && strings.TrimSpace(args.WorkflowName) == "" {
 			return "", fmt.Errorf("plan or workflow_name is required for action=start")
 		}
@@ -181,17 +205,17 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 			}
 		}
 		run, err = t.runner.RunWorkflow(ctx, def, args.Inputs)
-	case "status":
+	case actionStatus:
 		if strings.TrimSpace(args.RunID) == "" {
 			return "", fmt.Errorf("run_id is required for action=status")
 		}
 		run, err = t.runner.WorkflowStatus(ctx, args.RunID)
-	case "cancel":
+	case ActionCancel:
 		if strings.TrimSpace(args.RunID) == "" {
 			return "", fmt.Errorf("run_id is required for action=cancel")
 		}
 		run, err = t.runner.CancelWorkflow(ctx, args.RunID, args.Reason)
-	case "save":
+	case actionSave:
 		if !args.ConfirmSave {
 			return "", fmt.Errorf("confirm_save=true is required for action=save; only set it when the user explicitly asked to save the workflow")
 		}

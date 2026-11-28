@@ -151,7 +151,7 @@ func TestWorkflowRestoreElementIntent(t *testing.T) {
 	want := x.started[2]
 	n.TaskID, n.Status = "", NodeStatusDispatching
 	delete(x.byKey, n.SemanticKey)
-	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{r.RunID: r}); err != nil {
+	if err := SaveRun(e.sessionDir, r); err != nil {
 		t.Fatal(err)
 	}
 	e = NewEngine(e.sessionDir, x)

@@ -103,13 +103,13 @@ func newTestEngine(t *testing.T, exec Executor) *Engine {
 	return NewEngine(t.TempDir(), exec)
 }
 
-func TestCreateRunDoesNotOverwriteWorkflowIndexAfterLoadFailure(t *testing.T) {
+func TestCreateRunDoesNotWriteAfterLoadFailure(t *testing.T) {
 	dir := t.TempDir()
-	path := workflowRunsPath(dir)
+	path := testRunPath(dir, "wf")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	original := []byte(`{"wf":null}`)
+	original := []byte(`null`)
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -129,9 +129,9 @@ func TestCreateRunDoesNotOverwriteWorkflowIndexAfterLoadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(after) != string(original) {
-		t.Fatalf("workflow index changed after failed load: got %s, want %s", after, original)
+		t.Fatalf("workflow record changed after failed load: got %s, want %s", after, original)
 	}
-	if err := SaveRuns(dir, map[string]*RunRecord{}); err != nil {
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.RestoreRuns(LoadRuns(dir)); err != nil {
@@ -246,7 +246,7 @@ func (x bindingFailureExecutor) StartTask(ctx context.Context, req StartTaskRequ
 func TestSchedulerObservesTaskAfterBindingWriteFailure(t *testing.T) {
 	exec := newRecordingExecutor()
 	e := newTestEngine(t, exec)
-	dir := filepath.Dir(workflowRunsPath(e.sessionDir))
+	dir := filepath.Join(e.sessionDir, workflowRunsDir)
 	backup := dir + ".backup"
 	e.exec = bindingFailureExecutor{exec, func() {
 		if err := os.Rename(dir, backup); err != nil {
@@ -301,7 +301,7 @@ func TestSchedulerObservesTaskAfterBindingWriteFailure(t *testing.T) {
 func TestSchedulerNoOpDoesNotRewriteRuns(t *testing.T) {
 	e := newTestEngine(t, nil)
 	run, _ := startTwoNodeRun(t, e)
-	path := workflowRunsPath(e.sessionDir)
+	path := testRunPath(e.sessionDir, run.RunID)
 	stamp := time.Unix(1234567890, 0)
 	if err := os.Chtimes(path, stamp, stamp); err != nil {
 		t.Fatal(err)
@@ -319,10 +319,66 @@ func TestSchedulerNoOpDoesNotRewriteRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !stat.ModTime().Equal(stamp) {
-		t.Fatalf("no-op replaced persisted runs: mtime = %v, want %v", stat.ModTime(), stamp)
+		t.Fatalf("no-op replaced persisted run: mtime = %v, want %v", stat.ModTime(), stamp)
 	}
 	if got := e.Snapshot(run.RunID).UpdatedAt; !got.Equal(run.UpdatedAt) {
 		t.Fatalf("no-op changed run timestamp from %v to %v", run.UpdatedAt, got)
+	}
+}
+
+func TestSchedulerAdvanceLeavesHistoricalRecordsUntouched(t *testing.T) {
+	dir := t.TempDir()
+	history := &RunRecord{
+		RunID: "finished", Name: "previous", Status: RunStatusSucceeded,
+		Definition: &Definition{Nodes: []Node{{ID: "inspect"}}},
+		Nodes:      map[string]*NodeRun{"inspect": {ID: "inspect", Agent: "reviewer", TaskID: "previous-task", Status: NodeStatusSucceeded}},
+		Agents:     map[string]AgentCapture{"reviewer": {Name: "reviewer", Fingerprint: "previous"}},
+	}
+	if err := SaveRun(dir, history); err != nil {
+		t.Fatal(err)
+	}
+	path := testRunPath(dir, history.RunID)
+	stamp := time.Unix(1234567890, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(dir, nil)
+	if err := e.RestoreRuns(LoadRuns(dir)); err != nil {
+		t.Fatal(err)
+	}
+	run, exec := startTwoNodeRun(t, e)
+	if err := observeAndDispatch(t.Context(), e, exec.succeed(run.Nodes["inspect"].TaskID, `{"findings":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	verify := e.Snapshot(run.RunID).Nodes["verify"]
+	if verify.Status != NodeStatusRunning || verify.TaskID == "" {
+		t.Fatalf("dependent was not admitted: %+v", verify)
+	}
+	if err := observeAndDispatch(t.Context(), e, exec.succeed(verify.TaskID, `{"confirmed":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	stat, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stat.ModTime().Equal(stamp) {
+		t.Fatal("advancing another run rewrote a historical record")
+	}
+	if len(e.activeRuns()) != 0 || len(e.ActiveProgressSnapshot()) != 0 {
+		t.Fatal("a finished run remained active")
+	}
+	capture, bound, err := e.AgentCaptureForTask(TaskRef{TaskID: "previous-task"})
+	if err != nil || !bound || capture != history.Agents["reviewer"] {
+		t.Fatalf("historical task role = %+v, bound = %t, error = %v", capture, bound, err)
+	}
+	fresh := NewEngine(dir, exec)
+	if err := fresh.RestoreRuns(LoadRuns(dir)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{history.RunID, run.RunID} {
+		if record := fresh.Snapshot(id); record == nil || record.Status != RunStatusSucceeded {
+			t.Fatalf("restored run %q = %+v, want succeeded", id, record)
+		}
 	}
 }
 
@@ -428,19 +484,20 @@ func TestSchedulerWaitsForDurableCancellation(t *testing.T) {
 		pending.Nodes["verify"].Status != NodeStatusCancelled {
 		t.Fatalf("pending cancellation state = %+v", pending)
 	}
-	beforeRetry, err := os.ReadFile(workflowRunsPath(e.sessionDir))
+	path := testRunPath(e.sessionDir, run.RunID)
+	beforeRetry, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Cancel(run.RunID, "user stopped"); !errors.Is(err, ErrCancellationPending) {
 		t.Fatalf("retry Cancel error = %v, want pending cancellation", err)
 	}
-	afterRetry, err := os.ReadFile(workflowRunsPath(e.sessionDir))
+	afterRetry, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(afterRetry) != string(beforeRetry) {
-		t.Fatal("unchanged cancellation retry rewrote runs.json")
+		t.Fatal("unchanged cancellation retry rewrote the record")
 	}
 	state := TaskState{TaskID: run.Nodes["inspect"].TaskID, State: "cancelled", Summary: "user stopped"}
 	if err := e.ObserveTask(state); err != nil {
@@ -502,7 +559,7 @@ func TestRestoreAdoptsTaskWithUnknownAdmissionResult(t *testing.T) {
 	fresh := restored.Snapshot(run.RunID)
 	fresh.Nodes["inspect"].TaskID = ""
 	fresh.Nodes["inspect"].Status = NodeStatusDispatching
-	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{run.RunID: fresh}); err != nil {
+	if err := SaveRun(e.sessionDir, fresh); err != nil {
 		t.Fatal(err)
 	}
 	if err := restored.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
@@ -543,7 +600,7 @@ func TestRestoreReissuesSameSemanticKey(t *testing.T) {
 	fresh := freshEngine.Snapshot(run.RunID)
 	fresh.Nodes["inspect"].TaskID = ""
 	fresh.Nodes["inspect"].Status = NodeStatusDispatching
-	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{run.RunID: fresh}); err != nil {
+	if err := SaveRun(e.sessionDir, fresh); err != nil {
 		t.Fatal(err)
 	}
 	if err := freshEngine.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
@@ -598,7 +655,7 @@ func TestWorkflowChangedRoleBlocksRestore(t *testing.T) {
 	e := newTestEngine(t, nil)
 	r, x := startTwoNodeRun(t, e)
 	r.Agents["verifier"] = AgentCapture{Name: "verifier", Fingerprint: "previous"}
-	if err := SaveRuns(e.sessionDir, map[string]*RunRecord{r.RunID: r}); err != nil {
+	if err := SaveRun(e.sessionDir, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.RestoreRuns(LoadRuns(e.sessionDir)); err != nil {
@@ -618,12 +675,13 @@ func TestRunRecordSurvivesProcessRestart(t *testing.T) {
 	exec := newRecordingExecutor()
 	e := NewEngine(dir, exec)
 	def := validDefinition(t)
-	if _, err := createAndDispatch(t.Context(), e, def, map[string]json.RawMessage{
+	run, err := createAndDispatch(t.Context(), e, def, map[string]json.RawMessage{
 		"files": json.RawMessage(`["a.go"]`),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "workflows", "runs.json"))
+	data, err := os.ReadFile(testRunPath(dir, run.RunID))
 	if err != nil {
 		t.Fatalf("run record not written: %v", err)
 	}

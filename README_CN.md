@@ -108,7 +108,7 @@ chord
 ## 功能
 
 - [多 Agent 并行](./docs/usage_CN.md#多-agent-与焦点切换)：[定义子 Agent 角色并授予主 Agent 委派权限](./docs/configuration_CN.md#agent-配置)后，主 Agent 可把子任务交给子 Agent 并行处理，按 <kbd>Shift</kbd>+<kbd>Tab</kbd> 切换查看。
-- [声明式工作流](./docs/configuration_CN.md#声明式工作流)：在全局配置中开启后，用 `/workflow` 运行已保存的计划。主 Agent 空闲时，状态栏显示进度；打开 `/status` 可查看节点正在等待哪些上游。
+- [声明式工作流](./docs/configuration_CN.md#声明式工作流)：在全局配置中开启后，用 `/workflow` 运行已保存的计划。欢迎页显示活跃运行中已结束的节点数和总数；打开 `/status` 可查看节点正在等待哪些上游。
 - [模型自动切换](./docs/configuration_CN.md#模型池)：用模型池组合多个服务商和模型，请求失败时自动换下一个。
 - Chord 每次请求前都会剪裁过时的工具输出。模型记录好续跑状态后可以主动提交 checkpoint，用量达到阈值时由自动压缩兜底。[上下文管理](./docs/context-management_CN.md)
 - [执行前可审批](./docs/permissions-and-safety_CN.md)：按工具和命令设置 `allow` / `ask` / `deny` 规则，决定哪些操作要先确认。

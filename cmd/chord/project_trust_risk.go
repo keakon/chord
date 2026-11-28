@@ -286,6 +286,11 @@ func compareConfigHazards(base, applied *config.Config) []projectTrustHazard {
 			Detail: detail,
 		})
 	}
+	out = append(out, compareModelPoolHazards(base.ModelPools, applied.ModelPools)...)
+	if hazard, changed := compareMemoryHazard(base, applied); changed {
+		out = append(out, hazard)
+	}
+	out = append(out, compareHostedToolHazards(base, applied)...)
 	return out
 }
 

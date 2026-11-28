@@ -876,8 +876,9 @@ Common uses include:
 ### Trust gate for project configuration
 
 Chord only asks for confirmation when the project layer changes something
-that can start a process, redirect traffic, or rewrite another control. At
-discovery it compares the project declarations against the configuration
+that can start a process, redirect requests, send session history to a model,
+or change an existing control. At discovery it compares the project
+declarations against the configuration
 that would be in effect without them (global config plus built-in roles and
 global commands/skills). A layer with no such high-risk change is applied
 silently — new guidance-only agents, new commands, and ordinary skills are guidance that
@@ -888,6 +889,16 @@ The changes that require confirmation are:
 
 - MCP servers, hooks, LSP servers, and provider/proxy/web-fetch changes that
   start local processes or send traffic to project-declared endpoints.
+- Changes to the ordered targets in `model_pools`, or to which pools are
+  defined, even when every provider and model is already configured globally.
+- Enabling automatic memory extraction or changing its dedicated route while
+  extraction is enabled. Chord may send eligible prior project sessions to the
+  named `memory.model_pool` or, when no dedicated pool is set, to the current
+  main agent model pool.
+- Changes to an enabled hosted tool's effective settings, such as its prompt,
+  provider declaration, request options, or model pool. The prompt names the
+  tool, affected targets, and kind of change without showing the hosted prompt,
+  raw declaration, or header values.
 - An agent that widens an existing role's permission, changes its rules in
   a way Chord cannot prove more restrictive, or declares its own MCP servers.
   Rule order matters; removing a restriction can widen access.
@@ -1608,9 +1619,9 @@ workflow:
 
 Once enabled, the `workflow` tool is available to the main agent when at least one `mode: subagent` agent can be delegated. Ask for a workflow explicitly: for a single task, use `delegate` instead. A workflow plan declares `version: 1`, a name, optional inputs, limits, and nodes with `id`, `agent` (an existing SubAgent name), `prompt`, optional `depends_on`, `input` mappings, and `result_schema`. Input mappings use JSON Pointers such as `/files` to project workflow inputs or upstream structured results into each node's input. Chord validates the graph before starting any worker: unknown agents, cycles, bad schema, or limits above the runtime ceiling are rejected.
 
-Each node becomes an ordinary SubAgent task with a durable workflow attempt key. Node results are checked against `result_schema` before dependents start; failed nodes skip their descendants while independent branches continue. The tool returns a `run_id` immediately, and `status` / `cancel` act on that durable run. Runs are stored in session state, not in the project. Chord's existing task and mailbox paths carry progress and completion; the workflow adds no separate worker state and grants no extra permissions.
+Each node becomes an ordinary SubAgent task with a durable workflow attempt key. Node results are checked against `result_schema` before dependents start; failed nodes skip their descendants while independent branches continue. The tool returns a `run_id` immediately. Runs are stored in session state, and `workflow` with `action: "status"` can query them by ID even after they finish. Chord's existing task and mailbox paths carry progress and completion; the workflow adds no separate worker state and grants no extra permissions.
 
-After `cancel`, the run may show `cancelling`. It becomes `cancelled` once the outstanding tasks and their descendants have settled and any external worker has been confirmed to exit.
+`workflow` with `action: "cancel"` follows both the `workflow` and `cancel` permission rules. A deny blocks the call; an ask requires confirmation under the usual permission policy. After an accepted cancellation, the run may show `cancelling`. It becomes `cancelled` once the outstanding tasks and their descendants have settled and any external worker has been confirmed to exit.
 
 `depends_on` controls when a node can start. Use `input` to pass the results it needs. For example, add these fields to a node that summarizes the `inspect` node's findings:
 
@@ -1624,7 +1635,7 @@ Create or edit the YAML with `write`, `edit`, `apply_patch`, or your editor. Use
 
 Type `/workflow` in the main TUI to list saved definitions. Type part of a name to filter the list, or use the arrow keys to highlight a workflow. Enter runs the highlighted workflow; Tab fills in its name without running it. If both scopes contain `review`, select `project:review` or `global:review`. Chord asks for declared inputs before starting. For a one-time run, ask the main agent to run a workflow without saving it. The agent calls `workflow` with `action: "start"` and an inline `plan` instead of a saved `workflow_name`.
 
-While the main agent is idle, the status bar shows the number of finished nodes out of the total. Open `/status` and look under `WORKFLOWS` for each node's state and dependencies. A pending node lists the upstream nodes it is still waiting for. Chord shows a notification when a run ends. The sidebar shows a workflow reminder only when a node needs to resume. Use `Shift+Tab` to focus the interrupted worker and press Enter with an empty input to continue it. Chord reuses that task and does not rerun completed nodes.
+The welcome view shows finished and total nodes for active runs. Finished nodes include failed, skipped, and cancelled nodes, and a `for_each` group counts as a node even though it has no worker of its own. Open `/status` and look under `WORKFLOWS` for each node's state and dependencies. A pending node lists the upstream nodes it is still waiting for. Chord shows a notification when a run ends. The sidebar shows a workflow reminder only when a node needs to resume. Use `Shift+Tab` to focus the interrupted worker and press Enter with an empty input to continue it. Chord reuses that task and does not rerun completed nodes.
 
 If the interrupted worker's role definition has changed, the task cannot resume. Restore the role definition it started with, or start a new workflow run to use the changed role.
 

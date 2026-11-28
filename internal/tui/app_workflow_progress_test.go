@@ -22,8 +22,7 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 	assertWorkflowStatusHidden := func() {
 		t.Helper()
 		lines := strings.Split(strings.TrimRight(terminaltext.StripANSI(m.View().Content), "\n"), "\n")
-		if got := lines[len(lines)-1]; strings.Contains(got, "Workflow") || strings.Contains(got, "0/5 done") ||
-			strings.Contains(got, "3/5 done") {
+		if got := lines[len(lines)-1]; strings.Contains(got, "Workflow") || strings.Contains(got, "nodes finished") {
 			t.Fatalf("workflow progress should not occupy the status line: %q", got)
 		}
 	}
@@ -34,7 +33,7 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 	}
 	welcome := terminaltext.StripANSI(m.View().Content)
 	if !strings.Contains(welcome, "Workflow running. You can continue chatting.") ||
-		!strings.Contains(welcome, "review · 0/5 tasks completed · 4 running") {
+		!strings.Contains(welcome, "review · 0/5 nodes finished · 4 running") {
 		t.Fatalf("empty-session welcome should show active workflow progress:\n%s", welcome)
 	}
 	progress.Progress.Done, progress.Progress.Running, progress.Progress.NeedsResume = 3, 0, 1
@@ -45,7 +44,7 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 	m.handleAgentEvent(agentEventMsg{event: progress})
 	assertWorkflowStatusHidden()
 	welcome = terminaltext.StripANSI(m.View().Content)
-	if !strings.Contains(welcome, "review · 3/5 tasks completed · 1 need resume") {
+	if !strings.Contains(welcome, "review · 3/5 nodes finished · 1 need resume") {
 		t.Fatalf("empty-session welcome did not refresh workflow progress:\n%s", welcome)
 	}
 	if text := panel(); !strings.Contains(text, "resume needed: 1") || strings.Contains(text, "WORKFLOWS") {
@@ -70,10 +69,16 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 
 func TestWorkflowProgressScopesTerminalNoticeToSession(t *testing.T) {
 	m := NewModel(newInfoPanelAgent())
+	m.handleAgentEvent(agentEventMsg{event: agent.WorkflowRunChangedEvent{Epoch: 1, Progress: workflow.RunProgress{
+		RunID: "wf-1", Name: "review", Status: workflow.RunStatusRunning, Total: 1, NeedsResume: 1,
+	}}})
 	done := agent.WorkflowRunChangedEvent{Epoch: 1, Progress: workflow.RunProgress{
 		RunID: "wf-1", Name: "review", Status: workflow.RunStatusSucceeded, Total: 1, Done: 1,
 	}}
 	m.handleAgentEvent(agentEventMsg{event: done})
+	if m.workflowProgress.needsResume != 0 || len(m.renderWelcomeWorkflowLines(80)) != 0 {
+		t.Fatal("terminal workflow still appears in active progress")
+	}
 	if m.activeToast == nil || !strings.Contains(m.activeToast.Message, "review: succeeded") {
 		t.Fatal("terminal notice missing")
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/toolname"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/workflow"
 )
 
 type toolArgsAbnormality struct {
@@ -80,6 +81,13 @@ func applyConfirmedArgsEdits(registry *tools.Registry, ruleset permission.Rulese
 	decision := evaluateToolPermissionInDirWithContext(ruleset, toolName, edited, scope, pctx)
 	if decision.Action == permission.ActionDeny {
 		return nil, wrapEditedArgsPermissionDenied(toolName)
+	}
+	if tools.NormalizeName(toolName) == tools.NameWorkflow && decision.Action == permission.ActionAsk {
+		before, _ := workflow.ToolAction(llm.UnwrapToolArgs(original))
+		after, _ := workflow.ToolAction(llm.UnwrapToolArgs(edited))
+		if before != workflow.ActionCancel && after == workflow.ActionCancel && cancelPermissionRule(ruleset).Action == permission.ActionAsk {
+			return nil, fmt.Errorf("edited arguments for tool %q introduce a workflow cancellation that requires separate confirmation: %w", toolName, errToolRequiresConfirmation)
+		}
 	}
 	return edited, nil
 }

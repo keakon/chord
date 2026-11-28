@@ -30,6 +30,9 @@ type Rule struct {
 	Permission string // tool name pattern (e.g., "Shell", "Skill", "*")
 	Pattern    string // sub-command/argument pattern (e.g., "rm *", "go-expert", "*")
 	Action     Action
+	// MatchedTool is set on confirmation copies when one rule can govern
+	// several capabilities and the picker needs the one actually evaluated.
+	MatchedTool string `json:"-" yaml:"-"`
 	// Set only on execution copies; never part of permission configuration.
 	relaxScopedDeny bool
 }

@@ -517,19 +517,11 @@ func (p *ProviderConfig) ResponsesCompat(modelID string) *config.ResponsesCompat
 }
 
 // HostedToolsCompat resolves the hosted_tools catalog entries enabled for a
-// target. A non-empty model-level list replaces the provider default; an
-// absent list inherits it; an explicit empty list disables all hosted tools. An unconfigured pair
-// returns nil, which callers treat as "no hosted tools enabled".
+// target and returns a copy. An explicit empty list disables all hosted tools.
 func (p *ProviderConfig) HostedToolsCompat(modelID string) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if model, ok := p.models[modelID]; ok && model.Compat != nil && model.Compat.HostedTools != nil {
-		return slices.Clone(*model.Compat.HostedTools)
-	}
-	if p.compat != nil && p.compat.HostedTools != nil {
-		return slices.Clone(*p.compat.HostedTools)
-	}
-	return nil
+	return slices.Clone(config.ResolveHostedToolsCompat(p.compat, p.models[modelID].Compat))
 }
 
 // ApplyPatchCompat resolves provider defaults with model-level overrides for

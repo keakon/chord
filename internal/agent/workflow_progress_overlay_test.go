@@ -45,9 +45,9 @@ func TestWorkflowProgressOverlayTracksMultipleActiveRuns(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Active workflow runtime snapshot",
-		`run_id="wf-migrate" name="migration" status="cancelling" tasks=0/1 done, running=0, needs_resume=1`,
+		`run_id="wf-migrate" name="migration" status="cancelling" nodes=0/1 finished, running=0, needs_resume=1`,
 		`node="verify" status="needs_resume"`,
-		`run_id="wf-review" name="code-review" status="running" tasks=0/2 done, running=1, needs_resume=0`,
+		`run_id="wf-review" name="code-review" status="running" nodes=0/2 finished, running=1, needs_resume=0`,
 		`node="combine" status="pending" waiting_for=["inspect"]`,
 	} {
 		if !strings.Contains(overlays[0].Content, want) {

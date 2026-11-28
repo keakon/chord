@@ -167,6 +167,7 @@ Chord 在**请求发出之前**匹配模型给出的 URL，并在跟随每次 HT
   pattern 支持 glob，因此 `rev*` 可以覆盖所有名字以 `rev` 开头的目标。Delegate 工具 schema 是 SubAgent 名称与描述进入模型上下文的唯一位置：它的 `agent_type` enum 与描述只列出本角色可用的目标，因此被拒绝的目标对模型不可见；即使调用里强行写上了被拒绝的目标，也会在启动 worker 之前被拒绝。如果所有已配置的 SubAgent 目标都被拒绝，Delegate 会被隐藏。
 - `delegate` 也控制一组委派工作流。如果有效的通配 `deny` 将它整体禁用，Chord 还会禁用通过 `cancel` 取消 SubAgent、从 SubAgent 中隐藏嵌套的 `delegate` / `cancel`，并把 SubAgent 的 `notify` 限制为只通知自己的 owner，而不是任意指定目标。原因是取消或定向通知其他委派任务本身属于管理 delegated workstreams；如果禁用委派却允许这些片段，会形成一个不完整但仍可干扰委派工作的控制面。
 - 因此 `cancel` 依赖 `delegate`：即使配置了 `cancel: allow`，只要 `delegate` 被禁用，`cancel` 仍会被拒绝。若希望某个角色能取消委派工作，需要同时启用 `delegate` 和 `cancel`。
+- `workflow` 的 `action: "cancel"` 与取消普通委派任务一样，也检查 `cancel` 规则。只要 `workflow` 或 `cancel` 判定为拒绝，就不会停止节点；两者都不拒绝但至少一个要求审批时，按普通确认策略处理。`cancel` 规则不影响其他工作流动作。
 - `question: ask` 会被归一化为 `allow`。`question` 工具本身就是向用户提出结构化问题并等待回答；如果在提问前再加一次权限确认，只会产生重复弹窗，并不能降低最终决策风险。
 - 有两个控制工具不受纯通配规则约束，因为让它们变得可用的那个开关本身就是授权：`compact_context` 和 `done`。allowlist 角色的 `"*": deny` 既不会隐藏它们，也不会拦截其调用，否则用户启用了模型驱动压缩或开启了 loop，却发现毫无反应。只有**指名**该工具的规则才能覆盖这个默认：`deny` 移除工具，`ask` 保留工具但每次调用需确认，`allow` 与默认一致。像 `compact_*` 这样的窄匹配算指名，写成带参数形式的规则也算：这两个工具都不接受用于权限匹配的参数。它们也都没有对外副作用：一个收缩上下文，一个结束 loop，通配规则在这里没有可保护的能力。
 - YOLO 保持配置授予角色的能力范围。主代理的 `ask` 判定不再弹确认框，直接放行。只有工具的有效全范围规则为 `allow` 或 `ask` 时，才解除调用级 `deny`：例如，`shell: allow` 允许 YOLO 解除后面的 `"rm *": deny`。`"git *": allow` 这类窄范围授权不会授予范围之外的能力，只有拒绝规则的配置也不会产生授权。默认拒绝和白名单边界继续生效，工具名通配符及 `edit`/`apply_patch` 继承沿用普通权限检查的规则。只读角色仍然只读；需要更多能力时，修改角色规则或切换角色。关闭 YOLO 即恢复配置中的判定。切换不改变系统提示词、工具描述、参数定义或可见性，也不重建请求前缀。
@@ -254,6 +255,8 @@ Chord 在**请求发出之前**匹配模型给出的 URL，并在跟随每次 HT
 项目级配置与能力声明——`.chord/config.yaml`、agent 定义、命令和 skill——都是仓库内容，不是用户设置。Chord 会把它们与「不应用项目层时生效的配置」比较，只有当改动会启动进程、重定向流量或改写其他控制时才要求确认：包括 MCP server、hooks、LSP server、provider / proxy 改动、放宽已有角色权限或无法证明更严格的权限变化、新增且自动允许工具调用的 agent、外部 agent backend 启动声明、命令或 skill 覆盖全局同名项，以及带 fork 上下文或工具授权的 skill。无法解析的声明同样需要确认。新增的纯指导型代理、新增命令和普通 skill 不需要确认即可生效——它们属于你在使用时可选择调用或拒绝的参考内容。需要确认时，提示会在「需要你批准的项目配置改动」下逐条列出具体变化；拒绝或关闭提示，就按不带项目层的方式启动。
 
 权限比较保留规则顺序和限制。外部 agent 的 `backend.command`、`launch_args`、`env` 会在委派时启动本地进程，角色的工具规则不约束进程本身。配置、代理定义和命令模板使用与评估、披露相同的字节加载，后续文件编辑不能在启动期间替换已审阅内容。
+
+模型池路由变化、启用自动抽取符合条件的项目历史会话或改变抽取路由，以及改动已启用托管工具的生效设置，也需要确认。即使项目只用全局配置中已有的 provider，这些规则也适用。
 
 需要授权时，授权按内容绑定这批声明文件：新增、删除或修改其中任何一个，若改动属于高危就要重新确认。低风险项目层不保存授权，每次启动都会重新评估；因此后续引入高危改动，或全局基线变化使同一 delta 升级为高危，仍会被拦下。记录以 `project-trust.json` 保存在你的 state 目录中（默认 `~/.local/state/chord/project-trust.json`，设置 `CHORD_STATE_DIR` 时为 `$CHORD_STATE_DIR/project-trust.json`）；`chord doctor config` 可以查看状态和存储路径，`chord doctor config --revoke-project-trust` 撤销授权。非交互入口（`chord headless`、ACP、`chord mcp login`，以及 `chord auth` 的 provider 登录与刷新流程）遇到未授权的高危项目层会拒绝应用并退出，同时给出处理说明；`--skip-project-config` 与 `--trust-project-config` 提供单次运行的替代方式。
 

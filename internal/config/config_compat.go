@@ -37,6 +37,18 @@ type ProviderCompatConfig struct {
 	HostedTools         *[]string                        `json:"hosted_tools,omitzero" yaml:"hosted_tools,omitempty"`
 }
 
+// ResolveHostedToolsCompat returns the configured list without copying it.
+// A model list replaces the provider default, including an explicit empty list.
+func ResolveHostedToolsCompat(provider *ProviderCompatConfig, model *ModelCompatConfig) []string {
+	if model != nil && model.HostedTools != nil {
+		return *model.HostedTools
+	}
+	if provider != nil && provider.HostedTools != nil {
+		return *provider.HostedTools
+	}
+	return nil
+}
+
 // AnthropicCompatConfig controls which optional Messages-API request shapes
 // Chord emits for a provider.
 type AnthropicCompatConfig struct {

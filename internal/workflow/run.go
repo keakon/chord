@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -84,89 +85,120 @@ type RunRecord struct {
 	UpdatedAt  time.Time                  `json:"updated_at"`
 }
 
-func workflowRunsPath(sessionDir string) string {
-	return filepath.Join(strings.TrimSpace(sessionDir), "workflows", "runs.json")
-}
+const workflowRunsDir = "workflows/runs"
 
-// LoadRuns reads the run index. A missing file is an empty store; a corrupt
-// file degrades only this slice of coordination state, matching the restore
-// behavior of the task registry and settlement journal.
+// LoadRuns reads the run records. A missing directory is an empty store; a
+// corrupt record degrades only this slice of coordination state, matching the
+// restore behavior of the task registry and settlement journal.
 func LoadRuns(sessionDir string) (map[string]*RunRecord, error) {
-	path := workflowRunsPath(sessionDir)
-	data, err := os.ReadFile(path)
+	runs := make(map[string]*RunRecord)
+	root, err := os.OpenRoot(strings.TrimSpace(sessionDir))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return map[string]*RunRecord{}, nil
+			return runs, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("open workflow session directory: %w", err)
 	}
-	if len(strings.TrimSpace(string(data))) == 0 {
-		return map[string]*RunRecord{}, nil
+	defer root.Close()
+	dir, err := root.OpenRoot(filepath.FromSlash(workflowRunsDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return runs, nil
+		}
+		return nil, fmt.Errorf("open workflow runs directory: %w", err)
 	}
-	var runs map[string]*RunRecord
-	if err := json.Unmarshal(data, &runs); err != nil {
-		return nil, fmt.Errorf("decode workflow runs: %w", err)
+	defer dir.Close()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return nil, fmt.Errorf("list workflow runs: %w", err)
 	}
-	if runs == nil {
-		runs = map[string]*RunRecord{}
-	}
-	for id, run := range runs {
-		if run == nil {
-			return nil, fmt.Errorf("validate workflow runs: run %q is null", id)
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok {
+			continue
 		}
-		if id == "" || run.RunID != id {
-			return nil, fmt.Errorf("validate workflow runs: run key %q does not match run_id %q", id, run.RunID)
+		if !entry.Type().IsRegular() {
+			return nil, fmt.Errorf("workflow record %q is not a regular file", entry.Name())
 		}
-		if run.Definition == nil {
-			return nil, fmt.Errorf("validate workflow runs: run %q has no definition", id)
+		data, err := dir.ReadFile(entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("read workflow run %q: %w", id, err)
 		}
-		if run.Nodes == nil {
-			return nil, fmt.Errorf("validate workflow runs: run %q has no nodes", id)
+		var run *RunRecord
+		if err := json.Unmarshal(data, &run); err != nil {
+			return nil, fmt.Errorf("decode workflow run %q: %w", id, err)
 		}
-		for nodeID, node := range run.Nodes {
-			if node == nil || node.ID != nodeID || node.Count < 0 || node.Count > MaxNodesCap {
-				return nil, fmt.Errorf("validate workflow runs: run %q has invalid node %q", id, nodeID)
-			}
-			// Disk indentation must not change a reissued admission payload.
-			if len(node.Input) > 0 {
-				node.Input, err = jsonx.Marshal(node.Input)
-				if err != nil {
-					return nil, fmt.Errorf("restore input for node %q: %w", nodeID, err)
-				}
-			}
-			if node.Status == NodeStatusExpanded {
-				for i := 0; i < node.Count; i++ {
-					if run.Nodes[fmt.Sprintf("%s[%d]", nodeID, i)] == nil {
-						return nil, fmt.Errorf("validate workflow runs: run %q is missing expanded node %s[%d]", id, nodeID, i)
-					}
-				}
-			}
+		if err := validateRestoredRun(id, run); err != nil {
+			return nil, fmt.Errorf("restore workflow run %q: %w", id, err)
 		}
-		for i := range run.Definition.Nodes {
-			node := &run.Definition.Nodes[i]
-			if run.Nodes[node.ID] == nil {
-				return nil, fmt.Errorf("validate workflow runs: run %q is missing node %q", id, node.ID)
-			}
-			if len(node.ResultSchema) > 0 {
-				node.ResultSchema, err = jsonx.Marshal(node.ResultSchema)
-				if err != nil {
-					return nil, fmt.Errorf("restore result schema for node %q: %w", node.ID, err)
-				}
-			}
-		}
+		runs[id] = run
 	}
 	return runs, nil
 }
 
-// SaveRuns atomically replaces the run index. The caller owns serialization.
-func SaveRuns(sessionDir string, runs map[string]*RunRecord) error {
-	path := workflowRunsPath(sessionDir)
-	data, err := jsonx.MarshalIndent(runs, "", "  ")
+func validateRestoredRun(id string, run *RunRecord) error {
+	if run == nil {
+		return fmt.Errorf("record is null")
+	}
+	if id == "" || run.RunID != id {
+		return fmt.Errorf("run_id %q does not match its file name", run.RunID)
+	}
+	if run.Definition == nil {
+		return fmt.Errorf("no definition")
+	}
+	if run.Nodes == nil {
+		return fmt.Errorf("no nodes")
+	}
+	for nodeID, node := range run.Nodes {
+		if node == nil || node.ID != nodeID || node.Count < 0 || node.Count > MaxNodesCap {
+			return fmt.Errorf("invalid node %q", nodeID)
+		}
+		// Disk indentation must not change a reissued admission payload.
+		if len(node.Input) > 0 {
+			input, err := jsonx.Marshal(node.Input)
+			if err != nil {
+				return fmt.Errorf("restore input for node %q: %w", nodeID, err)
+			}
+			node.Input = input
+		}
+		if node.Status == NodeStatusExpanded {
+			for i := range node.Count {
+				if run.Nodes[elementID(nodeID, i)] == nil {
+					return fmt.Errorf("missing expanded node %s[%d]", nodeID, i)
+				}
+			}
+		}
+	}
+	for i := range run.Definition.Nodes {
+		node := &run.Definition.Nodes[i]
+		if run.Nodes[node.ID] == nil {
+			return fmt.Errorf("missing node %q", node.ID)
+		}
+		if len(node.ResultSchema) > 0 {
+			schema, err := jsonx.Marshal(node.ResultSchema)
+			if err != nil {
+				return fmt.Errorf("restore result schema for node %q: %w", node.ID, err)
+			}
+			node.ResultSchema = schema
+		}
+	}
+	return nil
+}
+
+// SaveRun atomically replaces only this run's record. The caller owns serialization.
+func SaveRun(sessionDir string, run *RunRecord) error {
+	name := run.RunID + ".json"
+	if run.RunID == "" || !filepath.IsLocal(name) || strings.ContainsAny(run.RunID, `/\`) {
+		return fmt.Errorf("invalid workflow run_id %q", run.RunID)
+	}
+	root := strings.TrimSpace(sessionDir)
+	path := filepath.Join(root, workflowRunsDir, name)
+	data, err := jsonx.MarshalIndent(run, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode workflow runs: %w", err)
+		return fmt.Errorf("encode workflow run %q: %w", run.RunID, err)
 	}
 	data = append(data, '\n')
-	return privatefs.WriteFileAtomic(sessionDir, path, data)
+	return privatefs.WriteFileAtomic(root, path, data)
 }
 
 func cloneRun(in *RunRecord) *RunRecord {

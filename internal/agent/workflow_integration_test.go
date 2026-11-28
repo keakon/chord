@@ -13,9 +13,11 @@ import (
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/externalsupervisor"
+	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
+	"github.com/keakon/chord/internal/permission/rulesuggest"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
@@ -60,10 +62,10 @@ func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	old, next := a.SessionDir(), t.TempDir()
 	for dir, id := range map[string]string{old: "run-A", next: "run-B"} {
-		if err := workflow.SaveRuns(dir, map[string]*workflow.RunRecord{id: {
+		if err := workflow.SaveRun(dir, &workflow.RunRecord{
 			RunID: id, Status: workflow.RunStatusFailed,
 			Definition: &workflow.Definition{}, Nodes: map[string]*workflow.NodeRun{},
-		}}); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -114,29 +116,115 @@ func TestWorkflowNodePoolAdmission(t *testing.T) {
 	}
 }
 
-func TestWorkflowCancelOnMainLoop(t *testing.T) {
-	a := newTestMainAgent(t, t.TempDir())
-	s := newControllableTestSubAgent(t, a, "adhoc-2")
-	r := &workflow.RunRecord{
-		RunID: "wf", Status: workflow.RunStatusRunning,
-		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "n"}}},
-		Nodes:      map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: s.taskID, Status: workflow.NodeStatusRunning}},
-	}
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
-		t.Fatal(err)
-	}
-	loopCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); _ = a.Run(loopCtx) }()
-	defer func() { stop(); <-done }()
-	ctx, timeout := context.WithTimeout(loopCtx, 2*time.Second)
-	defer timeout()
-	got, err := a.CancelWorkflow(ctx, "wf", "stop")
-	if err != nil || got.Status != workflow.RunStatusCancelled || s.State() != SubAgentStateCancelled {
-		t.Fatalf("cancel: %+v, %v, worker %s", got, err, s.State())
+func TestWorkflowCancelToolPermissions(t *testing.T) {
+	const cancelArgs = `{"action":"cancel","run_id":"wf","reason":"stop"}`
+	const statusArgs = `{"action":"status","run_id":"wf"}`
+	for _, tc := range []struct {
+		name, rules, args, edited string
+		yolo, unattended, rewrite bool
+		approve, cancelled        bool
+		confirms                  int
+		wantErr                   error
+		askTools                  []string
+		askPatterns               []string
+	}{
+		{name: "explicit deny", rules: "cancel: deny", wantErr: errToolPermissionDenied},
+		{name: "delegate disabled", rules: "delegate: deny\ncancel: allow", wantErr: errToolPermissionDenied},
+		{name: "allowlist default", rules: "'*': deny\ndelegate: allow", wantErr: errToolPermissionDenied},
+		{name: "workflow denied", rules: "workflow: deny\ncancel: allow", wantErr: errToolPermissionDenied},
+		{name: "allow", rules: "cancel: allow", cancelled: true},
+		{name: "approve", rules: "cancel: ask", approve: true, cancelled: true, confirms: 1, askTools: []string{tools.NameCancel}, askPatterns: []string{tools.NameCancel}},
+		{name: "reject", rules: "cancel: ask", confirms: 1, wantErr: errToolRejectedByUser, askTools: []string{tools.NameCancel}, askPatterns: []string{tools.NameCancel}},
+		{name: "wildcard cancel ask", rules: "'*': ask", approve: true, cancelled: true, confirms: 1, askTools: []string{tools.NameCancel}, askPatterns: []string{"*"}},
+		{name: "overlapping glob asks only for workflow", rules: "'*l*': {state: ask}\ncancel: allow", approve: true, cancelled: true, confirms: 1, askTools: []string{tools.NameWorkflow}, askPatterns: []string{"*l*"}},
+		{name: "overlapping glob asks only for cancel", rules: "'*l*': ask\nworkflow: allow", approve: true, cancelled: true, confirms: 1, askTools: []string{tools.NameCancel}, askPatterns: []string{"*l*"}},
+		{name: "overlapping glob asks for both", rules: "'*l*': ask", approve: true, cancelled: true, confirms: 1,
+			askTools: []string{tools.NameWorkflow, tools.NameCancel}, askPatterns: []string{"*l*", "*l*"}},
+		{name: "unattended", rules: "cancel: ask", unattended: true, wantErr: errToolAskPolicyDenied},
+		{name: "YOLO relaxes ask", rules: "cancel: ask", yolo: true, cancelled: true},
+		{name: "YOLO retains deny", rules: "cancel: deny", yolo: true, wantErr: errToolPermissionDenied},
+		{name: "status keeps its own permission", rules: "cancel: deny", args: statusArgs},
+		{name: "schema strips unknown action key", rules: "cancel: deny", args: `{"Action":"cancel","action":"status","run_id":"wf"}`},
+		{name: "last action matches execution", rules: "cancel: deny", args: `{"action":"status","action":"cancel","run_id":"wf"}`, wantErr: errToolPermissionDenied},
+		{name: "edit to denied cancel", rules: "workflow: ask\ncancel: deny", args: statusArgs, edited: cancelArgs, approve: true, confirms: 1, wantErr: errEditedArgsPermissionDeny, askTools: []string{tools.NameWorkflow}, askPatterns: []string{tools.NameWorkflow}},
+		{name: "edit to unapproved cancel", rules: "workflow: ask\ncancel: ask", args: statusArgs, edited: cancelArgs, approve: true, confirms: 1, wantErr: errToolRequiresConfirmation, askTools: []string{tools.NameWorkflow}, askPatterns: []string{tools.NameWorkflow}},
+		{name: "hook rewrites to cancel", rules: "cancel: deny", args: statusArgs, rewrite: true, wantErr: errToolPermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			a.ruleset = permissionRuleset(t, tc.rules)
+			a.SetInitialYoloMode(tc.yolo)
+			a.tools.Register(workflow.NewWorkflowTool(a))
+			s := newControllableTestSubAgent(t, a, "adhoc-2")
+			run := &workflow.RunRecord{
+				RunID: "wf", Status: workflow.RunStatusRunning,
+				Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "n"}}},
+				Nodes:      map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: s.taskID, Status: workflow.NodeStatusRunning}},
+			}
+			if err := workflow.SaveRun(a.sessionDir, run); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
+				t.Fatal(err)
+			}
+			confirms := 0
+			a.SetConfirmFunc(func(_ context.Context, name, args string, _, _ []string, matched, _ []permission.Rule) (ConfirmResponse, error) {
+				confirms++
+				if name != tools.NameWorkflow {
+					t.Errorf("confirmation tool = %q, want workflow", name)
+				}
+				var toolsMatched, patternsMatched []string
+				for _, rule := range matched {
+					toolsMatched = append(toolsMatched, rule.MatchedTool)
+					patternsMatched = append(patternsMatched, rule.Permission)
+				}
+				if !slices.Equal(toolsMatched, tc.askTools) || !slices.Equal(patternsMatched, tc.askPatterns) {
+					t.Errorf("matched rules = %v, want tools %v from patterns %v", matched, tc.askTools, tc.askPatterns)
+				}
+				var suggested []string
+				withSuggestions := slices.Clone(a.ruleset)
+				for _, candidate := range rulesuggest.Suggest(name, args, nil, matched, permission.PathScope{}) {
+					if !candidate.Default || candidate.Pattern != "*" {
+						t.Errorf("unexpected suggestion: %+v", candidate)
+					}
+					suggested = append(suggested, candidate.Tool)
+					withSuggestions = append(withSuggestions, permission.Rule{Permission: candidate.Tool, Pattern: candidate.Pattern, Action: permission.ActionAllow})
+				}
+				if !slices.Equal(suggested, tc.askTools) {
+					t.Errorf("suggested tools = %v, want %v", suggested, tc.askTools)
+				}
+				if decision := evaluateToolPermissionInDir(withSuggestions, name, json.RawMessage(args), permission.PathScope{}); decision.Action != permission.ActionAllow {
+					t.Errorf("same call with suggested permissions = %s, want allow", decision.Action)
+				}
+				return ConfirmResponse{Approved: tc.approve, FinalArgsJSON: tc.edited}, nil
+			})
+			ctx := startWorkflowTestLoop(t, a)
+			p := a.toolExecutionPipeline()
+			p.denyToolAsks = tc.unattended
+			if tc.rewrite {
+				p.fireHook = func(context.Context, string, uint64, string, map[string]any) (*hook.Result, error) {
+					return &hook.Result{Action: hook.ActionModify, Data: map[string]any{"args": json.RawMessage(cancelArgs)}}, nil
+				}
+			}
+			args := tc.args
+			if args == "" {
+				args = cancelArgs
+			}
+			result, err := p.execute(ctx, message.ToolCall{ID: "workflow", Name: tools.NameWorkflow, Args: json.RawMessage(args)}, true)
+			if !errors.Is(err, tc.wantErr) || confirms != tc.confirms {
+				t.Fatalf("tool error = %v, confirmations = %d; want %v, %d", err, confirms, tc.wantErr, tc.confirms)
+			}
+			wantStatus := workflow.RunStatusRunning
+			if tc.cancelled {
+				wantStatus = workflow.RunStatusCancelled
+			}
+			if got := a.workflowEngine.Snapshot("wf").Status; got != wantStatus || (s.State() == SubAgentStateCancelled) != tc.cancelled {
+				t.Fatalf("run = %s, worker = %s; want run = %s", got, s.State(), wantStatus)
+			}
+			if tc.wantErr != nil && result.ExecutionStarted {
+				t.Fatal("a refused call reached workflow execution")
+			}
+		})
 	}
 }
 
@@ -204,10 +292,10 @@ func TestWorkflowToolUsesMainRuntimeIdentity(t *testing.T) {
 	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
 	tool := workflow.NewWorkflowTool(a)
 	a.tools.Register(tool)
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
+	if err := workflow.SaveRun(a.sessionDir, &workflow.RunRecord{
 		RunID: "wf", Status: workflow.RunStatusSucceeded,
 		Definition: &workflow.Definition{}, Nodes: map[string]*workflow.NodeRun{},
-	}}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	a.restoreWorkflowRuns(workflow.LoadRuns(a.sessionDir))
@@ -236,7 +324,7 @@ func TestWorkflowTerminalRequiresDurableSettlement(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	task := "adhoc-2"
 	r := &workflow.RunRecord{RunID: "wf", Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "n"}}}, Status: workflow.RunStatusRunning, Nodes: map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: task, Status: workflow.NodeStatusRunning}}}
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
+	if err := workflow.SaveRun(a.sessionDir, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
@@ -298,7 +386,7 @@ func TestWorkflowTerminalPersistenceFailureRetries(t *testing.T) {
 		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "n"}}},
 		Nodes:      map[string]*workflow.NodeRun{"n": {ID: "n", TaskID: task, Status: workflow.NodeStatusRunning}},
 	}
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": r}); err != nil {
+	if err := workflow.SaveRun(a.sessionDir, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.workflowEngine.RestoreRuns(workflow.LoadRuns(a.sessionDir)); err != nil {
@@ -372,15 +460,15 @@ func TestWorkflowReconcileRetriesJournalFailureWithoutBlockingOtherRuns(t *testi
 	a := newTestMainAgent(t, t.TempDir())
 	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
 	const taskID, key = "task-inspect", "chordwf:run-A:inspect:1:worker"
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{
-		"run-A": {
+	for _, run := range []*workflow.RunRecord{
+		{
 			RunID: "run-A", Status: workflow.RunStatusRunning,
 			Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect"}}},
 			Nodes: map[string]*workflow.NodeRun{"inspect": {
 				ID: "inspect", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
 			}},
 		},
-		"run-B": {
+		{
 			RunID: "run-B", Status: workflow.RunStatusRunning,
 			Definition: &workflow.Definition{Nodes: []workflow.Node{{
 				ID: "inspect", When: &workflow.InputSource{From: "inputs", Path: "/enabled"},
@@ -388,8 +476,10 @@ func TestWorkflowReconcileRetriesJournalFailureWithoutBlockingOtherRuns(t *testi
 			Nodes:  map[string]*workflow.NodeRun{"inspect": {ID: "inspect", Status: workflow.NodeStatusPending}},
 			Inputs: map[string]json.RawMessage{"enabled": json.RawMessage(`false`)},
 		},
-	}); err != nil {
-		t.Fatal(err)
+	} {
+		if err := workflow.SaveRun(a.sessionDir, run); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a.restoreWorkflowRuns(workflow.LoadRuns(a.sessionDir))
 	a.setTaskRecords(map[string]*DurableTaskRecord{taskID: {
@@ -460,14 +550,14 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 		t.Fatal(captureErr)
 	}
 	const taskID, key = "task-inspect", "chordwf:wf:inspect:1:worker"
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
+	if err := workflow.SaveRun(a.sessionDir, &workflow.RunRecord{
 		RunID: "wf", Status: workflow.RunStatusRunning,
 		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect", Agent: "worker"}}},
 		Agents:     map[string]workflow.AgentCapture{"worker": capture},
 		Nodes: map[string]*workflow.NodeRun{"inspect": {
 			ID: "inspect", Agent: "worker", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
 		}},
-	}}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	record := &DurableTaskRecord{
@@ -531,14 +621,14 @@ func TestWorkflowRestoredParkedTaskRejectsChangedAgentRole(t *testing.T) {
 		t.Fatal(captureErr)
 	}
 	const taskID, key = "task-inspect", "chordwf:wf:inspect:1:worker"
-	if err := workflow.SaveRuns(a.sessionDir, map[string]*workflow.RunRecord{"wf": {
+	if err := workflow.SaveRun(a.sessionDir, &workflow.RunRecord{
 		RunID: "wf", Status: workflow.RunStatusRunning,
 		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect", Agent: "worker"}}},
 		Agents:     map[string]workflow.AgentCapture{"worker": capture},
 		Nodes: map[string]*workflow.NodeRun{"inspect": {
 			ID: "inspect", Agent: "worker", TaskID: taskID, SemanticKey: key, Status: workflow.NodeStatusRunning,
 		}},
-	}}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	record := &DurableTaskRecord{
@@ -626,13 +716,13 @@ func TestWorkflowCancellationAfterRestoreWaitsForDetachedChild(t *testing.T) {
 	if err := a.persistTaskRegistry(); err != nil {
 		t.Fatal(err)
 	}
-	if err := workflow.SaveRuns(dir, map[string]*workflow.RunRecord{"wf": {
+	if err := workflow.SaveRun(dir, &workflow.RunRecord{
 		RunID: "wf", Status: workflow.RunStatusCancelling, Reason: "stop",
 		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect"}}},
 		Nodes: map[string]*workflow.NodeRun{
 			"inspect": {ID: "inspect", TaskID: parent, SemanticKey: key, Status: workflow.NodeStatusRunning},
 		},
-	}}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.restoreSessionState(dir); err != nil {

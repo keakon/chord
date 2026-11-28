@@ -123,6 +123,20 @@ func Suggest(toolName, argsJSON string, needsApproval []string, needsApprovalRul
 		return suggestWebFetchPatterns(argsJSON)
 	case toolname.Delete:
 		return suggestDeletePatterns(argsJSON, needsApproval, scope)
+	case toolname.Workflow:
+		var candidates []Candidate
+		for _, rule := range needsApprovalRules {
+			switch rule.MatchedTool {
+			case toolname.Workflow, toolname.Cancel:
+				candidates = append(candidates, Candidate{
+					Tool: rule.MatchedTool, Pattern: "*", Summary: "any " + rule.MatchedTool + " call", Broad: true, Default: true,
+				})
+			}
+		}
+		if len(candidates) == 0 {
+			return []Candidate{{Pattern: "*", Summary: "any workflow call", Broad: true, Default: true}}
+		}
+		return normalizePatternCandidates(candidates)
 	case toolname.Read, toolname.ViewImage, toolname.Grep, toolname.Glob, toolname.Skill:
 		return normalizePatternCandidates([]Candidate{
 			{Pattern: "*", Summary: "any " + toolName + " call", Broad: true, Default: true},

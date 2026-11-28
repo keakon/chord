@@ -86,7 +86,7 @@ func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
 
 func (a *MainAgent) CancelWorkflow(ctx context.Context, runID, reason string) (*workflow.RunRecord, error) {
 	return a.callWorkflow(ctx, &workflowControlPayload{
-		Action: "cancel",
+		Action: workflow.ActionCancel,
 		RunID:  strings.TrimSpace(runID),
 		Reason: strings.TrimSpace(reason),
 	})

@@ -253,7 +253,7 @@ func (t HostedTool) Execute(ctx context.Context, raw json.RawMessage) (string, e
 			return "", err
 		}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, t.timeout())
+	runCtx, cancel := context.WithTimeout(ctx, t.spec.Timeout())
 	defer cancel()
 	obs, err := t.backend.Run(runCtx, t.spec.Name, args)
 	if err != nil {
@@ -265,9 +265,10 @@ func (t HostedTool) Execute(ctx context.Context, raw json.RawMessage) (string, e
 	return t.renderResult(ctx, obs)
 }
 
-func (t HostedTool) timeout() time.Duration {
-	if t.spec.TimeoutS > 0 {
-		return time.Duration(t.spec.TimeoutS) * time.Second
+// Timeout returns the effective budget, including the default for an unset timeout.
+func (s HostedToolSpec) Timeout() time.Duration {
+	if s.TimeoutS > 0 {
+		return time.Duration(s.TimeoutS) * time.Second
 	}
 	return defaultHostedToolTimeout
 }

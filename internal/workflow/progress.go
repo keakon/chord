@@ -77,15 +77,9 @@ func runProgress(run *RunRecord) RunProgress {
 // ActiveProgressSnapshot returns the latest progress for every nonterminal
 // run, ordered by run ID.
 func (e *Engine) ActiveProgressSnapshot() []RunProgress {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	ids := slices.Sorted(maps.Keys(e.runs))
-	out := make([]RunProgress, 0, len(ids))
-	for _, id := range ids {
-		run := e.runs[id]
-		if run == nil || runTerminal(run.Status) {
-			continue
-		}
+	runs := e.activeRuns()
+	out := make([]RunProgress, 0, len(runs))
+	for _, run := range runs {
 		out = append(out, runProgress(run))
 	}
 	return out
