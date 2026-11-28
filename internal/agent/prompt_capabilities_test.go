@@ -270,7 +270,12 @@ func TestMainAgentAvailableSkillsPromptBlockListsVisibleSkills(t *testing.T) {
 	a.loadedSkills = []*skill.Meta{{Name: "go-expert", Description: "Go language development expert", Location: "/tmp/go-expert/SKILL.md", RootDir: "/tmp/go-expert"}}
 
 	got := a.availableSkillsPromptBlock()
-	for _, want := range []string{"## Available Skills", "call `skill` before proceeding", "go-expert", "Go language development expert"} {
+	for _, want := range []string{
+		"## Available Skills", "call `skill` before proceeding", "go-expert", "Go language development expert",
+		"do not retrieve or use the denied instructions by other means",
+		"without the skill under existing instructions and permissions",
+		"requires the skill or an operation that is itself denied",
+	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("availableSkillsPromptBlock() missing %q in %q", want, got)
 		}

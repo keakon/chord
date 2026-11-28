@@ -101,7 +101,9 @@ type SkillListingEntry struct {
 // Available Skills block. The header counts against the section's byte
 // budget, so a diagnostic that measures the block has to use the very same
 // text instead of a shorter stand-in.
-const StartupSkillListingHeader = "## Available Skills\nThe `skill` tool can load additional skill instructions on demand. When a task clearly matches one of these skills, call `skill` before proceeding.\n\n"
+const StartupSkillListingHeader = "## Available Skills\nThe `skill` tool can load additional skill instructions on demand. When a task clearly matches one of these skills, call `skill` before proceeding. " +
+	"If loading is denied, do not retrieve or use the denied instructions by other means. " +
+	"Continue work you can safely complete without the skill under existing instructions and permissions. Report a blocker only for work that requires the skill or an operation that is itself denied.\n\n"
 
 // SkillListingRenderEntry records what the renderer did with one entry.
 type SkillListingRenderEntry struct {
