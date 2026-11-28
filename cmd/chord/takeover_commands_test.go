@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/takeover"
 )
@@ -134,5 +135,57 @@ func TestTakeoverExitClassification(t *testing.T) {
 	}
 	if errors.Is(err, context.Canceled) {
 		t.Fatal("transfer exit classified as cancellation")
+	}
+}
+
+func TestQueryTakeoverUsesSessionLockAndCheckpointState(t *testing.T) {
+	tests := []struct {
+		name               string
+		checkpointComplete bool
+		lockHeld           bool
+		continued          bool
+		wantState          string
+		wantErrorCode      string
+		wantAction         string
+	}{
+		{name: "incomplete and occupied", lockHeld: true, wantState: recovery.SessionPauseDraining},
+		{name: "incomplete and unlocked", wantState: takeover.CodeStatusUnknown, wantErrorCode: takeover.CodeStatusUnknown, wantAction: recovery.SessionPauseActionManualRecovery},
+		{name: "saved and unlocked", checkpointComplete: true, wantState: recovery.SessionPauseReleased},
+		{name: "saved and occupied", checkpointComplete: true, lockHeld: true, wantState: "occupied", wantAction: takeover.ActionStatus},
+		{name: "continued and unlocked", checkpointComplete: true, continued: true, wantState: takeover.CodeStatusUnknown, wantErrorCode: takeover.CodeStatusUnknown, wantAction: recovery.SessionPauseActionManualRecovery},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, id, snapshot := takeoverStartupFixture(t)
+			snapshot.Pause.CheckpointComplete = tt.checkpointComplete
+			snapshot.Pause.Paused = !tt.continued
+			snapshot.Pause.PendingInputs = []recovery.PendingInput{{InputID: "input-1", OwnerTaskID: identity.MainAgentID, Stage: recovery.PendingInputStageQueued}}
+			if err := recovery.NewRecoveryManager(dir).SaveSnapshot(snapshot); err != nil {
+				t.Fatal(err)
+			}
+			loc := takeoverLocation{stateDir: t.TempDir(), workspace: id.Workspace, sessionDir: dir}
+			if tt.lockHeld {
+				lock, err := recovery.AcquireExistingSessionLock(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Release()
+			}
+
+			status, err := queryTakeover(t.Context(), loc, id.SessionID, id.TransferID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.State != tt.wantState || status.ErrorCode != tt.wantErrorCode || status.RecoverableAction != tt.wantAction {
+				t.Fatalf("status=%+v, want state=%q error_code=%q action=%q", status, tt.wantState, tt.wantErrorCode, tt.wantAction)
+			}
+			if status.PendingInputCount != 1 {
+				t.Fatalf("pending input count = %d, want 1", status.PendingInputCount)
+			}
+			if status.TransferIdentity != id || tt.wantErrorCode != "" && status.Error == "" {
+				t.Fatalf("incomplete status receipt: %+v", status)
+			}
+		})
 	}
 }

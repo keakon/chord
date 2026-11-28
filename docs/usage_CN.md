@@ -275,6 +275,8 @@ chord takeover status --session <session-id> --transfer-id <transfer-id> --json
 chord takeover retry-save --session <session-id> --transfer-id <transfer-id> --json
 ```
 
+如果会话锁已释放，但本次移交没有完整且仍处于暂停状态的检查点，查询会返回 `status_unknown`。恢复会话或重发输入前，先核对会话历史和上一条请求实际产生的结果。
+
 已接纳的交接不能撤销或更换目标。如果等待中的目标端退出，先查询状态，等源端释放会话后再用 `chord --resume <session-id>` 恢复，会话仍会保持暂停。如果会话已经离线，直接使用普通恢复即可。
 
 ### 恢复会话后编辑需要重新读取

@@ -136,7 +136,7 @@ func startTakeover(ctx context.Context, loc takeoverLocation, sid, transferID, t
 	defer timer.Stop()
 	for {
 		switch status.State {
-		case recovery.SessionPauseReleased:
+		case recovery.SessionPauseReleased, takeover.CodeStatusUnknown:
 			return status, nil
 		case recovery.SessionPauseSaveFailed:
 			return status, fmt.Errorf("persistence_failed: %s", status.Error)
@@ -175,8 +175,18 @@ func queryTakeover(ctx context.Context, loc takeoverLocation, sid, transferID st
 		// Durable proof is also useful after the source has exited and its socket
 		// disappeared. It never substitutes PID disappearance for a checkpoint.
 	}
-	manager := recovery.NewRecoveryManager(loc.sessionDir)
-	snapshot, err := manager.Recover()
+	// Read after probing ownership so a source that finishes saving just before
+	// it releases the lock cannot leave us looking at its earlier snapshot.
+	lock, err := recovery.AcquireExistingSessionLock(loc.sessionDir)
+	if err != nil {
+		if _, occupied := errors.AsType[*recovery.SessionLockedError](err); !occupied {
+			return recovery.SessionPauseStatus{}, fmt.Errorf("status_unknown: %w", err)
+		}
+	}
+	snapshot, err := recovery.NewRecoveryManager(loc.sessionDir).Recover()
+	if lock != nil {
+		err = errors.Join(err, lock.Release())
+	}
 	if err != nil {
 		return recovery.SessionPauseStatus{}, fmt.Errorf("status_unknown: %w", err)
 	}
@@ -185,24 +195,22 @@ func queryTakeover(ctx context.Context, loc takeoverLocation, sid, transferID st
 		return recovery.SessionPauseStatus{}, fmt.Errorf("status_unknown: transfer identity is unknown")
 	}
 	status := recovery.SessionPauseStatus{TransferIdentity: p.Identity, StartedAt: p.FrozenAt, CheckpointID: p.CheckpointID, PendingInputCount: len(p.PendingInputs), State: recovery.SessionPauseDraining}
-	if !p.CheckpointComplete {
+	if lock == nil {
+		if p.CheckpointComplete {
+			status.State = "occupied"
+			status.RecoverableAction = takeover.ActionStatus
+		}
 		return status, nil
 	}
-	status.State = recovery.SessionPauseSaved
-	lock, err := recovery.AcquireExistingSessionLock(loc.sessionDir)
-	if err == nil {
-		if err = lock.Release(); err != nil {
-			return status, err
-		}
+	if p.Paused && p.CheckpointComplete && p.CheckpointID != "" {
 		status.State = recovery.SessionPauseReleased
 		return status, nil
 	}
-	if _, ok := errors.AsType[*recovery.SessionLockedError](err); ok {
-		status.State = "occupied"
-		status.RecoverableAction = "status"
-		return status, nil
-	}
-	return status, err
+	status.State = takeover.CodeStatusUnknown
+	status.ErrorCode = takeover.CodeStatusUnknown
+	status.Error = "Session lock is free, but no complete paused checkpoint is available. Inspect the session before resuming or resending input."
+	status.RecoverableAction = recovery.SessionPauseActionManualRecovery
+	return status, nil
 }
 
 func newTakeoverIdentity() string { return rand.Text() }

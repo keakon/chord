@@ -277,6 +277,8 @@ chord takeover status --session <session-id> --transfer-id <transfer-id> --json
 chord takeover retry-save --session <session-id> --transfer-id <transfer-id> --json
 ```
 
+If the session lock is free but there is no complete, still-paused checkpoint for the transfer, the status is `status_unknown`. Inspect the session history and any effects of the last request before resuming or resending input.
+
 An accepted transfer cannot be cancelled or redirected. If the waiting target exits, check the status and use `chord --resume <session-id>` after the source releases the session. This also restores the session paused. For a session that is already offline, use ordinary resume directly.
 
 ### Editing after resuming a session
