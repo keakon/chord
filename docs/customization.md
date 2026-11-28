@@ -103,6 +103,14 @@ arguments, replacing `${CHORD_SKILL_ARGS}` in the body:
 /skill go-expert review the parser package
 ```
 
+After editing a discovered skill in place without changing its `name`, load it
+again to use the current `SKILL.md` and sidecar settings. These edits need no
+confirmation or restart. If you change `name`, restart Chord to discover the
+skill under its new name. Earlier loads stay in the conversation. If you set
+`disable-model-invocation: true`, only an explicit `/skill` can load the new
+body. The role's tool permissions still apply to every action the instructions
+call for.
+
 The line follows the focused agent, so a SubAgent can be given a skill the same
 way. Bare `/skill` opens the selector instead: it lists every skill the current
 agent may load, manual-only ones first, and backfills `/skill <name>` with a

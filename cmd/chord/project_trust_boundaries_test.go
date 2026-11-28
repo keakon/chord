@@ -118,8 +118,8 @@ func TestProjectSkillSymlinkSnapshotAndTargetBinding(t *testing.T) {
 		t.Fatalf("unchanged authorized symlink: loaded=%v err=%v", loaded, err)
 	}
 	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "context: fork\n")
-	if _, err := load(meta); err == nil {
-		t.Fatal("changed target sidecar was accepted")
+	if updated, err := load(meta); err != nil || updated.Context != "fork" {
+		t.Fatalf("sidecar edit at the same source: loaded=%v err=%v", updated, err)
 	}
 	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "context: inline\n")
 	other := filepath.Join(t.TempDir(), "SKILL.md")

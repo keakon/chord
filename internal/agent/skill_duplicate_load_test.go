@@ -194,6 +194,19 @@ func TestMainAgentSkillReloadShortCircuitsVisibleBody(t *testing.T) {
 		t.Fatalf("reload must not repeat the body: %q", second)
 	}
 
+	writeTempSkill(t, projectRoot, "code-review", "Review the tests.", false)
+	updated, err := tool.Execute(context.Background(), raw)
+	if err != nil || !strings.Contains(updated, "Review the tests.") {
+		t.Fatalf("updated body: %q, %v", updated, err)
+	}
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "skill-2", Name: tools.NameSkill, Args: raw}}})
+	a.ctxMgr.Append(message.Message{Role: message.RoleTool, ToolCallID: "skill-2", Content: updated, ToolStatus: message.ToolStatusSuccess})
+	writeTempSkill(t, projectRoot, "code-review", "review the diff carefully", false)
+	restored, err := tool.Execute(context.Background(), raw)
+	if err != nil || restored != first {
+		t.Fatalf("rollback should return the full original body: %q, %v", restored, err)
+	}
+
 	// A new user turn moves past the earlier work, so the tool must hand out
 	// the body again rather than point at context the model should ignore.
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "now review the follow-up"})

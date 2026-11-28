@@ -166,7 +166,7 @@ func refreshSkills(ac *AppContext) {
 		return
 	}
 	dirs, blocked := trustedSkillDirsForWorkDir(ac, ac.WorkDir)
-	notifyBlockedSkillDirs(ac, blocked, false)
+	notifyBlockedSkillDirs(ac, blocked)
 	refreshSkillsFromDirs(ac, SkillDirPaths(dirs))
 }
 
@@ -185,12 +185,12 @@ func refreshSkillsForWorkDir(ac *AppContext, workDir string) {
 		return
 	}
 	dirs, blocked := trustedSkillDirsForWorkDir(ac, workDir)
-	notifyBlockedSkillDirs(ac, blocked, true)
+	notifyBlockedSkillDirs(ac, blocked)
 	skillDirs := SkillDirPaths(dirs)
 	refreshSkillsFromDirs(ac, skillDirs)
 }
 
-func notifyBlockedSkillDirs(ac *AppContext, blocked []string, worktreeSwitch bool) {
+func notifyBlockedSkillDirs(ac *AppContext, blocked []string) {
 	if len(blocked) == 0 {
 		return
 	}
@@ -206,9 +206,6 @@ func notifyBlockedSkillDirs(ac *AppContext, blocked []string, worktreeSwitch boo
 	}
 	message := fmt.Sprintf("%d skill director%s not covered by %s were skipped",
 		len(blocked), pluralEnding(len(blocked), "y", "ies"), coverage)
-	if worktreeSwitch {
-		message += "; restart chord there to review them"
-	}
 	ac.MainAgent.NotifyRuntimeToast(message, "warn")
 }
 

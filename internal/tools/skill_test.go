@@ -113,7 +113,7 @@ func TestSkillToolExecuteSubstitutesSkillPlaceholders(t *testing.T) {
 		"<root>/tmp/go-expert</root>",
 		"<relative_paths_base>/tmp/go-expert</relative_paths_base>",
 		"<args>--fast</args>",
-		"<notes>Relative paths from the skill content resolve against <root>. Read referenced files only when needed; do not guess other entry points if the skill already provides one.</notes>",
+		"<notes>Use the instructions from the latest load of this skill. Relative paths from the skill content resolve against <root>. Read referenced files only when needed; do not guess other entry points if the skill already provides one.</notes>",
 		"/tmp/go-expert/scripts/check.sh",
 		"--fast",
 	} {

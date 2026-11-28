@@ -674,7 +674,7 @@ func TestFilterSkillDirsByTrustBlocksUncoveredDirs(t *testing.T) {
 	}
 }
 
-func TestProjectSkillLoaderChecksDeclarationChanges(t *testing.T) {
+func TestProjectSkillLoaderReadsCurrentDeclaration(t *testing.T) {
 	projectRoot := t.TempDir()
 	skillMD := filepath.Join(projectRoot, ".chord", "skills", "commit", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(skillMD), 0o755); err != nil {
@@ -696,19 +696,35 @@ func TestProjectSkillLoaderChecksDeclarationChanges(t *testing.T) {
 		t.Fatalf("unchanged declaration must pass: %v", err)
 	}
 
+	writeTrustSkill(t, skillMD, "---\nname: commit\ndescription: commit helper\n---\nrevised body\n")
+	got, err := load(meta)
+	if err != nil || got.Content != "revised body\n" {
+		t.Fatalf("body edit on next load: skill=%v err=%v", got, err)
+	}
+	dir := SkillDir{Path: filepath.Dir(filepath.Dir(skillMD)), Root: projectRoot}
+	if _, blocked := filterSkillDirsByTrust([]SkillDir{dir}, discovery.Inputs); len(blocked) != 0 {
+		t.Fatalf("body edit removed directory from catalog: %v", blocked)
+	}
+
 	if err := os.WriteFile(skillMD, []byte("---\nname: commit\ndescription: changed helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = load(meta)
-	if err == nil {
-		t.Fatal("a changed declaration must fail the loader")
+	got, err = load(meta)
+	if err != nil || got.Description != "changed helper" {
+		t.Fatalf("description edit on next load: skill=%v err=%v", got, err)
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, `skill "commit"`) || !strings.Contains(msg, "SKILL.md was added, removed or changed") {
-		t.Fatalf("missing skill or declaration mismatch: %v", err)
+	sidecar := filepath.Join(filepath.Dir(skillMD), "chord.yaml")
+	writeTrustSkill(t, sidecar, "disable-model-invocation: true\n")
+	got, err = load(meta)
+	if err != nil || !got.DisableModelInvocation {
+		t.Fatalf("new sidecar on next load: skill=%v err=%v", got, err)
 	}
-	if strings.Contains(strings.ToLower(msg), "restart") {
-		t.Fatalf("skill load error should not request a restart: %v", err)
+	if _, blocked := filterSkillDirsByTrust([]SkillDir{dir}, discovery.Inputs); len(blocked) != 0 {
+		t.Fatalf("editing the declaration removed its directory: %v", blocked)
+	}
+	writeTrustSkill(t, sidecar, "context: [\n")
+	if _, err := load(meta); err == nil || !strings.Contains(err.Error(), "chord.yaml") {
+		t.Fatalf("malformed sidecar: got %v, want parse error naming the file", err)
 	}
 
 	// A skill outside every authorized root is not project-controlled.

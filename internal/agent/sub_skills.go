@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -147,17 +146,7 @@ func (s *SubAgent) restoreInvokedSkills(msgs []message.Message) {
 }
 
 func (s *SubAgent) LoadSkill(name string) (*skill.Skill, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, fmt.Errorf("skill name is required")
-	}
-	for _, meta := range s.callableSkillsSnapshot() {
-		if meta == nil || meta.Name != name {
-			continue
-		}
-		return s.parent.loadProjectSkill(meta)
-	}
-	return nil, fmt.Errorf("skill %q not found", name)
+	return s.parent.loadModelSkill(name, s.userSkillsSnapshot())
 }
 
 func (s *SubAgent) HasCallableSkills() bool { return len(s.callableSkillsSnapshot()) > 0 }

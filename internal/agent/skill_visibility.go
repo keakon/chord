@@ -25,7 +25,14 @@ func skillBodyVisibleInMessages(messages []message.Message, digest string, curre
 	if strings.TrimSpace(digest) == "" {
 		return false
 	}
-	for _, body := range visibleSkillBodiesInMessages(messages, currentBatch, staleAge) {
+	// Only the latest body for each skill is unambiguous after an edit or
+	// rollback; older matching instructions may have been superseded.
+	seen := make(map[string]bool)
+	for _, body := range slices.Backward(visibleSkillBodiesInMessages(messages, currentBatch, staleAge)) {
+		if seen[body.name] {
+			continue
+		}
+		seen[body.name] = true
 		if body.digest == digest {
 			return true
 		}

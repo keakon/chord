@@ -407,7 +407,7 @@ func FormatSkillAlreadyLoadedResult(sk *skill.Skill, args string) string {
 
 const skillAlreadyLoadedNote = "The full instructions were already loaded earlier in this conversation and are still visible; use that copy instead of loading them again."
 
-const skillInvocationNotes = "Relative paths from the skill content resolve against <root>. Read referenced files only when needed; do not guess other entry points if the skill already provides one."
+const skillInvocationNotes = "Use the instructions from the latest load of this skill. Relative paths from the skill content resolve against <root>. Read referenced files only when needed; do not guess other entry points if the skill already provides one."
 
 // SkillResourceWarningOpen and SkillResourceWarningClose delimit the
 // machine-readable resource warning block prepended to a skill body when

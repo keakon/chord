@@ -366,6 +366,45 @@ func TestSubAgentAppendUserSkillInvocationIsIsolated(t *testing.T) {
 	}
 }
 
+func TestSkillLoadUsesCurrentInvocationPolicy(t *testing.T) {
+	parent, sub := newMixedBatchTestSubAgent(t)
+	parent.SetAgentConfigs(map[string]*config.AgentConfig{
+		"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Permission: parsePermissionNode(t, "skill:\n  '*': allow\n")},
+	})
+	root := t.TempDir()
+	meta := writeTempSkill(t, root, "guide", "Initial instructions.", false)
+	parent.SetSkills([]*skill.Meta{meta})
+	writeTempSkill(t, root, "guide", "Manual instructions.", true)
+	for _, load := range []func(string) (*skill.Skill, error){sub.LoadSkill, parent.LoadSkill} {
+		if _, err := load("guide"); err == nil || err.Error() != `skill "guide" not found` {
+			t.Fatalf("model loaded manual-only revision: %v", err)
+		}
+	}
+	msg := message.Message{Role: message.RoleUser, Content: "/skill guide"}
+	if pair := parent.appendUserSkillInvocation(msg); len(pair) != 2 || !strings.Contains(pair[1].Content, "Manual instructions.") {
+		t.Fatalf("manual load: %v", pair)
+	}
+	sub.appendUserSkillInvocation(msg)
+	if msgs := sub.ctxMgr.Snapshot(); len(msgs) != 2 || !strings.Contains(msgs[1].Content, "Manual instructions.") {
+		t.Fatalf("worker manual load: %v", msgs)
+	}
+	writeTempSkill(t, root, "guide", "Updated instructions.", false)
+	for _, load := range []func(string) (*skill.Skill, error){parent.LoadSkill, sub.LoadSkill} {
+		if updated, err := load("guide"); err != nil || !strings.Contains(updated.Content, "Updated instructions.") {
+			t.Fatalf("model load after re-enabling invocation: skill=%v err=%v", updated, err)
+		}
+	}
+	if err := os.WriteFile(meta.Location, []byte("---\nname: other\ndescription: another skill\n---\nOther instructions.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sub.LoadSkill("guide"); err == nil {
+		t.Fatal("old name loaded a different skill")
+	}
+	if pair := parent.appendUserSkillInvocation(msg); len(pair) != 0 {
+		t.Fatal("explicit load used the stale name")
+	}
+}
+
 // TestRecordCommittedUserMessageInjectsSkillPairOnce pins the turn-start hook:
 // the committed line stays the literal command the model sees, and the context
 // gains exactly one pair, so a message cannot collect a second body by riding

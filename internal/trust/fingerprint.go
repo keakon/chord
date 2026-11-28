@@ -87,28 +87,12 @@ func (s InputSet) Fingerprint() string {
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-// Covers reports whether every file of one root's file set is present in
-// the authorized set with the same hash. Runtime re-checks use it: a
-// worktree switch may introduce skill directories, and only those whose
-// declarations were part of the authorized set may be scanned.
-func (s InputSet) Covers(root string, files []FileHash) bool {
-	if len(files) == 0 {
-		return true
-	}
-	for _, input := range s {
-		if input.Root != root {
-			continue
+// CoversSource checks where a declaration comes from, independently of its content.
+func (input Input) CoversSource(path, target string) bool {
+	for _, f := range input.Files {
+		if f.Path == path && f.Target == target {
+			return true
 		}
-		authorized := make(map[string]FileHash, len(input.Files))
-		for _, f := range input.Files {
-			authorized[f.Path] = f
-		}
-		for _, f := range files {
-			if authorized[f.Path] != f {
-				return false
-			}
-		}
-		return true
 	}
 	return false
 }

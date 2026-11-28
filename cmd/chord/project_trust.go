@@ -458,8 +458,8 @@ func newProjectSkillLoader(inputs trust.InputSet, trustState string) agent.Proje
 			if err != nil {
 				return nil, err
 			}
-			if err := verifySkillSnapshot(*matched, snapshot); err != nil {
-				return nil, fmt.Errorf("skill %q: declaration no longer matches the project configuration %s: %w", meta.Name, trustState, err)
+			if err := verifySkillSource(*matched, snapshot); err != nil {
+				return nil, fmt.Errorf("skill %q: project configuration %s: %w", meta.Name, trustState, err)
 			}
 			return snapshot.Load()
 		}
@@ -489,41 +489,34 @@ func projectTrustRelativePath(root, path string) (string, bool) {
 	}
 }
 
-func verifySkillSnapshot(input trust.Input, snapshot *skill.Snapshot) error {
-	authorized := make(map[string]trust.FileHash, len(input.Files))
-	for _, f := range input.Files {
-		authorized[f.Path] = f
-	}
-	for _, file := range snapshot.Files {
-		hash, err := skillDeclarationHash(input.Root, file)
+func verifySkillSource(input trust.Input, snapshot *skill.Snapshot) error {
+	for i, file := range snapshot.Files {
+		// A sidecar in the skill's own directory is part of that skill. A
+		// symlink to a different file needs its own discovered source.
+		if i > 0 && (file.Data == nil || file.Path == file.Target) {
+			continue
+		}
+		rel, err := skillDeclarationRelativePath(input.Root, file.Path)
 		if err != nil {
 			return err
 		}
-		expected, exists := authorized[hash.Path]
-		if file.Data == nil && !exists {
-			continue
-		}
-		if !exists || expected != hash {
-			return fmt.Errorf("declaration %s was added, removed or changed", hash.Path)
+		if !input.CoversSource(rel, file.Target) {
+			return fmt.Errorf("skill source %s is not covered by the project configuration", file.Path)
 		}
 	}
 	return nil
 }
 
-func skillDeclarationHash(root string, file skill.Declaration) (trust.FileHash, error) {
-	rel, ok := projectTrustRelativePath(root, file.Path)
+func skillDeclarationRelativePath(root, path string) (string, error) {
+	rel, ok := projectTrustRelativePath(root, path)
 	var err error
 	if !ok {
-		rel, err = filepath.Rel(root, file.Path)
+		rel, err = filepath.Rel(root, path)
 	}
 	if err != nil {
-		return trust.FileHash{}, fmt.Errorf("relativize skill declaration: %w", err)
+		return "", fmt.Errorf("relativize skill declaration: %w", err)
 	}
-	hash := trust.FileHash{Path: filepath.ToSlash(rel), Target: file.Target}
-	if file.Data != nil {
-		hash.SHA256 = fmt.Sprintf("%x", sha256.Sum256(file.Data))
-	}
-	return hash, nil
+	return filepath.ToSlash(rel), nil
 }
 
 // filterSkillDirsByTrust keeps only the skill directories whose current
@@ -536,13 +529,25 @@ func filterSkillDirsByTrust(dirs []SkillDir, inputs trust.InputSet) (allowed []S
 			allowed = append(allowed, dir)
 			continue
 		}
-		files, _, err := discoverSkillDeclarations(dir, &declarationBudget)
+		snapshots, err := readProjectSkillSnapshots(dir, &declarationBudget)
 		if err != nil {
 			blocked = append(blocked, dir.Path)
 			continue
 		}
 		root := skillTrustRoot(dir)
-		if !inputs.Covers(root, files) {
+		var source trust.Input
+		for _, input := range inputs {
+			if input.Root == root {
+				source = input
+				break
+			}
+		}
+		for _, snapshot := range snapshots {
+			if err = verifySkillSource(source, snapshot); err != nil {
+				break
+			}
+		}
+		if err != nil {
 			blocked = append(blocked, dir.Path)
 			continue
 		}
@@ -760,14 +765,6 @@ func projectScopeSkillDirs(contentRoot, workDir string, projectExtras []string) 
 	return out
 }
 
-func discoverSkillDeclarations(dir SkillDir, budget *int64) ([]trust.FileHash, []string, error) {
-	snapshots, err := readProjectSkillSnapshots(dir, budget)
-	if err != nil {
-		return nil, nil, err
-	}
-	return skillSnapshotDeclarations(dir, snapshots)
-}
-
 func readProjectSkillSnapshots(dir SkillDir, budget *int64) ([]*skill.Snapshot, error) {
 	matches, err := doublestar.Glob(os.DirFS(dir.Path), "**/SKILL.md")
 	if err != nil {
@@ -799,13 +796,13 @@ func skillSnapshotDeclarations(dir SkillDir, snapshots []*skill.Snapshot) ([]tru
 			if file.Data == nil {
 				continue
 			}
-			hash, err := skillDeclarationHash(skillTrustRoot(dir), file)
+			path, err := skillDeclarationRelativePath(skillTrustRoot(dir), file.Path)
 			if err != nil {
 				return nil, nil, err
 			}
-			if !seen[hash.Path] {
-				files = append(files, hash)
-				seen[hash.Path] = true
+			if !seen[path] {
+				files = append(files, trust.FileHash{Path: path, Target: file.Target, SHA256: fmt.Sprintf("%x", sha256.Sum256(file.Data))})
+				seen[path] = true
 			}
 		}
 		name := filepath.Base(filepath.Dir(snapshot.Files[0].Path))

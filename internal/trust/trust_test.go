@@ -106,27 +106,12 @@ func TestInputSetNormalize(t *testing.T) {
 	}
 }
 
-func TestInputSetCovers(t *testing.T) {
-	authorized := InputSet{
-		{Root: "/root", Files: []FileHash{
-			{Path: ".chord/skills/a/SKILL.md", SHA256: "aa"},
-			{Path: ".chord/skills/a/chord.yaml", SHA256: "bb"},
-		}},
-	}.Normalize()
-	if !authorized.Covers("/root", []FileHash{{Path: ".chord/skills/a/SKILL.md", SHA256: "aa"}}) {
-		t.Fatal("subset of authorized files must be covered")
-	}
-	if !authorized.Covers("/root", nil) {
-		t.Fatal("empty file set must be covered")
-	}
-	if authorized.Covers("/root", []FileHash{{Path: ".chord/skills/a/SKILL.md", SHA256: "cc"}}) {
-		t.Fatal("changed hash must not be covered")
-	}
-	if authorized.Covers("/root", []FileHash{{Path: ".chord/skills/b/SKILL.md", SHA256: "aa"}}) {
-		t.Fatal("unknown file must not be covered")
-	}
-	if authorized.Covers("/other", []FileHash{{Path: ".chord/skills/a/SKILL.md", SHA256: "aa"}}) {
-		t.Fatal("unknown root must not be covered")
+func TestInputCoversSource(t *testing.T) {
+	input := Input{Files: []FileHash{{Path: "skill/SKILL.md", Target: "/target/SKILL.md", SHA256: "aa"}}}
+	if !input.CoversSource("skill/SKILL.md", "/target/SKILL.md") ||
+		input.CoversSource("other/SKILL.md", "/target/SKILL.md") ||
+		input.CoversSource("skill/SKILL.md", "/other/SKILL.md") {
+		t.Fatal("source identity must match both declaration and target")
 	}
 }
 

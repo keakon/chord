@@ -81,8 +81,8 @@ func (s *Snapshot) Load() (*Skill, error) {
 			continue
 		}
 		var sidecar frontmatter
-		if yaml.Unmarshal(file.Data, &sidecar) != nil {
-			continue
+		if err := yaml.Unmarshal(file.Data, &sidecar); err != nil {
+			return nil, fmt.Errorf("parse skill sidecar %s: %w", file.Path, err)
 		}
 		applySidecarMeta(filepath.Base(file.Path), sidecar, meta)
 		break

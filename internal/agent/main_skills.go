@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -247,22 +246,8 @@ func (a *MainAgent) invokedSkillsSnapshot() []*skill.Meta {
 	return out
 }
 
-// LoadSkill loads a skill for the model. It resolves against the model-facing
-// catalog only, so a manual-only skill, a skill the ruleset denies, and an
-// unknown name all fail with the same not-found error: the model learns
-// nothing about skills it is not allowed to load.
 func (a *MainAgent) LoadSkill(name string) (*skill.Skill, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, fmt.Errorf("skill name is required")
-	}
-	for _, meta := range a.callableSkillsSnapshot() {
-		if meta.Name != name {
-			continue
-		}
-		return a.loadProjectSkill(meta)
-	}
-	return nil, fmt.Errorf("skill %q not found", name)
+	return a.loadModelSkill(name, a.userSkillsSnapshot())
 }
 
 func (a *MainAgent) MarkSkillInvokedByName(name string) {
