@@ -160,18 +160,22 @@ func (c *Cache) Trim() (Result, error) {
 	if live > 0 {
 		return Result{Users: live, Reaped: reaped}, nil
 	}
-	result, err := c.trim(defaultPolicy)
+	result, err := c.trimWithProbe(defaultPolicy, readFilesystemSpace, nil)
 	result.Reaped = reaped
 	return result, err
 }
 
-// TrimPreviousBoot reaps provably stale usage records and scans the cache
-// only when at least one such record was found.
-func (c *Cache) TrimPreviousBoot() (Result, error) {
-	return c.trimPreviousBoot(systemBootID())
+// TrimAtStartup reaps provably stale usage records and scans the cache only
+// when one was found or filesystem space is below the recovery margin.
+func (c *Cache) TrimAtStartup() (Result, error) {
+	return c.trimAtStartup(systemBootID())
 }
 
-func (c *Cache) trimPreviousBoot(bootID string) (Result, error) {
+func (c *Cache) trimAtStartup(bootID string) (Result, error) {
+	return c.trimAtStartupWithProbe(bootID, readFilesystemSpace)
+}
+
+func (c *Cache) trimAtStartupWithProbe(bootID string, probe spaceProbe) (Result, error) {
 	lock, err := c.lock(true)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return Result{RegistryBusy: true}, nil
@@ -182,10 +186,21 @@ func (c *Cache) trimPreviousBoot(bootID string) (Result, error) {
 	defer lock.Close()
 	live, reaped, err := c.reapUsers(bootID)
 	result := Result{Users: live, Reaped: reaped}
-	if err != nil || reaped == 0 || live > 0 {
+	if err != nil || live > 0 {
 		return result, err
 	}
-	result, err = c.trim(defaultPolicy)
+	if reaped == 0 {
+		space, supported, probeErr := probe(c.Dir())
+		if probeErr != nil {
+			return result, probeErr
+		}
+		if !supported || !space.belowRecoveryMargin() {
+			return result, nil
+		}
+		result, err = c.trimWithProbe(defaultPolicy, probe, &space)
+	} else {
+		result, err = c.trimWithProbe(defaultPolicy, probe, nil)
+	}
 	result.Reaped = reaped
 	return result, err
 }

@@ -52,6 +52,7 @@ func TestWorkRootStableAcrossRunsAndShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer first.lock.Close()
 	second, err := newRun(base, &diagnostics)
 	if err != nil {
 		t.Fatal(err)
@@ -60,8 +61,6 @@ func TestWorkRootStableAcrossRunsAndShared(t *testing.T) {
 	if first.work() != second.work() {
 		t.Fatalf("work root changed between concurrent runs: %s vs %s", first.work(), second.work())
 	}
-	// Cleanup removes only the run directory: concurrent runs write into the
-	// shared work root, so its contents must survive another run's cleanup.
 	payload := filepath.Join(first.work(), "payload")
 	if err := os.WriteFile(payload, []byte("sample"), 0o600); err != nil {
 		t.Fatal(err)
@@ -74,6 +73,12 @@ func TestWorkRootStableAcrossRunsAndShared(t *testing.T) {
 	}
 	if _, err := os.Stat(first.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("run directory not removed: %v", err)
+	}
+	if err := second.remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(second.work()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("work root not reclaimed after last run: %v", err)
 	}
 }
 
@@ -95,6 +100,36 @@ func TestSweepRemovesWorkRootWhenNoRunsRemain(t *testing.T) {
 	}
 	if _, err := os.Stat(work); err != nil {
 		t.Fatalf("work root missing after sweep: %v", err)
+	}
+}
+
+func TestPressureReclaimRequiresOwnedWorkspace(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, runsDirectory)
+	work := filepath.Join(root, workDirectory)
+	reclaim := func() {
+		t.Helper()
+		if code := runMain([]string{"--reclaim-work", base}, ""); code != 0 {
+			t.Fatalf("workspace reclaim exit = %d", code)
+		}
+	}
+	reclaim()
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reclaim created a registry: %v", err)
+	}
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reclaim()
+	if _, err := os.Stat(work); err != nil {
+		t.Fatalf("reclaim swept a directory without a registry lock: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, registryLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reclaim()
+	if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("idle work root was not reclaimed: %v", err)
 	}
 }
 
@@ -122,5 +157,11 @@ func TestSweepSkippedWhileUnprovenRunRemains(t *testing.T) {
 	}
 	if _, err := os.Stat(leftover); err != nil {
 		t.Fatalf("sweep ran while an unproven run remained: %v", err)
+	}
+	if err := next.remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(leftover); err != nil {
+		t.Fatalf("exit swept work while an unproven run remained: %v", err)
 	}
 }

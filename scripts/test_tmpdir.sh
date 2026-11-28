@@ -6,21 +6,24 @@
 # parallelism. Pointing TMPDIR at a memory-backed filesystem keeps the same code
 # paths and durability semantics while removing that latency.
 #
-# Resolution order (first writable directory wins):
+# Selection order:
 #   1. $CHORD_TEST_TMPDIR
 #   2. .chord/test-tmpdir (repo-local, untracked) — first non-empty, non-comment line
 #   3. platform default: /dev/shm on Linux; a reused-or-created APFS RAM disk on macOS
+# Automatically selected RAM volumes require min(1 GiB, one quarter of volume
+# capacity) free; when supplied, the runner reclaims owned work before disk fallback.
 #
 # Prints the chosen directory, or nothing when no memory-backed filesystem is
-# available, so callers fall back to the default temp dir. Windows has no
-# built-in memory filesystem and Go ignores TMPDIR there; point TMP or TEMP at a
-# RAM disk or fast SSD instead (see CONTRIBUTING.md).
+# available. Low-space resolution fails when no independent usable disk path is
+# available. Windows has no built-in memory filesystem and Go ignores TMPDIR
+# there; point TMP or TEMP at a RAM disk or fast SSD instead (see CONTRIBUTING.md).
 #
 # Usage:
 #   scripts/test_tmpdir.sh            # print the directory to use
 #   scripts/test_tmpdir.sh --existing # print an existing configured directory without probing or creating one
 #   scripts/test_tmpdir.sh --destroy  # tear down the macOS RAM disk this may create
 #   scripts/test_tmpdir.sh --release DIR  # eject DIR if it is a private RAM disk
+#   scripts/test_tmpdir.sh --runner PATH # let the Go runner reclaim its owned work before disk fallback
 
 set -euo pipefail
 
@@ -75,6 +78,117 @@ existing_tmpdir() {
 			;;
 	esac
 	return 0
+}
+
+# volume_stats prints the filesystem, capacity, and available space in 1K
+# blocks. POSIX df output keeps these columns fixed with -P, including on macOS.
+volume_stats() {
+	local dir="$1" output
+	output="$(df -Pk "${dir}" 2>/dev/null)" || return 1
+	awk '
+		NR == 2 && NF >= 5 && $1 != "" && $2 ~ /^[0-9]+$/ && $2 > 0 && $4 ~ /^[0-9]+$/ {
+			print $1 "\t" $2 "\t" $4
+			found = 1
+			exit
+		}
+		END {
+			if (!found) {
+				exit 1
+			}
+		}
+	' <<<"${output}"
+}
+
+# volume_has_space applies min(1 GiB, one quarter of the volume capacity).
+# df -Pk reports 1K blocks, so round the quarter up to avoid accepting a value
+# that is below the mathematical threshold.
+volume_has_space() {
+	local stats="$1" filesystem capacity available threshold
+	IFS=$'\t' read -r filesystem capacity available <<<"${stats}"
+	[[ "${capacity}" =~ ^[0-9]+$ && "${available}" =~ ^[0-9]+$ ]] || return 2
+	(( capacity > 0 )) || return 2
+	threshold=$((capacity / 4 + (capacity % 4 != 0)))
+	if (( threshold > 1024 * 1024 )); then
+		threshold=$((1024 * 1024))
+	fi
+	(( available >= threshold ))
+}
+
+is_memory_filesystem() {
+	local filesystem
+	filesystem="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+	case "${filesystem}" in
+		tmpfs | ramfs | shm | shmfs | devtmpfs) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+disk_tmpdir() {
+	local ram_dir="$1" ram_filesystem="$2" candidate candidate_stats candidate_filesystem
+	for candidate in /tmp "${TMPDIR:-}"; do
+		[[ -n "${candidate}" && -d "${candidate}" ]] || continue
+		candidate_stats="$(volume_stats "${candidate}")" || continue
+		IFS=$'\t' read -r candidate_filesystem _ _ <<<"${candidate_stats}"
+		[[ "${candidate_filesystem}" != "${ram_filesystem}" ]] || continue
+		is_memory_filesystem "${candidate_filesystem}" && continue
+		volume_has_space "${candidate_stats}" || continue
+		usable "${candidate}" || continue
+		printf '%s\n' "${candidate}"
+		return 0
+	done
+
+	echo "error: no writable, executable disk temp directory with sufficient free space is available independently of ${ram_dir}; checked TMPDIR and /tmp" >&2
+	return 1
+}
+
+# Reclaim only runner-owned work, then recheck before falling back. The script
+# never removes files from an automatically discovered temp volume itself.
+resolve_auto_tmpdir() {
+	local ram_dir="$1" runner="${2:-}" ram_stats ram_filesystem current_stats current_filesystem
+	ram_stats="$(volume_stats "${ram_dir}")" || {
+		echo "error: cannot measure free space on automatic RAM temp dir ${ram_dir}; refusing to reclaim work or guess an independent fallback" >&2
+		return 1
+	}
+	IFS=$'\t' read -r ram_filesystem _ _ <<<"${ram_stats}"
+	if volume_has_space "${ram_stats}"; then
+		if usable "${ram_dir}"; then
+			printf '%s\n' "${ram_dir}"
+			return 0
+		fi
+		echo "warning: ${ram_dir} has sufficient space but is not a usable test temp dir" >&2
+		disk_tmpdir "${ram_dir}" "${ram_filesystem}"
+		return $?
+	fi
+
+	echo "warning: ${ram_dir} has less than min(1 GiB, one quarter of volume capacity) available" >&2
+	if [[ -n "${runner}" ]]; then
+		if [[ -x "${runner}" ]]; then
+			if ! "${runner}" --reclaim-work "${ram_dir}" >/dev/null; then
+				echo "warning: test-runner could not reclaim work under ${ram_dir}; checking available space again" >&2
+			fi
+			if current_stats="$(volume_stats "${ram_dir}")"; then
+				IFS=$'\t' read -r current_filesystem _ _ <<<"${current_stats}"
+				if [[ "${current_filesystem}" != "${ram_filesystem}" ]]; then
+					echo "error: ${ram_dir} changed filesystems while reclaiming work; refusing an unverified temp selection" >&2
+					return 1
+				fi
+				if volume_has_space "${current_stats}"; then
+					if usable "${ram_dir}"; then
+						printf '%s\n' "${ram_dir}"
+						return 0
+					fi
+					echo "warning: ${ram_dir} has sufficient space but is not a usable test temp dir after work reclamation" >&2
+				fi
+			else
+				echo "error: could not remeasure free space on ${ram_dir} after work reclamation; refusing an unverified fallback" >&2
+				return 1
+			fi
+		else
+			echo "warning: test-runner ${runner} is not executable; skipping work reclamation" >&2
+		fi
+	fi
+
+	disk_tmpdir "${ram_dir}" "${ram_filesystem}"
 }
 
 # retry_capture runs "$@" until it exits zero and prints only that run's
@@ -265,12 +379,22 @@ release_private_ram_disk() {
 }
 
 resolve_darwin_tmpdir() {
-	local identity dev dev_name parent unique
+	local identity dev dev_name parent unique ram_stats
 	# A usable mount is reused whether or not it has an owner record. The
 	# record only authorizes --destroy to eject a disk this helper created.
-	if usable "${mount_point}"; then
-		echo "${mount_point}"
-		return 0
+	if [[ -d "${mount_point}" ]]; then
+		ram_stats="$(volume_stats "${mount_point}")" || {
+			echo "error: cannot measure free space on automatic RAM temp dir ${mount_point}; refusing to probe, reclaim, or replace it" >&2
+			return 1
+		}
+		if ! volume_has_space "${ram_stats}"; then
+			resolve_auto_tmpdir "${mount_point}" "${1:-}"
+			return $?
+		fi
+		if usable "${mount_point}"; then
+			echo "${mount_point}"
+			return 0
+		fi
 	fi
 	dev="$(retry_capture hdiutil attach -nomount "ram://${size_sectors}" | awk '{print $1; exit}' || true)"
 	if [[ ! "${dev}" =~ ^/dev/disk[0-9]+$ ]]; then
@@ -316,6 +440,7 @@ resolve_darwin_tmpdir() {
 }
 
 main() {
+	local runner="" ram_stats
 	case "${1:-}" in
 		--existing)
 			existing_tmpdir
@@ -328,6 +453,13 @@ main() {
 		--release)
 			release_private_ram_disk "${2:-}"
 			return
+			;;
+		--runner)
+			[[ $# -eq 2 ]] || {
+				echo "usage: $0 [--runner PATH]" >&2
+				return 2
+			}
+			runner="$2"
 			;;
 		"") ;;
 		*)
@@ -360,16 +492,26 @@ main() {
 
 	case "$(uname -s)" in
 		Linux)
-			if usable /dev/shm; then
-				echo /dev/shm
-				return 0
+			if [[ -d /dev/shm ]]; then
+				ram_stats="$(volume_stats /dev/shm)" || {
+					echo "error: cannot measure free space on automatic RAM temp dir /dev/shm" >&2
+					return 1
+				}
+				if ! volume_has_space "${ram_stats}"; then
+					resolve_auto_tmpdir /dev/shm "${runner}"
+					return $?
+				fi
+				if usable /dev/shm; then
+					echo /dev/shm
+					return 0
+				fi
 			fi
 			if [[ -e /dev/shm ]]; then
 				echo "warning: /dev/shm is not usable as a test temp dir (must be writable and allow exec); falling back to the default temp dir" >&2
 			fi
 			;;
 		Darwin)
-			resolve_darwin_tmpdir
+			resolve_darwin_tmpdir "${runner}"
 			;;
 	esac
 }

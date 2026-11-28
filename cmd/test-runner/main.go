@@ -33,6 +33,17 @@ func main() {
 }
 
 func runMain(args []string, executable string) int {
+	if len(args) > 0 && args[0] == "--reclaim-work" {
+		if len(args) != 2 || !filepath.IsAbs(args[1]) {
+			fmt.Fprintln(os.Stderr, "usage: test-runner --reclaim-work <absolute-test-temp-root>")
+			return 2
+		}
+		if err := reclaimExistingWork(args[1], os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "test-runner: reclaim test workspace:", err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) > 0 && (args[0] == cacheStatusCommand || args[0] == cacheTrimCommand) {
 		return runCacheCommand(args[0], args[1:], os.Stdout, os.Stderr)
 	}
@@ -49,7 +60,15 @@ func runMain(args []string, executable string) int {
 	defer signal.Stop(signals)
 	var base string
 	if !defaultTemp {
-		resolver := exec.Command("./scripts/test_tmpdir.sh")
+		if executable == "" {
+			var err error
+			executable, err = os.Executable()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "test-runner: locate executable:", err)
+				return 1
+			}
+		}
+		resolver := exec.Command("./scripts/test_tmpdir.sh", "--runner", executable)
 		resolver.Stderr = os.Stderr
 		output, err := resolver.Output()
 		if err != nil {
@@ -92,11 +111,9 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, run.remove() == nil
 	}
-	result, err := cache.TrimPreviousBoot()
-	if err != nil {
+	result, err := cache.TrimAtStartup()
+	if err != nil || result.Scanned || result.Reaped > 0 {
 		reportCacheTrimResult(result, err, stderr)
-	} else if result.Reaped > 0 {
-		reportCacheTrimResult(result, nil, stderr)
 	}
 	if err := cache.Begin(run.id); err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
@@ -118,7 +135,7 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 			return false
 		}
 		if removeErr := run.remove(); removeErr != nil {
-			fmt.Fprintf(stderr, "test-runner: retained %s: %v\n", run.dir, removeErr)
+			fmt.Fprintln(stderr, "test-runner: workspace cleanup failed:", removeErr)
 			return false
 		}
 		return true
@@ -261,15 +278,16 @@ func trimBuildCache(cache *buildcache.Cache, diagnostics io.Writer) {
 }
 
 func reportCacheTrimResult(result buildcache.Result, err error, diagnostics io.Writer) {
+	if err != nil {
+		fmt.Fprintln(diagnostics, "test-runner: cache cleanup:", err)
+	}
 	switch {
-	case err != nil:
-		fmt.Fprintln(diagnostics, "test-runner: cache cleanup deferred:", err)
 	case result.RegistryBusy:
 		return
 	case result.Users > 0:
 		fmt.Fprintf(diagnostics, "test-runner: cache trim skipped: %d registered cache user(s)\n", result.Users)
 	case result.Removed > 0:
-		fmt.Fprintf(diagnostics, "test-runner: cache reclaimed %.2f GiB (%d files), %.2f GiB retained\n",
+		fmt.Fprintf(diagnostics, "test-runner: removed %.2f GiB of cache entries (%d entries), %.2f GiB retained\n",
 			float64(result.Before-result.After)/(1<<30), result.Removed, float64(result.After)/(1<<30))
 	}
 	if result.Reaped > 0 {
@@ -277,5 +295,8 @@ func reportCacheTrimResult(result buildcache.Result, err error, diagnostics io.W
 	}
 	if result.OverBudget {
 		fmt.Fprintln(diagnostics, "test-runner: cache remains over budget after cleanup")
+	}
+	if result.LowSpace {
+		fmt.Fprintln(diagnostics, "test-runner:", cacheVolumeLow)
 	}
 }

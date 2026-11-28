@@ -69,13 +69,13 @@ func TestBeginWriteFailureRemovesRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	signal.Ignore(syscall.SIGXFSZ)
-	for i, tc := range []struct {
-		name  string
-		limit uint64
-	}{{"empty", 0}, {"partial", 1}} {
-		t.Run(tc.name, func(t *testing.T) {
+	for i, name := range []string{"empty", "partial"} {
+		t.Run(name, func(t *testing.T) {
 			restricted := original
-			restricted.Cur = tc.limit
+			restricted.Cur = 0
+			if i == 1 {
+				restricted.Cur = 1
+			}
 			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &restricted); err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +167,7 @@ func TestTrimReapsPreviousBootBeforeEviction(t *testing.T) {
 	}
 }
 
-func TestTrimPreviousBootScansOnlyAfterReapingARecord(t *testing.T) {
+func TestTrimAtStartupScansOnlyAfterReapingARecord(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		records    []userRecord
@@ -188,7 +188,9 @@ func TestTrimPreviousBootScansOnlyAfterReapingARecord(t *testing.T) {
 			for i, record := range tc.records {
 				writeRecord(t, c, strings.Repeat(string(rune('a'+i)), 32), record)
 			}
-			result, err := c.trimPreviousBoot(tc.bootID)
+			result, err := c.trimAtStartupWithProbe(tc.bootID, func(string) (spaceStats, bool, error) {
+				return spaceStats{}, false, nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

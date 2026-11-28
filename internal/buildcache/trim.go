@@ -17,6 +17,13 @@ type policy struct {
 	high, low int64
 }
 
+type spaceStats struct {
+	available uint64
+	total     uint64
+}
+
+type spaceProbe func(string) (spaceStats, bool, error)
+
 // Frequent builds must not grow the shared cache without bound. Eviction is
 // least-recently-modified first, so the newest entries survive; recent work
 // only pays for rebuilding what fell outside the budget.
@@ -25,13 +32,15 @@ var defaultPolicy = policy{high: 8 << 30, low: 6 << 30}
 // Result reports logical bytes of Go cache entries, including executable
 // directories but excluding tools, fuzz corpora and metadata.
 type Result struct {
-	Scanned      bool
-	Before       int64
-	After        int64
-	Removed      int
-	Users        int
-	Reaped       int // stale ownership records removed before scanning
-	OverBudget   bool
+	Scanned    bool
+	Before     int64
+	After      int64
+	Removed    int
+	Users      int
+	Reaped     int // stale ownership records removed before scanning
+	OverBudget bool
+	// LowSpace reports whether the final successful filesystem-space check remained below the recovery margin.
+	LowSpace     bool
 	RegistryBusy bool
 }
 
@@ -42,16 +51,32 @@ type entry struct {
 	dir  bool
 }
 
-func (c *Cache) trim(p policy) (Result, error) {
+func (c *Cache) trimWithProbe(p policy, probe spaceProbe, initial *spaceStats) (Result, error) {
 	result := Result{Scanned: true}
+	var space spaceStats
+	var supported bool
+	var spaceErr error
+	if initial != nil {
+		space = *initial
+		supported = true
+	} else {
+		space, supported, spaceErr = probe(c.Dir())
+	}
 	entries, total, err := c.scan()
 	if err != nil {
+		if spaceErr != nil {
+			err = errors.Join(spaceErr, err)
+		}
 		return result, err
 	}
 	result.Before = total
 	result.After = total
-	if result.Before <= p.high {
-		return result, nil
+	budgetTriggered := result.Before > p.high
+	lowSpace := supported && space.belowRecoveryMargin()
+	spaceTriggered := lowSpace
+	if !budgetTriggered && !spaceTriggered {
+		result.LowSpace = lowSpace
+		return result, spaceErr
 	}
 	slices.SortFunc(entries, func(a, b entry) int {
 		if order := a.time.Compare(b.time); order != 0 {
@@ -60,7 +85,7 @@ func (c *Cache) trim(p policy) (Result, error) {
 		return cmp.Compare(a.path, b.path)
 	})
 	for _, file := range entries {
-		if result.After <= p.low {
+		if (!budgetTriggered || result.After <= p.low) && !spaceTriggered {
 			break
 		}
 		var err error
@@ -70,13 +95,60 @@ func (c *Cache) trim(p policy) (Result, error) {
 			err = os.Remove(file.path)
 		}
 		if err != nil {
-			return result, fmt.Errorf("remove cache entry: %w", err)
+			err = fmt.Errorf("remove cache entry: %w", err)
+			if spaceErr != nil {
+				err = errors.Join(spaceErr, err)
+			}
+			return result, err
 		}
 		result.After -= file.size
 		result.Removed++
+		if spaceTriggered {
+			space, supported, err = probe(c.Dir())
+			if err != nil {
+				spaceErr = errors.Join(spaceErr, err)
+				spaceTriggered = false
+				lowSpace = false
+				continue
+			}
+			if !supported {
+				spaceTriggered = false
+				lowSpace = false
+				continue
+			}
+			lowSpace = space.belowRecoveryMargin()
+			spaceTriggered = lowSpace
+		}
 	}
 	result.OverBudget = result.After > p.high
-	return result, nil
+	result.LowSpace = lowSpace
+	return result, spaceErr
+}
+
+func (s spaceStats) belowRecoveryMargin() bool {
+	return s.available < min(uint64(1<<30), s.total/4)
+}
+
+type statBlockValue interface {
+	int32 | int64 | uint32 | uint64
+}
+
+func spaceStatsFromBlocks[B, A, T statBlockValue](blockSize B, availableBlocks A, totalBlocks T) (spaceStats, error) {
+	// Statfs field types vary by platform. Check signed values before converting.
+	if blockSize <= 0 || availableBlocks < 0 || totalBlocks < 0 {
+		return spaceStats{}, errors.New("inspect build cache filesystem: invalid block counts")
+	}
+	return spaceStats{
+		available: blocksToBytes(uint64(blockSize), uint64(availableBlocks)),
+		total:     blocksToBytes(uint64(blockSize), uint64(totalBlocks)),
+	}, nil
+}
+
+func blocksToBytes(blockSize, blocks uint64) uint64 {
+	if blockSize != 0 && blocks > ^uint64(0)/blockSize {
+		return ^uint64(0)
+	}
+	return blockSize * blocks
 }
 
 func (c *Cache) scan() ([]entry, int64, error) {

@@ -144,11 +144,18 @@ make test-fast PKGS=./internal/analytics GO_TESTFLAGS="-run '^TestSpeedSampleSco
 expressions with literal `$` anchors. `make preflight` (and so the pre-push
 hook) clears both exported values and command-line assignments.
 
-`scripts/test_tmpdir.sh` resolves the directory — first writable one wins:
+`scripts/test_tmpdir.sh` checks these locations in order:
 
 1. `CHORD_TEST_TMPDIR`, for example `export CHORD_TEST_TMPDIR=/dev/shm`
 2. `.chord/test-tmpdir`, an untracked repo-local file whose first non-comment line is the path
 3. the platform default: `/dev/shm` on Linux, or a reused-or-created APFS RAM disk on macOS
+
+When the automatically selected RAM disk has less than 1 GiB free (or a
+quarter of its capacity, whichever is smaller), the runner first tries to
+reclaim its idle workspace there. If space is still low, it uses a writable,
+executable temporary directory on another filesystem with enough free space.
+This check does not override an explicitly configured, usable test directory
+or reserve space for builds that start later.
 
 Size it for Go's build scratch, not only the tests. `go test ./...` keeps its
 work directory (`$TMPDIR/go-build*`, including each test binary) on the same
@@ -166,12 +173,11 @@ directory for each command; it holds only that run's supervision receipts and
 locks. The runner sets `TMPDIR`, `TMP`, `TEMP`, and `GOTMPDIR` to the shared work
 root `chord-test-runs/work` for the command and its children; the Go build cache
 stays separate. The work root is stable for the current boot; concurrent runs
-share it while keeping their own run directories, and a reboot clears the RAM
-disk together with anything the work root still holds. A new run wipes and
-recreates the work root only when no run directory remains — every earlier run
-has been recycled or has proven its cleanup — and skips the sweep otherwise.
-Run cleanup never removes the work root. Files left behind by a killed run are
-reclaimed by that exclusive sweep or by the next reboot.
+share it while keeping their own run directories. The last run to exit removes
+the shared work root when no other run directory remains. A later run recreates
+it at the same path. If the runner was killed, a later startup can reclaim the
+work after the supervisor has recorded proof of cleanup. A running command or
+one with missing cleanup evidence keeps the work root intact.
 
 The runner executable is built for the host and cached under
 `GOCACHE/chord-test-runner` before the test workspace is created.
@@ -179,8 +185,9 @@ Each build ID has its own executable path, so concurrent worktrees keep using
 the supervisor from the same build. A file lock protects each build while a
 runner uses it. Cleanup keeps the most recently used build across all worktrees
 and any builds still in use; it runs when a runner selects or releases a build.
-The bootstrap compilation uses Go's normal cleanup; it is not supervised by
-the runner it is building.
+The bootstrap compilation uses its private build directory for scratch space
+before the runner can check the test volume. It is not supervised by the runner
+it is building.
 
 On Unix, project build and test commands share a build cache at
 `~/Library/Caches/chord/build-cache/go-build` on macOS, or
@@ -196,16 +203,20 @@ commands and editors continue using their configured cache.
 
 The runner registers cache use before launching the command. After the last
 user finishes, cleanup counts ordinary Go cache files and cached executable
-directories. Above 8 GiB of logical file data, it removes the least recently used
-entries until at most 6 GiB remains. Go updates use timestamps at most once an
-hour, so the ordering is approximate. Active commands can temporarily exceed
+directories. Above 8 GiB of logical file data, it removes the oldest entries
+until at most 6 GiB remains. On macOS and Linux, it also starts eviction below
+that budget when the cache's own filesystem has less than 1 GiB free or a
+quarter of its capacity free, whichever is smaller. It checks actual free
+space as it deletes and stops when the applicable targets are met or there
+are no eligible entries left. File modification time approximates last use:
+Go updates it at most once an hour. Active commands can temporarily exceed
 the budget. Fuzz corpora, tool installations, and the separate module download
-cache (`GOMODCACHE`) are left alone. The cache is on disk; the RAM disk holds only
-the shared work root and the run directories.
+cache (`GOMODCACHE`) are left alone. The build cache normally lives on disk;
+evicting entries there does not free space on a separate RAM disk.
 
 At startup, the runner also removes usage records proven to belong to a previous
-system boot. It scans the cache at that point only when such records were found
-and no current or unverified users remain.
+system boot. It scans the idle cache at that point only if such records were
+found or the cache volume is low on space.
 
 Usage records survive a killed runner. Its supervisor releases them only after
 proving command cleanup and then attempts cache eviction, even if the runner
@@ -230,12 +241,12 @@ usage registry. The wrapper overrides `GOCACHE` and disables `GOCACHEPROG` for
 its command tree. Existing default-cache data is left untouched.
 
 The runner removes the run directory after the supervised process group exits
-and its inherited output pipes close; the work root stays in place. This also
+and its inherited output pipes close. This also
 covers test failures, panics, timeouts, and cancellation with Ctrl-C or
 SIGTERM. A separate supervisor continues teardown if the runner is killed.
-Missing evidence, open output pipes, and deletion failures leave the run
-directory in place with a diagnostic; the next run then skips the work-root
-sweep but is otherwise free to run. A failure to clean up the current command
+Missing evidence or open output pipes leave the run directory in place with
+a diagnostic; the next run skips the work-root sweep but is otherwise free
+to run. A failure to clean up the current command
 makes an otherwise successful command fail.
 
 Tests must still use `t.TempDir()` and close resources through `t.Cleanup()`.
@@ -256,7 +267,7 @@ not whether other processes still need it.
 To create one yourself:
 
 - **Linux**: `/dev/shm` is already a tmpfs, so `TMPDIR=/dev/shm` works — provided it allows executing files (Go runs the test binary from there) and has room; containers mount it `noexec` and only 64 MiB, so check with `findmnt /dev/shm` first. A dedicated tmpfs (`sudo mount -t tmpfs -o size=2g,exec tmpfs /mnt/ram`) is equivalent.
-- **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` whenever it is writable and allows exec, and creates a new APFS RAM disk only when no usable mount is present. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves that mount untouched — another process may already use it — and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk instead. `make test-fast` and `make race-fast` release that private disk after cleaning their test directory. An unproven cleanup or a killed runner can leave it mounted; release it with `scripts/test_tmpdir.sh --release <dir>` after its users have exited. This command never ejects the shared mount. It ejects the disk it attached when the mount provably does not use it, and otherwise leaves that disk attached and names the `diskutil eject` command in the warning. When only the owner record cannot be written, the shared mount stays in use and `--destroy` refuses it; that warning also names the `diskutil eject` command. To create a disk by hand:
+- **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` when it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves that mount untouched — another process may already use it — and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk instead. `make test-fast` and `make race-fast` release that private disk after cleaning their test directory. An unproven cleanup or a killed runner can leave it mounted; release it with `scripts/test_tmpdir.sh --release <dir>` after its users have exited. This command never ejects the shared mount. It ejects the disk it attached when the mount provably does not use it, and otherwise leaves that disk attached and names the `diskutil eject` command in the warning. When only the owner record cannot be written, the shared mount stays in use and `--destroy` refuses it; that warning also names the `diskutil eject` command. To create a disk by hand:
 
   ```bash
   dev=$(hdiutil attach -nomount ram://8388608 | awk '{print $1}')

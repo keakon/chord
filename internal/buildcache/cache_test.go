@@ -75,7 +75,7 @@ func TestTrimProtectsEveryRegisteredUser(t *testing.T) {
 	}
 	// The next run is scanned immediately; under budget nothing is evicted.
 	small := fixture(t, c, 2, 11, now)
-	result, err = c.Trim()
+	result, err = c.trimWithProbe(defaultPolicy, noSpaceProbe, nil)
 	if err != nil || result.Removed != 0 || result.After != 11 {
 		t.Fatalf("under-budget trim: %+v, %v", result, err)
 	}
@@ -164,7 +164,7 @@ func TestTrimEvictsLeastRecentlyUsedAndProtectsForeignFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := c.trim(policy{high: 60, low: 45})
+	result, err := c.trimWithProbe(policy{high: 60, low: 45}, noSpaceProbe, nil)
 	if err != nil || result.Before != 67 || result.After != 40 || result.Removed != 3 || result.OverBudget {
 		t.Fatalf("trim: %+v, %v", result, err)
 	}
@@ -185,7 +185,7 @@ func TestTrimKeepsEntriesBelowBudget(t *testing.T) {
 	now := time.Now()
 	fixture(t, c, 1, 11, now.Add(-8*time.Hour))
 	small := fixture(t, c, 2, 5, now.Add(-8*time.Hour))
-	result, err := c.trim(policy{high: 100, low: 50})
+	result, err := c.trimWithProbe(policy{high: 100, low: 50}, noSpaceProbe, nil)
 	if err != nil || result.Removed != 0 || result.After != 16 || result.OverBudget {
 		t.Fatalf("trim: %+v, %v", result, err)
 	}
@@ -201,7 +201,7 @@ func TestTrimKeepsNewestUnderFrequentBuilds(t *testing.T) {
 	for i := range 10 {
 		paths = append(paths, fixture(t, c, i+1, 10, now.Add(time.Duration(i)*time.Minute)))
 	}
-	result, err := c.trim(policy{high: 30, low: 10})
+	result, err := c.trimWithProbe(policy{high: 30, low: 10}, noSpaceProbe, nil)
 	if err != nil || result.Before != 100 || result.After != 10 || result.Removed != 9 || result.OverBudget {
 		t.Fatalf("trim: %+v, %v", result, err)
 	}
@@ -307,7 +307,7 @@ func TestTrimCountsExecutableDirectoriesByLastUse(t *testing.T) {
 	old := executable(1, 40, now.Add(-24*time.Hour))
 	hot := executable(2, 40, now)
 	ordinary := fixture(t, c, 3, 30, now.Add(-time.Hour))
-	result, err := c.trim(policy{high: 100, low: 50})
+	result, err := c.trimWithProbe(policy{high: 100, low: 50}, noSpaceProbe, nil)
 	if err != nil || result.Before != 110 || result.After != 40 || result.Removed != 2 {
 		t.Fatalf("executable budget: %+v, %v", result, err)
 	}
@@ -360,7 +360,7 @@ func TestTrimProtectsForeignExecutableShapes(t *testing.T) {
 		protected = append(protected, path)
 	}
 	fixture(t, c, 5, 100, time.Now())
-	result, err := c.trim(policy{high: 10, low: 5})
+	result, err := c.trimWithProbe(policy{high: 10, low: 5}, noSpaceProbe, nil)
 	if err != nil || result.Before != 100 || result.After != 0 || result.Removed != 1 {
 		t.Fatalf("foreign entries counted: %+v, %v", result, err)
 	}

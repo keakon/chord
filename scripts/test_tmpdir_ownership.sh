@@ -2,7 +2,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d /tmp/chord-test-tmpdir.XXXXXX)"
+export TMPDIR="$tmp"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/volumes"
 
@@ -63,6 +64,33 @@ set -euo pipefail
 printf 'attached\n' >>"$MOCK_HDIUTIL_LOG"
 printf '/dev/disk42\n'
 EOF
+cat >"$tmp/bin/df" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == -Pk && $# == 2 ]] || exit 2
+path="$2"
+[[ "${MOCK_DF_FAIL_PATH:-}" != "$path" ]] || exit 1
+if [[ "${MOCK_DF_FAIL_AFTER_RECLAIM_PATH:-}" == "$path" && -n "${MOCK_RECLAIM_MARK:-}" && -e "${MOCK_RECLAIM_MARK}" ]]; then
+	exit 1
+fi
+capacity="${MOCK_DISK_CAPACITY:-4194304}"
+available="${MOCK_DISK_AVAILABLE:-3194304}"
+filesystem="/dev/mockdisk"
+if [[ "$path" == "${MOCK_RAM_DIR:-}" ]]; then
+	filesystem="tmpfs"
+	capacity="${MOCK_RAM_CAPACITY:-4194304}"
+	available="${MOCK_RAM_AVAILABLE:-0}"
+	if [[ -n "${MOCK_RECLAIM_MARK:-}" && -e "${MOCK_RECLAIM_MARK}" ]]; then
+		available="${MOCK_RAM_AFTER_AVAILABLE:-0}"
+	fi
+elif [[ "$path" == /tmp ]]; then
+	filesystem="${MOCK_TMP_FILESYSTEM:-/dev/mockdisk}"
+	capacity="${MOCK_TMP_CAPACITY:-4194304}"
+	available="${MOCK_TMP_AVAILABLE:-3194304}"
+fi
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '%s %s %s %s 25%% %s\n' "$filesystem" "$capacity" "$((capacity - available))" "$available" "$path"
+EOF
 chmod +x "$tmp/bin/"*
 
 export PATH="$tmp/bin:$PATH"
@@ -86,6 +114,214 @@ mount_point="$MOCK_MOUNT"
 	echo "Chord does not use the shared owner record path: $owner_file" >&2
 	exit 1
 }
+
+mkdir -p "$tmp/auto-ram" "$tmp/disk"
+export MOCK_RAM_DIR="$tmp/auto-ram"
+export MOCK_DISK_DIR="$tmp/disk"
+export MOCK_RAM_CAPACITY=4194304
+export MOCK_RAM_AVAILABLE=1048575
+export MOCK_RAM_AFTER_AVAILABLE=1048576
+export MOCK_DISK_CAPACITY=4194304
+export MOCK_DISK_AVAILABLE=3194304
+export MOCK_TMP_FILESYSTEM=tmpfs
+export MOCK_RECLAIM_MARK="$tmp/reclaim-mark"
+export MOCK_RUNNER_LOG="$tmp/runner.log"
+printf 'leave untouched\n' >"$MOCK_RAM_DIR/unknown-file"
+cat >"$tmp/bin/runner" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" == 2 && "$1" == --reclaim-work && "$2" == "$MOCK_RAM_DIR" ]] || exit 2
+printf '%s\n%s\n' "$1" "$2" >"$MOCK_RUNNER_LOG"
+: >"$MOCK_RECLAIM_MARK"
+EOF
+chmod +x "$tmp/bin/runner"
+
+if volume_has_space $'tmpfs\t4194304\t1048575'; then
+	echo "RAM threshold accepted space below one quarter of a 4 GiB volume" >&2
+	exit 1
+fi
+volume_has_space $'tmpfs\t4194304\t1048576' || {
+	echo "RAM threshold rejected exactly one quarter of a 4 GiB volume" >&2
+	exit 1
+}
+if volume_has_space $'disk\t1000\t249'; then
+	echo "small-volume threshold accepted less than one quarter" >&2
+	exit 1
+fi
+volume_has_space $'disk\t1000\t250' || {
+	echo "small-volume threshold rejected exactly one quarter" >&2
+	exit 1
+}
+if volume_has_space $'disk\t8388608\t1048575'; then
+	echo "1 GiB cap accepted space below its threshold" >&2
+	exit 1
+fi
+volume_has_space $'disk\t8388608\t1048576' || {
+	echo "1 GiB cap rejected exactly its threshold" >&2
+	exit 1
+}
+is_memory_filesystem TMPFS || {
+	echo "memory filesystem detection is not case-insensitive" >&2
+	exit 1
+}
+
+TMPDIR="$MOCK_DISK_DIR"
+export TMPDIR
+if ! output="$(resolve_auto_tmpdir "$MOCK_RAM_DIR" "$tmp/bin/runner" 2>"$tmp/reclaim.err")" || [[ "$output" != "$MOCK_RAM_DIR" ]]; then
+	echo "runner-reclaimed RAM space was not remeasured and reused: $output" >&2
+	cat "$tmp/reclaim.err" >&2
+	exit 1
+fi
+[[ "$(cat "$MOCK_RUNNER_LOG")" == $'--reclaim-work\n'"$MOCK_RAM_DIR" ]] || {
+	echo "automatic low-space path did not invoke the configured runner" >&2
+	exit 1
+}
+[[ "$(cat "$MOCK_RAM_DIR/unknown-file")" == "leave untouched" ]] || {
+	echo "automatic selection removed an unknown RAM volume file" >&2
+	exit 1
+}
+
+rm -f "$MOCK_RECLAIM_MARK"
+if ! output="$(resolve_auto_tmpdir "$MOCK_RAM_DIR" 2>"$tmp/disk-fallback.err")" || [[ "$output" != "$MOCK_DISK_DIR" ]]; then
+	echo "low-space RAM did not fall back to the independent TMPDIR disk: $output" >&2
+	cat "$tmp/disk-fallback.err" >&2
+	exit 1
+fi
+
+real_usable="$(declare -f usable)"
+usable() {
+	printf '%s\n' "$1" >>"$MOCK_USABLE_LOG"
+	[[ "$1" == /tmp ]]
+}
+export MOCK_USABLE_LOG="$tmp/usable.log"
+: >"$MOCK_USABLE_LOG"
+export MOCK_TMP_FILESYSTEM=/dev/mockdisk
+TMPDIR="$MOCK_RAM_DIR"
+export TMPDIR
+if ! output="$(resolve_auto_tmpdir "$MOCK_RAM_DIR" 2>"$tmp/tmpdir-same-volume.err")" || [[ "$output" != /tmp ]]; then
+	echo "fallback selected TMPDIR on the low-space RAM volume instead of the independent /tmp disk: $output" >&2
+	cat "$tmp/tmpdir-same-volume.err" >&2
+	exit 1
+fi
+[[ "$(cat "$MOCK_USABLE_LOG")" == /tmp ]] || {
+	echo "fallback probed TMPDIR on the low-space RAM volume" >&2
+	exit 1
+}
+eval "$real_usable"
+
+export MOCK_TMP_FILESYSTEM=tmpfs
+TMPDIR="$MOCK_DISK_DIR"
+export TMPDIR
+if ! output="$(resolve_auto_tmpdir "$MOCK_RAM_DIR" 2>"$tmp/disk-tmpdir.err")" || [[ "$output" != "$MOCK_DISK_DIR" ]]; then
+	echo "fallback rejected a usable disk TMPDIR when /tmp is tmpfs: $output" >&2
+	cat "$tmp/disk-tmpdir.err" >&2
+	exit 1
+fi
+
+TMPDIR="$MOCK_RAM_DIR"
+export TMPDIR
+if output="$(resolve_auto_tmpdir "$MOCK_RAM_DIR" 2>"$tmp/no-disk.err")"; then
+	echo "low-space fallback succeeded without proving an independent disk volume: $output" >&2
+	exit 1
+fi
+grep -qF 'no writable, executable disk temp directory' "$tmp/no-disk.err" || {
+	echo "missing independent-disk failure was not explicit" >&2
+	cat "$tmp/no-disk.err" >&2
+	exit 1
+}
+
+rm -f "$MOCK_RUNNER_LOG"
+export MOCK_DF_FAIL_PATH="$MOCK_RAM_DIR"
+if resolve_auto_tmpdir "$MOCK_RAM_DIR" "$tmp/bin/runner" 2>"$tmp/df-fail.err"; then
+	echo "automatic selection succeeded without measuring RAM volume capacity" >&2
+	exit 1
+fi
+[[ ! -e "$MOCK_RUNNER_LOG" ]] || { echo "runner reclamation ran without a low-space measurement" >&2; exit 1; }
+[[ "$(cat "$MOCK_RAM_DIR/unknown-file")" == "leave untouched" ]] || {
+	echo "measurement failure removed an unknown RAM volume file" >&2
+	exit 1
+}
+unset MOCK_DF_FAIL_PATH
+
+rm -f "$MOCK_RUNNER_LOG"
+export MOCK_DF_FAIL_AFTER_RECLAIM_PATH="$MOCK_RAM_DIR"
+if resolve_auto_tmpdir "$MOCK_RAM_DIR" "$tmp/bin/runner" 2>"$tmp/remeasure-fail.err"; then
+	echo "automatic selection fell back after failing to remeasure the RAM volume" >&2
+	exit 1
+fi
+grep -qF 'refusing an unverified fallback' "$tmp/remeasure-fail.err" || {
+	echo "post-reclamation measurement failure was not explicit" >&2
+	cat "$tmp/remeasure-fail.err" >&2
+	exit 1
+}
+[[ -e "$MOCK_RUNNER_LOG" ]] || { echo "post-reclamation measurement failure did not follow the runner attempt" >&2; exit 1; }
+[[ "$(cat "$MOCK_RAM_DIR/unknown-file")" == "leave untouched" ]] || {
+	echo "post-reclamation measurement failure removed an unknown RAM volume file" >&2
+	exit 1
+}
+unset MOCK_DF_FAIL_AFTER_RECLAIM_PATH
+rm -f "$MOCK_RECLAIM_MARK" "$MOCK_RUNNER_LOG"
+
+mount_point="$MOCK_RAM_DIR"
+TMPDIR="$MOCK_DISK_DIR"
+export TMPDIR
+before_attach="$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')"
+if ! output="$(resolve_darwin_tmpdir 2>"$tmp/darwin-low-space.err")" || [[ "$output" != "$MOCK_DISK_DIR" ]]; then
+	echo "Darwin resolver did not safely fall back from an existing low-space RAM mount: $output" >&2
+	cat "$tmp/darwin-low-space.err" >&2
+	exit 1
+fi
+[[ "$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')" == "$before_attach" ]] || {
+	echo "Darwin resolver attached a new RAM disk while the existing mount was low on space" >&2
+	exit 1
+}
+mount_point="$MOCK_MOUNT"
+TMPDIR="$tmp"
+export TMPDIR
+unset MOCK_TMP_FILESYSTEM MOCK_USABLE_LOG
+
+original_chord_tmpdir="${CHORD_TEST_TMPDIR-}"
+original_chord_tmpdir_set="${CHORD_TEST_TMPDIR+x}"
+export MOCK_DF_FAIL_PATH="$MOCK_DISK_DIR"
+if ! output="$(CHORD_TEST_TMPDIR="$MOCK_DISK_DIR" main --runner "$tmp/bin/runner" 2>"$tmp/explicit.err")" || [[ "$output" != "$MOCK_DISK_DIR" ]]; then
+	echo "available explicit CHORD_TEST_TMPDIR lost its normal selection semantics: $output" >&2
+	cat "$tmp/explicit.err" >&2
+	exit 1
+fi
+unset MOCK_DF_FAIL_PATH
+unset CHORD_TEST_TMPDIR
+before_files="$(find "$MOCK_RAM_DIR" -type f -print | sort)"
+if ! output="$(CHORD_TEST_TMPDIR="$MOCK_RAM_DIR" main --existing)" || [[ "$output" != "$MOCK_RAM_DIR" ]]; then
+	echo "--existing did not return its existing read-only selection: $output" >&2
+	exit 1
+fi
+[[ "$(find "$MOCK_RAM_DIR" -type f -print | sort)" == "$before_files" ]] || {
+	echo "--existing changed files under its selected directory" >&2
+	exit 1
+}
+
+rm -f "$MOCK_RECLAIM_MARK" "$MOCK_RUNNER_LOG"
+export MOCK_RAM_AVAILABLE=1048575
+original_mount_point="$mount_point"
+mount_point="$MOCK_RAM_DIR"
+uname() { printf 'Darwin\n'; }
+if ! output="$(main --runner "$tmp/bin/runner" 2>"$tmp/runner-option.err")" || [[ "$output" != "$MOCK_RAM_DIR" ]]; then
+	echo "main did not pass --runner to the low-space recovery path: $output" >&2
+	cat "$tmp/runner-option.err" >&2
+	exit 1
+fi
+unset -f uname
+mount_point="$original_mount_point"
+[[ "$(cat "$MOCK_RUNNER_LOG")" == $'--reclaim-work\n'"$MOCK_RAM_DIR" ]] || {
+	echo "--runner was not invoked with the RAM work root" >&2
+	exit 1
+}
+if [[ "$original_chord_tmpdir_set" == x ]]; then
+	CHORD_TEST_TMPDIR="$original_chord_tmpdir"
+	export CHORD_TEST_TMPDIR
+fi
+rm -f "$MOCK_RECLAIM_MARK" "$MOCK_RUNNER_LOG"
+unset MOCK_RECLAIM_MARK MOCK_RUNNER_LOG
 
 # retry_capture must absorb a one-shot failure of a short-lived command — the
 # macOS spawn hiccup class that used to fail the whole release — and surface

@@ -20,6 +20,7 @@ import (
 const (
 	cacheStatusCommand = "--cache-status"
 	cacheTrimCommand   = "--cache-trim"
+	cacheVolumeLow     = "Cache volume is still low on space after cleanup."
 )
 
 func runCacheCommand(command string, args []string, stdout, stderr io.Writer) int {
@@ -99,10 +100,6 @@ func reportCacheStatus(cache *buildcache.Cache, runBase string, stdout, stderr i
 
 func reportCacheTrim(cache *buildcache.Cache, stdout, stderr io.Writer) int {
 	result, err := cache.Trim()
-	if err != nil {
-		fmt.Fprintln(stderr, "test-runner: trim build cache:", err)
-		return 1
-	}
 	if result.RegistryBusy {
 		fmt.Fprintln(stdout, "Cache trim deferred: its usage registry is busy.")
 		return 0
@@ -110,9 +107,9 @@ func reportCacheTrim(cache *buildcache.Cache, stdout, stderr io.Writer) int {
 	if result.Users > 0 {
 		fmt.Fprintf(stdout, "Cache trim skipped: %d usage record(s) may still have live owners.\n", result.Users)
 	} else if result.Removed > 0 {
-		fmt.Fprintf(stdout, "Cache reclaimed %.2f GiB (%d entries); %.2f GiB retained.\n",
+		fmt.Fprintf(stdout, "Removed %.2f GiB of cache entries (%d entries); %.2f GiB retained.\n",
 			float64(result.Before-result.After)/(1<<30), result.Removed, float64(result.After)/(1<<30))
-	} else if result.Scanned {
+	} else if result.Scanned && !result.LowSpace && err == nil {
 		fmt.Fprintf(stdout, "Cache is within budget: %.2f GiB; no entries removed.\n", float64(result.After)/(1<<30))
 	}
 	if result.Reaped > 0 {
@@ -121,11 +118,26 @@ func reportCacheTrim(cache *buildcache.Cache, stdout, stderr io.Writer) int {
 	if result.OverBudget {
 		fmt.Fprintln(stdout, "Cache remains over budget after cleanup.")
 	}
+	if result.LowSpace {
+		fmt.Fprintln(stdout, cacheVolumeLow)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "test-runner: trim build cache:", err)
+		return 1
+	}
 	return 0
 }
 
 func inspectRunState(base, id string) string {
+	// The read-only resolver reports the RAM candidate even when this run
+	// used a disk fallback. Inspect those locations without probing for writes.
 	bases := []string{base}
+	if tmp := os.TempDir(); tmp != base {
+		bases = append(bases, tmp)
+	}
+	if base != "/tmp" && os.TempDir() != "/tmp" {
+		bases = append(bases, "/tmp")
+	}
 	if runtime.GOOS == "darwin" {
 		volumes, err := os.ReadDir("/Volumes")
 		if err == nil {

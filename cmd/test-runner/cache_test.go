@@ -185,6 +185,11 @@ func TestCacheStatusIsReadOnlyAndReportsRunState(t *testing.T) {
 	if !strings.Contains(output.String(), "Usage records: 1") || !strings.Contains(output.String(), "run=active") {
 		t.Fatalf("status omitted live run state: %s", output.String())
 	}
+	t.Setenv("TMPDIR", base)
+	selected := t.TempDir()
+	if got := inspectRunState(selected, run.id); got != "active" {
+		t.Fatalf("status missed run on the fallback volume: %s", got)
+	}
 }
 
 func TestCacheStatusDoesNotCreateMissingCache(t *testing.T) {

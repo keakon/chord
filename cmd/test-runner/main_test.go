@@ -291,6 +291,9 @@ func TestEscapedWriterRetainsDirectory(t *testing.T) {
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("unproven run removed: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(base, runsDirectory, workDirectory, "payload")); err != nil {
+		t.Fatalf("unproven writer lost its work: %v", err)
+	}
 	assertCacheUsers(t, base, 1)
 }
 
@@ -386,7 +389,7 @@ func assertNoRuns(t *testing.T, base string) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() == registryLock || e.Name() == workDirectory {
+		if e.Name() == registryLock {
 			continue
 		}
 		t.Errorf("leftover: %s", e.Name())

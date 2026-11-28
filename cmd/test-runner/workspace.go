@@ -36,8 +36,8 @@ type testRun struct {
 // work is the temporary root shared by every run: Go test result caching keys
 // on environment variables the test process reads, including the TMPDIR value
 // that t.TempDir and os.TempDir resolve, so a per-run directory value would
-// force uncached reruns of unchanged packages. The root is stable per boot;
-// its contents are reclaimed by sweepWorkRoot, never by run cleanup.
+// force uncached reruns of unchanged packages. Its path stays stable even
+// when its contents are reclaimed between runs.
 func (r *testRun) work() string { return filepath.Join(filepath.Dir(r.dir), workDirectory) }
 
 func newRun(base string, diagnostics io.Writer) (*testRun, error) {
@@ -56,10 +56,7 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 		return nil, err
 	}
 	defer registry.Close()
-	if err = reapRuns(root, diagnostics); err != nil {
-		return nil, err
-	}
-	if err = sweepWorkRoot(root); err != nil {
+	if err = reclaimIdleWork(root, diagnostics); err != nil {
 		return nil, err
 	}
 	id, err := externalsupervisor.NewRunID()
@@ -82,6 +79,33 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 		return nil, fmt.Errorf("create test work directory: %w", err)
 	}
 	return run, nil
+}
+
+// reclaimExistingWork is used before passing over a nearly full test volume.
+// An absent workspace or registry lock is not evidence that we own anything.
+func reclaimExistingWork(base string, diagnostics io.Writer) error {
+	root := filepath.Join(base, runsDirectory)
+	if err := privateDirectory(root); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	registry, err := openLock(filepath.Join(root, registryLock), syscall.O_RDWR, syscall.LOCK_EX)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer registry.Close()
+	return reclaimIdleWork(root, diagnostics)
+}
+
+func reclaimIdleWork(root string, diagnostics io.Writer) error {
+	if err := reapRuns(root, diagnostics); err != nil {
+		return err
+	}
+	return sweepWorkRoot(root)
 }
 
 // sweepWorkRoot reclaims the shared work root when no run directory survives:
@@ -163,12 +187,16 @@ func (r *testRun) ready() error {
 }
 
 func (r *testRun) remove() error {
-	registry, err := lockFile(filepath.Join(filepath.Dir(r.dir), registryLock), false)
+	root := filepath.Dir(r.dir)
+	registry, err := lockFile(filepath.Join(root, registryLock), false)
 	if err != nil {
 		return err
 	}
 	defer registry.Close()
-	return r.removeFiles()
+	if err := r.removeFiles(); err != nil {
+		return err
+	}
+	return sweepWorkRoot(root)
 }
 
 func (r *testRun) removeFiles() error {

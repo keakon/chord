@@ -40,7 +40,7 @@ cache="$("$go_command" env GOCACHE)/chord-test-runner/$host_os-$host_arch"
 mkdir -p "$cache"
 build_dir="$(mktemp -d "$cache/.build.XXXXXX")"
 trap 'rm -rf "$build_dir"' EXIT
-GOOS="$host_os" GOARCH="$host_arch" "$go_command" build -o "$build_dir/test-runner" ./cmd/test-runner
+TMPDIR="$build_dir" GOTMPDIR="$build_dir" GOOS="$host_os" GOARCH="$host_arch" "$go_command" build -o "$build_dir/test-runner" ./cmd/test-runner
 build_id="$("$go_command" tool buildid "$build_dir/test-runner")"
 build_id="${build_id//\//_}"
 if [[ -z "$build_id" || "$build_id" == *[^a-zA-Z0-9_-]* ]]; then
