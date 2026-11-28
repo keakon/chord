@@ -35,6 +35,7 @@ type sessionRestoreResult struct {
 }
 
 type loadedSessionState struct {
+	Takeover      *recovery.TakeoverCheckpointIdentity
 	InputDelivery *recovery.InputDeliveryState
 	Pause         *recovery.SessionPauseCheckpoint
 	SessionPath   string
@@ -1490,10 +1491,20 @@ func (a *MainAgent) restoreLoadedSubAgents(states []loadedSubAgentState) int {
 }
 
 func (a *MainAgent) restoreSessionState(sessionPath string) (sessionRestoreResult, error) {
+	return a.restoreSessionStateForStartup(sessionPath, nil)
+}
+
+func (a *MainAgent) restoreSessionStateForStartup(sessionPath string, expected *recovery.TakeoverCheckpointIdentity) (sessionRestoreResult, error) {
 	restoreStarted := time.Now()
 	loaded, err := a.loadSessionState(sessionPath)
 	if err != nil {
 		return sessionRestoreResult{}, err
+	}
+	if expected != nil {
+		if a.sessionLock == nil || !loaded.Pause.MatchesTakeover(*expected) {
+			return sessionRestoreResult{}, pauseError("restore_failed", "complete checkpoint does not match incoming takeover")
+		}
+		loaded.Takeover = expected
 	}
 	activateStarted := time.Now()
 	result := a.activateLoadedSession(loaded)
@@ -1685,7 +1696,21 @@ func rebuildTodosFromMessages(msgs []message.Message) []tools.TodoItem {
 // event loop starts, so the first on_session_start hook and all new writes
 // target the resumed session directly.
 func (a *MainAgent) RestoreSessionAtStartup() error {
-	result, err := a.restoreSessionState(a.sessionDir)
+	return a.restoreSessionAtStartup(nil)
+}
+
+func (a *MainAgent) RestoreTakeoverAtStartup(expected recovery.TakeoverCheckpointIdentity) error {
+	return a.restoreSessionAtStartup(&expected)
+}
+
+func (a *MainAgent) restoreSessionAtStartup(expected *recovery.TakeoverCheckpointIdentity) error {
+	var result sessionRestoreResult
+	var err error
+	if expected == nil {
+		result, err = a.restoreSessionState(a.sessionDir)
+	} else {
+		result, err = a.restoreSessionStateForStartup(a.sessionDir, expected)
+	}
 	if err != nil {
 		return err
 	}

@@ -1,17 +1,23 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/keakon/golog/log"
+
+	"github.com/keakon/chord/internal/recovery"
 )
 
 func (a *MainAgent) prepareSubAgentMailboxMessage(msg *SubAgentMailboxMessage) error {
 	if msg == nil {
 		return nil
+	}
+	if msg.persistFailure != nil {
+		return msg.persistFailure
 	}
 	a.normalizeSubAgentMailboxMessage(msg)
 	if err := validateAgentMessageContract(msg); err != nil {
@@ -63,6 +69,7 @@ func (a *MainAgent) enqueueSubAgentMailbox(msg SubAgentMailboxMessage) {
 		log.Warnf("failed to persist SubAgent mailbox message message_id=%v task_id=%v kind=%v error=%v", msg.MessageID, msg.TaskID, msg.Kind, err)
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("SubAgent mailbox durability degraded: %w", err)})
 		msg.persistPending = true
+		msg.noteUncertainAppend(err)
 		a.requeueSubAgentMailboxInMemory(msg)
 		return
 	}
@@ -423,15 +430,28 @@ func (a *MainAgent) dequeueNextSubAgentMailbox() *SubAgentMailboxMessage {
 }
 
 func (a *MainAgent) ensureSubAgentMailboxPersisted(msg *SubAgentMailboxMessage) bool {
-	if msg == nil || !msg.persistPending {
-		return true
-	}
-	if err := a.persistSubAgentMailboxMessage(*msg); err != nil {
+	if err := a.retrySubAgentMailboxAppend(msg); err != nil {
 		log.Warnf("retrying SubAgent mailbox persistence failed message_id=%v task_id=%v error=%v", msg.MessageID, msg.TaskID, err)
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("SubAgent mailbox durability still degraded: %w", err)})
 		return false
 	}
-	msg.persistPending = false
-	a.applyPersistedSubAgentMailboxMessage(msg)
 	return true
+}
+
+func (msg *SubAgentMailboxMessage) noteUncertainAppend(err error) {
+	if write, ok := errors.AsType[*recovery.PersistWriteError](err); ok && !write.RetrySafe {
+		msg.persistFailure = err
+	}
+}
+
+func (a *MainAgent) retrySubAgentMailboxAppend(msg *SubAgentMailboxMessage) error {
+	if msg == nil || !msg.persistPending {
+		return nil
+	}
+	if err := a.prepareSubAgentMailboxMessage(msg); err != nil {
+		msg.noteUncertainAppend(err)
+		return err
+	}
+	msg.persistPending = false
+	return nil
 }

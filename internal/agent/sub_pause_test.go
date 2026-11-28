@@ -391,14 +391,14 @@ func TestToolPausePreservesStartedFailure(t *testing.T) {
 	}
 }
 
-func TestSubPauseLoopPersistsResponseAndDefersComplete(t *testing.T) {
+func TestSubPauseLoopPersistsResponseAndSettlesComplete(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
 	parent.executionGate = &executiongate.Gate{}
 	sub.setState(SubAgentStateRunning, "working")
 	sub.llmRequestInFlight.Store(true)
 	sub.pauseRequestStarted.Store(true)
-	parent.executionGate.Freeze()
+	parent.executionGate.FreezeForTransfer()
 	sub.startRunLoop()
 	sub.llmCh <- &llmResult{turnID: sub.turn.ID, resp: &message.Response{Content: "response retained", StopReason: "tool_use", ToolCalls: []message.ToolCall{{ID: "complete-1", Name: tools.NameComplete, Args: json.RawMessage(`{"summary":"done"}`)}}}}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -410,21 +410,31 @@ func TestSubPauseLoopPersistsResponseAndDefersComplete(t *testing.T) {
 	if capture.LLMInFlight || capture.ToolInFlight != 0 {
 		t.Fatalf("drain capture=%#v", capture)
 	}
-	msgs := sub.ctxMgr.Snapshot()
-	sawResponse, sawUnstarted := false, false
+	parent.flushPersist()
+	msgs, err := sub.recoveryManager().LoadMessages(sub.instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawResponse, sawComplete := false, false
 	for _, msg := range msgs {
 		if msg.Role == message.RoleAssistant && msg.Content == "response retained" {
 			sawResponse = true
 		}
-		if msg.Role == message.RoleTool && msg.ToolCallID == "complete-1" && msg.ToolRecoveryState == message.ToolRecoveryStateNotStarted {
-			sawUnstarted = true
+		if msg.Role == message.RoleTool && msg.ToolCallID == "complete-1" && msg.ToolStatus == message.ToolStatusSuccess && msg.Content == "done" {
+			sawComplete = true
 		}
 	}
-	if !sawResponse || !sawUnstarted {
-		t.Fatalf("response or deferred complete missing: %#v", msgs)
+	if !sawResponse || !sawComplete {
+		t.Fatalf("response or completion not persisted: %#v", msgs)
 	}
-	if sub.State() != SubAgentStateRunning {
-		t.Fatalf("pause invented terminal task state: %v", sub.State())
+	for {
+		event, err := parent.nextEvent(ctx)
+		if err != nil {
+			t.Fatalf("completion not posted to owner: %v", err)
+		}
+		if event.Type == EventAgentDone {
+			break
+		}
 	}
 	if err := sub.StopAfterSessionPause(ctx); err != nil {
 		t.Fatal(err)

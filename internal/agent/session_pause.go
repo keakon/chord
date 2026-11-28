@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,7 @@ const (
 	eventSessionPausePrepared         = "session_pause_prepared"
 	eventSessionPauseCheckpoint       = "session_pause_checkpoint"
 	eventSessionPauseCaptured         = "session_pause_captured"
+	eventSessionPauseFinalize         = "session_pause_finalize"
 	eventSessionPauseSaved            = "session_pause_saved"
 	eventSessionLLMPaused             = "session_llm_paused"
 	eventSessionPauseWake             = "session_pause_wake"
@@ -26,6 +28,9 @@ const (
 	eventSessionInputDispatched       = "session_input_dispatched"
 	eventSessionPauseResumeReady      = "session_pause_resume_ready"
 	eventSessionOwnerInputsDispatched = "session_owner_inputs_dispatched"
+	eventSessionTakeoverConfirm       = "session_takeover_confirm"
+	eventSessionTakeoverConfirmed     = "session_takeover_confirmed"
+	eventSessionTakeoverCapacity      = "session_takeover_capacity"
 )
 
 type SessionPauseRequest struct{ Identity recovery.TransferIdentity }
@@ -41,25 +46,35 @@ type SessionTransferEvent struct {
 func (SessionTransferEvent) agentEvent() {}
 
 type sessionPauseRuntime struct {
-	inputMu         sync.Mutex
-	inputClosed     bool
-	inputPrefix     string
-	mu              sync.Mutex
-	status          recovery.SessionPauseStatus
-	preparer        func(context.Context, SessionPauseRequest) error
-	checkpoint      *recovery.SessionPauseCheckpoint // guarded by recoverySnapshotMu
-	finalSnapshot   *recovery.SessionSnapshot        // owned by loop; reused for save-only retries
-	restored        bool                             // owned by loop
-	resumeSaving    bool
-	resumeContinue  bool
-	resumeMain      bool
-	resumeFollowups []*SubAgentSendMessagePayload
-	parkedInputs    map[string][]pendingUserMessage // owned by loop, durable task keyed
-	initialSaved    bool                            // owned by loop
-	capturing       bool                            // owned by loop
-	saving          bool                            // owned by loop
-	retry           *sessionPauseCommand            // owner-loop retry admission and completion identity
-	sealed          atomic.Bool
+	inputMu              sync.Mutex
+	inputClosed          bool
+	inputPrefix          string
+	mu                   sync.Mutex
+	status               recovery.SessionPauseStatus
+	preparer             func(context.Context, SessionPauseRequest) error
+	checkpoint           *recovery.SessionPauseCheckpoint // guarded by recoverySnapshotMu
+	finalSnapshot        *recovery.SessionSnapshot        // owned by loop; reused for save-only retries
+	drained              *recovery.SessionPauseCheckpoint // sub-agent queues, owned by loop
+	stoppedWorkers       map[*SubAgent]SubSessionPauseCapture
+	restored             bool // owned by loop
+	resumeSaving         bool
+	resumeContinue       bool
+	resumeMain           bool
+	resumeFollowups      []*SubAgentSendMessagePayload
+	takeover             *recovery.TakeoverCheckpointIdentity
+	takeoverMain         *recovery.DeliveryWork
+	takeoverTasks        []string
+	takeoverPending      atomic.Bool
+	confirmAfterDelivery *takeoverConfirmation
+	parkedInputs         map[string][]pendingUserMessage // owned by loop, durable task keyed
+	initialSaved         bool                            // owned by loop
+	capturing            bool                            // owned by loop
+	finalizing           bool                            // owned by loop
+	saving               bool                            // owned by loop
+	speculative          *StreamingToolExecutor          // source turn at freeze, owned by loop
+	retry                *sessionPauseCommand            // owner-loop retry admission and completion identity
+	saveFailure          error                           // owner-loop cause of the failed save
+	sealed               atomic.Bool
 }
 
 type sessionPauseCommand struct {
@@ -130,8 +145,17 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 	case eventSessionTakeoverTarget:
 		a.handleTakeoverTarget(evt.Payload.(sessionTakeoverTarget))
 		return true
+	case eventSessionTakeoverConfirm:
+		a.confirmSessionTakeover(evt.Payload.(takeoverConfirmation))
+		return true
+	case eventSessionTakeoverConfirmed:
+		a.finishSessionTakeoverConfirmation(evt.Payload.(takeoverConfirmationResult))
+		return true
 	case eventSessionPauseResumeReady:
 		a.finishPausedSessionResume(evt.Payload.(sessionPauseResult))
+		return true
+	case eventSessionTakeoverCapacity:
+		a.resumeTakeoverTasks()
 		return true
 	case eventSessionPause:
 		a.prepareSessionPause(evt.Payload.(*sessionPauseCommand))
@@ -176,7 +200,49 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 			a.failSessionPauseSave(result.err)
 			return true
 		}
-		a.saveFinalSessionPause(result.checkpoint)
+		a.pause.drained = result.checkpoint
+		a.pause.stoppedWorkers = nil
+		return true
+	case eventSessionPauseFinalize:
+		a.pause.finalizing = false
+		status, _ := a.SessionPauseStatus(a.pauseTransferID())
+		if status.State != recovery.SessionPauseDraining || a.pause.drained == nil || len(a.sessionPauseBlockers()) != 0 {
+			return true
+		}
+		if err := a.delivery.persistenceError; err != nil {
+			a.failSessionPauseSave(fmt.Errorf("settle input delivery before releasing session: %w", err))
+			return true
+		}
+		if err := a.persistSessionPauseMailbox(); err != nil {
+			a.failSessionPauseSave(err)
+			return true
+		}
+		drained := a.pause.drained
+		checkpoint := a.captureMainPauseInputs(status.TransferIdentity, status.StartedAt)
+		checkpoint.PendingInputs = append(checkpoint.PendingInputs, drained.PendingInputs...)
+		checkpoint.ResumeMain = a.captureMainTakeoverContinuation()
+		checkpoint.MainWaitingForQuestions = checkpoint.ResumeMain != nil && a.questions.waiting
+		carried := a.takeoverTaskMarkers()
+		for _, id := range carried {
+			if a.subAgentByTaskID(id) == nil && canContinueTakeoverTask(a.taskRecordByTaskID(id)) {
+				checkpoint.ResumeTasks = append(checkpoint.ResumeTasks, id)
+			}
+		}
+		for _, id := range drained.ResumeTasks {
+			if sub := a.subAgentByTaskID(id); sub != nil {
+				switch sub.State() {
+				case SubAgentStateRunning:
+					checkpoint.ResumeTasks = append(checkpoint.ResumeTasks, id)
+				case SubAgentStateIdle:
+					if slices.Contains(carried, id) {
+						checkpoint.ResumeTasks = append(checkpoint.ResumeTasks, id)
+					}
+				}
+			}
+		}
+		slices.Sort(checkpoint.ResumeTasks)
+		checkpoint.ResumeTasks = slices.Compact(checkpoint.ResumeTasks)
+		a.saveFinalSessionPause(checkpoint)
 		return true
 	case eventSessionPauseSaved:
 		result := evt.Payload.(sessionPauseResult)
@@ -190,6 +256,7 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 			a.failSessionPauseSave(result.err)
 			return true
 		}
+		a.pause.saveFailure = nil
 		a.pause.sealed.Store(true)
 		a.setSessionPauseStatus(func(s *recovery.SessionPauseStatus) {
 			s.State = recovery.SessionPauseSaved
@@ -225,6 +292,10 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 			cmd.result <- pauseError("invalid_request", "transfer has no failed save")
 			return true
 		}
+		if status.RecoverableAction == recovery.SessionPauseActionManualRecovery {
+			cmd.result <- &recovery.SessionPauseError{Code: status.ErrorCode, Cause: a.pause.saveFailure}
+			return true
+		}
 		a.pause.retry = cmd
 		go func() {
 			err := a.retrySessionPausePersistence()
@@ -245,7 +316,21 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 		if a.pause.finalSnapshot != nil {
 			a.saveFinalSessionPause(a.pause.finalSnapshot.Pause.Clone())
 			result.command.result <- nil
+		} else if a.pause.initialSaved {
+			// Draining may have already stopped some owners. Their captured
+			// queues are carried through the retry, not read from stopped loops.
+			a.setSessionPauseStatus(func(s *recovery.SessionPauseStatus) {
+				s.State, s.ErrorCode, s.Error, s.RecoverableAction = recovery.SessionPauseDraining, "", "", ""
+			})
+			if a.delivery.persistenceError != nil {
+				a.delivery.owner = nil
+				a.initializeInputDelivery()
+			}
+			result.command.result <- nil
 		} else {
+			if a.delivery.persistenceError != nil {
+				a.delivery.owner = nil
+			}
 			a.freezeSessionPause(result.command)
 		}
 		return true
@@ -253,7 +338,7 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 	a.pause.mu.Lock()
 	preparing := a.pause.status.State == recovery.SessionPausePreparing
 	a.pause.mu.Unlock()
-	if preparing || a.sessionExecutionPaused() && !a.pause.restored {
+	if preparing || a.sessionExecutionPaused() && (!a.pause.restored || a.pause.takeover != nil) {
 		switch evt.Type {
 		case EventSessionControl, EventMCPControl, EventModelPoolSwitch, EventExecutePlan:
 			a.emitToTUI(ToastEvent{Message: "Session is transferring; finish the transfer before changing its configuration", Level: "warn"})
@@ -263,11 +348,11 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 	if !a.sessionExecutionPaused() {
 		return false
 	}
-	if a.pause.restored {
+	if a.pause.restored && a.pause.takeover == nil {
 		return false
 	}
 	switch evt.Type {
-	case EventContinue, EventLoopAssessment, EventExecutePlan, EventSubAgentLifecycleSweep:
+	case EventContinue, EventExecutePlan, EventSubAgentLifecycleSweep:
 		a.emitToTUI(ToastEvent{Message: "Session is transferring; new execution is paused", Level: "warn"})
 		return true
 	}
@@ -275,6 +360,10 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 }
 
 func (a *MainAgent) prepareSessionPause(cmd *sessionPauseCommand) {
+	if a.pause.restored && a.pause.takeover != nil {
+		cmd.result <- pauseError("target_not_ready", "target activation is not confirmed")
+		return
+	}
 	if cmd.req.Identity.SessionID != filepath.Base(a.SessionDir()) || cmd.req.Identity.SourceSessionEpoch != a.SessionEpoch() {
 		cmd.result <- pauseError("stale_source", "source session changed before transfer admission")
 		return
@@ -324,7 +413,10 @@ func (a *MainAgent) prepareSessionPause(cmd *sessionPauseCommand) {
 
 func (a *MainAgent) freezeSessionPause(cmd *sessionPauseCommand) {
 	a.pause.restored = false
-	state := a.sessionExecutionGate().Freeze()
+	if a.turn != nil {
+		a.pause.speculative = a.turn.streamingToolExec
+	}
+	state := a.sessionExecutionGate().FreezeForTransfer()
 	a.suspendPendingUserDrain()
 	blockers := a.sessionPauseBlockers()
 	a.setSessionPauseStatus(func(s *recovery.SessionPauseStatus) {
@@ -335,7 +427,7 @@ func (a *MainAgent) freezeSessionPause(cmd *sessionPauseCommand) {
 	})
 	a.pause.capturing = true
 	a.delivery.cancelGeneration.Add(1)
-	if a.delivery.committed != nil || a.delivery.inflight != nil || len(a.delivery.pending) > 0 {
+	if a.delivery.committed != nil || a.delivery.inflight != nil || len(a.delivery.pending) > 0 || a.delivery.persistenceError != nil {
 		// The barrier serializes this capture behind every pending delivery
 		// operation, so the paused checkpoint sees a settled queue.
 		op := &deliveryOperation{barrier: true}
@@ -349,6 +441,7 @@ func (a *MainAgent) freezeSessionPause(cmd *sessionPauseCommand) {
 }
 
 func (a *MainAgent) failSessionPauseSave(err error) {
+	a.pause.saveFailure = err
 	a.setSessionPauseStatus(func(s *recovery.SessionPauseStatus) {
 		s.State = recovery.SessionPauseSaveFailed
 		s.ErrorCode = "persistence_failed"
@@ -360,11 +453,14 @@ func (a *MainAgent) failSessionPauseSave(err error) {
 		if write, unknown := errors.AsType[*recovery.PersistWriteError](err); unknown && !write.RetrySafe {
 			s.RecoverableAction = recovery.SessionPauseActionManualRecovery
 		}
+		if _, unknown := errors.AsType[*recovery.InputDeliveryCommitUnknownError](err); unknown {
+			s.RecoverableAction = recovery.SessionPauseActionManualRecovery
+		}
 	})
 }
 
 func (a *MainAgent) advanceSessionPause() {
-	if !a.pause.initialSaved || a.pause.restored || a.pause.capturing || a.pause.saving || a.pause.sealed.Load() {
+	if !a.pause.initialSaved || a.pause.restored || a.pause.capturing || a.pause.finalizing || a.pause.saving || a.pause.sealed.Load() {
 		return
 	}
 	status, _ := a.SessionPauseStatus(a.pauseTransferID())
@@ -376,20 +472,31 @@ func (a *MainAgent) advanceSessionPause() {
 	if len(blockers) > 0 {
 		return
 	}
-	a.pause.capturing = true
-	checkpoint := a.captureMainPauseInputs(status.TransferIdentity, status.StartedAt)
-	var speculative *StreamingToolExecutor
-	if a.turn != nil {
-		speculative = a.turn.streamingToolExec
+	if a.pause.drained != nil {
+		// Child completions can enqueue owner work while their loops drain.
+		// Let those causally earlier events settle before taking the snapshot.
+		a.pause.finalizing = true
+		a.queueLoopEvent(Event{Type: eventSessionPauseFinalize})
+		return
 	}
+	a.pause.capturing = true
+	checkpoint := &recovery.SessionPauseCheckpoint{}
+	if a.pause.stoppedWorkers == nil {
+		a.pause.stoppedWorkers = make(map[*SubAgent]SubSessionPauseCapture)
+	}
+	stopped := a.pause.stoppedWorkers
+	speculative := a.pause.speculative
 	go func() {
 		err := speculative.WaitForSessionPause(a.parentCtx)
 		if err == nil {
-			err = a.drainSubPauseInputs(checkpoint)
+			err = a.drainSubPauseInputs(checkpoint, stopped)
 		}
 		a.outputWg.Wait()
 		a.toolWg.Wait()
 		a.compactionWg.Wait()
+		if err == nil {
+			err = a.persist.sessionPauseBarrier()
+		}
 		a.sendEvent(Event{Type: eventSessionPauseCaptured, Payload: sessionPauseResult{checkpoint: checkpoint, err: err}})
 	}()
 }
@@ -400,10 +507,33 @@ func (a *MainAgent) pauseTransferID() string {
 	return a.pause.status.TransferID
 }
 
+func (a *MainAgent) captureMainTakeoverContinuation() *recovery.DeliveryWork {
+	if a.pendingHandoff != nil {
+		return nil
+	}
+	workID := a.delivery.currentWorkID
+	if a.turn != nil {
+		if a.turn.Ctx.Err() != nil {
+			return nil
+		}
+		workID = a.turn.DeliveryWorkID
+	} else if !a.questions.waiting && !a.loopKeepsMainBusy() {
+		return nil
+	}
+	origin := recovery.DeliveryWorkContext
+	if workID != "" && workID == a.delivery.currentWorkID && a.delivery.currentOrigin != "" {
+		origin = a.delivery.currentOrigin
+	}
+	return &recovery.DeliveryWork{WorkID: workID, Origin: origin, Outcome: recovery.DeliveryWorkActive}
+}
+
 func (a *MainAgent) sessionPauseBlockers() []recovery.SessionPauseBlocker {
 	var out []recovery.SessionPauseBlocker
 	if a.delivery.inflight != nil || len(a.delivery.pending) > 0 {
 		out = append(out, recovery.SessionPauseBlocker{Kind: "input_queue", Description: "waiting for input queue persistence"})
+	}
+	if a.questions.active != nil {
+		out = append(out, recovery.SessionPauseBlocker{Kind: "question", Description: "waiting for question persistence"})
 	}
 	for _, activity := range a.sessionExecutionGate().Snapshot().Activities {
 		out = append(out, recovery.SessionPauseBlocker{OwnerTaskID: activity.Owner, Kind: string(activity.Kind), StartedAt: activity.StartedAt, Description: "execution is still running"})
@@ -489,7 +619,7 @@ func (a *MainAgent) ReleasePausedSession(transferID string) error {
 func (a *MainAgent) hasPauseBlockingInteraction() bool {
 	// Question waits belong to this owner loop, including waits issued by
 	// workers. Async questions without a waiter remain restorable.
-	if len(a.questions.waits) > 0 || a.questions.waiting {
+	if len(a.questions.waits) > 0 {
 		return true
 	}
 	if a.interaction == nil {
@@ -506,6 +636,7 @@ func (a *MainAgent) hasPauseBlockingInteraction() bool {
 
 func (a *MainAgent) captureInitialDeliveryPause(cmd *sessionPauseCommand, frozenAt time.Time) {
 	checkpoint := a.captureMainPauseInputs(cmd.req.Identity, frozenAt)
+	checkpoint.ResumeTasks = a.takeoverTaskMarkers()
 	snapshot := a.buildRecoverySnapshot()
 	go a.saveInitialSessionPause(cmd, checkpoint, snapshot)
 }

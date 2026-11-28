@@ -10,17 +10,18 @@ import (
 )
 
 // prepareContextContinuation runs on the owning agent's event loop, before a
-// new turn. The selected assistant can precede local facts; remove only its
-// conversational payload, after the durable rewrite succeeds.
-func prepareContextContinuation(manager *ctxmgr.Manager, flush func(), rewrite func([]message.Message) error) error {
+// new turn. A transferred request can leave an empty assistant message even
+// without thinking blocks. The selected message can precede local facts,
+// which must survive the durable rewrite.
+func prepareContextContinuation(manager *ctxmgr.Manager, flush func(), rewrite func([]message.Message) error, takeover bool) error {
 	messages := manager.Snapshot()
 	index := message.LastConversationMessageIndex(messages)
 	if index < 0 {
 		return nil
 	}
 	last := messages[index]
-	if last.Role != message.RoleAssistant || len(last.ThinkingBlocks) == 0 ||
-		strings.TrimSpace(last.Content) != "" || len(last.ToolCalls) > 0 || len(last.Parts) > 0 {
+	if last.Role != message.RoleAssistant || (!takeover && len(last.ThinkingBlocks) == 0) || strings.TrimSpace(last.Content) != "" ||
+		len(last.ToolCalls) > 0 || len(last.Parts) > 0 || last.NativeTools != nil || last.Kind != "" {
 		return nil
 	}
 	prefix := messages[:index]
@@ -44,7 +45,16 @@ func prepareContextContinuation(manager *ctxmgr.Manager, flush func(), rewrite f
 	})
 }
 
-func (a *MainAgent) prepareContextContinuation() error {
+func lastConversationAssistant(manager *ctxmgr.Manager) (message.Message, bool) {
+	messages := manager.Snapshot()
+	index := message.LastConversationMessageIndex(messages)
+	if index < 0 || messages[index].Role != message.RoleAssistant {
+		return message.Message{}, false
+	}
+	return messages[index], true
+}
+
+func (a *MainAgent) prepareContextContinuation(takeover bool) error {
 	return prepareContextContinuation(a.ctxMgr, a.flushPersist, func(messages []message.Message) error {
 		if a.questions.failed || a.questions.active != nil {
 			return errQuestionHistoryRewriteUnsettled
@@ -53,10 +63,31 @@ func (a *MainAgent) prepareContextContinuation() error {
 			return manager.RewriteLog(identity.MainAgentID, messages)
 		}
 		return nil
-	})
+	}, takeover)
 }
 
-func (s *SubAgent) prepareContextContinuation() error {
+func (a *MainAgent) prepareTakeoverContinuation() {
+	last, hasAssistant := lastConversationAssistant(a.ctxMgr)
+	if !hasAssistant || len(last.ToolCalls) != 0 || last.NativeTools != nil {
+		return
+	}
+	switch last.StopReason {
+	case "interrupted", "max_tokens", "length", "MAX_TOKENS":
+		if strings.TrimSpace(last.Content) != "" {
+			a.prepareStreamContinuation()
+		}
+	case "tool_calls", "tool_use":
+		a.pendingRecoveryPrompt = invalidToolCallRecoveryPrompt("")
+	default:
+		// A provider can report a normal stop even if its tool calls were
+		// discarded. Don't infer malformed arguments from that stop reason.
+		if a.pendingRecoveryPrompt == "" && !a.llmClient.AllPoolTargetsSupportAssistantPrefillContinuation() {
+			a.pendingRecoveryPrompt = "Continue the active task from the conversation above without repeating completed work."
+		}
+	}
+}
+
+func (s *SubAgent) prepareContextContinuation(takeover bool) error {
 	var flush func()
 	if s.parent != nil {
 		flush = s.parent.flushPersist
@@ -66,5 +97,5 @@ func (s *SubAgent) prepareContextContinuation() error {
 			return manager.RewriteLog(s.instanceID, messages)
 		}
 		return nil
-	})
+	}, takeover)
 }

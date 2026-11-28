@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/keakon/chord/internal/executiongate"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
@@ -22,6 +23,10 @@ func (a *MainAgent) handleDeliveryOperation(op *deliveryOperation) {
 	}
 	if target != a.InputDeliveryTarget() {
 		a.rejectDeliveryOperation(op, InputQueueRejected, fmt.Errorf("input target changed; refresh the input queue"))
+		return
+	}
+	if a.pause.restored && a.pause.takeover != nil {
+		a.rejectDeliveryOperation(op, InputQueueRejected, &executiongate.ErrSessionPaused{})
 		return
 	}
 	if expectedView := deliveryOperationExpectedView(op); expectedView != 0 && expectedView != a.delivery.viewVersion {

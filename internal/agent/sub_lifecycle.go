@@ -342,6 +342,9 @@ func (s *SubAgent) accountDequeuedContextAppend(msg message.Message) {
 		s.ctxAppendBytes = 0
 	}
 	s.ctxAppendQueueMu.Unlock()
+	s.inputQueueMu.Lock()
+	delete(s.pauseContextSequences, msg.InputID)
+	s.inputQueueMu.Unlock()
 }
 
 func (s *SubAgent) signalWake() {
@@ -553,6 +556,15 @@ func (s *SubAgent) ContinueFromContext() {
 	s.continueWithContextAppends(false, false)
 }
 
+func (s *SubAgent) continueAfterTakeover() bool {
+	select {
+	case s.continueCh <- continueMsg{takeover: true}:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *SubAgent) continueWithContextAppends(drainContextAppends, restartStoppedTurn bool) {
 	select {
 	case s.continueCh <- continueMsg{drainContextAppends: drainContextAppends, restartStoppedTurn: restartStoppedTurn}:
@@ -562,8 +574,27 @@ func (s *SubAgent) continueWithContextAppends(drainContextAppends, restartStoppe
 
 // handleContinue starts a new turn and calls LLM without appending a new
 // user message. Runs on the SubAgent's event loop goroutine.
-func (s *SubAgent) handleContinue() {
-	if err := s.prepareContextContinuation(); err != nil {
+func (s *SubAgent) handleContinue(takeover bool) {
+	var recoveryNote string
+	if takeover {
+		switch s.State() {
+		case SubAgentStateIdle:
+			// Rehydration installs an idle runtime, which the parent can park
+			// between the model response and terminal tool settlement.
+			summary := s.LastSummary()
+			if !s.setStateFrom(SubAgentStateIdle, SubAgentStateRunning, summary) {
+				return
+			}
+			s.parent.emitSubAgentReactivated(s, summary)
+		case SubAgentStateRunning:
+		default:
+			return
+		}
+		if last, ok := lastConversationAssistant(s.ctxMgr); ok && len(last.ToolCalls) == 0 && last.NativeTools == nil {
+			recoveryNote = subAgentTakeoverRecoveryInstruction(last)
+		}
+	}
+	if err := s.prepareContextContinuation(takeover); err != nil {
 		log.Warnf("SubAgent continue could not prepare transcript agent=%v error=%v", s.instanceID, err)
 		s.notePersistenceFailure(err)
 		s.sendEvent(Event{Type: EventAgentError, Payload: fmt.Errorf("prepare SubAgent continuation: %w", err)})
@@ -571,6 +602,9 @@ func (s *SubAgent) handleContinue() {
 	}
 	s.consumeRestoredPauseInputs()
 	s.drainQueuedContextAppendsForContinue()
+	if recoveryNote != "" {
+		s.appendPendingUserMessage(pendingUserMessage{Content: recoveryNote})
+	}
 	s.newTurn()
 	s.continueLLMWithPendingUserMessages()
 }

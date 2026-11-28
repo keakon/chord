@@ -22,9 +22,9 @@ import (
 // of an interrupted work whose outcome is unknown. Settlement retires rows on
 // its own path once the continued work settles.
 //
-// liveWorkID names the work of a turn still running in this process (a reload
-// after storage recovery happens mid-turn); it stays active. Every other work
-// recorded as active belongs to a turn that died.
+// liveWorkID names a live turn or the work explicitly authorized for takeover.
+// Keep its outcome even if no queue item references it: the target uses it to
+// distinguish an interrupted continuation from an already settled one.
 func ReconcileInputDelivery(state *InputDeliveryState, transcript []message.Message, liveWorkID string) *InputDeliveryState {
 	out := state.Clone()
 	if out == nil {
@@ -65,6 +65,7 @@ func ReconcileInputDelivery(state *InputDeliveryState, transcript []message.Mess
 		return input.Stage == PendingInputStageQueued && present[input.InputID]
 	})
 	referenced := make(map[string]bool)
+	referenced[liveWorkID] = true
 	for _, input := range out.Inputs {
 		if input.WorkID != "" {
 			referenced[input.WorkID] = true

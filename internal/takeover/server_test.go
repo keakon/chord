@@ -153,6 +153,7 @@ func TestServerRejectsAuthenticationProtocolAndIdentity(t *testing.T) {
 	}{
 		{"secret", CodeInvalidRequest, func(r *request) { r.Secret = "wrong" }},
 		{"protocol", CodeInvalidRequest, func(r *request) { r.Protocol++ }},
+		{"protocol before activation confirmation", CodeInvalidRequest, func(r *request) { r.Protocol = 1 }},
 		{"epoch", CodeStaleSource, func(r *request) { r.Source.SessionEpoch++ }},
 		{"workspace", CodeWrongWorkspace, func(r *request) { r.Source.Workspace += "/other" }},
 		{"owner", CodeWrongOwnerKind, func(r *request) { r.Source.OwnerKind = OwnerGateway }},

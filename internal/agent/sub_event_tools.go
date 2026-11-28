@@ -32,10 +32,6 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 	}
 	batch := turn.toolExecutionBatches[turn.nextToolBatch]
 	turn.nextToolBatch++
-	if s.sessionExecutionPaused() {
-		s.startPausedToolCalls(turn, batch.Calls)
-		return
-	}
 
 	batchCtx := turn.Ctx
 	var batchCancel context.CancelFunc
@@ -132,8 +128,10 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 			}
 			s.enqueuePromotedToolResult(tr)
 			continue
-		} else if drift {
-			log.Debugf("SubAgent: speculative tool args drift; executing finalized call call_id=%s tool=%s", tc.ID, tc.Name)
+		} else if drift || hookModified {
+			if drift {
+				log.Debugf("SubAgent: speculative tool args drift; executing finalized call call_id=%s tool=%s", tc.ID, tc.Name)
+			}
 			if hookModified {
 				go func(tc message.ToolCall) {
 					release := func() {}
@@ -160,7 +158,7 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 					defer release()
 
 					stopHeartbeat := s.runActivityHeartbeat(batchCtx, subAgentToolHeartbeatInterval)
-					execResult, err := s.executeToolCallWithHook(batchCtx, tc, false)
+					execResult, err := s.executeToolCallWithHook(withFinalizedToolBatch(batchCtx), tc, false)
 					stopHeartbeat()
 					completedAt := time.Now()
 					if turn.Ctx.Err() != nil && !preserveToolResultOnCancellation(execResult, err) {
@@ -239,7 +237,7 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 			defer release()
 
 			stopHeartbeat := s.runActivityHeartbeat(batchCtx, subAgentToolHeartbeatInterval)
-			execResult, err := s.executeToolCall(batchCtx, tc)
+			execResult, err := s.executeToolCall(withFinalizedToolBatch(batchCtx), tc)
 			stopHeartbeat()
 			completedAt := time.Now()
 			if turn.Ctx.Err() != nil && !preserveToolResultOnCancellation(execResult, err) {
@@ -563,15 +561,12 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 
 	// Batch fully complete: consume an accepted model-driven checkpoint here,
 	// before the early exits below. Continue paths (including entering the
-	// join wait and a paused return) apply the compaction; an aborting turn
-	// drops it. Applying before drainContextAppendsBeforeTurn keeps deferred
+	// join wait) apply the compaction; an aborting turn drops it.
+	// Applying before drainContextAppendsBeforeTurn keeps deferred
 	// owner/mailbox messages behind the checkpoint instead of compacting them
 	// away.
 	s.consumePendingModelDrivenCompaction()
 
-	if s.sessionExecutionPaused() {
-		return
-	}
 	if s.turn.MalformedCount >= maxMalformedToolCalls {
 		log.Warnf("SubAgent: aborting turn due to repeated malformed tool call args agent=%v count=%v threshold=%v", s.instanceID, s.turn.MalformedCount, maxMalformedToolCalls)
 		s.sendEvent(Event{

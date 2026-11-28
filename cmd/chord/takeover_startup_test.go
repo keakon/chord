@@ -9,7 +9,7 @@ import (
 	"github.com/keakon/chord/internal/recovery"
 )
 
-func takeoverStartupFixture(t *testing.T) (string, recovery.TransferIdentity, *recovery.SessionSnapshot) {
+func takeoverStartupFixture(t *testing.T) (string, recovery.TakeoverCheckpointIdentity, *recovery.SessionSnapshot) {
 	t.Helper()
 	root := t.TempDir()
 	sessionDir := filepath.Join(root, "session-1")
@@ -21,7 +21,7 @@ func takeoverStartupFixture(t *testing.T) (string, recovery.TransferIdentity, *r
 	if err := recovery.NewRecoveryManager(sessionDir).SaveSnapshot(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	return sessionDir, id, snapshot
+	return sessionDir, recovery.TakeoverCheckpointIdentity{TransferIdentity: id, CheckpointID: snapshot.Pause.CheckpointID}, snapshot
 }
 
 func TestTakeoverStartupClaimsEmptyPausedSession(t *testing.T) {
@@ -63,7 +63,7 @@ func TestOrdinaryStartupClaimsEmptySessionWithUnconsumedInputs(t *testing.T) {
 }
 
 func TestTakeoverStartupRejectsChangedCheckpointAndReleasesLock(t *testing.T) {
-	for _, change := range []string{"continued", "identity", "incomplete", "workdir"} {
+	for _, change := range []string{"continued", "identity", "checkpoint", "incomplete", "workdir"} {
 		t.Run(change, func(t *testing.T) {
 			dir, id, snapshot := takeoverStartupFixture(t)
 			switch change {
@@ -71,6 +71,8 @@ func TestTakeoverStartupRejectsChangedCheckpointAndReleasesLock(t *testing.T) {
 				snapshot.Pause.Paused = false
 			case "identity":
 				snapshot.Pause.Identity.SourceSessionEpoch++
+			case "checkpoint":
+				snapshot.Pause.CheckpointID = "checkpoint-2"
 			case "incomplete":
 				snapshot.Pause.CheckpointComplete = false
 			case "workdir":

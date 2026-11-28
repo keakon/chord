@@ -352,6 +352,10 @@ func (a *MainAgent) ContinueFromContextForTarget(conversation ConversationTarget
 // handleContinueFromContext starts a new turn and calls LLM without appending
 // any new user message.
 func (a *MainAgent) handleContinueFromContext(workID string) {
+	a.continueMainFromContext(workID, false)
+}
+
+func (a *MainAgent) continueMainFromContext(workID string, takeover bool) {
 	if workID == "" && !a.sessionExecutionPaused() && a.turn != nil && a.delivery.request != nil {
 		a.resumeDeliveryRequest()
 		return
@@ -365,17 +369,19 @@ func (a *MainAgent) handleContinueFromContext(workID string) {
 	// A turn that has no pending work cannot be moved by any event: settle it
 	// so this continue is not swallowed by the active-turn guard below.
 	a.settleStalledTurn("continue")
-	if a.resumeQuestionWork() {
+	if !takeover && a.resumeQuestionWork() {
 		return
 	}
 	if a.turn != nil {
 		log.Debug("handleContinueFromContext: ignored, turn already active")
 		return
 	}
-	if err := a.prepareContextContinuation(); err != nil {
-		log.Warnf("continue could not prepare transcript error=%v", err)
-		a.emitToTUI(ToastEvent{Message: "Could not prepare the conversation to continue", Level: "warn"})
-		return
+	if !takeover {
+		if err := a.prepareContextContinuation(false); err != nil {
+			log.Warnf("continue could not prepare transcript error=%v", err)
+			a.emitToTUI(ToastEvent{Message: "Could not prepare the conversation to continue", Level: "warn"})
+			return
+		}
 	}
 	// Every continue dispatches a request, so the pending mailbox batch must be
 	// staged for it — the manual marker used to be the only path that did, which
@@ -387,6 +393,9 @@ func (a *MainAgent) handleContinueFromContext(workID string) {
 	a.stageNextSubAgentMailboxBatch()
 	a.resumePendingUserDrain()
 	a.applyPendingCompactionResumeOverlaysForContinue()
+	if takeover {
+		a.prepareTakeoverContinuation()
+	}
 	if a.loopState.Enabled {
 		a.loopState.State = LoopStateExecuting
 		a.emitLoopStateChanged()
@@ -398,6 +407,9 @@ func (a *MainAgent) handleContinueFromContext(workID string) {
 	}
 	a.newTurn(workID)
 	a.processPendingUserMessagesBeforeLLMInTurn()
+	if takeover {
+		a.restoreTakeoverDeliveryPermit(workID)
+	}
 	turnID := a.turn.ID
 	turnCtx := a.turn.Ctx
 	a.beginMainLLMAfterPreparation(turnCtx, turnID, "")

@@ -73,7 +73,6 @@ func (a *MainAgent) handleTurnCancelled(evt Event) {
 		a.mailboxWakeOnCompletion = false
 		a.mailboxDeliveryPaused.Store(true)
 	}
-	a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkCancelled)
 	a.pauseQuestionWork()
 	a.mainLLMRequestInFlight.Store(false)
 	// Cancelling the turn ends it: nothing resumes behind the pending
@@ -137,6 +136,7 @@ func (a *MainAgent) handleTurnCancelled(evt Event) {
 	if payload.CommitPendingUserMessagesWithoutTurn {
 		a.commitPendingUserMessagesWithoutTurn()
 	}
+	a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkCancelled)
 	a.applyPendingModelPoolSwitchesAtRequestBoundary()
 	a.settleCancelledConfirms()
 	a.emitActivity(identity.MainAgentID, ActivityIdle, "")
@@ -158,7 +158,11 @@ func (a *MainAgent) handleTurnCancelRequested(evt Event) {
 	}
 	a.raiseCancelUpTo(payload.AcceptedUpTo)
 	if a.turn == nil {
+		waiting := a.questions.waiting
 		a.pauseQuestionWork()
+		if waiting {
+			a.settleDeliveryWork(a.delivery.currentWorkID, recovery.DeliveryWorkCancelled)
+		}
 		log.Debugf("cancel request recorded without an active turn accepted_up_to=%v", payload.AcceptedUpTo)
 		return
 	}
@@ -246,8 +250,12 @@ func (a *MainAgent) resumeAfterPreservedStreamInterruption(turnID uint64, cause 
 // mirrors that appended message (empty when nothing was appended) so the TUI
 // settles the interrupted card and, when a message exists, renders it.
 func (a *MainAgent) prepareStreamContinuation() {
+	turnID := uint64(0)
+	if a.turn != nil {
+		turnID = a.turn.ID
+	}
 	if a.llmClient != nil && a.llmClient.AllPoolTargetsSupportAssistantPrefillContinuation() {
-		log.Debugf("resuming preserved stream via trailing assistant turn turn_id=%v", a.turn.ID)
+		log.Debugf("resuming preserved stream via trailing assistant turn turn_id=%v", turnID)
 		a.emitToTUI(StreamContinueEvent{Text: ""})
 		return
 	}
@@ -256,6 +264,6 @@ func (a *MainAgent) prepareStreamContinuation() {
 	if a.recoveryManager() != nil {
 		a.persistAsync(identity.MainAgentID, msg)
 	}
-	log.Debugf("persisted stream continuation message turn_id=%v", a.turn.ID)
+	log.Debugf("persisted stream continuation message turn_id=%v", turnID)
 	a.emitToTUI(StreamContinueEvent{Text: streamContinueMessageText})
 }

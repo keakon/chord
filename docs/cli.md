@@ -71,7 +71,7 @@ On the first run, if global `config.yaml` is missing and Chord can get a control
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-c`, `--continue`          | Resume the most recent non-empty session for this project that is not already open elsewhere                                                                                                 |
 | `-r`, `--resume <id>`       | Resume a specific session ID of the repository the current directory belongs to. A session that recorded a chord-managed worktree reopens in that worktree.                                                                |
-| `--takeover <id>` | Take over a gateway-managed session in the same workspace and restore it paused |
+| `--takeover <id>` | Take over a gateway-managed session in the same workspace and continue work interrupted by the handoff |
 | `--takeover-timeout <duration>` | Observation budget; omitted waits indefinitely, `0` returns after admission |
 | `--fork-history[=N]`        | Fork the session named by `--resume` at a compaction boundary and resume the fork instead: omit N for the latest applied boundary or pass a `history-N` number (e.g. `=2`). Only valid with `--resume`, and the session must belong to the current repository. Forking works while the source session is open elsewhere (see [Resuming sessions](#resuming-sessions)). |
 | `--yolo`                    | Start with YOLO mode enabled: releases the main agent's in-scope confirmations and call-level permission limits; role capability boundaries still hold                                                                                 |
@@ -193,7 +193,8 @@ Run Chord without a TUI. Input is JSON commands on stdin, output is JSON envelop
 | `-w`, `--worktree [name]`   | Create or enter a chord-managed worktree before starting               |
 | `--gateway-managed` | Expose takeover for a gateway that owns the session lifecycle |
 | `--gateway-instance <id>` | Managed binding identity, required with gateway management |
-| `--gateway-transfer-id <id>` | Validate an incoming transfer with `--resume` and restore paused |
+| `--gateway-transfer-id <id>` | Validate the incoming transfer with `--resume` and wait for gateway confirmation |
+| `--gateway-checkpoint-id <id>` | Expected checkpoint, required together with `--gateway-transfer-id` |
 
 ### Examples
 

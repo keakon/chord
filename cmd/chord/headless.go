@@ -68,8 +68,11 @@ Main role control commands:
 			if err := projectTrustFlagOverridesError(); err != nil {
 				return err
 			}
-			if (flagGatewayInstance != "" || flagGatewayTransferID != "") && !flagGatewayManaged || flagGatewayManaged && flagGatewayInstance == "" {
+			if (flagGatewayInstance != "" || flagGatewayTransferID != "" || flagGatewayCheckpointID != "") && !flagGatewayManaged || flagGatewayManaged && flagGatewayInstance == "" {
 				return fmt.Errorf("invalid_request: gateway-managed requires --gateway-instance")
+			}
+			if (flagGatewayTransferID == "") != (flagGatewayCheckpointID == "") {
+				return fmt.Errorf("invalid_request: gateway-transfer-id and gateway-checkpoint-id are required together")
 			}
 			if flagGatewayTransferID != "" && (flagHeadlessContinue || cmd.Flags().Changed("worktree")) {
 				return fmt.Errorf("invalid_request: incoming transfer cannot use --continue or --worktree")
@@ -107,7 +110,7 @@ Main role control commands:
 				return fmt.Errorf("--continue and --resume are mutually exclusive")
 			}
 			if flagGatewayTransferID != "" {
-				startup, identity, workDir, err := claimIncomingGatewayStartup(cmd.Context(), flagResumeSession, flagGatewayTransferID, flagGatewayInstance)
+				startup, identity, workDir, err := claimIncomingGatewayStartup(cmd.Context(), flagResumeSession, flagGatewayTransferID, flagGatewayInstance, flagGatewayCheckpointID)
 				if err != nil {
 					return err
 				}
@@ -218,6 +221,7 @@ Main role control commands:
 	cmd.Flags().BoolVar(&flagGatewayManaged, "gateway-managed", false, "Enable session takeover for a gateway-owned runtime")
 	cmd.Flags().StringVar(&flagGatewayInstance, "gateway-instance", "", "Gateway binding instance")
 	cmd.Flags().StringVar(&flagGatewayTransferID, "gateway-transfer-id", "", "Expected incoming transfer identity")
+	cmd.Flags().StringVar(&flagGatewayCheckpointID, "gateway-checkpoint-id", "", "Expected incoming transfer checkpoint")
 	cmd.Flags().StringVarP(&flagHeadlessDir, "session-dir", "d", "", "Project directory (session directory)")
 	cmd.Flags().BoolVarP(&flagHeadlessContinue, "continue", "c", false, "Continue the latest session")
 	cmd.Flags().StringVarP(&flagHeadlessResume, "resume", "r", "", "Resume a specific session ID")
@@ -331,7 +335,7 @@ func runHeadlessWithDeps(deps headlessRunDeps) (runErr error) {
 		paused, ok := pausedStartupStatus(ac)
 		manager := recovery.NewRecoveryManager(ac.SessionDir)
 		snapshot, readErr := manager.Recover()
-		if !ok || readErr != nil || snapshot.Pause == nil || !snapshot.Pause.CheckpointComplete || paused.TransferID != flagGatewayTransferID || paused.TargetKind != "gateway" || paused.TargetInstanceID != flagGatewayInstance {
+		if !ok || readErr != nil || !snapshot.Pause.MatchesTakeover(flagTakeoverExpectedIdentity) || paused.TransferID != flagGatewayTransferID || paused.TargetKind != "gateway" || paused.TargetInstanceID != flagGatewayInstance {
 			ac.Close()
 			return fmt.Errorf("restore_failed: incoming paused transfer identity mismatch")
 		}
@@ -412,6 +416,7 @@ func runHeadlessWithDeps(deps headlessRunDeps) (runErr error) {
 	if paused, ok := pausedStartupStatus(ac); ok {
 		readyPayload["state"] = recovery.SessionPauseReady
 		readyPayload["transfer_id"] = paused.TransferID
+		readyPayload["checkpoint_id"] = paused.CheckpointID
 		readyPayload["binding_instance_id"] = flagGatewayInstance
 	}
 	if len(ac.StartupSkippedLockedSessions) > 0 {
@@ -448,6 +453,9 @@ func runHeadlessWithDeps(deps headlessRunDeps) (runErr error) {
 				state.mu.Unlock()
 			}
 			if e, ok := ev.(agent.SessionTransferEvent); ok {
+				if e.Status.State == "running" {
+					continue
+				}
 				env := transferEnvelope(e.Status, flagGatewayInstance)
 				if !out.emitWithContext(out.ctx, env) {
 					continue
@@ -574,6 +582,23 @@ func runHeadlessWithDeps(deps headlessRunDeps) (runErr error) {
 				if err != nil {
 					out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": err.Error()}})
 				}
+				continue
+			}
+			if hcmd.Type == headlessTransferConfirm {
+				var activation recovery.TakeoverActivation
+				err := jsonv2.Unmarshal(line, &activation)
+				if err == nil {
+					if flagGatewayManaged && flagGatewayTransferID != "" && ac.MainAgent != nil {
+						err = ac.MainAgent.ConfirmSessionTakeover(ac.Ctx, activation)
+					} else {
+						err = fmt.Errorf("target_not_ready: runtime is not an incoming gateway target")
+					}
+				}
+				ack := transferConfirmedAck{TakeoverActivation: activation}
+				if err != nil {
+					ack.Error = err.Error()
+				}
+				out.emit(headlessEnvelope{Type: headlessTransferConfirmed, Payload: ack})
 				continue
 			}
 			handleHeadlessCommand(hcmd, backend, state, out)

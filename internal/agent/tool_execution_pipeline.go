@@ -454,18 +454,29 @@ func appendUniqueString(values []string, value string) []string {
 
 func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall, fireHook bool) (execResult ToolExecutionResult, returnedErr error) {
 	p = p.directoryAttemptSnapshot()
+	finalized, _ := ctx.Value(finalizedToolBatchKey{}).(bool)
+	frozen := p.executionGate.Frozen()
+	if finalized {
+		frozen = p.executionGate.FinalizedToolsFrozen()
+	}
 	executionAdmitted := false
-	preparationCtx, stopPreparation := p.preparationContext(ctx)
+	preparationCtx, stopPreparation := executionPreparationContext(ctx, frozen)
 	defer stopPreparation()
 	defer func() {
-		if !executionAdmitted && returnedErr != nil && preparationCtx.Err() != nil && p.executionGate.Snapshot().Paused {
-			returnedErr = &executiongate.ErrSessionPaused{}
+		if !executionAdmitted && returnedErr != nil && preparationCtx.Err() != nil {
+			select {
+			case <-frozen:
+				returnedErr = &executiongate.ErrSessionPaused{}
+			default:
+			}
 		}
 	}()
 	tc.Name = tools.NormalizeName(tc.Name)
 	execResult = ToolExecutionResult{EffectiveArgsJSON: string(tc.Args)}
-	if p.executionGate.Snapshot().Paused {
+	select {
+	case <-frozen:
 		return execResult, &executiongate.ErrSessionPaused{}
+	default:
 	}
 	// Visibility is advisory only: hidden file-tool siblings still execute,
 	// steered by the nudge installed before arg normalization (so even a
@@ -534,7 +545,13 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall,
 		return execResult, err
 	}
 
-	executionLease, gateErr := p.executionGate.TryBegin(executiongate.Tool, p.taskID)
+	var executionLease *executiongate.Lease
+	var gateErr error
+	if finalized {
+		executionLease, gateErr = p.executionGate.TryBeginFinalizedTool(p.taskID)
+	} else {
+		executionLease, gateErr = p.executionGate.TryBegin(executiongate.Tool, p.taskID)
+	}
 	if gateErr != nil {
 		return execResult, gateErr
 	}
@@ -749,7 +766,7 @@ func (p toolExecutionPipeline) toolActivityAgentID() string {
 func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc message.ToolCall) (execResult ToolExecutionResult, returnedErr error) {
 	p = p.directoryAttemptSnapshot()
 	executionAdmitted := false
-	preparationCtx, stopPreparation := p.preparationContext(ctx)
+	preparationCtx, stopPreparation := executionPreparationContext(ctx, p.executionGate.Frozen())
 	defer stopPreparation()
 	defer func() {
 		if !executionAdmitted && returnedErr != nil && preparationCtx.Err() != nil && p.executionGate.Snapshot().Paused {
@@ -1806,13 +1823,20 @@ func commitPromotedReadToolSideEffects(track *filelock.FileTracker, agentID, too
 	}
 }
 
+type finalizedToolBatchKey struct{}
+
+// Only the dispatcher may mark a batch after the assistant intent barrier.
+func withFinalizedToolBatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, finalizedToolBatchKey{}, true)
+}
+
 // Preparation observes freeze independently from the execution context.
-func (p toolExecutionPipeline) preparationContext(ctx context.Context) (context.Context, func()) {
+func executionPreparationContext(ctx context.Context, frozen <-chan struct{}) (context.Context, func()) {
 	preparation, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		select {
-		case <-p.executionGate.Frozen():
+		case <-frozen:
 			cancel()
 		case <-done:
 		case <-ctx.Done():

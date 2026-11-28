@@ -10,7 +10,7 @@ import (
 	"github.com/keakon/chord/internal/recovery"
 )
 
-var flagTakeoverExpectedIdentity recovery.TransferIdentity
+var flagTakeoverExpectedIdentity recovery.TakeoverCheckpointIdentity
 
 type RootStartupPlan struct {
 	RunSetupWizard  bool

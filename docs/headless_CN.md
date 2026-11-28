@@ -63,11 +63,19 @@ CLI flag：`-d/--session-dir`、`-c/--continue`、`-r/--resume`、`-w/--worktree
 chord headless --gateway-managed --gateway-instance <binding-instance-id> -d <workspace>
 ```
 
-恢复移交目标时，加上 `--resume <session-id> --gateway-transfer-id <transfer-id>`。Chord 会取得会话锁、校验完整暂停记录及目标绑定，然后恢复到 `ready_paused`。普通 headless 和 ACP 不开放接管入口。
+恢复移交目标时，加上 `--resume <session-id> --gateway-transfer-id <transfer-id> --gateway-checkpoint-id <checkpoint-id>`。Chord 会取得会话锁，校验完整检查点和目标绑定，然后恢复到 `ready_paused`。普通 headless 和 ACP 不开放接管入口。
 
-受管进程的 `ready` 与 `status_response` 包含 `runtime_id`、`session_epoch` 和 canonical `workspace`；`session_switched` 也提供当前会话的这些身份。workspace 标识仓库，与进程实际执行目录分开，linked worktree 也使用主仓库身份。暂停恢复后的 `ready` 还带 `state: "ready_paused"`、`transfer_id` 和 `binding_instance_id`。集成方核对移交 ID、会话 ID、workspace 和绑定后才开放目标路由。
+受管进程的 `ready` 与 `status_response` 包含 `runtime_id`、`session_epoch` 和 canonical `workspace`；`session_switched` 也提供当前会话的这些身份。workspace 标识仓库，与进程实际执行目录分开，linked worktree 也使用主仓库身份。暂停恢复后的 `ready` 还带 `state: "ready_paused"`、`transfer_id`、`checkpoint_id` 和 `binding_instance_id`。确认前目标保持暂停并拒绝新输入。
 
-`ready` 与 `status_response` 的 `paused_inputs` 包含 `paused`、`pending_input_count` 和 `inputs`。每项包含 `input_id`、`owner_task_id`、单行 `preview` 和 `attachment_count`；最多返回前 8 项，预览最多 160 个 Unicode 字符。附件路径和内容不会出现在摘要中。`paused_inputs: null` 表示无法提供有效摘要，不能当作空队列。暂停目标只有收到明确继续或新请求后才执行。
+用源端的释放状态核对 `ready`，持久保存会话和路由绑定，再发送 `session_transfer_confirm`。其中移交身份取自源端释放状态，`target_runtime_id` 和 `target_session_epoch` 分别取自目标 `ready` 的 `runtime_id` 和 `session_epoch`：
+
+```json
+{"type":"session_transfer_confirm","transfer_id":"transfer-1","session_id":"session-1","source_runtime_id":"runtime-1","source_session_epoch":1,"workspace":"/workspace","target_kind":"gateway","target_instance_id":"binding-1","checkpoint_id":"checkpoint-1","target_runtime_id":"runtime-2","target_session_epoch":2}
+```
+
+Chord 持久保存激活状态后才接续中断的工作，并发出 `session_transfer_confirmed`，其 payload 携带相同身份。收到身份匹配且没有 `error` 的回执后，才开放目标路由接收输入。确认失败或回执丢失时继续阻断路由，沿用同一绑定重试确认；如目标进程已重启，移交和检查点 ID 不变，目标 runtime 身份以新 `ready` 为准。重复确认不会让已激活目标重复执行。
+
+`ready` 与 `status_response` 的 `paused_inputs` 包含 `paused`、`pending_input_count` 和 `inputs`。每项包含 `input_id`、`owner_task_id`、单行 `preview` 和 `attachment_count`；最多返回前 8 项，预览最多 160 个 Unicode 字符。附件路径和内容不会出现在摘要中。`paused_inputs: null` 表示无法提供有效摘要，不能当作空队列。
 
 源端通过不受 `subscribe` 过滤的事件报告交接：
 

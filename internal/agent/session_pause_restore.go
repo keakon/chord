@@ -15,9 +15,14 @@ func (a *MainAgent) installPausedSession(loaded *loadedSessionState) {
 	a.executionGate = gate
 	a.stateMu.Unlock()
 	a.pause.inputMu.Lock()
-	a.pause.inputClosed = false
+	a.pause.inputClosed = loaded.Takeover != nil
 	a.pause.inputMu.Unlock()
-	a.pause.restored = loaded.Pause != nil && (loaded.Pause.Paused || len(loaded.Pause.PendingInputs) > 0)
+	a.pause.takeover = loaded.Takeover
+	a.pause.takeoverMain = nil
+	a.pause.takeoverTasks = nil
+	a.pause.takeoverPending.Store(false)
+	a.pause.confirmAfterDelivery = nil
+	a.pause.restored = loaded.Pause != nil && (loaded.Takeover != nil || loaded.Pause.Paused || len(loaded.Pause.PendingInputs) > 0)
 	a.pause.initialSaved = false
 	a.pause.capturing = false
 	a.pause.saving = false
@@ -26,6 +31,9 @@ func (a *MainAgent) installPausedSession(loaded *loadedSessionState) {
 	a.pause.resumeMain = false
 	a.pause.resumeFollowups = nil
 	a.pause.finalSnapshot = nil
+	a.pause.drained = nil
+	a.pause.stoppedWorkers = nil
+	a.pause.saveFailure = nil
 	a.pause.sealed.Store(false)
 	a.pause.parkedInputs = make(map[string][]pendingUserMessage)
 	a.stagedMainInputs = nil
@@ -41,6 +49,7 @@ func (a *MainAgent) installPausedSession(loaded *loadedSessionState) {
 	}
 	gate.Freeze()
 	a.suspendPendingUserDrain()
+	a.restoreTakeoverQuestionWait()
 	for _, input := range loaded.Pause.PendingInputs {
 		p := restorePauseInput(input)
 		// Draft IDs are UI-local. The restored identity uses its durable InputID
@@ -61,7 +70,23 @@ func (a *MainAgent) installPausedSession(loaded *loadedSessionState) {
 	a.pause.mu.Unlock()
 }
 
+func (a *MainAgent) restoreTakeoverQuestionWait() {
+	if a.pause.takeover == nil {
+		return
+	}
+	a.recoverySnapshotMu.Lock()
+	p := a.pause.checkpoint
+	waiting := p != nil && p.ResumeMain != nil && p.MainWaitingForQuestions
+	a.recoverySnapshotMu.Unlock()
+	a.questions.waiting = waiting
+	a.questionWaiting.Store(waiting)
+}
+
 func (a *MainAgent) resumePausedSessionForUser() bool {
+	if a.pause.takeover != nil {
+		a.emitToTUI(ToastEvent{Message: "Session is waiting for takeover confirmation", Level: "warn"})
+		return false
+	}
 	if !a.pause.restored {
 		a.emitToTUI(ToastEvent{Message: "Session is transferring; execution remains paused", Level: "warn"})
 		return false

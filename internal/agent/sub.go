@@ -206,6 +206,7 @@ type SubAgent struct {
 	pauseSpecDrained           bool
 	pauseInputs                []pendingUserMessage
 	pauseContextAppends        []message.Message
+	pauseContextClosed         bool // guarded by ctxAppendQueueMu
 	stagedPauseInputs          []pendingUserMessage
 	pauseRequestStarted        atomic.Bool
 	inputSequence              int64
@@ -1152,7 +1153,7 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 			}
 		}()
 
-		preparationCtx, stopPreparation := (toolExecutionPipeline{executionGate: s.sessionExecutionGate()}).preparationContext(turn.Ctx)
+		preparationCtx, stopPreparation := executionPreparationContext(turn.Ctx, s.sessionExecutionGate().Frozen())
 		defer stopPreparation()
 		if err := s.prepareMCPRequest(preparationCtx); err != nil {
 			select {

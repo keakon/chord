@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +18,7 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
-func createPausedTakeoverTarget(t *testing.T, a *MainAgent, sid string) (string, recovery.TransferIdentity) {
+func createPausedTakeoverTarget(t *testing.T, a *MainAgent, sid string) (string, recovery.TakeoverCheckpointIdentity) {
 	t.Helper()
 	sessionsDir, err := a.projectSessionsDir()
 	if err != nil {
@@ -30,7 +33,7 @@ func createPausedTakeoverTarget(t *testing.T, a *MainAgent, sid string) (string,
 	if err := manager.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return path, id
+	return path, recovery.TakeoverCheckpointIdentity{TransferIdentity: id, CheckpointID: "checkpoint-sample"}
 }
 
 func installTakeoverTestLock(t *testing.T, a *MainAgent) *recovery.SessionLock {
@@ -46,7 +49,7 @@ func installTakeoverTestLock(t *testing.T, a *MainAgent) *recovery.SessionLock {
 func TestSessionTakeoverClosedOwnerRejectsInsteadOfReturningSuccess(t *testing.T) {
 	a := newReadyTestMainAgent(t)
 	a.signalStopping()
-	if err := a.ResumePausedSession(context.Background(), "target", recovery.TransferIdentity{}); !errors.Is(err, ErrAgentShutdown) {
+	if err := a.ResumePausedSession(context.Background(), "target", recovery.TakeoverCheckpointIdentity{}); !errors.Is(err, ErrAgentShutdown) {
 		t.Fatalf("error=%v", err)
 	}
 }
@@ -63,14 +66,477 @@ func TestSessionTakeoverPublicActivationRestoresEmptyPausedCheckpoint(t *testing
 	if err := a.ResumePausedSession(ctx, id.SessionID, id); err != nil {
 		t.Fatal(err)
 	}
-	if a.SessionDir() != path || !a.sessionExecutionPaused() || !oldGate.Snapshot().Paused {
-		t.Fatal("target was not paused or old gate remained open")
+	if a.SessionDir() != path || a.sessionExecutionPaused() || !oldGate.Snapshot().Paused {
+		t.Fatal("target was not activated or old gate remained open")
 	}
 	if len(a.PendingSessionInputs()) != 1 {
 		t.Fatal("zero-message checkpoint lost accepted input")
 	}
 	if calls, _ := provider.snapshot(); len(calls) != 0 {
 		t.Fatal("restoring empty checkpoint started a model")
+	}
+}
+
+func TestSessionTakeoverIdleMainPreservesMailboxDeliveryPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hold recovery.MailboxDeliveryHold
+	}{
+		{name: "active delivery"},
+		{name: "ordinary restore", hold: recovery.MailboxHoldRestore},
+		{name: "user cancelled", hold: recovery.MailboxHoldExplicitResume},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, _ := scenarioAgent(t)
+			installTakeoverTestLock(t, source)
+			persistRestorableSession(t, source.SessionDir())
+			var queuedInput string
+			switch tc.hold {
+			case recovery.MailboxHoldRestore:
+				queuedInput = seedRestoredDeliveryQueue(t, source)
+				if err := os.MkdirAll(filepath.Join(source.SessionDir(), "subagents"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeBackgroundResultMailboxRow(t, source.SessionDir(), "saved-mail", "Check the build")
+				if err := source.RestoreSessionAtStartup(); err != nil {
+					t.Fatal(err)
+				}
+			case recovery.MailboxHoldExplicitResume:
+				source.newTurn("")
+				source.dispatch(source.abortTurn(source.turn, true))
+			}
+			id := testPauseIdentity(source)
+			startMainAgentLoopForTest(t, source)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			lease, err := source.sessionExecutionGate().TryBegin(executiongate.Tool, "sample")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Finish()
+			status, err := source.BeginSessionPause(ctx, SessionPauseRequest{Identity: id})
+			if err != nil || status.State != recovery.SessionPauseDraining {
+				t.Fatalf("begin pause: status=%+v, error=%v", status, err)
+			}
+			if tc.hold != recovery.MailboxHoldRestore {
+				job := backgroundResultPayload(source.instanceID, "drained-job", "Check the build")
+				job.SessionDir = source.SessionDir()
+				if !source.sendEventUntil(Event{Type: EventJobFinished, SourceID: source.instanceID, Payload: job}, ctx.Done()) {
+					t.Fatal("could not send the drained job result")
+				}
+				if _, err := source.QuestionSnapshots(ctx, QuestionSnapshotQuery{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lease.Finish()
+			source.sendEvent(Event{Type: eventSessionPauseWake})
+			saved := waitPauseState(t, source, recovery.SessionPauseSaved)
+			if err := source.ReleasePausedSession(id.TransferID); err != nil {
+				t.Fatal(err)
+			}
+			manager := recovery.NewRecoveryManager(source.SessionDir())
+			defer manager.Close()
+			snapshot, err := manager.Recover()
+			if err != nil || snapshot == nil || snapshot.Pause == nil {
+				t.Fatalf("recover checkpoint: snapshot=%+v, error=%v", snapshot, err)
+			}
+			if p := snapshot.Pause; p.ResumeMain != nil || p.MailboxDeliveryHold != tc.hold {
+				t.Fatalf("idle checkpoint continuation=%+v, mailbox hold=%q, want %q", p.ResumeMain, p.MailboxDeliveryHold, tc.hold)
+			}
+			rows, err := loadSubAgentMailboxMessages(source.SessionDir())
+			if err != nil || len(rows) != 1 || rows[0].Kind != SubAgentMailboxKindBackgroundResult {
+				t.Fatalf("saved mailbox rows=%+v, error=%v", rows, err)
+			}
+
+			target := newTestMainAgentForRestore(t, source.ContentRoot(), source.SessionDir())
+			installTakeoverTestLock(t, target)
+			provider := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: &message.Response{Content: "Result noted", StopReason: "stop"}}}}
+			target.swapLLMClientWithRef(testLLMClientWithProvider(provider), "test-model", 8192, "sample/test-model")
+			checkpoint := recovery.TakeoverCheckpointIdentity{TransferIdentity: id, CheckpointID: saved.CheckpointID}
+			if err := target.RestoreTakeoverAtStartup(checkpoint); err != nil {
+				t.Fatal(err)
+			}
+			target.markAgentsMDReady()
+			target.MarkSkillsReady()
+			target.markMCPReady()
+			prepareMainRequestDirectoryFixture(t, target)
+			startMainAgentLoopForTest(t, target)
+			if err := target.ConfirmSessionTakeover(ctx, target.takeoverActivation(checkpoint)); err != nil {
+				t.Fatal(err)
+			}
+			wantPaused := tc.hold != ""
+			wantWake := tc.hold == recovery.MailboxHoldRestore
+			if target.mailboxDeliveryPaused.Load() != wantPaused || target.mailboxWakeOnCompletion != wantWake {
+				t.Fatalf("takeover restored mailbox paused=%v wake=%v; want %v/%v",
+					target.mailboxDeliveryPaused.Load(), target.mailboxWakeOnCompletion, wantPaused, wantWake)
+			}
+			if tc.hold != "" {
+				if target.currentTurn() != nil {
+					t.Fatal("takeover started a request while mailbox delivery was held")
+				}
+				if state := target.WaitingSubAgentMailboxMessages(); len(state) != 1 || state[0].MessageID != rows[0].MessageID {
+					t.Fatalf("takeover did not preserve the source mailbox hold: %+v", state)
+				}
+			}
+			if queuedInput != "" {
+				if state := target.InputQueueSnapshot(); state == nil || !state.RestoredHeld {
+					t.Fatal("takeover released the separate restored input hold")
+				}
+			}
+			if tc.hold == "" {
+				waitForBlockingStreamProviderCalls(t, provider, 1)
+				calls, _ := provider.snapshot()
+				var copies int
+				for _, msg := range calls[0] {
+					if msg.Kind == message.KindBackgroundResult && msg.Mailbox != nil && msg.Mailbox.MessageID == rows[0].MessageID {
+						copies++
+					}
+				}
+				if copies != 1 {
+					t.Fatalf("first target request had %d copies of the saved result, want 1", copies)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionTakeoverStartupPreservesQuestionWait(t *testing.T) {
+	for _, answerBeforeConfirmation := range []bool{false, true} {
+		t.Run(map[bool]string{false: "wait_after_confirmation", true: "ready_at_confirmation"}[answerBeforeConfirmation], func(t *testing.T) {
+			a, provider := scenarioAgent(t, scriptedStreamCall{resp: &message.Response{Content: "Decisions applied", StopReason: "stop"}})
+			installTakeoverTestLock(t, a)
+			questions := createTestQuestions(t, a, questionItems("First", "Second"), false).Result.QuestionIDs
+			id := recovery.TakeoverCheckpointIdentity{
+				SessionID:          filepath.Base(a.SessionDir()),
+				TransferID:         "transfer-sample",
+				SourceRuntimeID:    "source-runtime",
+				SourceSessionEpoch: 1,
+				Workspace:          a.ContentRoot(),
+				TargetKind:         "gateway",
+				TargetInstanceID:   "gateway-sample",
+				CheckpointID:       "checkpoint-sample",
+			}
+			checkpoint := &recovery.SessionPauseCheckpoint{
+				Identity: id.TransferIdentity, CheckpointID: id.CheckpointID, Paused: true, CheckpointComplete: true,
+				MainWaitingForQuestions: true,
+				ResumeMain:              &recovery.DeliveryWork{WorkID: "work-sample", Origin: recovery.DeliveryWorkContext, Outcome: recovery.DeliveryWorkActive},
+			}
+			if err := a.recoveryManager().SaveSnapshot(&recovery.SessionSnapshot{Pause: checkpoint}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.RestoreTakeoverAtStartup(id); err != nil {
+				t.Fatal(err)
+			}
+			startMainAgentLoopForTest(t, a)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			answer := func(questionID string) {
+				t.Helper()
+				r, err := a.ApplyQuestionOperation(ctx, QuestionOperation{Operation: QuestionOpAnswer, OperationID: "answer:" + questionID, QuestionID: questionID, Answers: []string{"yes"}})
+				if err != nil || !r.Accepted {
+					t.Fatalf("answer: %+v error=%v", r, err)
+				}
+				if _, err := a.QuestionSnapshots(ctx, QuestionSnapshotQuery{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if answerBeforeConfirmation {
+				for _, questionID := range questions {
+					answer(questionID)
+				}
+				if !a.questionWaiting.Load() || !a.sessionExecutionPaused() {
+					t.Fatal("answers opened the target before confirmation")
+				}
+			}
+			if err := a.ConfirmSessionTakeover(ctx, a.takeoverActivation(id)); err != nil {
+				t.Fatal(err)
+			}
+			if !answerBeforeConfirmation {
+				answer(questions[0])
+				if calls, _ := provider.snapshot(); !a.questionWaiting.Load() || len(calls) != 0 {
+					t.Fatalf("one answer did not leave the original work waiting: %d requests", len(calls))
+				}
+				answer(questions[1])
+			}
+			collectAgentEventsUntil(t, a.Events(), func(events []AgentEvent) bool {
+				for _, event := range events {
+					if e, ok := event.(AssistantMessageEvent); ok && e.Text == "Decisions applied" {
+						return true
+					}
+				}
+				return false
+			})
+			calls, _ := provider.snapshot()
+			if len(calls) != 1 || a.questionWaiting.Load() {
+				t.Fatalf("ready wait resumed with %d requests, waiting=%v", len(calls), a.questionWaiting.Load())
+			}
+			var got int
+			for _, msg := range calls[0] {
+				var fact QuestionFact
+				if err := json.Unmarshal(msg.Question, &fact); err == nil && fact.Result != nil {
+					got++
+				}
+			}
+			if got != len(questions) {
+				t.Fatalf("request included %d durable answers, want %d", got, len(questions))
+			}
+		})
+	}
+}
+
+func TestSessionTakeoverPreparesMainRequest(t *testing.T) {
+	t.Parallel()
+	const original = "Continue the sample analysis"
+	const partial = "The first result is ready"
+	for _, tc := range []struct {
+		name       string
+		tail       message.Message
+		prefill    bool
+		wantLast   message.Role
+		wantPrompt string
+	}{
+		{"interrupted", message.Message{Content: partial, StopReason: "interrupted"}, false, message.RoleUser, streamContinueMessageText},
+		{"supported prefill", message.Message{Content: partial, StopReason: "interrupted"}, true, message.RoleAssistant, ""},
+		{"stripped tools", message.Message{Content: partial, StopReason: "tool_use"}, false, message.RoleUser, invalidToolCallRecoveryPrompt("")},
+		{"thinking only", message.Message{ThinkingBlocks: []message.ThinkingBlock{{Thinking: "partial reasoning", Signature: "signature"}}, StopReason: "max_tokens"}, false, message.RoleUser, ""},
+		{"empty", message.Message{StopReason: "length"}, false, message.RoleUser, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, provider := scenarioAgent(t, scriptedStreamCall{resp: &message.Response{Content: "Analysis completed", StopReason: "stop"}})
+			if !tc.prefill {
+				a.swapLLMClientWithRef(testLLMClientWithProvider(provider), "test-model", 8192, "sample/test-model")
+			}
+			installTakeoverTestLock(t, a)
+			id := recovery.TakeoverCheckpointIdentity{TransferIdentity: testPauseIdentity(a), CheckpointID: "checkpoint-sample"}
+			tail := tc.tail
+			tail.Role = message.RoleAssistant
+			manager := a.recoveryManager()
+			if err := manager.RewriteLog(identity.MainAgentID, []message.Message{{Role: message.RoleUser, Content: original}, tail}); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := &recovery.SessionPauseCheckpoint{
+				Identity: id.TransferIdentity, CheckpointID: id.CheckpointID, Paused: true, CheckpointComplete: true,
+				ResumeMain: &recovery.DeliveryWork{WorkID: "work-sample", Origin: recovery.DeliveryWorkContext, Outcome: recovery.DeliveryWorkActive},
+			}
+			if err := manager.SaveSnapshot(&recovery.SessionSnapshot{Pause: checkpoint}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.RestoreTakeoverAtStartup(id); err != nil {
+				t.Fatal(err)
+			}
+			startMainAgentLoopForTest(t, a)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := a.ConfirmSessionTakeover(ctx, a.takeoverActivation(id)); err != nil {
+				t.Fatal(err)
+			}
+			waitForBlockingStreamProviderCalls(t, provider, 1)
+			calls, _ := provider.snapshot()
+			msgs := calls[0]
+			idx := message.LastConversationMessageIndex(msgs)
+			if idx < 0 || msgs[idx].Role != tc.wantLast {
+				t.Fatalf("first request did not end with %s: %#v", tc.wantLast, msgs)
+			}
+			var originals, assistants, prompts int
+			for _, msg := range msgs {
+				if msg.Content == original {
+					originals++
+				}
+				if msg.Role == message.RoleAssistant {
+					assistants++
+					if msg.Content != partial || msg.StopReason != tail.StopReason {
+						t.Errorf("first request changed the assistant tail: %#v", msg)
+					}
+				}
+				if tc.wantPrompt != "" && strings.Contains(msg.Content, tc.wantPrompt) {
+					prompts++
+				}
+			}
+			if originals != 1 || (tail.Content != "" && assistants != 1) || (tail.Content == "" && assistants != 0) ||
+				(tc.wantPrompt != "" && prompts != 1) {
+				t.Fatalf("unexpected first request: %d original inputs, %d assistant messages, %d continuation prompts", originals, assistants, prompts)
+			}
+		})
+	}
+}
+
+func TestSessionTakeoverKeepsTargetPausedWhenTailRewriteFails(t *testing.T) {
+	t.Parallel()
+	a, provider := scenarioAgent(t, scriptedStreamCall{resp: &message.Response{Content: "Analysis completed", StopReason: "stop"}})
+	installTakeoverTestLock(t, a)
+	id := recovery.TakeoverCheckpointIdentity{TransferIdentity: testPauseIdentity(a), CheckpointID: "checkpoint-sample"}
+	manager := a.recoveryManager()
+	if err := manager.RewriteLog(identity.MainAgentID, []message.Message{
+		{Role: message.RoleUser, Content: "Analyze the sample"},
+		{Role: message.RoleAssistant, StopReason: "max_tokens", ThinkingBlocks: []message.ThinkingBlock{{Thinking: "Incomplete reasoning", Signature: "signature"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := &recovery.SessionPauseCheckpoint{
+		Identity: id.TransferIdentity, CheckpointID: id.CheckpointID, Paused: true, CheckpointComplete: true,
+		ResumeMain: &recovery.DeliveryWork{WorkID: "work-sample", Origin: recovery.DeliveryWorkContext, Outcome: recovery.DeliveryWorkActive},
+	}
+	if err := manager.SaveSnapshot(&recovery.SessionSnapshot{Pause: checkpoint}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RestoreTakeoverAtStartup(id); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(a.SessionDir(), identity.MainSessionLogFilename)
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	startMainAgentLoopForTest(t, a)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := a.ConfirmSessionTakeover(ctx, a.takeoverActivation(id)); err == nil || !strings.Contains(err.Error(), "rewrite continuation transcript") {
+		t.Fatalf("confirmation error = %v, want transcript rewrite failure", err)
+	}
+	durable, err := a.recoveryManager().Recover()
+	if err != nil || durable == nil || durable.Pause == nil || !durable.Pause.Paused || durable.Pause.ActivationConfirmed || !a.sessionExecutionPaused() {
+		t.Fatalf("failed rewrite activated the target: snapshot=%+v error=%v", durable, err)
+	}
+	if calls, _ := provider.snapshot(); len(calls) != 0 {
+		t.Fatal("failed rewrite dispatched a request")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ConfirmSessionTakeover(ctx, a.takeoverActivation(id)); err != nil {
+		t.Fatal(err)
+	}
+	waitForBlockingStreamProviderCalls(t, provider, 1)
+}
+
+func TestSessionTakeoverResumesOriginalWorkWithDurableInputs(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{recovery.PendingInputStageClaimed, recovery.PendingInputStageStarted} {
+		t.Run(stage, func(t *testing.T) {
+			a, provider := scenarioAgent(t,
+				scriptedStreamCall{resp: &message.Response{Content: "Original work completed", StopReason: "stop"}, holdAfterStreams: true},
+				scriptedStreamCall{resp: &message.Response{Content: "Follow-up completed", StopReason: "stop"}},
+			)
+			provider.streamedCh, provider.releaseCh = make(chan struct{}), make(chan struct{})
+			installTakeoverTestLock(t, a)
+			dir := a.WorkDirSnapshot()
+			work := recovery.DeliveryWork{WorkID: "original-work", Origin: recovery.DeliveryWorkUser, Outcome: recovery.DeliveryWorkActive}
+			id := recovery.TakeoverCheckpointIdentity{TransferIdentity: testPauseIdentity(a), CheckpointID: "checkpoint-sample"}
+			inputs := make([]recovery.PendingInput, 4)
+			for i, text := range []string{"Original input", "First constraint", "Second constraint", "After completion"} {
+				inputs[i] = recovery.PendingInput{
+					InputID: text, OwnerTaskID: identity.MainAgentID, Sequence: int64(i + 1), Revision: 1, Content: text,
+					WorkDir: dir.Path, WorktreeID: dir.WorktreeID, Stage: recovery.PendingInputStageQueued, DeliveryPolicy: recovery.InputDeliveryNextRequest,
+				}
+			}
+			inputs[0].Stage, inputs[0].WorkID = stage, work.WorkID
+			inputs[3].DeliveryPolicy, inputs[3].WaitWorkID = recovery.InputDeliveryAfterCompletion, work.WorkID
+			manager := a.recoveryManager()
+			queue, err := manager.SaveInputDelivery(0, &recovery.InputDeliveryState{
+				SessionID: id.SessionID, Revision: 1, NextSequence: 4, Works: []recovery.DeliveryWork{work}, Inputs: inputs,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.RewriteLog(identity.MainAgentID, []message.Message{{Role: message.RoleUser, InputID: inputs[0].InputID, Content: inputs[0].Content}}); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := &recovery.SessionPauseCheckpoint{
+				Identity: id.TransferIdentity, CheckpointID: id.CheckpointID, Paused: true, CheckpointComplete: true,
+				InputDeliveryRevision: queue.Revision, ResumeMain: &work,
+			}
+			if err := manager.SaveSnapshot(&recovery.SessionSnapshot{Pause: checkpoint}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.RestoreTakeoverAtStartup(id); err != nil {
+				t.Fatal(err)
+			}
+			startMainAgentLoopForTest(t, a)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			if err := a.ConfirmSessionTakeover(ctx, a.takeoverActivation(id)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-provider.streamedCh:
+			case <-ctx.Done():
+				t.Fatalf("original work did not resume: %+v", a.InputQueueSnapshot())
+			}
+			manager = a.recoveryManager()
+			inFlight, err := manager.LoadInputDelivery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(inFlight.Inputs) != 4 || len(inFlight.Works) != 1 || inFlight.Works[0] != work {
+				t.Fatalf("original work lost its durable queue: %+v", inFlight)
+			}
+			for _, input := range inFlight.Inputs[:3] {
+				if input.WorkID != work.WorkID || input.Stage != recovery.PendingInputStageStarted {
+					t.Fatalf("request crossed without its original work permit: %+v", input)
+				}
+			}
+			followup := inFlight.Inputs[3]
+			if followup.Stage != recovery.PendingInputStageQueued || followup.WaitWorkID != work.WorkID {
+				t.Fatalf("follow-up did not wait for the original work: %+v", followup)
+			}
+			close(provider.releaseCh)
+			collectAgentEventsUntil(t, a.Events(), func(events []AgentEvent) bool {
+				for _, evt := range events {
+					if e, ok := evt.(InputQueueChangedEvent); ok && e.Snapshot.State != nil && len(e.Snapshot.State.Inputs) == 0 {
+						return true
+					}
+				}
+				return false
+			})
+			if _, err := a.QuestionSnapshots(ctx, QuestionSnapshotQuery{}); err != nil {
+				t.Fatal(err)
+			}
+			inputIDs := func(msgs []message.Message) []string {
+				var ids []string
+				for _, m := range msgs {
+					if m.Role == message.RoleUser && m.InputID != "" {
+						ids = append(ids, m.InputID)
+					}
+				}
+				return ids
+			}
+			calls, _ := provider.snapshot()
+			want := []string{"Original input", "First constraint", "Second constraint", "After completion"}
+			if len(calls) != 2 || !slices.Equal(inputIDs(calls[0]), want[:3]) || !slices.Equal(inputIDs(calls[1]), want) {
+				t.Fatalf("requests did not consume the durable queue in order: %+v", calls)
+			}
+			durable, err := manager.Recover()
+			if err != nil || durable.Pause.ResumeMain != nil {
+				t.Fatalf("completed original work retained its continuation: %+v, %v", durable, err)
+			}
+			if err := a.Shutdown(5 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+
+			restarted := newTestMainAgent(t, a.ContentRoot())
+			installTakeoverTestLock(t, restarted)
+			restartedProvider := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: &message.Response{Content: "Unexpected replay", StopReason: "stop"}}}}
+			restarted.swapLLMClientWithRef(testLLMClientWithProvider(restartedProvider), "test-model", 8192, "sample/test-model")
+			restarted.markAgentsMDReady()
+			restarted.MarkSkillsReady()
+			restarted.markMCPReady()
+			prepareMainRequestDirectoryFixture(t, restarted)
+			if err := restarted.RestoreTakeoverAtStartup(id); err != nil {
+				t.Fatal(err)
+			}
+			startMainAgentLoopForTest(t, restarted)
+			if err := restarted.ConfirmSessionTakeover(ctx, restarted.takeoverActivation(id)); err != nil {
+				t.Fatal(err)
+			}
+			if requests, _ := restartedProvider.snapshot(); restarted.currentTurn() != nil || len(requests) != 0 || !slices.Equal(inputIDs(restarted.GetMessages()), want) {
+				t.Fatalf("restart repeated settled work or inputs: %d requests, input IDs %q", len(requests), inputIDs(restarted.GetMessages()))
+			}
+		})
 	}
 }
 
@@ -116,10 +582,8 @@ func TestSessionTakeoverAllowsIdleAndCompletedWorkers(t *testing.T) {
 			sub.setState(state, "settled sample")
 			reply := make(chan error, 1)
 			a.handleTakeoverTarget(sessionTakeoverTarget{ctx: t.Context(), sessionID: id.SessionID, identity: id, reply: reply})
-			if err := <-reply; err != nil {
-				t.Fatal(err)
-			}
-			if a.SessionDir() != path || !a.sessionExecutionPaused() {
+			waitTakeoverActivation(t, a, reply)
+			if a.SessionDir() != path || a.sessionExecutionPaused() {
 				t.Fatal("quiescent worker blocked takeover")
 			}
 		})
@@ -244,12 +708,25 @@ func TestSessionTakeoverFreezesQueuedAuxiliaryAdmissionBeforeWaiting(t *testing.
 	})
 	reply := make(chan error, 1)
 	a.handleTakeoverTarget(sessionTakeoverTarget{ctx: t.Context(), sessionID: id.SessionID, identity: id, reply: reply})
-	if err := <-reply; err != nil {
-		t.Fatal(err)
-	}
+	waitTakeoverActivation(t, a, reply)
 	if err := <-result; !executiongate.IsPaused(err) {
 		t.Fatalf("queued auxiliary error=%v", err)
 	}
+}
+
+func waitTakeoverActivation(t *testing.T, a *MainAgent, reply <-chan error) {
+	t.Helper()
+	dispatchEventsUntil(t, a, func() bool {
+		select {
+		case err := <-reply:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
 }
 
 func TestSessionTakeoverInFlightAuxiliaryKeepsAdmissionAndOwnership(t *testing.T) {

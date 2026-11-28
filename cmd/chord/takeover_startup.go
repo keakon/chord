@@ -16,19 +16,19 @@ func hasCompletePausedCheckpoint(sessionDir string) bool {
 		return false
 	}
 	pause := snapshot.Pause
-	return (pause.Paused || len(pause.PendingInputs) > 0) && pause.CheckpointComplete && pause.Identity.SessionID == filepath.Base(sessionDir)
+	return (pause.Paused || pause.ActivationConfirmed || len(pause.PendingInputs) > 0) && pause.CheckpointComplete && pause.Identity.SessionID == filepath.Base(sessionDir)
 }
 
 // validateTakeoverStartup runs under the session lock. A released source is
 // insufficient evidence if another owner has already changed its checkpoint.
-func validateTakeoverStartup(sessionDir string, expected recovery.TransferIdentity) (string, error) {
+func validateTakeoverStartup(sessionDir string, expected recovery.TakeoverCheckpointIdentity) (string, error) {
 	manager := recovery.NewRecoveryManager(sessionDir)
 	snapshot, err := manager.Recover()
 	if err != nil {
 		return "", fmt.Errorf("restore_failed: read saved transfer: %w", err)
 	}
 	pause := snapshot.Pause
-	if pause == nil || !pause.Paused || !pause.CheckpointComplete || pause.Identity != expected || pause.CheckpointID == "" || expected.SessionID != filepath.Base(sessionDir) {
+	if !pause.MatchesTakeover(expected) || expected.SessionID != filepath.Base(sessionDir) {
 		return "", fmt.Errorf("restore_failed: saved paused checkpoint does not match transfer %s", expected.TransferID)
 	}
 	if _, err := manager.RestorePendingInputs(pause.PendingInputs); err != nil {

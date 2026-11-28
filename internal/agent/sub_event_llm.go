@@ -37,14 +37,10 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	if executiongate.IsPaused(result.err) {
 		if result.resp == nil {
 			s.preserveInterruptedPartial()
-		} else {
-			s.turn.drainPartialText()
-			s.turn.drainPartialResponsesOutput()
-			s.handlePausedLLMResponse(result.resp)
+			return
 		}
-		return
 	}
-	if result.err != nil {
+	if result.err != nil && !executiongate.IsPaused(result.err) {
 		if llm.IsNativeToolError(result.err) {
 			s.sendEvent(Event{Type: EventAgentError, Payload: result.err})
 			return
@@ -92,10 +88,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	s.turn.drainPartialResponsesOutput()
 
 	resp := result.resp
-	if s.sessionExecutionPaused() {
-		s.handlePausedLLMResponse(resp)
-		return
-	}
+	paused := s.sessionExecutionPaused()
 	if orphans := countOrphanVariationSelectors(resp); len(orphans) > 0 {
 		log.Warnf("SubAgent: orphan variation selectors in response (kept verbatim, report-only): agent=%v turn_id=%v fields=%v", s.instanceID, s.turn.ID, formatInvisibleCounts(orphans))
 	}
@@ -111,11 +104,16 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	}
 
 	// --- Diagnostic logging (Fix 5) ---
+	var responseErr error
 	if resp.NativeTools != nil && len(malformedCalls) > 0 {
 		resp.NativeTools.OutcomeUnknown = true
-		s.persistNativeFailure(resp.NativeTools)
-		s.sendEvent(Event{Type: EventAgentError, Payload: &llm.NativeToolError{Cause: fmt.Errorf("native response contains malformed client tool arguments; inspect the saved receipt")}})
-		return
+		responseErr = &llm.NativeToolError{Cause: fmt.Errorf("native response contains malformed client tool arguments; inspect the saved receipt")}
+		if !paused {
+			s.persistNativeFailure(resp.NativeTools)
+			s.sendEvent(Event{Type: EventAgentError, Payload: responseErr})
+			return
+		}
+		validCalls = nil
 	}
 	isTruncated := resp.StopReason == "max_tokens" || resp.StopReason == "length"
 	malformedToolNames := make([]string, 0, len(malformedCalls))
@@ -129,7 +127,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	// --- Break feedback loop (Fix 2) ---
 	// If the response was truncated and has malformed calls, or if ALL calls
 	// are malformed, discard the entire response and retry the LLM call.
-	if len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
+	if !paused && len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
 		if resp.Content != "" {
 			s.parent.emitToTUI(StreamTextCommitEvent{AgentID: s.instanceID, TurnID: result.turnID, RequestSeq: result.requestSeq})
 		}
@@ -170,7 +168,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 
 	compatCfg := s.thinkingToolcallCompat()
 	compatEnabled := compatCfg != nil && compatCfg.EnabledValue()
-	driftDetected := compatEnabled &&
+	driftDetected := responseErr == nil && compatEnabled &&
 		resp.ThinkingToolcallMarkerHit &&
 		len(validCalls) == 0 &&
 		resp.StopReason == "stop"
@@ -208,13 +206,16 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		}
 	}
 	if len(validCalls) > maxToolCallsPerResponse {
-		err := fmt.Errorf("SubAgent %s received %d tool calls; maximum per response is %d", s.instanceID, len(validCalls), maxToolCallsPerResponse)
+		responseErr = fmt.Errorf("SubAgent %s received %d tool calls; maximum per response is %d", s.instanceID, len(validCalls), maxToolCallsPerResponse)
 		log.Warnf("SubAgent: rejecting oversized tool-call response agent=%v count=%v limit=%v", s.instanceID, len(validCalls), maxToolCallsPerResponse)
 		if s.parent != nil {
 			s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "tool_call_limit")
 		}
-		s.sendEvent(Event{Type: EventAgentError, Payload: err})
-		return
+		if !paused {
+			s.sendEvent(Event{Type: EventAgentError, Payload: responseErr})
+			return
+		}
+		validCalls = nil
 	}
 
 	// Append assistant message to context with valid calls only.
@@ -239,33 +240,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	if strings.TrimSpace(resp.Content) == "" && len(sanitizedCalls) > 0 {
 		log.Warnf("subagent finalized without assistant text agent=%v turn_id=%v tool_calls=%v thinking_blocks=%v stop_reason=%v", s.instanceID, s.turn.ID, len(sanitizedCalls), len(resp.ThinkingBlocks), resp.StopReason)
 	}
-	s.ctxMgr.Append(message.Message{
-		NativeTools:      resp.NativeTools,
-		Role:             "assistant",
-		FileLinkBaseDir:  s.effectiveToolBaseDir(),
-		Content:          resp.Content,
-		ThinkingBlocks:   thinkingBlocks,
-		ResponsesOutput:  responsesOutput,
-		GeminiParts:      geminiParts,
-		ReasoningContent: reasoningContent,
-		ToolCalls:        sanitizedCalls,
-		StopReason:       resp.StopReason,
-		Provenance:       subAssistantProvenance(s),
-	})
-
-	// Emit finalized assistant message event for control-plane consumers.
-	ownerAgentID := s.OwnerAgentID()
-	s.parent.emitToTUI(AssistantMessageEvent{FileLinkBaseDir: s.effectiveToolBaseDir(),
-		AgentID:       s.instanceID,
-		TaskID:        s.taskID,
-		AgentType:     s.agentDefName,
-		ParentAgentID: controlPlaneAgentID(ownerAgentID),
-		Text:          resp.Content,
-		ToolCalls:     len(sanitizedCalls),
-	})
-
-	// Persist assistant message (with usage for session resume).
-	persistMsg := message.Message{
+	assistantMsg := message.Message{
 		NativeTools:      resp.NativeTools,
 		Role:             "assistant",
 		FileLinkBaseDir:  s.effectiveToolBaseDir(),
@@ -279,7 +254,20 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		Provenance:       subAssistantProvenance(s),
 		Usage:            resp.Usage,
 	}
-	persistBarrier, persistPending := s.persistMessageBarrier(persistMsg, "assistant message")
+	s.ctxMgr.Append(assistantMsg)
+
+	// Emit finalized assistant message event for control-plane consumers.
+	ownerAgentID := s.OwnerAgentID()
+	s.parent.emitToTUI(AssistantMessageEvent{FileLinkBaseDir: s.effectiveToolBaseDir(),
+		AgentID:       s.instanceID,
+		TaskID:        s.taskID,
+		AgentType:     s.agentDefName,
+		ParentAgentID: controlPlaneAgentID(ownerAgentID),
+		Text:          resp.Content,
+		ToolCalls:     len(sanitizedCalls),
+	})
+
+	persistBarrier, persistPending := s.persistMessageBarrier(assistantMsg, "assistant message")
 
 	// Update token usage (does not auto-compact, but tracks stats).
 	// Missing usage freezes one estimate when samples exist, else unknown.
@@ -289,12 +277,18 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		s.ctxMgr.NoteMissingUsage()
 	}
 
-	if s.sessionExecutionPaused() {
+	// Control tool results are as durable as regular tool intents: complete
+	// and escalate may settle the task before any batch dispatcher is reached.
+	if paused || len(sanitizedCalls) > 0 {
 		if err := s.waitPersistBarrier(persistBarrier, persistPending); err != nil {
 			s.failIntentBarrier(sanitizedCalls, err)
 			return
 		}
-		s.startPausedToolCalls(s.turn, sanitizedCalls)
+		s.turn.BarrierFailureRounds = 0
+	}
+	if responseErr != nil {
+		s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "response_error")
+		s.sendEvent(Event{Type: EventAgentError, Payload: responseErr})
 		return
 	}
 	// ---------------------------------------------------------------
@@ -483,10 +477,13 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	// bounded recovery request to emit an explicit coordination tool.
 	if len(validCalls) == 0 {
 		s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "no_valid_calls")
+		if s.sessionExecutionPaused() {
+			return
+		}
 		if s.continueLLMIfPendingUserMessages() {
 			return
 		}
-		if s.recoverTerminalResponse(subAgentRecoveryNotePrefix+"do not stop after plain text. Finish coordination now: call `complete` if the delegated task is done; otherwise take the blocker route in your SubAgent Coordination section with the blocker, question, or progress the owner agent must receive.", nil) {
+		if s.recoverTerminalResponse(subAgentTerminalCoordinationRecoveryInstruction(), nil) {
 			return
 		}
 		if s.turn.SubAgentTerminalRecoveryCount > 0 {
@@ -555,16 +552,6 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	turn := s.turn
 	batches := s.toolExecutionPipeline().buildToolExecutionBatches(regularToolCalls)
 
-	// Intent barrier: the assistant message carrying these tool calls must be
-	// process-crash durable before any tool body can produce side effects.
-	if len(batches) > 0 {
-		if err := s.waitPersistBarrier(persistBarrier, persistPending); err != nil {
-			s.failIntentBarrier(regularToolCalls, err)
-			return
-		}
-		turn.BarrierFailureRounds = 0
-	}
-
 	turn.Efficiency.Dispatch(regularToolCalls, false)
 	turn.toolExecutionBatches = batches
 	turn.nextToolBatch = 0
@@ -629,6 +616,21 @@ func (s *SubAgent) interruptedRequestRecoveryInstruction() string {
 		return subAgentRecoveryNotePrefix + "the previous model request was interrupted by a transient transport error, and the reply it had already produced is preserved above as an interrupted assistant message. Continue that reply directly from where it stopped without apology or recap, then finish the delegated task. Do not restart the analysis and do not repeat text that is already preserved."
 	}
 	return subAgentRecoveryNotePrefix + "the previous model request was interrupted by a transient transport error. Re-check the task state and finish coordination now: if the task is complete, call `complete` with a concise summary; if you are blocked or need owner-agent input, take the blocker route in your SubAgent Coordination section instead of stopping after plain text."
+}
+
+func subAgentTakeoverRecoveryInstruction(last message.Message) string {
+	if strings.TrimSpace(last.Content) == "" {
+		return subAgentRecoveryNotePrefix + "continue the delegated task. When it is done, call `complete`; if blocked or needing owner-agent input, use the blocker route in your SubAgent Coordination section."
+	}
+	switch last.StopReason {
+	case "interrupted", "max_tokens", "length", "MAX_TOKENS":
+		return subAgentRecoveryNotePrefix + "continue directly from the partial reply above without apology or recap. When the task is done, call `complete`; if blocked or needing owner-agent input, use the blocker route in your SubAgent Coordination section."
+	}
+	return subAgentTerminalCoordinationRecoveryInstruction()
+}
+
+func subAgentTerminalCoordinationRecoveryInstruction() string {
+	return subAgentRecoveryNotePrefix + "do not stop after plain text. Finish coordination now: call `complete` if the delegated task is done; otherwise take the blocker route in your SubAgent Coordination section with the blocker, question, or progress the owner agent must receive."
 }
 
 // maxSubAgentStreamResumes bounds how many times one sub-agent turn restarts

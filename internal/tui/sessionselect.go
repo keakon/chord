@@ -87,9 +87,9 @@ func sessionSwitchLabel(kind, sessionID string) string {
 }
 
 func (m *Model) beginSessionSwitch(kind, sessionID string) {
-	// The activation's own restore must keep its context alive until the
-	// receipt arrives. Any other switch invalidates queued queries and resumes.
-	if !m.takeover.activating || kind != "resume" || sessionID != m.takeover.status.SessionID {
+	// The activation's own restore must keep its release proof, even if
+	// the confirmation result arrived before the switch notification.
+	if kind != "resume" || sessionID != m.takeover.released.SessionID || (!m.takeover.activating && m.currentSessionID() != sessionID) {
 		m.cancelTargetTakeover()
 		m.takeover.status = recovery.SessionPauseStatus{}
 	}

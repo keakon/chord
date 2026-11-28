@@ -14,6 +14,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Breaking Changes
 
+- Takeover requires the source and target to use the same transfer protocol. Finish pending transfers before upgrading Chord and the gateway together, and restart old Chord processes before starting another transfer. Custom integrations must pass `--gateway-checkpoint-id` and wait for the [activation acknowledgement](./docs/headless.md#gateway-managed-session-transfers) before opening the route.
 - Explicit provider retry settings (`retry_backoff` or `retry_delay_ms`) override `Retry-After`. To follow the server's rate-limit advice, omit both fields. The default `retry_after_max_s` for non-Codex providers rises from 60 seconds to one hour; set it to `60` to keep the previous cap. The Codex default remains one day. A model pool can retry another model as soon as its own wait ends.
 - Streaming gateways must separate SSE events with a blank line. Consecutive `data:` lines are one payload; gateways sending separate JSON messages on consecutive lines must add event delimiters. Incomplete MCP SSE frames are reported as outcome unknown.
 - Session imports and streaming provider responses now reject unescaped control characters inside JSON strings. Exporters and providers must encode tabs and line breaks as `\t` and `\n`.
@@ -38,6 +39,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- Session takeover saves in-flight model responses and settles their tools before releasing the session. After confirmation, the target automatically continues work interrupted by the handoff and leaves waiting or stopped tasks alone.
 - Pyright can reuse a virtual environment from another linked Git worktree when the current checkout has none and the Python project's dependency files match. The new worktree needs neither `uv sync` nor an explicit interpreter path.
 - Responses requests now send Chord's system prompt as the first `input` item — a developer message whose id is derived from the session and the text, so retries and resumed sessions rebuild the same prefix — instead of the top-level `instructions` field. A non-null explicit `compat.request_overrides.body.instructions` remains additive. Hosted subrequests and Codex WebSocket prewarm and regular requests follow the same `send_prompt_cache_key` compatibility setting. GPT-6.2 and later models do not prompt-cache the top-level field, so the system prompt is no longer re-billed as uncached input on every step.
 - Request-level reduction now drops image parts from stale tool results: once a tool result ages past the context-reduction stale threshold, its images are replaced by a short marker in model requests instead of being re-sent on every request. The marker carries the persisted file path and the `view_image` recall route when that tool is available to the agent, and otherwise states that the image cannot be re-loaded. Durable history, tool-result text, PDFs, and user-uploaded images stay untouched.

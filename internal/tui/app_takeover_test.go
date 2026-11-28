@@ -19,7 +19,7 @@ type takeoverAgentStub struct {
 	status            recovery.SessionPauseStatus
 	pending           []recovery.PendingInput
 	resumeErr         error
-	resumeIdentity    recovery.TransferIdentity
+	resumeIdentity    recovery.TakeoverCheckpointIdentity
 	resumeCount       int
 	preparerInstalled bool
 	mirrorRejected    bool
@@ -32,14 +32,14 @@ func (s *takeoverAgentStub) PendingSessionInputs() []recovery.PendingInput      
 func (s *takeoverAgentStub) WaitingSubAgentMailboxMessages() []agent.SubAgentMailboxMessage {
 	return nil
 }
-func (s *takeoverAgentStub) ResumePausedSession(_ context.Context, sid string, id recovery.TransferIdentity) error {
+func (s *takeoverAgentStub) ResumePausedSession(_ context.Context, sid string, id recovery.TakeoverCheckpointIdentity) error {
 	s.resumeCount++
 	s.resumeIdentity = id
 	if s.resumeErr != nil {
 		return s.resumeErr
 	}
 	s.sessionSummary = &agent.SessionSummary{ID: sid}
-	s.status = recovery.SessionPauseStatus{TransferIdentity: id, State: recovery.SessionPauseReady}
+	s.status = recovery.SessionPauseStatus{TransferIdentity: id.TransferIdentity, CheckpointID: id.CheckpointID, State: "running"}
 	return nil
 }
 func (s *takeoverAgentStub) QueueSubAgentDraft(id string, parts []message.ContentPart) bool {
@@ -130,7 +130,7 @@ func TestTakeoverCommandWaitsForValidatedActivation(t *testing.T) {
 				if sid != "target-session" || timeout == nil || *timeout != 2*time.Second {
 					t.Fatal("command arguments changed")
 				}
-				return recovery.SessionPauseStatus{TransferIdentity: id, State: recovery.SessionPauseReleased}, nil
+				return recovery.SessionPauseStatus{TransferIdentity: id, State: recovery.SessionPauseReleased, CheckpointID: "checkpoint-1"}, nil
 			})
 			m.input.SetValue("/takeover target-session --timeout 2s")
 			cmd := m.startTakeoverCommand(m.input.Value())
@@ -147,7 +147,7 @@ func TestTakeoverCommandWaitsForValidatedActivation(t *testing.T) {
 				t.Fatal("wait result did not schedule a frozen activation")
 			}
 			m.Update(activation())
-			if backend.resumeCount != 1 || backend.resumeIdentity != id || m.takeover.waiting {
+			if backend.resumeCount != 1 || backend.resumeIdentity != (recovery.TakeoverCheckpointIdentity{TransferIdentity: id, CheckpointID: "checkpoint-1"}) || m.takeover.waiting {
 				t.Fatal("activation receipt was not applied")
 			}
 			want := "target-session"
@@ -169,6 +169,38 @@ func TestTakeoverCommandDoesNotActivateUnreleasedSource(t *testing.T) {
 	m.Update(m.startTakeoverCommand("/takeover target-session")())
 	if backend.resumeCount != 0 || m.currentSessionID() != "source-session" {
 		t.Fatal("unreleased source was activated")
+	}
+}
+
+func TestTakeoverRetriesConfirmationAfterSessionRebuild(t *testing.T) {
+	m, backend := newTakeoverTestModel()
+	id := recovery.TakeoverCheckpointIdentity{
+		SessionID:    "target-session",
+		TransferID:   "transfer-1",
+		CheckpointID: "checkpoint-1",
+	}
+	starts := 0
+	m.SetTakeoverHandler(func(context.Context, string, *time.Duration) (recovery.SessionPauseStatus, error) {
+		starts++
+		return recovery.SessionPauseStatus{TransferIdentity: id.TransferIdentity, CheckpointID: id.CheckpointID, State: recovery.SessionPauseReleased}, nil
+	})
+	command := "/takeover " + id.SessionID
+	_, activation := m.Update(m.startTakeoverCommand(command)())
+	backend.resumeErr = errors.New("cannot save confirmation")
+	failed := activation()
+	// The runtime installed the target; the confirmation write alone failed.
+	backend.sessionSummary = &agent.SessionSummary{ID: id.SessionID}
+	backend.status = recovery.SessionPauseStatus{TransferIdentity: id.TransferIdentity, CheckpointID: id.CheckpointID, State: recovery.SessionPauseReady}
+	m.Update(failed)
+	m.handleAgentEvent(agentEventMsg{event: agent.SessionSwitchStartedEvent{Kind: "resume", SessionID: id.SessionID}})
+	m.Update(sessionRestoredRebuildMsg{reason: transcriptRestoreReasonSession})
+
+	backend.resumeErr = nil
+	for _, msg := range runCmdTree(m.startTakeoverCommand(command)) {
+		m.Update(msg)
+	}
+	if starts != 1 || backend.resumeCount != 2 || backend.resumeIdentity != id || m.takeoverInputFrozen() {
+		t.Fatalf("confirmation retry lost the installed identity: starts=%d resumes=%d identity=%+v", starts, backend.resumeCount, backend.resumeIdentity)
 	}
 }
 

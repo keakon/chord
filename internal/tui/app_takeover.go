@@ -23,6 +23,7 @@ type takeoverRuntimeState struct {
 	activating   bool
 	sourceFrozen bool
 	status       recovery.SessionPauseStatus
+	released     recovery.SessionPauseStatus
 	sequence     uint64
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -125,6 +126,7 @@ func (m *Model) cancelTargetTakeover() {
 	m.takeover.activating = false
 	m.takeover.observing = false
 	m.takeover.observePending = false
+	m.takeover.released = recovery.SessionPauseStatus{}
 	m.takeover.sequence++
 }
 
@@ -169,6 +171,17 @@ func (m *Model) startTakeoverCommand(value string) tea.Cmd {
 	if m.takeover.handler == nil {
 		return m.enqueueToast("Session takeover is unavailable in this runtime", "warn")
 	}
+	if status := m.takeover.released; !m.takeoverInputFrozen() && status.SessionID == sid {
+		if m.currentSessionID() != sid && m.hasActiveWorkForIdleReclaim() {
+			return m.enqueueToast("Finish active work and save or clear all drafts before taking over a session", "warn")
+		}
+		history := m.recordSubmittedInput(m.captureSubmittedInput())
+		m.input.Reset()
+		m.slashCompleteSelected = 0
+		m.takeover.ctx, m.takeover.cancel = context.WithCancel(context.Background())
+		m.takeover.startedAt = time.Now()
+		return tea.Batch(history, m.finishTakeoverActivation(m.takeover.sequence, status))
+	}
 	if m.takeoverInputFrozen() || m.agent == nil || m.currentSessionID() == sid {
 		return m.enqueueToast("Choose another session while this session is idle", "warn")
 	}
@@ -176,7 +189,7 @@ func (m *Model) startTakeoverCommand(value string) tea.Cmd {
 		return m.enqueueToast("Finish active work and save or clear all drafts before taking over a session", "warn")
 	}
 	_, ok := m.agent.(interface {
-		ResumePausedSession(context.Context, string, recovery.TransferIdentity) error
+		ResumePausedSession(context.Context, string, recovery.TakeoverCheckpointIdentity) error
 	})
 	if !ok {
 		return m.enqueueToast("Session takeover is unavailable in this runtime", "warn")
@@ -233,12 +246,13 @@ func (m *Model) applyTakeoverResult(msg takeoverResultMsg) tea.Cmd {
 	}
 	m.cancelTargetTakeover()
 	if msg.err != nil {
-		m.takeover.status = recovery.SessionPauseStatus{}
-		return m.enqueueToast(takeoverFailureMessage(msg.status, msg.err), "warn")
+		m.takeover.released = msg.status
+		return m.enqueueToast(takeoverFailureMessage(msg.status, msg.err)+". Retry with /takeover "+msg.status.SessionID, "warn")
 	}
+	m.takeover.status = recovery.SessionPauseStatus{}
 	m.restoreTakeoverPendingInputs()
 	m.recalcViewportSize()
-	return m.enqueueToast("Session restored paused; send a message or Continue when ready", "info")
+	return m.enqueueToast("Takeover confirmed. Work that was running continues automatically", "info")
 }
 
 func (m *Model) prepareSourceTakeover(evt agent.SessionTransferPreparingEvent) tea.Cmd {
@@ -549,9 +563,12 @@ func (m *Model) finishTakeoverActivation(seq uint64, status recovery.SessionPaus
 	m.takeover.observing = false
 	m.takeover.waiting = true
 	m.takeover.activating = true
+	// Session restore can publish ready_paused before or after a failed
+	// confirmation. That status does not supersede the source release proof.
+	m.takeover.released = status
 	ctx := m.takeover.ctx
 	resume, ok := m.agent.(interface {
-		ResumePausedSession(context.Context, string, recovery.TransferIdentity) error
+		ResumePausedSession(context.Context, string, recovery.TakeoverCheckpointIdentity) error
 	})
 	return func() tea.Msg {
 		err := ctx.Err()
@@ -559,7 +576,7 @@ func (m *Model) finishTakeoverActivation(seq uint64, status recovery.SessionPaus
 			if !ok {
 				err = fmt.Errorf("session takeover is unavailable in this runtime")
 			} else {
-				err = resume.ResumePausedSession(ctx, status.SessionID, status.TransferIdentity)
+				err = resume.ResumePausedSession(ctx, status.SessionID, recovery.TakeoverCheckpointIdentity{TransferIdentity: status.TransferIdentity, CheckpointID: status.CheckpointID})
 			}
 		}
 		return takeoverResultMsg{sequence: seq, status: status, err: err}

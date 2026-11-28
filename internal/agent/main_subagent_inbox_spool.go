@@ -13,6 +13,7 @@ import (
 
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/privatefs"
+	"github.com/keakon/chord/internal/recovery"
 )
 
 func (a *MainAgent) loadSpooledMailbox(messageID string) (*SubAgentMailboxMessage, bool, error) {
@@ -244,20 +245,23 @@ func (a *MainAgent) appendSubAgentMailboxLog(sessionDir, path string, msg SubAge
 	if err != nil {
 		return -1, -1, fmt.Errorf("open mailbox log: %w", err)
 	}
-	startOffset := int64(-1)
-	if info, statErr := f.Stat(); statErr == nil {
-		startOffset = info.Size()
-	}
-	if err := jsonx.Encode(f, msg); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		_ = f.Close()
-		return startOffset, -1, fmt.Errorf("append mailbox message: %w", err)
+		return -1, -1, fmt.Errorf("stat mailbox log before append: %w", err)
 	}
+	startOffset := info.Size()
+	writeErr := jsonx.Encode(f, msg)
 	endOffset := int64(-1)
 	if info, statErr := f.Stat(); statErr == nil {
 		endOffset = info.Size()
 	}
-	if err := f.Close(); err != nil {
-		return startOffset, endOffset, fmt.Errorf("close mailbox log: %w", err)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		rollbackErr := truncateSubAgentMailboxLog(sessionDir, startOffset)
+		return startOffset, endOffset, &recovery.PersistWriteError{
+			RetrySafe: rollbackErr == nil,
+			Cause:     fmt.Errorf("append mailbox message: %w", errors.Join(err, rollbackErr)),
+		}
 	}
 	return startOffset, endOffset, nil
 }

@@ -56,6 +56,7 @@ func (a *MainAgent) Run(ctx context.Context) error {
 	}
 
 	a.restoreQuestions(a.ctxMgr.Snapshot())
+	a.restoreTakeoverQuestionWait()
 	a.publishRestoredQuestions()
 	// Start the async persistence loop.
 	a.startPersistLoop()
@@ -277,6 +278,7 @@ func (a *MainAgent) dispatch(evt Event) {
 		}
 	case EventSubAgentLifecycleSweep:
 		if !a.admissionPaused.Load() {
+			a.resumeTakeoverTasks()
 			// The periodic sweep is also the reclaim/retry net for owned
 			// mailbox residue once every worker is gone (see
 			// hasSubAgentLifecycleSweepCandidates): drain first so a queued

@@ -100,8 +100,8 @@ func TestSessionTakeoverStopsExternalWorkerBeforeSwitch(t *testing.T) {
 			return false
 		}
 	})
-	if a.SessionDir() != path || !a.sessionExecutionPaused() {
-		t.Fatal("takeover did not activate the paused target")
+	if a.SessionDir() != path || a.sessionExecutionPaused() {
+		t.Fatal("takeover did not activate the target")
 	}
 	assertExternalTaskSettledAsCancelled(t, a, sourceDir, worker)
 	if a.admissionPaused.Load() {

@@ -140,6 +140,7 @@ type SubAgentMailboxMessage struct {
 	// waiting state. Persisted so a replay keeps the distinction.
 	ReportOnly     bool `json:"report_only,omitzero"`
 	persistPending bool `json:"-"`
+	persistFailure error
 	// rollbackAppendOffset records where the last persist of this message
 	// appended its mailbox.jsonl line (-1 when none or unknown), so a guarded
 	// settlement that decides the message must not survive can roll the line

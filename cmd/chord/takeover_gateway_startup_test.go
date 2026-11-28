@@ -24,16 +24,17 @@ func TestIncomingGatewayStartupOwnsLockAndRejectsInvalidBinding(t *testing.T) {
 	if err := manager.SaveSnapshot(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	for _, invalid := range []struct{ transferID, binding string }{{"transfer-other", id.TargetInstanceID}, {id.TransferID, "binding-other"}} {
-		if _, _, _, err := claimIncomingGatewayStartup(t.Context(), id.SessionID, invalid.transferID, invalid.binding); err == nil {
+	ck := snapshot.Pause.CheckpointID
+	for _, invalid := range []struct{ transferID, binding, checkpoint string }{{"transfer-other", id.TargetInstanceID, ck}, {id.TransferID, "binding-other", ck}, {id.TransferID, id.TargetInstanceID, "checkpoint-other"}} {
+		if _, _, _, err := claimIncomingGatewayStartup(t.Context(), id.SessionID, invalid.transferID, invalid.binding, invalid.checkpoint); err == nil {
 			t.Fatal("invalid incoming transfer admitted")
 		}
 	}
-	plan, gotID, workDir, err := claimIncomingGatewayStartup(t.Context(), id.SessionID, id.TransferID, id.TargetInstanceID)
+	plan, gotID, workDir, err := claimIncomingGatewayStartup(t.Context(), id.SessionID, id.TransferID, id.TargetInstanceID, ck)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotID != id || workDir != loc.workspace {
+	if gotID.TransferIdentity != id || gotID.CheckpointID != ck || workDir != loc.workspace {
 		t.Fatalf("identity=%+v workDir=%s", gotID, workDir)
 	}
 	if lock, err := recovery.AcquireSessionLock(loc.sessionDir); err == nil {
@@ -47,7 +48,7 @@ func TestIncomingGatewayStartupOwnsLockAndRejectsInvalidBinding(t *testing.T) {
 	if err := recovery.SaveSessionMeta(loc.sessionDir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := claimIncomingGatewayStartup(t.Context(), id.SessionID, id.TransferID, id.TargetInstanceID); err == nil {
+	if _, _, _, err := claimIncomingGatewayStartup(t.Context(), id.SessionID, id.TransferID, id.TargetInstanceID, ck); err == nil {
 		t.Fatal("missing checkout admitted")
 	}
 	gotMeta, err := recovery.LoadSessionMeta(loc.sessionDir)

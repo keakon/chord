@@ -38,6 +38,12 @@ func (s *SubAgent) appendPendingUserMessage(input pendingUserMessage) {
 		}
 		return
 	}
+	if input.ContextOnly {
+		s.stagedPauseInputs = append(s.stagedPauseInputs, clonePauseInput(input))
+		msg.MailboxAckID = input.MailboxAckID
+		s.appendContextOnly(msg)
+		return
+	}
 	msg.Content, msg.Parts = s.filterUnsupportedParts(msg.Content, msg.Parts)
 	msg.Parts = s.normalizeUserAttachmentParts(msg.Parts)
 	input.Parts = cloneContentParts(msg.Parts)
@@ -207,6 +213,9 @@ func (s *SubAgent) TryEnqueueContextAppend(msg message.Message) bool {
 	}
 	s.ctxAppendQueueMu.Lock()
 	defer s.ctxAppendQueueMu.Unlock()
+	if s.pauseContextClosed {
+		return false
+	}
 	s.inputQueueMu.Lock()
 	input := pendingUserMessage{InputID: msg.InputID}
 	s.assignPauseInputIdentity(&input)

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/keakon/golog/log"
@@ -501,6 +502,9 @@ func (s *SubAgent) handleContinueSignal(msg continueMsg) {
 	if s.handleSessionPauseControl(msg) {
 		return
 	}
+	if msg.takeover && !slices.Contains(s.parent.takeoverTaskMarkers(), s.taskID) {
+		return
+	}
 	if msg.cancelCurrentTurn {
 		s.pendingContinue = nil
 		s.cancelCurrentTurnFromLoop()
@@ -532,5 +536,5 @@ func (s *SubAgent) handleContinueMessage(msg continueMsg) {
 	if msg.drainContextAppends {
 		s.drainContextAppendsBeforeTurn()
 	}
-	s.handleContinue()
+	s.handleContinue(msg.takeover)
 }

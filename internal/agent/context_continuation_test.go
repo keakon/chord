@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/keakon/chord/internal/ctxmgr"
@@ -29,7 +30,7 @@ func TestAgentContextContinuationRewritesOnlyItsOwnTranscript(t *testing.T) {
 	if err := a.recoveryManager().RewriteLog(sub.instanceID, workerMessages); err != nil {
 		t.Fatal(err)
 	}
-	if err := sub.prepareContextContinuation(); err != nil {
+	if err := sub.prepareContextContinuation(false); err != nil {
 		t.Fatal(err)
 	}
 	mainPersisted, err := a.recoveryManager().LoadMessages(identity.MainAgentID)
@@ -40,7 +41,7 @@ func TestAgentContextContinuationRewritesOnlyItsOwnTranscript(t *testing.T) {
 	if err != nil || len(workerPersisted) != 2 || workerPersisted[1].Kind != message.KindQuestionState {
 		t.Fatalf("worker continuation lost facts: err=%v messages=%#v", err, workerPersisted)
 	}
-	if err := a.prepareContextContinuation(); err != nil {
+	if err := a.prepareContextContinuation(false); err != nil {
 		t.Fatal(err)
 	}
 	mainPersisted, err = a.recoveryManager().LoadMessages(identity.MainAgentID)
@@ -64,7 +65,7 @@ func TestContextContinuationPreservesQuestionFactsAndPendingAppends(t *testing.T
 	}, func(messages []message.Message) error {
 		persisted = messages
 		return nil
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestContextContinuationRewriteFailureKeepsHistory(t *testing.T) {
 	})
 	before := manager.Snapshot()
 	failure := errors.New("write failed")
-	err := prepareContextContinuation(manager, nil, func([]message.Message) error { return failure })
+	err := prepareContextContinuation(manager, nil, func([]message.Message) error { return failure }, false)
 	if !errors.Is(err, failure) || !reflect.DeepEqual(before, manager.Snapshot()) {
 		t.Fatalf("rewrite failure changed history: err=%v", err)
 	}
@@ -107,8 +108,64 @@ func TestContextContinuationKeepsAnsweredAndToolTails(t *testing.T) {
 		if err := prepareContextContinuation(manager, nil, func([]message.Message) error {
 			t.Fatal("rewrote a continuable tail")
 			return nil
-		}); err != nil || !reflect.DeepEqual(before, manager.Snapshot()) {
+		}, false); err != nil || !reflect.DeepEqual(before, manager.Snapshot()) {
 			t.Fatalf("tail changed: %#v err=%v", tail, err)
 		}
+	}
+}
+
+func TestMainTakeoverContinuationPreparesInterruptedAndMalformedResponses(t *testing.T) {
+	t.Run("interrupted partial uses user continuation for messages pool", func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		a.swapLLMClientWithRef(newTestLLMClient(), "test-model", 8192, "sample/test-model")
+		a.ctxMgr.RestoreMessages([]message.Message{
+			{Role: message.RoleUser, Content: "request"},
+			{Role: message.RoleAssistant, Content: "partial reply", StopReason: "interrupted"},
+		})
+
+		a.prepareTakeoverContinuation()
+
+		messages := a.ctxMgr.Snapshot()
+		if len(messages) != 3 || messages[2].Role != message.RoleUser || messages[2].Kind != message.KindStreamContinue {
+			t.Fatalf("interrupted assistant did not receive durable continuation: %#v", messages)
+		}
+	})
+
+	t.Run("stripped tool response receives recovery overlay", func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		a.ctxMgr.RestoreMessages([]message.Message{
+			{Role: message.RoleUser, Content: "request"},
+			{Role: message.RoleAssistant, Content: "partial answer", StopReason: "tool_calls"},
+		})
+
+		a.prepareTakeoverContinuation()
+		if a.pendingRecoveryPrompt != invalidToolCallRecoveryPrompt("") {
+			t.Fatalf("recovery prompt = %q", a.pendingRecoveryPrompt)
+		}
+	})
+
+	t.Run("empty assistant tail is removed", func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		a.ctxMgr.RestoreMessages([]message.Message{
+			{Role: message.RoleUser, Content: "request"},
+			{Role: message.RoleAssistant, ThinkingBlocks: []message.ThinkingBlock{{Thinking: "partial"}}},
+		})
+
+		if err := a.prepareContextContinuation(true); err != nil {
+			t.Fatal(err)
+		}
+		messages := a.ctxMgr.Snapshot()
+		if len(messages) != 1 || messages[0].Role != message.RoleUser {
+			t.Fatalf("empty assistant tail was retained: %#v", messages)
+		}
+	})
+}
+
+func TestSubAgentTakeoverPartialReplyRecoveryInstruction(t *testing.T) {
+	input := subAgentTakeoverRecoveryInstruction(message.Message{Role: message.RoleAssistant, Content: "partial reply", StopReason: "interrupted"})
+	if !strings.HasPrefix(input, subAgentRecoveryNotePrefix) ||
+		!strings.Contains(input, "continue directly from the partial reply") ||
+		!strings.Contains(input, "call `complete`") {
+		t.Fatalf("takeover recovery input = %q", input)
 	}
 }

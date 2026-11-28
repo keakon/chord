@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	flagGatewayManaged    bool
-	flagGatewayInstance   string
-	flagGatewayTransferID string
+	flagGatewayManaged      bool
+	flagGatewayInstance     string
+	flagGatewayTransferID   string
+	flagGatewayCheckpointID string
 )
 
 const (
@@ -22,7 +23,14 @@ const (
 	headlessTransferPrepared  = "session_transfer_prepared"
 	headlessTransferSaved     = "session_transfer_saved"
 	headlessTransferReleased  = "session_transfer_released"
+	headlessTransferConfirm   = "session_transfer_confirm"
+	headlessTransferConfirmed = "session_transfer_confirmed"
 )
+
+type transferConfirmedAck struct {
+	recovery.TakeoverActivation
+	Error string `json:"error,omitempty"`
+}
 
 type transferPreparedAck struct {
 	Type string `json:"type"`

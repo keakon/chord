@@ -41,6 +41,9 @@ func (a *MainAgent) prepareDeliveryRequest(_ context.Context, turnID uint64, sou
 }
 
 func (a *MainAgent) prepareInputDeliveryRequest(pending deliveryRequest) bool {
+	if a.sessionExecutionPaused() {
+		return true
+	}
 	if a.delivery.owner == nil && len(a.delivery.pending) == 0 && a.delivery.inflight == nil {
 		return false
 	}
@@ -79,7 +82,7 @@ func (a *MainAgent) prepareInputDeliveryRequest(pending deliveryRequest) bool {
 }
 
 func (a *MainAgent) resumeDeliveryRequest() {
-	if a.delivery.inflight != nil || len(a.delivery.pending) > 0 || a.delivery.persistenceError != nil || a.delivery.environmentError != "" {
+	if a.sessionExecutionPaused() || a.delivery.inflight != nil || len(a.delivery.pending) > 0 || a.delivery.persistenceError != nil || a.delivery.environmentError != "" {
 		return
 	}
 	if a.retryDeliveryPermit() {

@@ -389,6 +389,10 @@ func (e *StreamingToolExecutor) Promote(call message.ToolCall) (*ToolResultPaylo
 	entry.state = streamingToolYielded
 	delete(e.entries, call.ID)
 	e.releaseConflictKeysLocked(entry)
+	if executiongate.IsPaused(entry.err) && !entry.result.ExecutionStarted && e.gate.DrainingFinalizedTools() {
+		// The finalized dispatcher can still admit this call during transfer.
+		return nil, false, false
+	}
 	var diff agentdiff.Summary
 	if toolExecutionCommitted(entry.err) {
 		effective := call

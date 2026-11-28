@@ -136,6 +136,6 @@ func prepareRootTakeover(c *cobra.Command) error {
 	// Ordinary startup owns the lock and installs the pause checkpoint before
 	// runtime workers start. A failed restore never falls back to a new session.
 	flagResumeSession = flagTakeoverSession
-	flagTakeoverExpectedIdentity = status.TransferIdentity
+	flagTakeoverExpectedIdentity = recovery.TakeoverCheckpointIdentity{TransferIdentity: status.TransferIdentity, CheckpointID: status.CheckpointID}
 	return nil
 }

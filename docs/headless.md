@@ -65,11 +65,19 @@ On macOS and Linux, a gateway that owns the session lifecycle starts a managed p
 chord headless --gateway-managed --gateway-instance <binding-instance-id> -d <workspace>
 ```
 
-For an incoming transfer, also pass `--resume <session-id> --gateway-transfer-id <transfer-id>`. Chord claims the session lock, validates the complete paused checkpoint and target binding, and restores to `ready_paused`. Ordinary headless and ACP processes do not expose takeover endpoints.
+For an incoming transfer, also pass `--resume <session-id> --gateway-transfer-id <transfer-id> --gateway-checkpoint-id <checkpoint-id>`. Chord claims the session lock, validates the complete checkpoint and target binding, and restores to `ready_paused`. Ordinary headless and ACP processes do not expose takeover endpoints.
 
-Managed `ready` and `status_response` payloads include `runtime_id`, `session_epoch`, and the canonical `workspace`. `session_switched` also supplies these identities for the active session. The workspace identifies the repository independently of the process's execution directory, including linked worktrees. A paused target's `ready` also includes `state: "ready_paused"`, `transfer_id`, and `binding_instance_id`. Verify the transfer, session, workspace, and binding identities before opening the target route.
+Managed `ready` and `status_response` payloads include `runtime_id`, `session_epoch`, and the canonical `workspace`. `session_switched` also supplies these identities for the active session. The workspace identifies the repository independently of the process's execution directory, including linked worktrees. A paused target's `ready` also includes `state: "ready_paused"`, `transfer_id`, `checkpoint_id`, and `binding_instance_id`. The target stays paused and refuses new input until it receives confirmation.
 
-The `paused_inputs` field in `ready` and `status_response` contains `paused`, `pending_input_count`, and `inputs`. Each input has `input_id`, `owner_task_id`, a single-line `preview`, and `attachment_count`. At most 8 inputs are returned, with previews limited to 160 Unicode characters. Attachment paths and contents are excluded. A `null` projection means no valid summary is available; do not treat it as an empty queue. A paused target executes only after an explicit continuation or new request.
+Verify `ready` against the released transfer, then persist the session and route binding before sending `session_transfer_confirm`. Use the transfer identity from the source's released status and `runtime_id` and `session_epoch` from the target's `ready` as `target_runtime_id` and `target_session_epoch`:
+
+```json
+{"type":"session_transfer_confirm","transfer_id":"transfer-1","session_id":"session-1","source_runtime_id":"runtime-1","source_session_epoch":1,"workspace":"/workspace","target_kind":"gateway","target_instance_id":"binding-1","checkpoint_id":"checkpoint-1","target_runtime_id":"runtime-2","target_session_epoch":2}
+```
+
+Chord saves the activation before resuming interrupted work and emits `session_transfer_confirmed` with the same identity in its payload. Open the route for input only after a matching acknowledgement without `error`. If confirmation fails or the reply is lost, keep the route blocked and retry confirmation on the same binding. For a restarted target, use its new runtime identity from `ready` with the original transfer and checkpoint IDs. Repeated confirmation of an active target does not start its work again.
+
+The `paused_inputs` field in `ready` and `status_response` contains `paused`, `pending_input_count`, and `inputs`. Each input has `input_id`, `owner_task_id`, a single-line `preview`, and `attachment_count`. At most 8 inputs are returned, with previews limited to 160 Unicode characters. Attachment paths and contents are excluded. A `null` projection means no valid summary is available; do not treat it as an empty queue.
 
 Source transfer events bypass `subscribe` filtering:
 

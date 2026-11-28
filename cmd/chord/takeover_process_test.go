@@ -24,9 +24,11 @@ import (
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/identity"
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/mcp"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/takeover"
 	"github.com/keakon/chord/internal/tools"
@@ -34,6 +36,42 @@ import (
 
 const takeoverProcessHelperEnv = "CHORD_TAKEOVER_TEST_PROCESS"
 const takeoverProcessWorkspaceEnv = "CHORD_TAKEOVER_TEST_WORKSPACE"
+const takeoverProcessToolsEnv = "CHORD_TAKEOVER_TEST_TOOLS"
+const takeoverProcessDeadlineMode = "deadline"
+const takeoverProcessDeadlineCall = "sample-deadline"
+const takeoverProcessToolStarted = "tool-started"
+const takeoverProcessArmDeadline = "arm-tool-deadline"
+
+type takeoverProcessDeadlineTool struct{ tools.ReadTool }
+
+func (t takeoverProcessDeadlineTool) WithBaseDir(string) tools.Tool { return t }
+
+func (t takeoverProcessDeadlineTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	if err := os.WriteFile(filepath.Join(t.BaseDir, takeoverProcessToolStarted), nil, 0600); err != nil {
+		return "", err
+	}
+	wait, cancelWait := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelWait()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(t.BaseDir, takeoverProcessArmDeadline)); err == nil {
+			break
+		}
+		select {
+		case <-wait.Done():
+			return "", fmt.Errorf("wait to arm tool deadline: %w", wait.Err())
+		case <-ticker.C:
+		}
+	}
+	toolCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	<-toolCtx.Done()
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("parent context interrupted tool: %w", err)
+	}
+	return "", fmt.Errorf("sample tool deadline: %w", toolCtx.Err())
+}
 
 func takeoverSampleAttachment(t *testing.T) []byte {
 	t.Helper()
@@ -77,7 +115,7 @@ func (p *takeoverProcessProvider) CompleteStream(ctx context.Context, _, _, _ st
 		}
 	}
 	if p.target {
-		data, err := json.Marshal(msgs)
+		data, err := jsonx.Marshal(msgs)
 		if err != nil {
 			return nil, err
 		}
@@ -91,6 +129,17 @@ func (p *takeoverProcessProvider) CompleteStream(ctx context.Context, _, _, _ st
 	}
 	if callback != nil {
 		callback(message.StreamDelta{Type: message.StreamDeltaText, Text: "Saved response."})
+	}
+	if !p.target && os.Getenv(takeoverProcessToolsEnv) == takeoverProcessDeadlineMode {
+		return &message.Response{Content: "Saved response.", StopReason: "tool_use", ToolCalls: []message.ToolCall{
+			{ID: takeoverProcessDeadlineCall, Name: tools.NameRead, Args: json.RawMessage(`{"path":"first.txt"}`)},
+		}}, nil
+	}
+	if !p.target && os.Getenv(takeoverProcessToolsEnv) == "1" {
+		return &message.Response{Content: "Saved response.", StopReason: "tool_use", ToolCalls: []message.ToolCall{
+			{ID: "sample-first", Name: tools.NameRead, Args: json.RawMessage(`{"path":"first.txt"}`)},
+			{ID: "sample-second", Name: tools.NameRead, Args: json.RawMessage(`{"path":"second.txt"}`)},
+		}}, nil
 	}
 	return &message.Response{Content: "Saved response.", StopReason: "stop"}, nil
 }
@@ -119,8 +168,29 @@ func takeoverProcessApp(t *testing.T, workspace string, target bool) (*AppContex
 	main.InvalidateDirectoryInstructions()
 	main.MarkSkillsReady()
 	main.SetPendingMCPDiscovery(nil, "")
+	if mode := os.Getenv(takeoverProcessToolsEnv); !target && mode != "" {
+		read := tools.ReadTool{BaseDir: workspace}
+		if mode == takeoverProcessDeadlineMode {
+			registry.Register(takeoverProcessDeadlineTool{read})
+		} else {
+			registry.Register(read)
+		}
+		if err := main.AddOverlayRule(permission.Rule{Permission: tools.NameRead, Pattern: "*", Action: permission.ActionAllow}, permission.ScopeSession); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"first", "second"} {
+			if err := os.WriteFile(filepath.Join(workspace, name+".txt"), []byte(name+" tool result"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if target {
-		if err := main.RestoreSessionAtStartup(); err != nil {
+		snapshot, err := recovery.NewRecoveryManager(loc.sessionDir).Recover()
+		if err != nil {
+			t.Fatal(err)
+		}
+		flagTakeoverExpectedIdentity = recovery.TakeoverCheckpointIdentity{TransferIdentity: snapshot.Pause.Identity, CheckpointID: snapshot.Pause.CheckpointID}
+		if err := main.RestoreTakeoverAtStartup(flagTakeoverExpectedIdentity); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +204,14 @@ func runTakeoverProcessHelper(t *testing.T, mode string) {
 	kind := strings.TrimPrefix(strings.TrimPrefix(mode, "target-"), "source-")
 	ac, provider := takeoverProcessApp(t, workspace, target)
 	seedInput := func() {
-		<-provider.started
+		select {
+		case <-provider.started:
+		case <-ac.Ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+			t.Error("source provider did not start")
+			return
+		}
 		parts := []message.ContentPart{{Type: message.ContentPartText, Text: "Queued request."}}
 		if kind == takeover.OwnerTUI {
 			path := filepath.Join(workspace, "temporary.png")
@@ -160,6 +237,7 @@ func runTakeoverProcessHelper(t *testing.T, mode string) {
 		flagGatewayInstance = "binding-sample"
 		if target {
 			flagGatewayTransferID = "transfer-sample"
+			flagGatewayCheckpointID = flagTakeoverExpectedIdentity.CheckpointID
 		}
 		err := runHeadlessWithDeps(headlessRunDeps{initApp: func(bool, string, sessionStartupOptions) (*AppContext, error) { return ac, nil }, createRuntime: func(ac *AppContext) (headlessRuntime, error) {
 			go ac.MainAgent.Run(ac.Ctx)
@@ -183,21 +261,28 @@ func runTakeoverProcessHelper(t *testing.T, mode string) {
 		}
 		ac.MainAgent.SendUserMessage("Start the request.")
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(headlessEnvelope{Type: "ready", Payload: map[string]any{"session_id": "sample-session"}}); err != nil {
+	sessionTarget := ac.MainAgent.InputDeliveryTarget()
+	if err := jsonx.Encode(os.Stdout, headlessEnvelope{Type: "ready", Payload: map[string]any{"session_id": "sample-session", "runtime_id": sessionTarget.RuntimeID, "session_epoch": sessionTarget.SessionEpoch}}); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
+	if target {
 		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			var cmd headlessCommand
-			if json.Unmarshal(scanner.Bytes(), &cmd) == nil && cmd.Type == "send" {
-				ac.MainAgent.SendUserMessage(cmd.Content)
-			}
+		if !scanner.Scan() {
+			t.Fatal("missing TUI takeover activation")
 		}
-		if err := scanner.Err(); err != nil {
-			t.Error(err)
+		var activation recovery.TakeoverActivation
+		if err := json.Unmarshal(scanner.Bytes(), &activation); err != nil {
+			t.Fatal(err)
 		}
-	}()
+		ctx, cancel := context.WithTimeout(ac.Ctx, 5*time.Second)
+		defer cancel()
+		if err := ac.MainAgent.ConfirmSessionTakeover(ctx, activation); err != nil {
+			t.Fatal(err)
+		}
+		if err := jsonx.Encode(os.Stdout, headlessEnvelope{Type: headlessTransferConfirmed, Payload: transferConfirmedAck{TakeoverActivation: activation}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for event := range ac.MainAgent.Events() {
 		if e, ok := event.(agent.ErrorEvent); ok {
 			t.Fatal(e.Err)
@@ -211,7 +296,7 @@ func runTakeoverProcessHelper(t *testing.T, mode string) {
 			os.Exit(takeoverExitCode)
 		}
 		if _, ok := event.(agent.AssistantMessageEvent); ok && target {
-			if err := json.NewEncoder(os.Stdout).Encode(headlessEnvelope{Type: "completed", Payload: map[string]any{"calls": provider.calls.Load()}}); err != nil {
+			if err := jsonx.Encode(os.Stdout, headlessEnvelope{Type: "completed", Payload: map[string]any{"calls": provider.calls.Load()}}); err != nil {
 				t.Fatal(err)
 			}
 			ac.Close()
@@ -321,11 +406,8 @@ func waitTakeoverMarker(t *testing.T, ctx context.Context, path string) {
 	}
 }
 
-func TestTakeoverProcessRoundTrip(t *testing.T) {
-	if mode := os.Getenv(takeoverProcessHelperEnv); mode != "" {
-		runTakeoverProcessHelper(t, mode)
-		return
-	}
+func setupTakeoverProcessTest(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("local session takeover requires macOS or Linux")
 	}
@@ -348,6 +430,15 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 	if err := os.MkdirAll(flagStateDir, 0700); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestTakeoverProcessRoundTrip(t *testing.T) {
+	if mode := os.Getenv(takeoverProcessHelperEnv); mode != "" {
+		runTakeoverProcessHelper(t, mode)
+		return
+	}
+	setupTakeoverProcessTest(t)
+	t.Setenv(takeoverProcessToolsEnv, "1")
 	for _, sourceKind := range []string{takeover.OwnerTUI, takeover.OwnerGateway} {
 		t.Run(sourceKind, func(t *testing.T) {
 			workspace, err := os.MkdirTemp("", "chord-takeover-")
@@ -391,13 +482,13 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 			}()
 			if sourceKind == takeover.OwnerGateway {
 				env := source.waitEnvelope(t, ctx, headlessTransferPreparing)
-				data, _ := json.Marshal(env.Payload)
+				data, _ := jsonx.Marshal(env.Payload)
 				var status takeover.Status
 				if err := json.Unmarshal(data, &status); err != nil {
 					t.Fatal(err)
 				}
 				ack := transferPreparedAck{Type: headlessTransferPrepared, TransferIdentity: status.TransferIdentity, BindingInstanceID: "binding-sample", Accepted: true}
-				if err := json.NewEncoder(source.stdin).Encode(ack); err != nil {
+				if err := jsonx.Encode(source.stdin, ack); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -441,7 +532,7 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if snapshot.Pause == nil || !snapshot.Pause.Paused || !snapshot.Pause.CheckpointComplete || len(snapshot.Pause.PendingInputs) != 0 || snapshot.Pause.InputDeliveryRevision == 0 {
+			if snapshot.Pause == nil || !snapshot.Pause.Paused || !snapshot.Pause.CheckpointComplete || len(snapshot.Pause.PendingInputs) != 0 || snapshot.Pause.InputDeliveryRevision == 0 || snapshot.Pause.ResumeMain == nil {
 				t.Fatalf("pending checkpoint=%#v", snapshot.Pause)
 			}
 			transcript, err := manager.LoadMessages(identity.MainAgentID)
@@ -449,11 +540,19 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			found := false
+			outputs := map[string]int{}
 			for _, msg := range transcript {
 				found = found || msg.Content == "Saved response."
+				if msg.Role == message.RoleTool {
+					for _, name := range []string{"first", "second"} {
+						if strings.Contains(msg.Content, name+" tool result") {
+							outputs[name]++
+						}
+					}
+				}
 			}
-			if !found {
-				t.Fatal("source response was not persisted")
+			if !found || outputs["first"] != 1 || outputs["second"] != 1 {
+				t.Fatalf("source did not persist the response and each tool result: response=%v results=%v", found, outputs)
 			}
 			if sourceKind == takeover.OwnerTUI {
 				if err := os.Remove(filepath.Join(workspace, "temporary.png")); err != nil {
@@ -462,7 +561,7 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 			}
 			_ = manager.Close()
 			target := startTakeoverChild(t, ctx, workspace, "target-"+targetKind)
-			target.waitEnvelope(t, ctx, "ready")
+			ready := target.waitEnvelope(t, ctx, "ready")
 			if _, err := os.Stat(filepath.Join(workspace, "target-calls")); !os.IsNotExist(err) {
 				t.Fatalf("paused target sent a model request: %v", err)
 			}
@@ -470,8 +569,37 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 				_ = lock.Release()
 				t.Fatal("target did not acquire the unique session lock")
 			}
-			if _, err := io.WriteString(target.stdin, "{\"type\":\"send\",\"content\":\"Continue this conversation.\",\"request_id\":\"request-target\"}\n"); err != nil {
+			var targetIdentity struct {
+				RuntimeID    string `json:"runtime_id"`
+				SessionEpoch uint64 `json:"session_epoch"`
+			}
+			readyData, err := jsonx.Marshal(ready.Payload)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if err := json.Unmarshal(readyData, &targetIdentity); err != nil || targetIdentity.RuntimeID == "" {
+				t.Fatalf("invalid target identity: %s, error=%v", readyData, err)
+			}
+			activation := recovery.TakeoverActivation{
+				TransferIdentity:   status.TransferIdentity,
+				CheckpointID:       status.CheckpointID,
+				TargetRuntimeID:    targetIdentity.RuntimeID,
+				TargetSessionEpoch: targetIdentity.SessionEpoch,
+			}
+			if err := jsonx.Encode(target.stdin, struct {
+				Type string `json:"type"`
+				recovery.TakeoverActivation
+			}{headlessTransferConfirm, activation}); err != nil {
+				t.Fatal(err)
+			}
+			confirmed := target.waitEnvelope(t, ctx, headlessTransferConfirmed)
+			ackData, err := jsonx.Marshal(confirmed.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ack transferConfirmedAck
+			if err := json.Unmarshal(ackData, &ack); err != nil || ack.TakeoverActivation != activation || ack.Error != "" {
+				t.Fatalf("target did not confirm activation: %s, error=%v", ackData, err)
 			}
 			waitTakeoverMarker(t, ctx, filepath.Join(workspace, "target-request.json"))
 			data, err := os.ReadFile(filepath.Join(workspace, "target-request.json"))
@@ -482,10 +610,13 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 			if err := json.Unmarshal(data, &msgs); err != nil {
 				t.Fatal(err)
 			}
-			queued, attachments := 0, 0
+			queued, attachments, results := 0, 0, 0
 			for _, msg := range msgs {
 				if msg.Content == "Queued request." {
 					queued++
+				}
+				if msg.Role == message.RoleTool && (strings.Contains(msg.Content, "first tool result") || strings.Contains(msg.Content, "second tool result")) {
+					results++
 				}
 				for _, part := range msg.Parts {
 					if part.Type == message.ContentPartImage {
@@ -503,6 +634,9 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 			if queued != 1 {
 				t.Fatalf("queued input count=%d", queued)
 			}
+			if results != 2 {
+				t.Fatalf("continued request tool results=%d, want 2", results)
+			}
 			if sourceKind == takeover.OwnerTUI && attachments != 1 {
 				t.Fatalf("restored attachment count=%d", attachments)
 			}
@@ -515,5 +649,81 @@ func TestTakeoverProcessRoundTrip(t *testing.T) {
 				t.Fatalf("target exit=%v stderr=%s", err, target.stderr.String())
 			}
 		})
+	}
+}
+
+func TestTakeoverProcessObserverExpiresBeforeToolDeadline(t *testing.T) {
+	setupTakeoverProcessTest(t)
+	t.Setenv(takeoverProcessToolsEnv, takeoverProcessDeadlineMode)
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	source := startTakeoverChild(t, ctx, workspace, "source-"+takeover.OwnerTUI)
+	source.waitEnvelope(t, ctx, "ready")
+	waitTakeoverMarker(t, ctx, filepath.Join(workspace, "queued-input"))
+	if err := os.WriteFile(filepath.Join(workspace, "release-request"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitTakeoverMarker(t, ctx, filepath.Join(workspace, takeoverProcessToolStarted))
+	loc, err := locateTakeover(ctx, workspace, "sample-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeout := 100 * time.Millisecond
+	status, err := startTakeover(ctx, loc, "sample-session", "transfer-sample", takeover.OwnerGateway, "binding-sample", &timeout)
+	if err != nil || status.State != recovery.SessionPauseDraining || !status.WaitExpired {
+		t.Fatalf("observer result=%+v err=%v, want draining with wait expired", status, err)
+	}
+	live, err := queryTakeover(ctx, loc, status.SessionID, status.TransferID)
+	if err != nil || live.State != recovery.SessionPauseDraining {
+		t.Fatalf("source status after observer expired=%+v err=%v", live, err)
+	}
+	lock, err := recovery.AcquireExistingSessionLock(loc.sessionDir)
+	if err == nil {
+		_ = lock.Release()
+	}
+	held, ok := errors.AsType[*recovery.SessionLockedError](err)
+	if !ok || held.PID != source.cmd.Process.Pid {
+		t.Fatalf("source no longer holds the session lock: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, takeoverProcessArmDeadline), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = source.cmd.Wait()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != takeoverExitCode {
+		t.Fatalf("source exit=%v stderr=%s", err, source.stderr.String())
+	}
+	status, err = queryTakeover(ctx, loc, status.SessionID, status.TransferID)
+	if err != nil || status.State != recovery.SessionPauseReleased {
+		t.Fatalf("durable status=%+v err=%v", status, err)
+	}
+	lock, err = recovery.AcquireExistingSessionLock(loc.sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	manager := recovery.NewRecoveryManager(loc.sessionDir)
+	defer manager.Close()
+	transcript, err := manager.LoadMessages(identity.MainAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := 0
+	for _, msg := range transcript {
+		if msg.Role == message.RoleTool && msg.ToolCallID == takeoverProcessDeadlineCall {
+			results++
+			if msg.ToolStatus != message.ToolStatusError || !strings.Contains(msg.Content, "sample tool deadline: "+context.DeadlineExceeded.Error()) {
+				t.Fatalf("unexpected durable tool outcome: %+v", msg)
+			}
+		}
+	}
+	if results != 1 {
+		t.Fatalf("durable tool results=%d, want 1", results)
+	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "source-calls")); err != nil || string(data) != "1" {
+		t.Fatalf("source requests=%s err=%v", data, err)
 	}
 }

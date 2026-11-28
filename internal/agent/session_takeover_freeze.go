@@ -70,7 +70,7 @@ func (a *MainAgent) freezeTakeoverCurrentSession(finishStructural func()) (err e
 	a.toolWg.Wait()
 	a.compactionWg.Wait()
 	for _, sub := range a.subs.snapshotSubAgents() {
-		if !a.parkSubAgent(sub.instanceID) {
+		if !a.parkQuiescentSubAgent(sub.instanceID) {
 			return pauseError("persistence_failed", "could not durably park the current session's idle worker")
 		}
 		if sub.started.Load() {

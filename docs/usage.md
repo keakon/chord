@@ -266,9 +266,11 @@ Start a TUI with the session to take over:
 chord --takeover <session-id>
 ```
 
-In an idle TUI, use `/takeover <session-id>`. The target TUI must have no running work, queued inputs, or unsent drafts. Chord waits for model requests, tools, and background jobs that have already started, saves their results and queued inputs, then transfers the session. It does not cancel that work. The status bar reports how long the wait has been running, and after the budget ends it keeps reporting that the source is still handing off. The restored session stays paused until you explicitly continue or send a new request; pending inputs keep their order and belong to their original conversation.
+In an idle TUI, use `/takeover <session-id>`. The target TUI must have no running work, queued inputs, or unsent drafts. Once the source begins handing off, it stops making new model requests. It saves responses already on their way, runs the tool calls in those responses under the usual permissions, and lets outstanding tools and background jobs finish or reach their own timeouts. It saves the results and accepted inputs before releasing the session.
 
-The TUI shows the paused queue hint when there are pending inputs. With no pending inputs, it shows the normal idle status; restoration never starts model work automatically. The target composer stays locked while waiting for release and restoring, including after the wait budget ends. During a transfer, you can still answer an existing question or explicitly stop active work, including background jobs through `Ctrl+J`.
+After the target confirms the handoff, the main agent and delegated tasks that were still running continue automatically, even without a new message. Tasks that were waiting or stopped keep that state. Pending inputs stay in order in their original conversation.
+
+The target composer stays locked while waiting for release and confirmation. The status bar shows how long the handoff has been running and keeps tracking it after the wait budget ends. During a transfer, you can still answer an existing question or explicitly stop active work, including background jobs through `Ctrl+J`.
 
 Add `--takeover-timeout 30s` to the startup command, or `--timeout 30s` to `/takeover`, to limit how long you wait. A timeout leaves the transfer running at the source. A timeout of `0` returns immediately after acceptance. Use the returned transfer ID to check progress or retry a failed save:
 
@@ -277,9 +279,9 @@ chord takeover status --session <session-id> --transfer-id <transfer-id> --json
 chord takeover retry-save --session <session-id> --transfer-id <transfer-id> --json
 ```
 
-If the session lock is free but there is no complete, still-paused checkpoint for the transfer, the status is `status_unknown`. Inspect the session history and any effects of the last request before resuming or resending input.
+If the source is gone without a complete checkpoint for the transfer, the status is `status_unknown`. Inspect the session history and any effects of the last request before resuming or resending input.
 
-An accepted transfer cannot be cancelled or redirected. If the waiting target exits, check the status and use `chord --resume <session-id>` after the source releases the session. This also restores the session paused. For a session that is already offline, use ordinary resume directly.
+An accepted transfer cannot be cancelled or redirected. If the waiting target exits, check the status before reopening the session. Once the source has released it, you can use `chord --resume <session-id>` to recover it offline; ordinary resume does not confirm a takeover or start the interrupted work automatically.
 
 ### Editing after resuming a session
 

@@ -124,6 +124,14 @@ func (a *MainAgent) closeSubAgent(agentID string) {
 // durable task identity, transcript, and mailbox state. A later rehydration
 // receives a new runtime instance ID for the same task ID.
 func (a *MainAgent) parkSubAgent(agentID string) bool {
+	if a.sessionExecutionPaused() {
+		// Transfer captures the owner queues before stopping the loops.
+		return false
+	}
+	return a.parkQuiescentSubAgent(agentID)
+}
+
+func (a *MainAgent) parkQuiescentSubAgent(agentID string) bool {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
 		return false
@@ -229,6 +237,9 @@ func (a *MainAgent) parkSubAgent(agentID string) bool {
 			a.subs.add(removed)
 		}
 		return false
+	}
+	if state := SubAgentState(parkedRecord.State); state == SubAgentStateWaitingMain || state == SubAgentStateWaitingDescendant {
+		a.retireSubTakeoverTask(sub.sessionEpoch, sub.taskID)
 	}
 	a.releaseSubAgentSlot(sub)
 	a.fileTrack.ReleaseAll(agentID)
@@ -623,6 +634,9 @@ func (a *MainAgent) startSubAgentLifecycleSweep(ctx context.Context) {
 // belong to the event loop. The trigger stays silent for sessions that never
 // delegate and have no pending mailbox work, so a truly idle main is not woken.
 func (a *MainAgent) hasSubAgentLifecycleSweepCandidates() bool {
+	if a.pause.takeoverPending.Load() {
+		return true
+	}
 	for _, rt := range a.subs.snapshotRuntimes() {
 		if rt != nil && rt.State() == SubAgentStateRunning {
 			return true

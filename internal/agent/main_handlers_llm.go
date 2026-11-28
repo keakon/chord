@@ -261,12 +261,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 		log.Warnf("main finalize lost streamed assistant text turn_id=%v streamed_text_len=%v tool_calls=%v thinking_blocks=%v stop_reason=%v", evt.TurnID, len(streamedText), len(payload.ToolCalls), len(payload.ThinkingBlocks), payload.StopReason)
 	}
 
-	if a.sessionExecutionPaused() {
-		// The completed request is authoritative during transfer. Keep all its
-		// calls for settlement; admission will mark unstarted ones not_started.
-		a.settleMainLLMResponse(payload, payload.ToolCalls, nil, payload.StopReason == "max_tokens" || payload.StopReason == "length", a.turn.InLengthRecovery)
-		return
-	}
+	paused := a.sessionExecutionPaused()
 
 	// --- Classify tool calls as valid or malformed ---
 	var validCalls, malformedCalls []message.ToolCall
@@ -277,7 +272,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 			validCalls = append(validCalls, tc)
 		}
 	}
-	if a.turn.InLengthRecovery && len(validCalls) > 1 {
+	if !paused && a.turn.InLengthRecovery && len(validCalls) > 1 {
 		log.Warnf("length recovery response returned multiple tool calls; forcing another recovery round tool_call_count=%v recovery_attempt=%v", len(validCalls), a.turn.LengthRecoveryCount)
 		malformedCalls = append(malformedCalls, validCalls[1:]...)
 		validCalls = validCalls[:1]
@@ -286,7 +281,11 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// --- Diagnostic logging (Fix 5) ---
 	if payload.NativeTools != nil && len(malformedCalls) > 0 {
 		payload.NativeTools.OutcomeUnknown = true
-		a.persistNativeFailure(payload.NativeTools)
+		if paused {
+			a.settleMainLLMResponse(payload, nil, malformedCalls, false, false)
+		} else {
+			a.persistNativeFailure(payload.NativeTools)
+		}
 		a.handleAgentError(Event{Type: EventAgentError, TurnID: evt.TurnID, Payload: &llm.NativeToolError{Cause: fmt.Errorf("native response contains malformed client tool arguments; inspect the saved receipt")}})
 		return
 	}
@@ -304,7 +303,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// are malformed, discard the entire response and retry the LLM call.
 	// This prevents the context from growing with useless malformed entries
 	// that cause further truncation on the next round.
-	if len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
+	if !paused && len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
 		if payload.Content != "" {
 			a.emitToTUI(StreamTextCommitEvent{TurnID: evt.TurnID, RequestSeq: payload.streamRequestSeq})
 		}
@@ -404,7 +403,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// content for the idle path below to display, so without this branch the
 	// turn ends silently and the user is left with a thinking card and no reply.
 	// Recovery is bounded by the same counter as the malformed path.
-	if isTruncated && len(validCalls) == 0 && strings.TrimSpace(payload.Content) == "" {
+	if !paused && isTruncated && len(validCalls) == 0 && strings.TrimSpace(payload.Content) == "" {
 		outputTokens := 0
 		if payload.Usage != nil {
 			outputTokens = payload.Usage.OutputTokens
@@ -490,20 +489,25 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 				preview := texttruncate.Runes(payload.ReasoningContent, 500, "...(truncated)")
 				log.Debugf("unparseable reasoning content reasoning_len=%v reasoning_preview=%v", reasoningLen, preview)
 			}
-			a.emitToTUI(InfoEvent{
-				Message: "Detected provider thinking pseudo tool-call templates but could not parse them. Please retry or switch model.",
-			})
-			a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "provider_drift")
-			a.applyPendingModelPoolSwitchesAtRequestBoundary()
-			a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkFailed)
-			a.setIdleAndDrainPending()
-			return
+			if !paused {
+				a.emitToTUI(InfoEvent{
+					Message: "Detected provider thinking pseudo tool-call templates but could not parse them. Please retry or switch model.",
+				})
+				a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "provider_drift")
+				a.applyPendingModelPoolSwitchesAtRequestBoundary()
+				a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkFailed)
+				a.setIdleAndDrainPending()
+				return
+			}
 		}
 	}
 	if len(validCalls) > maxToolCallsPerResponse {
 		err := fmt.Errorf("model returned %d tool calls; maximum per response is %d", len(validCalls), maxToolCallsPerResponse)
 		log.Warnf("rejecting oversized tool-call response count=%v limit=%v", len(validCalls), maxToolCallsPerResponse)
 		a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "tool_call_limit")
+		if paused {
+			a.settleMainLLMResponse(payload, nil, validCalls, isTruncated, wasLengthRecovery)
+		}
 		a.emitToTUI(ErrorEvent{Err: err})
 		a.stopLoopAsBlocked(err.Error())
 		a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkFailed)
@@ -621,28 +625,6 @@ func (a *MainAgent) startNextToolBatch(turn *Turn) {
 }
 
 func (a *MainAgent) promoteStreamingToolBatch(turn *Turn, batch toolExecutionBatch) bool {
-	if a.sessionExecutionPaused() {
-		turn.PendingToolCalls.Store(int32(len(batch.Calls)))
-		for _, call := range batch.Calls {
-			go func() {
-				result := &ToolResultPayload{CallID: call.ID, Name: call.Name, ArgsJSON: string(call.Args), TurnID: turn.ID, Error: &executiongate.ErrSessionPaused{}, RecoveryState: message.ToolRecoveryStateNotStarted}
-				if turn.streamingToolExec != nil {
-					if payload, ok, _ := turn.streamingToolExec.Promote(call); ok {
-						result = payload
-						if err := a.commitPromotedToolSideEffects(call, payload); err != nil {
-							result.Error = fmt.Errorf("commit paused speculative result: %w", err)
-						}
-					}
-				}
-				if !turn.registerReadyToolResult(call.ID, result) {
-					return
-				}
-				a.sendEvent(Event{Type: EventToolResult, TurnID: turn.ID, Payload: result})
-			}()
-		}
-		return len(batch.Calls) > 0
-	}
-
 	turnID := turn.ID
 	pendingCalls := make([]message.ToolCall, 0, len(batch.Calls))
 	promoted := false
@@ -722,8 +704,10 @@ func (a *MainAgent) promoteStreamingToolBatch(turn *Turn, batch toolExecutionBat
 				}
 				a.queueLoopEvent(Event{Type: EventToolResult, TurnID: turnID, Payload: payload})
 				continue
-			} else if drift {
-				log.Debugf("speculative tool args drift; executing finalized call call_id=%s tool=%s", tc.ID, tc.Name)
+			} else if drift || hookModified {
+				if drift {
+					log.Debugf("speculative tool args drift; executing finalized call call_id=%s tool=%s", tc.ID, tc.Name)
+				}
 				if hookModified {
 					// Hook already ran and mutated args; execute without firing on_tool_call again.
 					turn.recordPendingToolCall(PendingToolCall{CallID: effective.ID, Name: effective.Name, ArgsJSON: execResult.EffectiveArgsJSON, Audit: execResult.Audit})
@@ -744,7 +728,7 @@ func (a *MainAgent) promoteStreamingToolBatch(turn *Turn, batch toolExecutionBat
 						}
 						defer release()
 
-						execResult, err := a.executeToolCallWithHook(turn.Ctx, tc, false)
+						execResult, err := a.executeToolCallWithHook(withFinalizedToolBatch(turn.Ctx), tc, false)
 						completedAt := time.Now()
 						if turn.Ctx.Err() != nil && !preserveToolResultOnCancellation(execResult, err) {
 							return
@@ -818,7 +802,7 @@ func (a *MainAgent) promoteStreamingToolBatch(turn *Turn, batch toolExecutionBat
 			}
 			defer release()
 
-			execResult, err := a.executeToolCall(batchCtx, tc)
+			execResult, err := a.executeToolCall(withFinalizedToolBatch(batchCtx), tc)
 			completedAt := time.Now()
 			if turn.Ctx.Err() != nil && !preserveToolResultOnCancellation(execResult, err) {
 				return

@@ -44,11 +44,13 @@ type FreezeState struct {
 
 // Gate belongs to one session. Its zero value accepts execution.
 type Gate struct {
-	mu       sync.Mutex
-	paused   bool
-	frozenAt time.Time
-	frozen   chan struct{}
-	active   map[*Lease]Activity
+	mu              sync.Mutex
+	paused          bool
+	drainingTools   bool
+	frozenAt        time.Time
+	frozen          chan struct{}
+	finalizedFrozen chan struct{}
+	active          map[*Lease]Activity
 }
 
 type Lease struct {
@@ -57,12 +59,22 @@ type Lease struct {
 }
 
 func (g *Gate) TryBegin(kind Kind, owner string) (*Lease, error) {
+	return g.tryBegin(kind, owner, false)
+}
+
+// TryBeginFinalizedTool is reserved for tools dispatched from a persisted
+// assistant response. Speculative and independent work use TryBegin.
+func (g *Gate) TryBeginFinalizedTool(owner string) (*Lease, error) {
+	return g.tryBegin(Tool, owner, true)
+}
+
+func (g *Gate) tryBegin(kind Kind, owner string, finalized bool) (*Lease, error) {
 	if g == nil {
 		return &Lease{}, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.paused {
+	if g.paused && !(finalized && g.drainingTools) {
 		return nil, &ErrSessionPaused{}
 	}
 	if g.active == nil {
@@ -90,13 +102,34 @@ func (l *Lease) Finish() {
 func (g *Gate) Freeze() FreezeState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.freezeLocked(false)
+}
+
+// FreezeForTransfer closes request admission while the source drains finalized
+// tool batches. Freeze closes the remaining admission before sealing.
+func (g *Gate) FreezeForTransfer() FreezeState {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.freezeLocked(true)
+}
+
+func (g *Gate) freezeLocked(drainTools bool) FreezeState {
+	wasPaused := g.paused
 	if !g.paused {
 		if g.frozen == nil {
 			g.frozen = make(chan struct{})
 		}
 		g.paused = true
+		g.drainingTools = drainTools
 		g.frozenAt = time.Now()
 		close(g.frozen)
+	}
+	if !drainTools && (!wasPaused || g.drainingTools) {
+		g.drainingTools = false
+		if g.finalizedFrozen == nil {
+			g.finalizedFrozen = make(chan struct{})
+		}
+		close(g.finalizedFrozen)
 	}
 	return FreezeState{FrozenAt: g.frozenAt, Active: len(g.active)}
 }
@@ -108,8 +141,10 @@ func (g *Gate) Resume() error {
 		return errors.New("session still has active execution")
 	}
 	g.paused = false
+	g.drainingTools = false
 	g.frozenAt = time.Time{}
 	g.frozen = make(chan struct{})
+	g.finalizedFrozen = nil
 	return nil
 }
 
@@ -136,6 +171,27 @@ func (g *Gate) Frozen() <-chan struct{} {
 		g.frozen = make(chan struct{})
 	}
 	return g.frozen
+}
+
+func (g *Gate) FinalizedToolsFrozen() <-chan struct{} {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.finalizedFrozen == nil {
+		g.finalizedFrozen = make(chan struct{})
+	}
+	return g.finalizedFrozen
+}
+
+func (g *Gate) DrainingFinalizedTools() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.drainingTools
 }
 
 type contextKey struct{}

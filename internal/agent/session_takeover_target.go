@@ -15,7 +15,7 @@ const eventSessionTakeoverTarget = "session_takeover_target"
 type sessionTakeoverTarget struct {
 	ctx         context.Context
 	sessionID   string
-	identity    recovery.TransferIdentity
+	identity    recovery.TakeoverCheckpointIdentity
 	reply       chan error
 	inputGate   *executiongate.Gate
 	inputCutoff bool
@@ -24,7 +24,10 @@ type sessionTakeoverTarget struct {
 
 // ResumePausedSession switches only after the target lock, checkpoint and
 // ordinary restore have been validated. Failure leaves the current session.
-func (a *MainAgent) ResumePausedSession(ctx context.Context, sid string, id recovery.TransferIdentity) error {
+func (a *MainAgent) ResumePausedSession(ctx context.Context, sid string, id recovery.TakeoverCheckpointIdentity) error {
+	if sid == filepath.Base(a.SessionDir()) {
+		return a.ConfirmSessionTakeover(ctx, a.takeoverActivation(id))
+	}
 	request := sessionTakeoverTarget{ctx: ctx, sessionID: sid, identity: id, reply: make(chan error, 1)}
 	// Input producers enqueue under inputMu. Closing admission here places
 	// every previously accepted input before the switch event, while later
@@ -95,7 +98,7 @@ func (a *MainAgent) handleTakeoverTarget(req sessionTakeoverTarget) {
 		return
 	}
 	loaded, err := a.loadSessionState(path)
-	if err == nil && (loaded.Pause == nil || !loaded.Pause.Paused || !loaded.Pause.CheckpointComplete || loaded.Pause.Identity != req.identity) {
+	if err == nil && !loaded.Pause.MatchesTakeover(req.identity) {
 		err = pauseError("restore_failed", "complete paused checkpoint does not match transfer")
 	}
 	if err == nil && req.identity.Workspace != a.ContentRoot() {
@@ -147,6 +150,7 @@ func (a *MainAgent) handleTakeoverTarget(req sessionTakeoverTarget) {
 	// active work was rejected and quiescent workers were durably parked.
 	a.prepareSessionSwitch()
 	a.sessionLock = lock
+	loaded.Takeover = &req.identity
 	a.activateLoadedSession(loaded)
 	if notice := a.adoptResumedSessionCheckout(a.parentCtx, loaded.RecordedWorkDir); notice != "" {
 		a.emitToTUI(ToastEvent{Message: notice, Level: "warning"})
@@ -158,7 +162,7 @@ func (a *MainAgent) handleTakeoverTarget(req sessionTakeoverTarget) {
 	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})
 	a.publishRestoredQuestions()
 	a.setIdleForComposerEdit()
-	reply(nil)
+	a.confirmSessionTakeover(takeoverConfirmation{activation: a.takeoverActivation(req.identity), reply: req.reply})
 }
 
 // takeoverTargetBusyReasons names every busy-state predicate that blocks a
@@ -176,7 +180,7 @@ func (a *MainAgent) takeoverTargetBusyReasons() []string {
 	if len(a.pause.parkedInputs) > 0 {
 		reasons = append(reasons, "parked inputs")
 	}
-	if a.hasPauseBlockingInteraction() {
+	if a.hasPauseBlockingInteraction() || a.questions.waiting {
 		reasons = append(reasons, "blocking interaction")
 	}
 	if a.compactionState.running {

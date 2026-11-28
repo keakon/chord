@@ -842,7 +842,11 @@ func (a *MainAgent) setIdleAndDrainPending() {
 	}
 	if a.questions.resumeNeeded && a.turn == nil && !a.questions.paused {
 		a.questions.resumeNeeded = false
-		a.handleContinueFromContext(a.delivery.currentWorkID)
+		if a.questions.waiting {
+			a.resumeRequiredQuestionWork()
+		} else {
+			a.handleContinueFromContext(a.delivery.currentWorkID)
+		}
 	}
 	// Foreground is idle again: wake the memory worker so extraction jobs that
 	// were deferred while a turn was active (or requeued after preemption) get

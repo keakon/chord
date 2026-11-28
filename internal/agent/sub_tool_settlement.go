@@ -10,6 +10,10 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
+func subToolResultFromPayload(p *ToolResultPayload) *toolResult {
+	return &toolResult{CallID: p.CallID, Name: p.Name, ArgsJSON: p.ArgsJSON, Audit: p.Audit, Result: p.Result, Payload: p.Payload, Notes: p.Notes, Images: p.Images, DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles), Error: p.Error, TurnID: p.TurnID, Duration: p.Duration, Diff: p.Diff, DiffAdded: p.DiffAdded, DiffRemoved: p.DiffRemoved, FileCreated: p.FileCreated, LSPReviews: p.LSPReviews, FileState: p.FileState, walltimeTarget: p.walltimeTarget, speculativeHooks: p.speculativeHooks, RecoveryState: p.RecoveryState, SkillActivation: p.SkillActivation, DirectoryDiscovery: p.DirectoryDiscovery}
+}
+
 // collectToolSettlement closes admissions and snapshots every result that
 // already finished, so a SubAgent turn closeout can preserve completed results
 // and distinguish admitted-but-unresolved calls from ones that never ran.

@@ -13,7 +13,12 @@ func (s *SubAgent) cancelCurrentTurnFromLoop() {
 		return
 	}
 	s.turnMu.Lock()
-	defer s.turnMu.Unlock()
+	defer func() {
+		s.turnMu.Unlock()
+		if s.parent != nil {
+			s.parent.retireSubTakeoverTask(s.sessionEpoch, s.taskID)
+		}
+	}()
 	if s.turn == nil {
 		return
 	}

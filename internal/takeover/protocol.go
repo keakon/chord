@@ -15,7 +15,9 @@ import (
 )
 
 const (
-	ProtocolVersion         = 1
+	// The source settles in-flight tools before releasing the checkpoint, which
+	// the target must confirm before resuming.
+	ProtocolVersion         = 2
 	MaxFrameBytes           = 64 * 1024
 	MaxWorkers              = 4
 	MaxBlockers             = 64

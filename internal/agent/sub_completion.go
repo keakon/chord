@@ -20,6 +20,12 @@ const maxResultContractRecoveryAttempts = 1
 // sibling tools settle. New input invalidates delivery before checking child
 // joins.
 func (s *SubAgent) finishCompletion(callID string, result *AgentResult) {
+	if s.sessionExecutionPaused() && s.hasQueuedPauseInput() {
+		// Accepted inputs stay queued for the target's first request.
+		s.appendCompleteToolResult(callID, "Completion deferred: received new user input before completion.", message.ToolStatusSuccess)
+		s.clearPendingCompleteIntent()
+		return
+	}
 	if pending := s.takePendingUserMessagesForContinuation(); len(pending) > 0 {
 		s.appendCompleteToolResult(callID, "Completion deferred: received new user input before completion.", message.ToolStatusSuccess)
 		s.clearPendingCompleteIntent()
@@ -43,6 +49,12 @@ func (s *SubAgent) finishCompletion(callID string, result *AgentResult) {
 	}
 	s.appendCompleteToolResult(callID, result.Summary, message.ToolStatusSuccess)
 	s.sendEvent(Event{Type: EventAgentDone, Payload: result})
+}
+
+func (s *SubAgent) hasQueuedPauseInput() bool {
+	s.inputQueueMu.Lock()
+	defer s.inputQueueMu.Unlock()
+	return len(s.pauseInputs)+len(s.restoredPauseInputs)+len(s.inputCh)+len(s.inputOverflow)+s.inputQueueReservedMessages != 0
 }
 
 type blockedCompletionError struct {

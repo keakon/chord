@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,16 +31,45 @@ type TransferIdentity struct {
 	TargetInstanceID   string `json:"target_instance_id"`
 }
 
+type TakeoverCheckpointIdentity struct {
+	TransferIdentity
+	CheckpointID string `json:"checkpoint_id"`
+}
+
+// TakeoverActivation authorizes only the runtime that reported this checkpoint ready.
+type TakeoverActivation struct {
+	TakeoverCheckpointIdentity
+	TargetRuntimeID    string `json:"target_runtime_id"`
+	TargetSessionEpoch uint64 `json:"target_session_epoch,omitzero"`
+}
+
+type MailboxDeliveryHold string
+
+const (
+	MailboxHoldRestore        MailboxDeliveryHold = "restore"
+	MailboxHoldExplicitResume MailboxDeliveryHold = "explicit_resume"
+)
+
 // SessionPauseCheckpoint preserves accepted input independently of runtime queues.
 // Complete means contents are sealed, not that the source lock was released.
 type SessionPauseCheckpoint struct {
-	InputDeliveryRevision uint64           `json:"input_delivery_revision,omitzero"`
-	Identity              TransferIdentity `json:"identity"`
-	CheckpointID          string           `json:"checkpoint_id"`
-	Paused                bool             `json:"paused"`
-	CheckpointComplete    bool             `json:"checkpoint_complete"`
-	PendingInputs         []PendingInput   `json:"pending_inputs,omitempty"`
-	FrozenAt              time.Time        `json:"frozen_at"`
+	InputDeliveryRevision   uint64              `json:"input_delivery_revision,omitzero"`
+	Identity                TransferIdentity    `json:"identity"`
+	CheckpointID            string              `json:"checkpoint_id"`
+	Paused                  bool                `json:"paused"`
+	CheckpointComplete      bool                `json:"checkpoint_complete"`
+	PendingInputs           []PendingInput      `json:"pending_inputs,omitempty"`
+	ResumeMain              *DeliveryWork       `json:"resume_main,omitzero"`
+	ResumeTasks             []string            `json:"resume_tasks,omitempty"`
+	MainWaitingForQuestions bool                `json:"main_waiting_for_questions,omitzero"`
+	MailboxDeliveryHold     MailboxDeliveryHold `json:"mailbox_delivery_hold,omitempty"`
+	ActivationConfirmed     bool                `json:"activation_confirmed,omitzero"`
+	FrozenAt                time.Time           `json:"frozen_at"`
+}
+
+func (p *SessionPauseCheckpoint) MatchesTakeover(id TakeoverCheckpointIdentity) bool {
+	return p != nil && p.CheckpointComplete && (p.Paused || p.ActivationConfirmed) &&
+		id.CheckpointID != "" && p.CheckpointID == id.CheckpointID && p.Identity == id.TransferIdentity
 }
 
 // PendingInput contains no runtime handles. OwnerTaskID is the durable owner;
@@ -62,6 +92,7 @@ type PendingInput struct {
 	FromUser            bool                     `json:"from_user"`
 	MailboxAckID        string                   `json:"mailbox_ack_id,omitempty"`
 	Mailbox             *message.MailboxMetadata `json:"mailbox,omitzero"`
+	ContextOnly         bool                     `json:"context_only,omitzero"`
 	DrainContextAppends bool                     `json:"drain_context_appends,omitzero"`
 	Stage               string                   `json:"stage"`
 }
@@ -73,6 +104,10 @@ func (p *SessionPauseCheckpoint) Clone() *SessionPauseCheckpoint {
 	}
 	out := *p
 	out.PendingInputs = clonePendingInputs(p.PendingInputs)
+	out.ResumeTasks = slices.Clone(p.ResumeTasks)
+	if p.ResumeMain != nil {
+		out.ResumeMain = new(*p.ResumeMain)
+	}
 	return &out
 }
 

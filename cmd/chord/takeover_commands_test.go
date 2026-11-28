@@ -183,7 +183,7 @@ func TestQueryTakeoverUsesSessionLockAndCheckpointState(t *testing.T) {
 			if status.PendingInputCount != 1 {
 				t.Fatalf("pending input count = %d, want 1", status.PendingInputCount)
 			}
-			if status.TransferIdentity != id || tt.wantErrorCode != "" && status.Error == "" {
+			if status.TransferIdentity != id.TransferIdentity || tt.wantErrorCode != "" && status.Error == "" {
 				t.Fatalf("incomplete status receipt: %+v", status)
 			}
 		})

@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/keakon/chord/internal/identity"
@@ -182,15 +184,21 @@ func pendingPauseInput(p pendingUserMessage, owner string) recovery.PendingInput
 	if stage == "" {
 		stage = recovery.PendingInputStageQueued
 	}
-	return recovery.PendingInput{InputID: p.InputID, OwnerTaskID: owner, Sequence: p.AcceptedOrder, Revision: p.Revision, DraftID: p.DraftID, RequestID: p.RequestID, Content: p.Content, Parts: cloneContentParts(p.Parts), Kind: p.Kind, FromUser: p.FromUser, MailboxAckID: p.MailboxAckID, Mailbox: p.Mailbox, DrainContextAppends: p.DrainContextAppends, Stage: stage}
+	return recovery.PendingInput{InputID: p.InputID, OwnerTaskID: owner, Sequence: p.AcceptedOrder, Revision: p.Revision, DraftID: p.DraftID, RequestID: p.RequestID, Content: p.Content, Parts: cloneContentParts(p.Parts), Kind: p.Kind, FromUser: p.FromUser, MailboxAckID: p.MailboxAckID, Mailbox: p.Mailbox, ContextOnly: p.ContextOnly, DrainContextAppends: p.DrainContextAppends, Stage: stage}
 }
 
 func restorePauseInput(p recovery.PendingInput) pendingUserMessage {
-	return pendingUserMessage{InputID: p.InputID, AcceptedOrder: p.Sequence, Revision: p.Revision, DraftID: p.DraftID, RequestID: p.RequestID, Content: p.Content, Parts: cloneContentParts(p.Parts), Kind: p.Kind, FromUser: p.FromUser, MailboxAckID: p.MailboxAckID, Mailbox: p.Mailbox, DrainContextAppends: p.DrainContextAppends, Stage: p.Stage}
+	return pendingUserMessage{InputID: p.InputID, AcceptedOrder: p.Sequence, Revision: p.Revision, DraftID: p.DraftID, RequestID: p.RequestID, Content: p.Content, Parts: cloneContentParts(p.Parts), Kind: p.Kind, FromUser: p.FromUser, MailboxAckID: p.MailboxAckID, Mailbox: p.Mailbox, ContextOnly: p.ContextOnly, DrainContextAppends: p.DrainContextAppends, Stage: p.Stage}
 }
 
 func (a *MainAgent) captureMainPauseInputs(id recovery.TransferIdentity, frozenAt time.Time) *recovery.SessionPauseCheckpoint {
 	checkpoint := &recovery.SessionPauseCheckpoint{Identity: id, CheckpointID: rand.Text(), Paused: true, FrozenAt: frozenAt}
+	if a.mailboxDeliveryPaused.Load() {
+		checkpoint.MailboxDeliveryHold = recovery.MailboxHoldExplicitResume
+		if a.mailboxWakeOnCompletion {
+			checkpoint.MailboxDeliveryHold = recovery.MailboxHoldRestore
+		}
+	}
 	seen := make(map[string]bool)
 	if state := a.delivery.committed; state != nil {
 		checkpoint.InputDeliveryRevision = state.Revision
@@ -222,14 +230,15 @@ func (a *MainAgent) captureMainPauseInputs(id recovery.TransferIdentity, frozenA
 			appendInput(p, owner)
 		}
 	}
-	sort.SliceStable(checkpoint.PendingInputs, func(i, j int) bool {
-		a, b := checkpoint.PendingInputs[i], checkpoint.PendingInputs[j]
-		if a.OwnerTaskID != b.OwnerTaskID {
-			return a.OwnerTaskID < b.OwnerTaskID
-		}
-		return a.Sequence < b.Sequence
-	})
+	slices.SortStableFunc(checkpoint.PendingInputs, comparePauseInputs)
 	return checkpoint
+}
+
+func comparePauseInputs(a, b recovery.PendingInput) int {
+	if a.OwnerTaskID != b.OwnerTaskID {
+		return strings.Compare(a.OwnerTaskID, b.OwnerTaskID)
+	}
+	return cmp.Compare(a.Sequence, b.Sequence)
 }
 
 func (a *MainAgent) captureSubPauseInputs(checkpoint *recovery.SessionPauseCheckpoint) error {
@@ -240,9 +249,6 @@ func (a *MainAgent) captureSubPauseInputs(checkpoint *recovery.SessionPauseCheck
 		}
 		for _, p := range capture.PendingInputs {
 			checkpoint.PendingInputs = append(checkpoint.PendingInputs, pendingPauseInput(p, capture.TaskID))
-		}
-		for _, msg := range capture.ContextAppends {
-			checkpoint.PendingInputs = append(checkpoint.PendingInputs, recovery.PendingInput{InputID: rand.Text(), OwnerTaskID: capture.TaskID, Content: msg.Content, Parts: msg.Parts, Kind: msg.Kind, Stage: recovery.PendingInputStageQueued})
 		}
 	}
 	return nil
@@ -294,6 +300,10 @@ func (a *MainAgent) WaitingSubAgentMailboxMessages() []SubAgentMailboxMessage {
 func (a *MainAgent) handlePausedSessionInput(content string, parts []message.ContentPart, inputID, requestID string, order int64) bool {
 	if !a.sessionExecutionPaused() {
 		return false
+	}
+	if a.pause.restored && a.pause.takeover != nil {
+		a.emitInputResult(requestID, InputRejected, "Session is waiting for takeover confirmation", 0)
+		return true
 	}
 	if !a.pause.restored && !IsTUILocalOnlySlashCommand(content) && !IsIdleOnlySlashCommand(content) {
 		a.handleDeliveryOperation(&deliveryOperation{admittedBeforePause: true, inputID: inputID, acceptedOrder: order, submit: &SubmitInput{OperationID: makeRequestID(), RequestID: requestID, Target: a.InputDeliveryTarget(), DeliveryPolicy: recovery.InputDeliveryNextRequest, Content: content, Parts: parts}})

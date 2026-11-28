@@ -1,11 +1,34 @@
 package agent
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 )
+
+func (a *MainAgent) restoreTakeoverDeliveryPermit(workID string) {
+	if a.delivery.committed == nil {
+		return
+	}
+	dir := a.WorkDirSnapshot()
+	var ids []string
+	for _, input := range a.delivery.committed.Inputs {
+		if input.WorkID != workID || input.Stage != recovery.PendingInputStageClaimed {
+			continue
+		}
+		if input.WorkDir != dir.Path || input.WorktreeID != dir.WorktreeID {
+			a.delivery.persistenceError = fmt.Errorf("transferred input belongs to another working directory: %s", input.WorkDir)
+			a.publishInputDelivery()
+			return
+		}
+		ids = append(ids, input.InputID)
+	}
+	if len(ids) != 0 {
+		a.delivery.permit = a.newDeliveryPermit(ids, workID, dir, a.turn.ID, a.turn.Epoch, a.delivery.cancelGeneration.Load())
+	}
+}
 
 // A failed permit retains its exact continuation. Reconciliation alone cannot
 // authorize execution; retry the transcript barrier and durable permit first.

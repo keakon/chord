@@ -20,7 +20,7 @@ func TestSessionTakeoverAdmissionRejectsLaterInputInOriginalSession(t *testing.T
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		result <- a.ResumePausedSession(ctx, "target-session", recovery.TransferIdentity{SessionID: "target-session"})
+		result <- a.ResumePausedSession(ctx, "target-session", recovery.TakeoverCheckpointIdentity{SessionID: "target-session"})
 	}()
 	var target sessionTakeoverTarget
 	for _, want := range []string{EventUserMessage, eventSessionTakeoverTarget} {

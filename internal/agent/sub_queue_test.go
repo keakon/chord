@@ -367,7 +367,7 @@ func TestSubAgentHandleContinueDrainsQueuedContextAppendsFirst(t *testing.T) {
 		t.Fatal("expected context append to enqueue")
 	}
 
-	sub.handleContinue()
+	sub.handleContinue(false)
 
 	msgs := sub.ctxMgr.Snapshot()
 	if len(msgs) == 0 {

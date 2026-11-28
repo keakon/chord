@@ -30,7 +30,8 @@ func (a *MainAgent) settleDeliveryWork(workID, outcome string) {
 	if workID == "" {
 		return
 	}
-	tracked := false
+	transferred := a.pause.takeoverMain != nil && workID == a.pause.takeoverMain.WorkID
+	tracked := transferred
 	if state := a.delivery.committed; state != nil {
 		for _, work := range state.Works {
 			if work.WorkID == workID {
@@ -45,8 +46,15 @@ func (a *MainAgent) settleDeliveryWork(workID, outcome string) {
 		}
 		return
 	}
-	op := &deliveryOperation{syncTranscript: outcome == recovery.DeliveryWorkCompleted}
+	origin := a.delivery.currentOrigin
+	if transferred {
+		origin = a.pause.takeoverMain.Origin
+	}
+	op := &deliveryOperation{syncTranscript: outcome == recovery.DeliveryWorkCompleted || transferred}
 	op.mutate = func(state *recovery.InputDeliveryState) error {
+		if transferred {
+			ensureDeliveryWork(state, workID, origin)
+		}
 		for i := range state.Works {
 			work := &state.Works[i]
 			if work.WorkID != workID {
@@ -76,6 +84,9 @@ func (a *MainAgent) settleDeliveryWork(workID, outcome string) {
 		return nil
 	}
 	op.finish = func() {
+		if transferred {
+			a.retireMainTakeoverWork(workID)
+		}
 		if a.delivery.currentWorkID == workID {
 			a.delivery.currentWorkID = ""
 		}
@@ -85,8 +96,11 @@ func (a *MainAgent) settleDeliveryWork(workID, outcome string) {
 	a.startNextDeliveryOperation()
 }
 
-func pruneDeliveryWorks(state *recovery.InputDeliveryState, currentWorkID string) {
+func pruneDeliveryWorks(state *recovery.InputDeliveryState, currentWorkID string, takeover *recovery.DeliveryWork) {
 	referenced := map[string]bool{currentWorkID: true}
+	if takeover != nil {
+		referenced[takeover.WorkID] = true
+	}
 	for _, input := range state.Inputs {
 		referenced[input.WorkID] = true
 		referenced[input.WaitWorkID] = true
@@ -106,7 +120,7 @@ func pruneDeliveryWorks(state *recovery.InputDeliveryState, currentWorkID string
 // The op is queued only when there is something to change, keeping ordinary
 // turns free of queue writes.
 func (a *MainAgent) rolloverDeliveryWaits(workID string) {
-	if workID == "" || !a.deliveryNeedsRollover(workID) {
+	if workID == "" || a.pause.takeoverMain != nil && workID == a.pause.takeoverMain.WorkID || !a.deliveryNeedsRollover(workID) {
 		return
 	}
 	origin := a.delivery.currentOrigin

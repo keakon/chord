@@ -984,7 +984,13 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 	}
 
 	if sessionPlan.RestoreOnStartup {
-		if err := ac.MainAgent.RestoreSessionAtStartup(); err != nil {
+		var err error
+		if sessionOpts.ExpectedTransfer.TransferID != "" {
+			err = ac.MainAgent.RestoreTakeoverAtStartup(sessionOpts.ExpectedTransfer)
+		} else {
+			err = ac.MainAgent.RestoreSessionAtStartup()
+		}
+		if err != nil {
 			ac.cleanup()
 			return nil, fmt.Errorf("restore startup session: %w", err)
 		}

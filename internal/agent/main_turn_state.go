@@ -270,5 +270,6 @@ type pendingUserMessage struct {
 	FromUser            bool
 	MailboxAckID        string
 	Mailbox             *message.MailboxMetadata
+	ContextOnly         bool
 	DrainContextAppends bool
 }

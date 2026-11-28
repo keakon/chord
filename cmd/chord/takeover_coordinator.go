@@ -202,13 +202,13 @@ func queryTakeover(ctx context.Context, loc takeoverLocation, sid, transferID st
 		}
 		return status, nil
 	}
-	if p.Paused && p.CheckpointComplete && p.CheckpointID != "" {
+	if (p.Paused || p.ActivationConfirmed) && p.CheckpointComplete && p.CheckpointID != "" {
 		status.State = recovery.SessionPauseReleased
 		return status, nil
 	}
 	status.State = takeover.CodeStatusUnknown
 	status.ErrorCode = takeover.CodeStatusUnknown
-	status.Error = "Session lock is free, but no complete paused checkpoint is available. Inspect the session before resuming or resending input."
+	status.Error = "Session lock is free, but no complete transfer checkpoint is available. Inspect the session before resuming or resending input."
 	status.RecoverableAction = recovery.SessionPauseActionManualRecovery
 	return status, nil
 }

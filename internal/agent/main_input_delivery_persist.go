@@ -134,6 +134,12 @@ func (a *MainAgent) startNextDeliveryOperation() {
 		liveWorkID := ""
 		if a.turn != nil {
 			liveWorkID = a.turn.DeliveryWorkID
+		} else if a.pause.restored && a.pause.takeover != nil {
+			a.recoverySnapshotMu.Lock()
+			if checkpoint := a.pause.checkpoint; checkpoint != nil && checkpoint.ResumeMain != nil {
+				liveWorkID = checkpoint.ResumeMain.WorkID
+			}
+			a.recoverySnapshotMu.Unlock()
 		}
 		a.outputWg.Go(func() {
 			state, err := owner.manager.LoadInputDelivery()
@@ -146,6 +152,13 @@ func (a *MainAgent) startNextDeliveryOperation() {
 		return
 	}
 	a.delivery.pending = a.delivery.pending[1:]
+	if op == a.delivery.permit && a.sessionExecutionPaused() {
+		// The target will reacquire the permit for the original active work.
+		// A claim or staged input doesn't by itself authorize dispatch.
+		a.delivery.permit = nil
+		a.startNextDeliveryOperation()
+		return
+	}
 	if a.delivery.persistenceError != nil {
 		a.rejectDeliveryOperation(op, InputQueueUnknown, a.delivery.persistenceError)
 		a.startNextDeliveryOperation()
@@ -189,7 +202,7 @@ func (a *MainAgent) startNextDeliveryOperation() {
 		a.startNextDeliveryOperation()
 		return
 	}
-	pruneDeliveryWorks(state, a.delivery.currentWorkID)
+	pruneDeliveryWorks(state, a.delivery.currentWorkID, a.pause.takeoverMain)
 	state.Revision++
 	if err := recovery.ValidateInputDelivery(state, state.SessionID); err != nil {
 		a.rejectDeliveryOperation(op, InputQueueRejected, err)
@@ -302,6 +315,15 @@ func (a *MainAgent) handleDeliveryCommitted(commit deliveryCommit) {
 		a.publishInputDelivery()
 	}
 	a.startNextDeliveryOperation()
+	if a.pause.confirmAfterDelivery != nil && a.delivery.inflight == nil && len(a.delivery.pending) == 0 {
+		confirmation := *a.pause.confirmAfterDelivery
+		a.pause.confirmAfterDelivery = nil
+		if commit.err != nil {
+			confirmation.reply <- fmt.Errorf("reconcile takeover input delivery: %w", commit.err)
+		} else {
+			a.confirmSessionTakeover(confirmation)
+		}
+	}
 	if a.delivery.inflight == nil && len(a.delivery.pending) == 0 && a.delivery.persistenceError == nil && a.turn == nil && a.compactionState.readyDraft != nil {
 		a.applyReadyDraft()
 	}

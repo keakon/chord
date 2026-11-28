@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/keakon/golog/log"
 
@@ -38,8 +39,7 @@ func (a *MainAgent) finishTerminalResponse(assistantMsg message.Message, payload
 // Recovery decisions belong to the caller; this path never replaces a response.
 func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCalls, malformedCalls []message.ToolCall, isTruncated, wasLengthRecovery bool) {
 	// Append the assistant message to the context.
-	// The caller selects the final trajectory. Paused requests retain even
-	// malformed calls so every intent receives an explicit terminal result.
+	// The caller selects the final trajectory.
 	// Replace malformed argument sentinels with replayable JSON.
 	sanitizedToolCalls := sanitizeToolCallArgs(validCalls)
 	thinkingBlocks := payload.ThinkingBlocks
@@ -96,7 +96,7 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 			a.nativeReceipt.Store(nativeBarrier)
 		}
 		persistPending = a.persistAsyncAfter(identity.MainAgentID, assistantMsg, func(err error) {
-			if err == nil {
+			if err == nil && (assistantMsg.NativeTools == nil || !assistantMsg.NativeTools.OutcomeUnknown) {
 				err = nativeJournal.Acknowledge(assistantMsg.NativeTools)
 			}
 			a.notePersistenceFailure(err)
@@ -122,9 +122,10 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 	// response or streaming display.
 	a.maybeTranslateLatestThinkingAfterIdle(a.turn.ID)
 
-	// Paused responses stay owned by this turn until speculative work and
-	// persistence drain. No completion or recovery heuristic may discard them.
-	if a.sessionExecutionPaused() && len(validCalls) == 0 {
+	// A response ordinarily replaced by a recovery request is kept during
+	// transfer, but does not make the current turn complete.
+	if a.sessionExecutionPaused() && len(validCalls) == 0 &&
+		(len(malformedCalls) != 0 || isTruncated && strings.TrimSpace(payload.Content) == "") {
 		a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "no_valid_calls")
 		return
 	}

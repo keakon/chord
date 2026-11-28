@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/executiongate"
@@ -190,6 +192,48 @@ func TestSessionPauseStickyCloseFailureStaysFrozenThroughMainLoop(t *testing.T) 
 	}
 	if requests, _ := provider.snapshot(); len(requests) != 0 {
 		t.Fatal("close retry dispatched model work")
+	}
+}
+
+func TestSessionPauseRetriesPendingMailboxAfterDrain(t *testing.T) {
+	t.Parallel()
+	a, provider := scenarioAgent(t)
+	lockPauseTestSession(t, a)
+	path := filepath.Join(a.SessionDir(), "subagents", "mailbox.jsonl")
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.enqueueSubAgentMailbox(SubAgentMailboxMessage{
+		MessageID: "mailbox-1", AgentID: "worker-1", TaskID: "task-1",
+		Kind: SubAgentMailboxKindCompleted, Priority: SubAgentMailboxPriorityUrgent, Summary: "Task finished",
+	})
+	startMainAgentLoopForTest(t, a)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := a.BeginSessionPause(ctx, SessionPauseRequest{Identity: testPauseIdentity(a)}); err != nil {
+		t.Fatal(err)
+	}
+	status := waitPauseState(t, a, recovery.SessionPauseSaveFailed)
+	if status.RecoverableAction != recovery.SessionPauseActionRetrySave || !strings.Contains(status.Error, "mailbox-1") {
+		t.Fatalf("failed mailbox did not block final save: %+v", status)
+	}
+	assertFailedPauseKeepsOwnership(t, a)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RetrySessionPauseSave(ctx, status.TransferID); err != nil {
+		t.Fatal(err)
+	}
+	waitPauseState(t, a, recovery.SessionPauseSaved)
+	if err := a.ReleasePausedSession(status.TransferID); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(data), "mailbox-1") != 1 {
+		t.Fatalf("mailbox append after retry: %q error=%v", data, err)
+	}
+	if requests, _ := provider.snapshot(); len(requests) != 0 {
+		t.Fatal("mailbox persistence dispatched model work on source")
 	}
 }
 

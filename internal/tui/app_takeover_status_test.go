@@ -275,7 +275,7 @@ func TestTakeoverObservationCompletesReleaseAfterBudget(t *testing.T) {
 	if backend.resumeCount != 1 {
 		t.Fatalf("resume count = %d, want the confirmed activation", backend.resumeCount)
 	}
-	if backend.resumeIdentity != (recovery.TransferIdentity{SessionID: "other-session", TransferID: "transfer-1"}) {
+	if backend.resumeIdentity.TransferIdentity != (recovery.TransferIdentity{SessionID: "other-session", TransferID: "transfer-1"}) {
 		t.Fatalf("resume identity = %+v", backend.resumeIdentity)
 	}
 	if queries != 2 {

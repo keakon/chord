@@ -448,6 +448,15 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if expected := plan.SessionOptions.ExpectedTransfer; expected.TransferID != "" {
+		target := ac.MainAgent.InputDeliveryTarget()
+		go func() {
+			activation := recovery.TakeoverActivation{TakeoverCheckpointIdentity: expected, TargetRuntimeID: target.RuntimeID, TargetSessionEpoch: target.SessionEpoch}
+			if err := ac.MainAgent.ConfirmSessionTakeover(ac.Ctx, activation); err != nil && ac.Ctx.Err() == nil {
+				ac.MainAgent.NotifyRuntimeToast("Could not activate takeover: "+err.Error(), "warn")
+			}
+		}()
+	}
 
 	// Run the TUI directly against the in-process MainAgent.
 	go func() {

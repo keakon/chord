@@ -25,10 +25,10 @@ func TestPausedMainResponsePreservesCompletedOutput(t *testing.T) {
 			a := newTestMainAgent(t, t.TempDir())
 			a.newTurn("")
 			turn := a.turn
-			a.sessionExecutionGate().Freeze()
+			a.sessionExecutionGate().FreezeForTransfer()
 			tc.payload.Usage = &message.TokenUsage{InputTokens: 123, OutputTokens: 45}
 			a.handleLLMResponse(Event{Type: EventLLMResponse, TurnID: turn.ID, Payload: &tc.payload})
-			if a.turn != turn || turn.InLengthRecovery || a.pendingRecoveryPrompt != "" {
+			if (tc.payload.NativeTools == nil && a.turn != turn) || turn.InLengthRecovery || a.pendingRecoveryPrompt != "" {
 				t.Fatal("paused response entered recovery or discarded its turn")
 			}
 			msgs := a.ctxMgr.Snapshot()
@@ -36,29 +36,14 @@ func TestPausedMainResponsePreservesCompletedOutput(t *testing.T) {
 				t.Fatalf("messages=%#v", msgs)
 			}
 			m := msgs[0]
-			if m.Role != message.RoleAssistant || m.Content != tc.payload.Content || m.ReasoningContent != tc.payload.ReasoningContent || m.Usage == nil || m.Usage.OutputTokens != 45 || len(m.ToolCalls) != len(tc.payload.ToolCalls) || len(m.ThinkingBlocks) != len(tc.payload.ThinkingBlocks) {
+			if m.Role != message.RoleAssistant || m.Content != tc.payload.Content || m.ReasoningContent != tc.payload.ReasoningContent || m.Usage == nil || m.Usage.OutputTokens != 45 || len(m.ToolCalls) != 0 || len(m.ThinkingBlocks) != len(tc.payload.ThinkingBlocks) {
 				t.Fatalf("completed response changed: %#v", m)
 			}
-			if tc.payload.NativeTools != nil && (m.NativeTools == nil || m.NativeTools.OutcomeUnknown) {
-				t.Fatal("completed native receipt was lost or marked unknown")
+			if tc.payload.NativeTools != nil && (m.NativeTools == nil || !m.NativeTools.OutcomeUnknown) {
+				t.Fatal("malformed native response must retain an unknown receipt")
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			for turn.PendingToolCalls.Load() > 0 {
-				evt, err := a.nextEvent(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				a.dispatch(evt)
-			}
-			msgs = a.ctxMgr.Snapshot()
-			if len(msgs) != 1+len(tc.payload.ToolCalls) {
-				t.Fatalf("unsettled tools: %#v", msgs)
-			}
-			for _, m := range msgs[1:] {
-				if m.Role != message.RoleTool || m.ToolRecoveryState != message.ToolRecoveryStateNotStarted {
-					t.Fatalf("tool was not settled as not_started: %#v", m)
-				}
+			if turn.PendingToolCalls.Load() != 0 {
+				t.Fatal("malformed calls were scheduled")
 			}
 		})
 	}
@@ -89,12 +74,21 @@ func TestPausedMainResponseSettlesStartedSpeculativeTool(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("speculative tool did not start")
 	}
-	a.sessionExecutionGate().Freeze()
+	a.sessionExecutionGate().FreezeForTransfer()
 	payload := &LLMResponsePayload{Content: "Partial response", StopReason: "length", ToolCalls: []message.ToolCall{call, {ID: "call-2", Name: tools.NameShell, Args: json.RawMessage(`{"error":"malformed tool call arguments from model"}`)}}}
-	a.handleLLMResponse(Event{Type: EventLLMResponse, TurnID: turn.ID, Payload: payload})
+	handled := make(chan struct{})
+	go func() {
+		a.handleLLMResponse(Event{Type: EventLLMResponse, TurnID: turn.ID, Payload: payload})
+		close(handled)
+	}()
 	close(release)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
+	select {
+	case <-handled:
+	case <-ctx.Done():
+		t.Fatal("finalizing the response did not settle the speculative result")
+	}
 	for turn.PendingToolCalls.Load() > 0 {
 		evt, err := a.nextEvent(ctx)
 		if err != nil {

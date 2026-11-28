@@ -40,7 +40,9 @@ func (a *MainAgent) handleLoopAssessment(evt Event) {
 			a.emitLoopContinuationNote(a.buildLoopContinuationNote(payload))
 		}
 		a.emitActivity("main", ActivityExecuting, "loop")
-		a.handleContinueFromContext(a.delivery.currentWorkID)
+		if !a.sessionExecutionPaused() {
+			a.handleContinueFromContext(a.delivery.currentWorkID)
+		}
 	case LoopAssessmentActionCompleted:
 		a.loopState.State = LoopStateCompleted
 		a.emitLoopStateChanged()

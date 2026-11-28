@@ -107,10 +107,18 @@ func TestSubStartedHostedToolPreservesUnknownOutcome(t *testing.T) {
 				sub.startNextToolBatch(sub.turn)
 			}
 			var result *toolResult
-			select {
-			case result = <-sub.toolCh:
-			case <-time.After(3 * time.Second):
-				t.Fatal("started tool did not settle")
+			if speculative {
+				var ok bool
+				result, ok = sub.dequeuePromotedToolResult()
+				if !ok {
+					t.Fatal("started speculative tool was not promoted")
+				}
+			} else {
+				select {
+				case result = <-sub.toolCh:
+				case <-time.After(3 * time.Second):
+					t.Fatal("started tool did not settle")
+				}
 			}
 			if result.RecoveryState != message.ToolRecoveryStateOutcomeUnknown {
 				t.Fatalf("started execution recovery state = %q", result.RecoveryState)

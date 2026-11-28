@@ -7,4 +7,5 @@ type continueMsg struct {
 	cancelCurrentTurn   bool
 	drainContextAppends bool
 	restartStoppedTurn  bool
+	takeover            bool
 }

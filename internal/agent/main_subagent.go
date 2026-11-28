@@ -617,6 +617,7 @@ func (a *MainAgent) handleAgentDone(evt Event) {
 	// commit or leave the task stuck in a non-terminal state.
 	if err := a.prepareSubAgentMailboxMessage(mailbox); err != nil {
 		log.Warnf("completion mailbox durability degraded task_id=%v agent_id=%v error=%v (will retry through the mailbox queue)", sub.TaskID(), evt.SourceID, err)
+		mailbox.noteUncertainAppend(err)
 	} else if messageID := strings.TrimSpace(mailbox.MessageID); messageID != "" {
 		// Already durably recorded and applied here; the mailbox event must
 		// only deliver it, not write or apply it a second time.

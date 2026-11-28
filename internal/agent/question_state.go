@@ -299,6 +299,10 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 		a.publishQuestionWaits()
 		return
 	}
+	if a.pause.finalSnapshot != nil {
+		questionReply(c, QuestionReceipt{Error: "session is closing for takeover"})
+		return
+	}
 	if r.failed {
 		questionReply(c, QuestionReceipt{Error: "question persistence requires session recovery"})
 		return
@@ -828,7 +832,7 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 			a.recordEvidenceFromMessage(commit.msg)
 			a.explicitUserTurnCount.Add(1)
 		}
-		if commit.fact.Paused != nil && !*commit.fact.Paused {
+		if commit.fact.Paused != nil && !*commit.fact.Paused && !r.waiting {
 			a.handleContinueFromContext(a.delivery.currentWorkID)
 		}
 		if commit.fact.Operation == QuestionOpNewTask && a.turn == nil && !r.paused {
@@ -838,11 +842,12 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 			if !r.completed[r.scope] && commit.command.owner == "" && commit.fact.Updates[0].ScopeID == r.scope && commit.fact.Updates[0].TaskID == identity.MainAgentID {
 				if a.turn != nil {
 					r.resumeNeeded = true
-				} else if !r.paused {
+				} else if !r.waiting && !r.paused && !a.sessionExecutionPaused() {
 					a.handleContinueFromContext(a.delivery.currentWorkID)
 				}
 			}
 		}
+		a.resumeRequiredQuestionWork()
 	}
 	queued := r.queue
 	r.queue = nil

@@ -115,12 +115,19 @@ func (a *MainAgent) releaseRuntimeSlot(rt subAgentRuntime) {
 	}
 	a.governor.releaseRuntime(borrowed)
 	a.notifyWorkflowCapacity()
+	if a.pause.takeoverPending.Load() {
+		a.queueLoopEvent(Event{Type: eventSessionTakeoverCapacity})
+	}
 }
 
 func (a *MainAgent) markSubAgentReactivated(sub *SubAgent, summary string) {
 	if !sub.setState(SubAgentStateRunning, summary) {
 		return
 	}
+	a.emitSubAgentReactivated(sub, summary)
+}
+
+func (a *MainAgent) emitSubAgentReactivated(sub *SubAgent, summary string) {
 	a.noteSubAgentStateTransition(sub, SubAgentStateRunning)
 	a.emitActivity(sub.instanceID, ActivityExecuting, "resumed")
 	a.emitToTUI(AgentStatusEvent{

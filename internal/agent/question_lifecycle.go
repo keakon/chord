@@ -186,11 +186,36 @@ func (a *MainAgent) parkForRequiredQuestions() bool {
 	}
 	a.questions.waiting = true
 	a.questionWaiting.Store(true)
+	if work := a.pause.takeoverMain; work != nil && a.turn != nil && work.WorkID == a.turn.DeliveryWorkID {
+		if err := a.saveTakeoverQuestionWait(work.WorkID, true); err != nil {
+			a.notePersistenceFailure(err)
+		}
+	}
 	a.setIdleAndDrainPending()
 	if a.turn == nil {
 		a.emitActivity(identity.MainAgentID, ActivityWaitingInput, "Waiting for required answers")
 	}
 	return true
+}
+
+// A parked turn owns its continuation until all required decisions are
+// durable. On a frozen source, leave it parked for the target to evaluate.
+func (a *MainAgent) resumeRequiredQuestionWork() {
+	r := &a.questions
+	if !r.waiting || r.paused || a.turn != nil || a.sessionExecutionPaused() ||
+		r.completed[r.scope] || len(a.requiredQuestionIDs()) != 0 {
+		return
+	}
+	workID := a.delivery.currentWorkID
+	if work := a.pause.takeoverMain; work != nil && work.WorkID == workID {
+		if err := a.saveTakeoverQuestionWait(workID, false); err != nil {
+			a.notePersistenceFailure(err)
+			return
+		}
+		a.startTransferredMainWork(workID)
+		return
+	}
+	a.handleContinueFromContext(workID)
 }
 
 func questionResultsInMessages(msgs []message.Message) []string {

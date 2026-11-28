@@ -7,17 +7,16 @@ import (
 	"sort"
 
 	"github.com/keakon/chord/internal/executiongate"
-	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 )
 
 // SubSessionPauseCapture is produced by the owning loop, never by its parent.
 type SubSessionPauseCapture struct {
-	TaskID         string
-	PendingInputs  []pendingUserMessage
-	ContextAppends []message.Message
-	LLMInFlight    bool
-	ToolInFlight   int
+	TaskID        string
+	PendingInputs []pendingUserMessage
+	LLMInFlight   bool
+	ToolInFlight  int
+	Interrupted   bool
 }
 
 type subPauseCaptureRequest struct {
@@ -105,6 +104,8 @@ func (s *SubAgent) StopAfterSessionPause(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	case <-s.done:
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -178,6 +179,12 @@ func (s *SubAgent) DrainSessionPause(ctx context.Context) (SubSessionPauseCaptur
 	}
 }
 
+func (s *SubAgent) closePauseContextAdmission() {
+	s.ctxAppendQueueMu.Lock()
+	s.pauseContextClosed = true
+	s.ctxAppendQueueMu.Unlock()
+}
+
 func (s *SubAgent) trySessionPauseCaptures() {
 	if len(s.pauseCaptures) == 0 {
 		return
@@ -209,6 +216,7 @@ drained:
 	capture := SubSessionPauseCapture{TaskID: s.taskID, LLMInFlight: s.llmRequestInFlight.Load()}
 	if s.turn != nil {
 		capture.ToolInFlight = int(s.turn.PendingToolCalls.Load())
+		capture.Interrupted = s.turn.Ctx.Err() != nil
 	}
 	inputs := append([]pendingUserMessage(nil), s.pauseInputs...)
 	s.inputQueueMu.Lock()
@@ -230,7 +238,7 @@ drained:
 	})
 	for index, msg := range s.pauseContextAppends {
 		s.inputQueueMu.Lock()
-		input := pendingUserMessage{InputID: msg.InputID, Content: msg.Content, Parts: msg.Parts, Kind: msg.Kind, Mailbox: msg.Mailbox, MailboxAckID: msg.MailboxAckID, Stage: recovery.PendingInputStageQueued}
+		input := pendingUserMessage{InputID: msg.InputID, Content: msg.Content, Parts: msg.Parts, Kind: msg.Kind, Mailbox: msg.Mailbox, MailboxAckID: msg.MailboxAckID, ContextOnly: true, Revision: 1, Stage: recovery.PendingInputStageQueued}
 		if s.pauseContextSequences == nil {
 			s.pauseContextSequences = make(map[string]int64)
 		}
@@ -287,65 +295,9 @@ func (s *SubAgent) RestorePauseInputs(inputs []pendingUserMessage) {
 		}
 		s.restoredPauseInputs = append(s.restoredPauseInputs, input)
 	}
-}
-
-func (s *SubAgent) startPausedToolCalls(turn *Turn, calls []message.ToolCall) {
-	turn.PendingToolCalls.Store(int32(len(calls)))
-	for _, call := range calls {
-		turn.recordPendingToolCall(PendingToolCall{CallID: call.ID, Name: call.Name, ArgsJSON: string(call.Args), AgentID: s.instanceID})
-		go func() {
-			result := &toolResult{CallID: call.ID, Name: call.Name, ArgsJSON: string(call.Args), TurnID: turn.ID, Error: &executiongate.ErrSessionPaused{}, RecoveryState: message.ToolRecoveryStateNotStarted}
-			if turn.streamingToolExec != nil {
-				if payload, ok, _ := turn.streamingToolExec.Promote(call); ok {
-					result = subToolResultFromPayload(payload)
-					if err := s.commitPromotedToolSideEffects(call, result); err != nil {
-						result.Error = fmt.Errorf("commit paused speculative result: %w", err)
-					}
-				}
-			}
-			if !turn.registerReadyToolResult(call.ID, result) {
-				return
-			}
-			select {
-			case s.toolCh <- result:
-			case <-s.parentCtx.Done():
-			}
-		}()
-	}
-}
-
-func subToolResultFromPayload(p *ToolResultPayload) *toolResult {
-	return &toolResult{CallID: p.CallID, Name: p.Name, ArgsJSON: p.ArgsJSON, Audit: p.Audit, Result: p.Result, Payload: p.Payload, Notes: p.Notes, Images: p.Images, DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles), Error: p.Error, TurnID: p.TurnID, Duration: p.Duration, Diff: p.Diff, DiffAdded: p.DiffAdded, DiffRemoved: p.DiffRemoved, FileCreated: p.FileCreated, LSPReviews: p.LSPReviews, FileState: p.FileState, walltimeTarget: p.walltimeTarget, speculativeHooks: p.speculativeHooks, RecoveryState: p.RecoveryState, SkillActivation: p.SkillActivation, DirectoryDiscovery: p.DirectoryDiscovery}
-}
-
-// handlePausedLLMResponse records the completed request before settling every
-// unstarted tool. Recovery heuristics cannot discard a response during transfer.
-func (s *SubAgent) handlePausedLLMResponse(resp *message.Response) {
-	if resp == nil {
-		return
-	}
-	calls := sanitizeToolCallArgs(resp.ToolCalls)
-	if s.turn.streamingToolExec != nil {
-		valid := make(map[string]struct{}, len(calls))
-		for _, call := range calls {
-			valid[call.ID] = struct{}{}
-		}
-		s.turn.streamingToolExec.DiscardExceptInfo(valid, "filtered")
-	}
-	msg := message.Message{Role: message.RoleAssistant, Content: resp.Content, ToolCalls: calls, ThinkingBlocks: resp.ThinkingBlocks, ResponsesOutput: resp.ResponsesOutput, GeminiParts: resp.GeminiParts, ReasoningContent: resp.ReasoningContent, NativeTools: resp.NativeTools, StopReason: resp.StopReason, Usage: resp.Usage, Provenance: subAssistantProvenance(s)}
-	s.ctxMgr.Append(msg)
-	s.parent.emitToTUI(AssistantMessageEvent{FileLinkBaseDir: s.effectiveToolBaseDir(), AgentID: s.instanceID, TaskID: s.taskID, AgentType: s.agentDefName, ParentAgentID: controlPlaneAgentID(s.OwnerAgentID()), Text: resp.Content, ToolCalls: len(calls)})
-	barrier, pending := s.persistMessageBarrier(msg, "assistant message")
-	if resp.Usage != nil {
-		s.ctxMgr.UpdateFromUsage(*resp.Usage)
-	} else {
-		s.ctxMgr.NoteMissingUsage()
-	}
-	if err := s.waitPersistBarrier(barrier, pending); err != nil {
-		s.failIntentBarrier(calls, err)
-		return
-	}
-	s.startPausedToolCalls(s.turn, calls)
+	sort.SliceStable(s.restoredPauseInputs, func(i, j int) bool {
+		return s.restoredPauseInputs[i].AcceptedOrder < s.restoredPauseInputs[j].AcceptedOrder
+	})
 }
 
 func (s *SubAgent) consumeRestoredPauseInputs() {
@@ -353,5 +305,9 @@ func (s *SubAgent) consumeRestoredPauseInputs() {
 	pending := s.restoredPauseInputs
 	s.restoredPauseInputs = nil
 	s.inputQueueMu.Unlock()
-	s.appendPendingUserMessages(pending)
+	for _, input := range pending {
+		// The retained context appends already belong to this ordered queue.
+		// Draining the live channel here would put newer rows between them.
+		s.appendPendingUserMessage(input)
+	}
 }
