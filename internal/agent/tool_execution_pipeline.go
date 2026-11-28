@@ -534,6 +534,15 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall,
 		return execResult, err
 	}
 
+	executionLease, gateErr := p.executionGate.TryBegin(executiongate.Tool, p.taskID)
+	if gateErr != nil {
+		return execResult, gateErr
+	}
+	executionAdmitted = true
+	defer executionLease.Finish()
+	// Once permission, hooks, and argument validation pass, takeover waits for
+	// this call to finish even while it is queued for execution resources.
+
 	// Wall-clock execution anchor: set after permission confirmation, hooks,
 	// and argument validation all passed, before resource acquisition (file
 	// locks, workspace lease), backups, and the journal write. Everything from
@@ -603,7 +612,7 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall,
 	// conflicts serialize on the cheaper file lock first; a blocking tool that
 	// holds a tracked write can then yield its lease slot without deadlocking
 	// against a sibling waiting for the same resource ordering.
-	releaseLease, err := p.acquireWorkspaceLease(preparationCtx, tc)
+	releaseLease, err := p.acquireWorkspaceLease(ctx, tc)
 	if err != nil {
 		return execResult, err
 	}
@@ -628,20 +637,12 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall,
 		backupOutcome = p.backupRiskyPreWriteState(tc, trackedFilePath, staleWrite, execResult.PreContent, execResult.PreExisted, deleteLocks)
 	}
 
-	executionLease, err := p.executionGate.TryBegin(executiongate.Tool, p.taskID)
-	if err != nil {
-		return execResult, err
-	}
-	executionAdmitted = true
-	defer executionLease.Finish()
-	// Admission linearizes with the turn cancellation closeout: whichever wins
-	// decides whether this call may touch the external world. A refused
-	// admission returns before the started journal and the tool body, so the
-	// closeout can prove the call never started.
+	// Started journal: see recordToolActivityStarted.
+	// Admission linearizes with turn cancellation closeout: whichever wins
+	// decides whether the call may touch the external world.
 	if turn := turnFromContext(ctx); !turn.admitToolExecution(tc.ID) {
 		return execResult, context.Canceled
 	}
-	// Started journal: see recordToolActivityStarted.
 	if err := p.recordToolActivityStarted(tc); err != nil {
 		return execResult, err
 	}
@@ -782,6 +783,12 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	if err := p.applyPatchRetry.reject(tc.Name, tc.Args, p.effectiveToolBaseDir()); err != nil {
 		return execResult, err
 	}
+	executionLease, gateErr := p.executionGate.TryBegin(executiongate.Tool, p.taskID)
+	if gateErr != nil {
+		return execResult, gateErr
+	}
+	executionAdmitted = true
+	defer executionLease.Finish()
 	// Wall-clock execution anchor for the speculative run: after schema
 	// validation, before workspace lease acquisition, so lease waits count as
 	// tool time. Speculative execution never includes confirmation waits
@@ -790,7 +797,7 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	if p.captureWalltimeTarget != nil {
 		execResult.walltimeTarget = p.captureWalltimeTarget()
 	}
-	releaseLease, err := p.acquireWorkspaceLease(preparationCtx, tc)
+	releaseLease, err := p.acquireWorkspaceLease(ctx, tc)
 	if err != nil {
 		return execResult, err
 	}
@@ -799,6 +806,9 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	// other agents and creates hold-and-wait cycles; post-execution conflicts
 	// are instead detected by file tracking and hash-guarded rollback.
 	defer releaseLease()
+	if turn := turnFromContext(ctx); !turn.admitToolExecution(tc.ID) {
+		return execResult, context.Canceled
+	}
 	hooks, err := prepareSpeculativeToolCall(tc, p.registry, p.fileTrack, p.agentID, p.effectiveToolBaseDir())
 	if err != nil {
 		return execResult, err
@@ -841,19 +851,6 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 		backupOutcome = p.backupRiskyPatchState(tc, staleWrite, hooks.backupSources())
 	} else {
 		backupOutcome = p.backupRiskyPreWriteState(tc, trackedFilePath, staleWrite, execResult.PreContent, execResult.PreExisted, speculativeDeleteLocks(tc.Name, hooks))
-	}
-	executionLease, err := p.executionGate.TryBegin(executiongate.Tool, p.taskID)
-	if err != nil {
-		rollbackSpeculativeToolHooks(execResult)
-		return execResult, err
-	}
-	executionAdmitted = true
-	defer executionLease.Finish()
-	// See execute(): a refused admission prevents every speculative side effect,
-	// including the started journal, so the call never reaches Execute.
-	if turn := turnFromContext(ctx); !turn.admitToolExecution(tc.ID) {
-		rollbackSpeculativeToolHooks(execResult)
-		return execResult, context.Canceled
 	}
 	// Started journal: mirror execute() so a crash after a speculative file
 	// mutation is classified outcome_unknown during restore, never not_started

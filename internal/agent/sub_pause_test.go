@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/executiongate"
 	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/message"
@@ -155,6 +157,150 @@ func TestToolPauseKeepsStartedExecutionAlive(t *testing.T) {
 	}
 	if _, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-2", Name: tool.Name(), Args: json.RawMessage(`{}`)}, false); !executiongate.IsPaused(err) {
 		t.Fatalf("new execution error=%v", err)
+	}
+}
+
+func TestToolPauseKeepsAdmittedResourceWaitAlive(t *testing.T) {
+	for _, speculative := range []bool{false, true} {
+		name := "finalized"
+		if speculative {
+			name = "speculative"
+		}
+		t.Run(name, func(t *testing.T) {
+			gate := &executiongate.Gate{}
+			governor := newResourceGovernor(config.OrchestrationConfig{})
+			tool := &pauseProbeTool{started: make(chan context.Context, 1), release: make(chan struct{})}
+			registry := tools.NewRegistry()
+			registry.Register(tool)
+			pipeline := toolExecutionPipeline{executionGate: gate, registry: registry, governor: governor}
+			call := message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{}`)}
+			policy := pipeline.concurrencyPolicyForCall(call)
+			policy.Mode = tools.ConcurrencyModeExclusive
+			releaseBlocker, err := governor.acquireWorkspaceLease(t.Context(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer releaseBlocker()
+			var releaseToolOnce sync.Once
+			releaseTool := func() { releaseToolOnce.Do(func() { close(tool.release) }) }
+			defer releaseTool()
+
+			type outcome struct {
+				result ToolExecutionResult
+				err    error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				var result ToolExecutionResult
+				var err error
+				if speculative {
+					result, err = pipeline.executeSpeculative(t.Context(), call)
+				} else {
+					result, err = pipeline.execute(t.Context(), call, false)
+				}
+				done <- outcome{result: result, err: err}
+			}()
+
+			waitForGovernorSnapshot(t, governor, func(snapshot resourceGovernorSnapshot) bool {
+				return snapshot.LeaseQueued == 1
+			})
+			if len(gate.Snapshot().Activities) != 1 {
+				t.Fatal("resource-waiting tool had no execution admission")
+			}
+
+			gate.Freeze()
+			releaseBlocker()
+
+			var running context.Context
+			select {
+			case running = <-tool.started:
+			case result := <-done:
+				t.Fatalf("admitted tool returned before Execute: result=%+v err=%v", result.result, result.err)
+			case <-time.After(time.Second):
+				t.Fatal("admitted tool did not enter Execute")
+			}
+			if running.Err() != nil {
+				t.Fatal("takeover freeze cancelled an admitted tool")
+			}
+			releaseTool()
+			select {
+			case result := <-done:
+				if result.err != nil || result.result.Result != "settled" || !result.result.ExecutionStarted {
+					t.Fatalf("admitted tool did not settle successfully: result=%+v err=%v", result.result, result.err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("admitted tool did not finish")
+			}
+		})
+	}
+}
+
+func TestToolCancellationDuringResourceWaitIsNotAdmitted(t *testing.T) {
+	for _, speculative := range []bool{false, true} {
+		name := "finalized"
+		if speculative {
+			name = "speculative"
+		}
+		t.Run(name, func(t *testing.T) {
+			governor := newResourceGovernor(config.OrchestrationConfig{})
+			tool := &pauseProbeTool{started: make(chan context.Context, 1), release: make(chan struct{})}
+			registry := tools.NewRegistry()
+			registry.Register(tool)
+			pipeline := toolExecutionPipeline{executionGate: &executiongate.Gate{}, registry: registry, governor: governor}
+			call := message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{}`)}
+			policy := pipeline.concurrencyPolicyForCall(call)
+			policy.Mode = tools.ConcurrencyModeExclusive
+			releaseBlocker, err := governor.acquireWorkspaceLease(t.Context(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer releaseBlocker()
+			var releaseToolOnce sync.Once
+			defer func() { releaseToolOnce.Do(func() { close(tool.release) }) }()
+
+			turn := &Turn{ID: 1}
+			ctx, cancel := context.WithCancel(contextWithTurn(t.Context(), turn))
+			defer cancel()
+			type outcome struct {
+				result ToolExecutionResult
+				err    error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				var result ToolExecutionResult
+				var err error
+				if speculative {
+					result, err = pipeline.executeSpeculative(ctx, call)
+				} else {
+					result, err = pipeline.execute(ctx, call, false)
+				}
+				done <- outcome{result: result, err: err}
+			}()
+
+			waitForGovernorSnapshot(t, governor, func(snapshot resourceGovernorSnapshot) bool {
+				return snapshot.LeaseQueued == 1
+			})
+			if len(pipeline.executionGate.Snapshot().Activities) != 1 {
+				t.Fatal("resource-waiting tool had no session execution lease")
+			}
+
+			cancel()
+			select {
+			case result := <-done:
+				if !errors.Is(result.err, context.Canceled) || result.result.ExecutionStarted {
+					t.Fatalf("cancelled resource wait = result:%+v error:%v", result.result, result.err)
+				}
+				if evidence := turn.takeToolSettlement(); evidence.wasAdmitted(call.ID) {
+					t.Fatal("turn cancellation treated a resource-waiting call as potentially executed")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cancelled resource wait did not settle")
+			}
+			if got := len(tool.started); got != 0 {
+				t.Fatalf("tool entered Execute %d times after cancellation", got)
+			}
+			releaseBlocker()
+		})
 	}
 }
 
