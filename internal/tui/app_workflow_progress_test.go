@@ -19,14 +19,15 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 		RunID: "wf-1", Name: "review", Status: workflow.RunStatusRunning, Total: 5, Running: 4,
 	}}
 	m.handleAgentEvent(agentEventMsg{event: progress})
-	assertStatus := func(needle string) {
+	assertWorkflowStatusHidden := func() {
 		t.Helper()
 		lines := strings.Split(strings.TrimRight(terminaltext.StripANSI(m.View().Content), "\n"), "\n")
-		if got := lines[len(lines)-1]; !strings.Contains(got, needle) {
-			t.Fatalf("status line = %q, missing %q", got, needle)
+		if got := lines[len(lines)-1]; strings.Contains(got, "Workflow") || strings.Contains(got, "0/5 done") ||
+			strings.Contains(got, "3/5 done") {
+			t.Fatalf("workflow progress should not occupy the status line: %q", got)
 		}
 	}
-	assertStatus("Workflow review 0/5 done")
+	assertWorkflowStatusHidden()
 	panel := func() string { return terminaltext.StripANSI(m.renderInfoPanel(80, 80)) }
 	if text := panel(); strings.Contains(text, "WORKFLOWS") || strings.Contains(text, "review") {
 		t.Fatalf("running workflow in sidebar:\n%s", text)
@@ -42,7 +43,7 @@ func TestWorkflowProgressRendersWithoutChangingMainActivity(t *testing.T) {
 		{ID: "combine", Status: workflow.NodeStatusPending, WaitingFor: []string{"inspect"}},
 	}
 	m.handleAgentEvent(agentEventMsg{event: progress})
-	assertStatus("3/5 done · resume")
+	assertWorkflowStatusHidden()
 	welcome = terminaltext.StripANSI(m.View().Content)
 	if !strings.Contains(welcome, "review · 3/5 tasks completed · 1 need resume") {
 		t.Fatalf("empty-session welcome did not refresh workflow progress:\n%s", welcome)

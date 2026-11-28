@@ -36,3 +36,49 @@ func TestProgressShowsRemainingDependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestActiveProgressSnapshotIsCurrentOrderedAndDetached(t *testing.T) {
+	e := NewEngine("", nil)
+	runs := map[string]*RunRecord{
+		"run-z": {
+			RunID: "run-z", Name: "later", Status: RunStatusRunning,
+			Definition: &Definition{Nodes: []Node{{ID: "inspect"}, {ID: "combine", DependsOn: []string{"inspect"}}}},
+			Nodes: map[string]*NodeRun{
+				"inspect": {ID: "inspect", Status: NodeStatusRunning},
+				"combine": {ID: "combine", Status: NodeStatusPending},
+			},
+		},
+		"run-a": {
+			RunID: "run-a", Name: "first", Status: RunStatusCancelling,
+			Definition: &Definition{Nodes: []Node{{ID: "check"}}},
+			Nodes:      map[string]*NodeRun{"check": {ID: "check", Status: NodeStatusNeedsResume}},
+		},
+		"run-done": {
+			RunID: "run-done", Name: "finished", Status: RunStatusSucceeded,
+			Definition: &Definition{Nodes: []Node{{ID: "done"}}},
+			Nodes:      map[string]*NodeRun{"done": {ID: "done", Status: NodeStatusSucceeded}},
+		},
+	}
+	if err := e.RestoreRuns(runs, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	progress := e.ActiveProgressSnapshot()
+	if len(progress) != 2 || progress[0].RunID != "run-a" || progress[1].RunID != "run-z" {
+		t.Fatalf("active progress = %+v", progress)
+	}
+	if progress[0].Status != RunStatusCancelling || progress[0].NeedsResume != 1 {
+		t.Fatalf("first active run progress = %+v", progress[0])
+	}
+	if progress[1].Done != 0 || progress[1].Running != 1 || len(progress[1].Nodes) != 2 ||
+		progress[1].Nodes[0].ID != "combine" || len(progress[1].Nodes[0].WaitingFor) != 1 ||
+		progress[1].Nodes[0].WaitingFor[0] != "inspect" {
+		t.Fatalf("second active run progress = %+v", progress[1])
+	}
+
+	progress[1].Nodes[0].WaitingFor[0] = "mutated"
+	again := e.ActiveProgressSnapshot()
+	if again[1].Nodes[0].WaitingFor[0] != "inspect" {
+		t.Fatalf("snapshot shares mutable node data with engine: %+v", again[1])
+	}
+}

@@ -135,6 +135,13 @@ func (a *MainAgent) buildTurnOverlayMessages() []message.Message {
 			Content: message.SystemReminderOverlayText(block),
 		})
 	}
+	if block := a.buildWorkflowProgressOverlay(); block != "" {
+		overlays = append(overlays, message.Message{
+			Role:    "user",
+			Kind:    message.KindTurnOverlay,
+			Content: message.SystemReminderOverlayText(block),
+		})
+	}
 
 	if len(pendingMailboxes) > 0 {
 		for _, mailbox := range pendingMailboxes {

@@ -55,6 +55,7 @@ func (a *MainAgent) directoryCandidateInputs(history []message.Message) director
 		}
 	}
 	add(a.buildCoordinationSnapshotOverlayForRequest(requestInjectedMailboxIDs(durableIDs, a.pendingSubAgentMailboxes)))
+	add(a.buildWorkflowProgressOverlay())
 	for _, text := range []string{a.pendingModelDrivenNotice, a.pendingLSPDiagnosticOverlay, a.pendingRecoveryPrompt, a.pendingAutoContinuePrompt, a.pendingAutoContinueReplayPrompt} {
 		add(text)
 	}

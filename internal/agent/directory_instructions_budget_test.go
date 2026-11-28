@@ -2,12 +2,35 @@ package agent
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/workflow"
 )
+
+func TestDirectoryCandidateBudgetIncludesWorkflowProgress(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	if err := a.workflowEngine.RestoreRuns(map[string]*workflow.RunRecord{
+		"wf-check": {
+			RunID: "wf-check", Name: "checks", Status: workflow.RunStatusRunning,
+			Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect"}}},
+			Nodes:      map[string]*workflow.NodeRun{"inspect": {ID: "inspect", Status: workflow.NodeStatusRunning}},
+		},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	budget := a.directoryCandidateInputs(a.ctxMgr.Snapshot())
+	request := a.buildTurnOverlayMessages()
+	if len(request) != 1 || request[0].Kind != message.KindTurnOverlay {
+		t.Fatalf("request overlays = %+v, want one workflow overlay", request)
+	}
+	if !slices.ContainsFunc(budget.overlays, func(m message.Message) bool { return reflect.DeepEqual(m, request[0]) }) {
+		t.Fatalf("workflow overlay missing from candidate budget: %+v", budget.overlays)
+	}
+}
 
 func TestDirectoryCandidateBudgetIncludesLateLSPWithoutConsuming(t *testing.T) {
 	for _, worker := range []bool{false, true} {

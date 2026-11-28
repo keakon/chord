@@ -29,6 +29,13 @@ type NodeProgress struct {
 func (p RunProgress) Terminal() bool { return runTerminal(p.Status) }
 
 func (e *Engine) recordProgress(run *RunRecord) {
+	if e.progress == nil {
+		e.progress = make(map[string]RunProgress)
+	}
+	e.progress[run.RunID] = runProgress(run)
+}
+
+func runProgress(run *RunRecord) RunProgress {
 	p := RunProgress{RunID: run.RunID, Name: run.Name, Status: run.Status, Total: len(run.Nodes)}
 	p.Nodes = make([]NodeProgress, 0, p.Total)
 	upstream := make(map[string][]string, len(run.Definition.Nodes))
@@ -64,10 +71,24 @@ func (e *Engine) recordProgress(run *RunRecord) {
 			p.NeedsResume++
 		}
 	}
-	if e.progress == nil {
-		e.progress = make(map[string]RunProgress)
+	return p
+}
+
+// ActiveProgressSnapshot returns the latest progress for every nonterminal
+// run, ordered by run ID.
+func (e *Engine) ActiveProgressSnapshot() []RunProgress {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ids := slices.Sorted(maps.Keys(e.runs))
+	out := make([]RunProgress, 0, len(ids))
+	for _, id := range ids {
+		run := e.runs[id]
+		if run == nil || runTerminal(run.Status) {
+			continue
+		}
+		out = append(out, runProgress(run))
 	}
-	e.progress[p.RunID] = p
+	return out
 }
 
 // TakeProgressChanges coalesces committed changes since the previous read.

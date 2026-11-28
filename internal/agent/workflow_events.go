@@ -230,6 +230,7 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 				var runID string
 				runID, result.Err = a.workflowEngine.CreateRun(payload.Definition, payload.Inputs)
 				if result.Err == nil {
+					a.setInitialWorkflowSessionTitle(payload.Definition.Name)
 					a.publishWorkflowProgress(false)
 					a.dispatchWorkflowRuns()
 					result.Run = a.workflowEngine.Snapshot(runID)

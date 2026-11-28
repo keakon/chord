@@ -19,8 +19,6 @@ type workflowProgressState struct {
 	runs        map[string]workflow.RunProgress
 	active      int
 	needsResume int
-	laneName    string
-	laneCount   string
 }
 
 func (m *Model) advanceWorkflowEpoch(epoch uint64) {
@@ -35,7 +33,6 @@ func (m *Model) advanceWorkflowEpoch(epoch uint64) {
 }
 
 func (m *Model) invalidateWorkflowProgress() {
-	m.cachedStatusKey = ""
 	m.clearInfoPanelRenderCache()
 	if m.viewport != nil && len(m.viewport.blocks) == 0 {
 		m.cachedMainKey = ""
@@ -55,7 +52,7 @@ func (m *Model) applyWorkflowProgress(event agent.WorkflowRunChangedEvent) tea.C
 		m.workflowProgress.runs = make(map[string]workflow.RunProgress)
 	}
 	m.workflowProgress.runs[p.RunID] = p
-	m.workflowProgress.updateLane()
+	m.workflowProgress.updateCounts()
 	m.invalidateWorkflowProgress()
 	if !p.Terminal() || event.Restored {
 		return nil
@@ -86,38 +83,15 @@ func workflowProgressStatus(status string) string {
 	}
 }
 
-func (s *workflowProgressState) updateLane() {
-	var done, total, cancelling int
+func (s *workflowProgressState) updateCounts() {
 	s.active = 0
 	s.needsResume = 0
-	s.laneName = ""
 	for _, p := range s.runs {
 		if p.Terminal() {
 			continue
 		}
 		s.active++
-		done += p.Done
-		total += p.Total
 		s.needsResume += p.NeedsResume
-		if p.Status == workflow.RunStatusCancelling {
-			cancelling++
-		}
-		if s.active == 1 {
-			s.laneName = workflowDisplayName(p)
-		}
-	}
-	if s.active == 0 {
-		s.laneCount = ""
-		return
-	}
-	if s.active > 1 {
-		s.laneName = strconv.Itoa(s.active) + " runs"
-	}
-	s.laneCount = fmt.Sprintf("%d/%d done", done, total)
-	if s.needsResume > 0 {
-		s.laneCount += " · resume"
-	} else if cancelling == s.active {
-		s.laneCount += " · cancelling"
 	}
 }
 
@@ -156,20 +130,6 @@ func (m *Model) renderWelcomeWorkflowLines(width int) []string {
 		lines = append(lines, currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(more, width)))
 	}
 	return lines
-}
-
-func (m *Model) renderWorkflowActivity(width int) string {
-	if width <= 0 {
-		return ""
-	}
-	const label = "Workflow"
-	lane := m.workflowProgress
-	prefixWidth := len(label) + 1
-	suffixWidth := 1 + terminaltext.Width(lane.laneCount)
-	if nameWidth := width - prefixWidth - suffixWidth; nameWidth > 0 {
-		return currentStyles.DimStyle.Render(label + " " + terminaltext.TruncateOneLine(lane.laneName, nameWidth) + " " + lane.laneCount)
-	}
-	return currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(label+" "+lane.laneCount, width))
 }
 
 func (m *Model) buildInfoPanelWorkflowsBlock(lineW int) string {
