@@ -60,6 +60,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- On macOS, `make test-fast` and `make race-fast` no longer eject disks backing inherited test directories. Automatic release is limited to the verified private RAM disk created for that run, after cleanup.
 - Session takeover stops waiting when the source exits without leaving a complete paused checkpoint. It reports `status_unknown` so you can inspect the session before resuming or resending a request.
 - When a reply contains only invalid tool calls, Chord asks for one call at a time on retry and stops after repeated failures. Discarded attempts no longer leave their progress messages in the conversation view.
 - Markdown links containing characters such as `期` now display their full address without leaving gaps in the message card background.

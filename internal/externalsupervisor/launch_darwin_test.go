@@ -125,7 +125,7 @@ func TestLaunchBindsExitedChild(t *testing.T) {
 
 func TestZombieLeaderIdentityAndDescendantCleanup(t *testing.T) {
 	cmd := exec.Command("/bin/sh", "-c", "sleep 30 & exit 0")
-	configureProcessGroup(cmd)
+	ConfigureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -148,13 +148,13 @@ func TestZombieLeaderIdentityAndDescendantCleanup(t *testing.T) {
 		pgid  int
 		token string
 	}{{pid, token + ":other"}, {os.Getpid(), token}} {
-		if _, mismatchErr := terminateGroup(pid, identity.pgid, identity.token, time.Millisecond); !errors.Is(mismatchErr, ErrIdentityMismatch) {
+		if _, mismatchErr := TerminateGroup(pid, identity.pgid, identity.token, time.Millisecond); !errors.Is(mismatchErr, ErrIdentityMismatch) {
 			t.Fatalf("mismatched identity accepted: %v", mismatchErr)
 		}
 	}
 	done := make(chan error, 1)
 	startChildReaper(cmd, done)
-	cleanup, err := terminateGroup(pid, pid, token, time.Second)
+	cleanup, err := TerminateGroup(pid, pid, token, time.Second)
 	select {
 	case waitErr := <-done:
 		if waitErr != nil {

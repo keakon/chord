@@ -78,7 +78,7 @@ func launchManaged(out *os.File, request Message, reader *bufio.Reader, childStd
 	cmd.Stdin = childStdin
 	cmd.Stdout = childStdout
 	cmd.Stderr = childStderr
-	configureProcessGroup(cmd)
+	ConfigureProcessGroup(cmd)
 	startedAt := time.Now()
 	select {
 	case <-signals:
@@ -143,7 +143,7 @@ func launchManaged(out *os.File, request Message, reader *bufio.Reader, childStd
 	return run.supervise()
 }
 
-var managedProcessIdentity = processIdentity
+var managedProcessIdentity = ProcessIdentity
 
 // startChildReaper waits for the managed process on its own goroutine. The
 // reaper must not start before the identity is read: cmd.Wait reaps the leader
@@ -164,7 +164,7 @@ func cleanupUnboundProcess(cmd *exec.Cmd, pid, pgid int, startToken string, grac
 		waitForReap(childDone, grace)
 		return Cleanup{Note: "managed process did not lead its own process group"}, fmt.Errorf("managed process %d leads group %d", pid, pgid)
 	}
-	cleanup, err := terminateGroup(pid, pgid, startToken, grace)
+	cleanup, err := TerminateGroup(pid, pgid, startToken, grace)
 	waitForReap(childDone, grace)
 	if startToken == "" {
 		cleanup.Proven = false
@@ -253,7 +253,7 @@ func (r *supervisedRun) supervise() int {
 	}
 	// The teardown has to happen before the status is read: a process that is
 	// still running has no exit status yet.
-	cleanup, err := terminateGroup(r.pid, r.pgid, r.startToken, r.killGrace)
+	cleanup, err := TerminateGroup(r.pid, r.pgid, r.startToken, r.killGrace)
 	code, sig := r.reap()
 	result := r.finishWith(cleanup, err, reason, code, sig)
 	_ = r.out.Close()
@@ -278,7 +278,7 @@ func (r *supervisedRun) reap() (code, sig int) {
 // finish tears the process group down and reports how the run ended. Chord
 // gets the report; when it cannot, the receipt is what is left behind.
 func (r *supervisedRun) finish(reason string) int {
-	cleanup, err := terminateGroup(r.pid, r.pgid, r.startToken, r.killGrace)
+	cleanup, err := TerminateGroup(r.pid, r.pgid, r.startToken, r.killGrace)
 	code, sig := r.reap()
 	return r.finishWith(cleanup, err, reason, code, sig)
 }

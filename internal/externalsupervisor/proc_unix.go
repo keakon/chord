@@ -50,16 +50,17 @@ func lifecycleOutputFile(fd int) (*os.File, error) {
 	return os.NewFile(uintptr(fd), "lifecycle-out"), nil
 }
 
-// configureProcessGroup makes the managed process lead its own session so the
+// ConfigureProcessGroup makes the managed process lead its own session so the
 // supervisor can signal it and every child it spawns as one unit.
-func configureProcessGroup(cmd *exec.Cmd) {
+func ConfigureProcessGroup(cmd *exec.Cmd) {
 	if cmd != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
 }
 
-// A process that called setsid leads the group named by its own pid.
-func processIdentity(cmd *exec.Cmd) (pid, pgid int, startToken string, err error) {
+// ProcessIdentity binds a command started with ConfigureProcessGroup. Call it
+// before Wait can reap the leader, including when the command exits quickly.
+func ProcessIdentity(cmd *exec.Cmd) (pid, pgid int, startToken string, err error) {
 	if cmd == nil || cmd.Process == nil {
 		return 0, 0, "", errors.New("managed process was not started")
 	}
@@ -109,11 +110,17 @@ func probeGroup(pid, pgid int, startToken string) (GroupState, error) {
 	}
 }
 
-// terminateGroup tears the bound process group down: SIGTERM first, SIGKILL
+// TerminateGroup tears the bound process group down: SIGTERM first, SIGKILL
 // after grace if members remain, and a final proof that the group is gone.
 // It refuses to signal an identity that no longer matches.
-func terminateGroup(pid, pgid int, startToken string, grace time.Duration) (Cleanup, error) {
-	switch state, err := probeGroup(pid, pgid, startToken); state {
+func TerminateGroup(pid, pgid int, startToken string, grace time.Duration) (Cleanup, error) {
+	return terminateGroup(pgid, grace, func() (GroupState, error) {
+		return probeGroup(pid, pgid, startToken)
+	})
+}
+
+func terminateGroup(pgid int, grace time.Duration, probe func() (GroupState, error)) (Cleanup, error) {
+	switch state, err := probe(); state {
 	case GroupGone:
 		return Cleanup{Proven: true, Note: "process group was already gone"}, nil
 	case GroupUnknown:
@@ -121,33 +128,40 @@ func terminateGroup(pid, pgid int, startToken string, grace time.Duration) (Clea
 	}
 	cleanup := Cleanup{Terminated: true}
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
-	if waitGroupGone(pid, pgid, startToken, grace) {
+	if state, err := waitGroup(grace, probe); state != GroupAlive {
+		cleanup.Proven = state == GroupGone
+		return cleanup, err
+	}
+	// Do not escalate against the group if its identity changed during grace.
+	switch state, err := probe(); state {
+	case GroupGone:
 		cleanup.Proven = true
 		return cleanup, nil
+	case GroupUnknown:
+		return cleanup, err
 	}
 	cleanup.Killed = true
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	if waitGroupGone(pid, pgid, startToken, grace) {
-		cleanup.Proven = true
-		return cleanup, nil
+	if state, err := waitGroup(grace, probe); state != GroupAlive {
+		cleanup.Proven = state == GroupGone
+		return cleanup, err
 	}
 	return cleanup, fmt.Errorf("termination of process group %d is not proven", pgid)
 }
 
-func waitGroupGone(pid, pgid int, startToken string, timeout time.Duration) bool {
+func waitGroup(timeout time.Duration, probe func() (GroupState, error)) (GroupState, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if state, _ := probeGroup(pid, pgid, startToken); state == GroupGone {
-			return true
+		if state, err := probe(); state != GroupAlive {
+			return state, err
 		}
 		select {
 		case <-ticker.C:
 		case <-deadline.C:
-			state, _ := probeGroup(pid, pgid, startToken)
-			return state == GroupGone
+			return probe()
 		}
 	}
 }

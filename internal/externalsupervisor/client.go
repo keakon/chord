@@ -354,7 +354,7 @@ func (s *Supervisor) KillGroup() (bool, error) {
 	s.mu.Lock()
 	startToken := s.startToken
 	s.mu.Unlock()
-	cleanup, err := terminateGroup(pid, pgid, startToken, s.killGrace)
+	cleanup, err := TerminateGroup(pid, pgid, startToken, s.killGrace)
 	s.mu.Lock()
 	s.report.Cleanup = cleanup
 	s.mu.Unlock()

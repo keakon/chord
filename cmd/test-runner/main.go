@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -20,7 +19,11 @@ import (
 	"github.com/keakon/chord/internal/externalsupervisor"
 )
 
-const cleanupGrace = 2 * time.Second
+const (
+	cleanupGrace   = 2 * time.Second
+	releaseTimeout = 10 * time.Second
+	tempResolver   = "./scripts/test_tmpdir.sh"
+)
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == externalsupervisor.CommandName {
@@ -32,7 +35,7 @@ func main() {
 	os.Exit(runMain(os.Args[1:], ""))
 }
 
-func runMain(args []string, executable string) int {
+func runMain(args []string, executable string) (code int) {
 	if len(args) > 0 && args[0] == "--reclaim-work" {
 		if len(args) != 2 || !filepath.IsAbs(args[1]) {
 			fmt.Fprintln(os.Stderr, "usage: test-runner --reclaim-work <absolute-test-temp-root>")
@@ -58,7 +61,45 @@ func runMain(args []string, executable string) int {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
-	var base string
+	cleaned := true // No test workspace exists yet.
+	var interrupted bool
+	var base, identity string
+	defer func() {
+		if !interrupted {
+			select {
+			case sig := <-signals:
+				interrupted = true
+				if code == 0 {
+					code = signalCode(sig)
+				}
+			default:
+			}
+		}
+		if !cleaned || identity == "" {
+			return
+		}
+		timeout := releaseTimeout
+		if interrupted {
+			timeout = cleanupGrace
+		}
+		sig, err := releaseOwnedTempDir(tempResolver, base, identity, signals, timeout, cleanupGrace, os.Stderr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "test-runner: release temporary disk %s: %v\n", base, err)
+		}
+		if code == 0 {
+			if sig == nil {
+				select {
+				case sig = <-signals:
+				default:
+				}
+			}
+			if sig != nil {
+				code = signalCode(sig)
+			} else if err != nil {
+				code = 1
+			}
+		}
+	}()
 	if !defaultTemp {
 		if executable == "" {
 			var err error
@@ -68,14 +109,32 @@ func runMain(args []string, executable string) int {
 				return 1
 			}
 		}
-		resolver := exec.Command("./scripts/test_tmpdir.sh", "--runner", executable)
-		resolver.Stderr = os.Stderr
-		output, err := resolver.Output()
+		res, err := resolveTempDir(tempResolver, executable, signals, cleanupGrace, os.Stderr)
+		base, identity = res.base, res.identity
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "test-runner: resolve temporary directory:", err)
+			if !res.cleanupProven || res.incompleteProof {
+				retained := base
+				if retained == "" {
+					retained = "temporary disk"
+				}
+				fmt.Fprintf(os.Stderr, "test-runner: retained %s: %v; verify the mount and its users before releasing it manually\n", retained, err)
+			} else {
+				fmt.Fprintln(os.Stderr, "test-runner: resolve temporary directory:", err)
+			}
+		}
+		if res.sig != nil {
+			interrupted = true
+			return signalCode(res.sig)
+		}
+		if err != nil {
 			return 1
 		}
-		base = strings.TrimSpace(string(output))
+	}
+	select {
+	case sig := <-signals:
+		interrupted = true
+		return signalCode(sig)
+	default:
 	}
 	if base == "" {
 		base = os.TempDir()
@@ -85,31 +144,21 @@ func runMain(args []string, executable string) int {
 		fmt.Fprintln(os.Stderr, "test-runner: resolve cache directory:", err)
 		return 1
 	}
-	code, cleaned := runCommand(base, filepath.Join(cacheBase, "chord", "build-cache"), executable, args, signals, os.Stdout, os.Stderr)
-	if cleaned && !defaultTemp {
-		release := exec.Command("./scripts/test_tmpdir.sh", "--release", base)
-		release.Stderr = os.Stderr
-		if err := release.Run(); err != nil {
-			fmt.Fprintln(os.Stderr, "test-runner: release temporary disk:", err)
-			if code == 0 {
-				code = 1
-			}
-		}
-	}
+	code, cleaned, interrupted = runCommand(base, filepath.Join(cacheBase, "chord", "build-cache"), executable, args, signals, os.Stdout, os.Stderr)
 	return code
 }
 
-func runCommand(base, cacheRoot, executable string, args []string, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned bool) {
+func runCommand(base, cacheRoot, executable string, args []string, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned, interrupted bool) {
 	run, err := newRun(base, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
-		return 1, false
+		return 1, false, false
 	}
 	defer run.lock.Close()
 	cache, err := buildcache.Open(cacheRoot)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
-		return 1, run.remove() == nil
+		return 1, run.remove() == nil, false
 	}
 	result, err := cache.TrimAtStartup()
 	if err != nil || result.Scanned || result.Reaped > 0 {
@@ -117,7 +166,7 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 	}
 	if err := cache.Begin(run.id); err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
-		return 1, run.remove() == nil
+		return 1, run.remove() == nil, false
 	}
 	trimOnReturn := true
 	defer func() {
@@ -142,14 +191,14 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 	}
 	select {
 	case sig := <-signals:
-		return signalCode(sig), remove()
+		return signalCode(sig), remove(), true
 	default:
 	}
 	if executable == "" {
 		executable, err = os.Executable()
 		if err != nil {
 			fmt.Fprintln(stderr, "test-runner: locate executable:", err)
-			return 1, remove()
+			return 1, remove(), false
 		}
 	}
 	fmt.Fprintf(stdout, "test-runner: TMPDIR=%s\n", run.work())
@@ -163,14 +212,14 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner: start command:", err)
 		if _, known := externalsupervisor.StartCleanupProven(err); !known {
-			return 1, remove()
+			return 1, remove(), false
 		}
 		receipt, receiptErr := externalsupervisor.LoadReceipt(run.dir, run.id)
 		if run.ready() == nil || (receiptErr == nil && !receipt.ProcessStarted && receipt.Cleanup.Proven) {
-			return 1, remove()
+			return 1, remove(), false
 		}
 		fmt.Fprintf(stderr, "test-runner: retained %s: command cleanup is unproven\n", run.dir)
-		return 1, false
+		return 1, false, false
 	}
 	// Tests are noninteractive. Keeping stdin open can leave a child waiting
 	// forever for input that make will never supply.
@@ -183,6 +232,7 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 	select {
 	case err = <-waited:
 	case sig := <-signals:
+		interrupted = true
 		code = signalCode(sig)
 		err = sup.Stop(time.Millisecond)
 		<-waited
@@ -224,7 +274,7 @@ finished:
 		if code == 0 {
 			code = 1
 		}
-		return code, false
+		return code, false, interrupted
 	}
 	// A successful supervisor exit includes its cache scan. Retry here when
 	// cancellation or a failed launch may have interrupted that scan.
@@ -233,7 +283,7 @@ finished:
 	if !cleaned && code == 0 {
 		code = 1
 	}
-	return code, cleaned
+	return code, cleaned, interrupted
 }
 
 func copyOutput(dst io.Writer, src io.ReadCloser, done chan<- error) {

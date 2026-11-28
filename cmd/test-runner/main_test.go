@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,11 +27,25 @@ func TestMain(m *testing.M) {
 		switch os.Args[1] {
 		case externalsupervisor.CommandName:
 			os.Exit(supervise(os.Args[2:]))
+		case "runner-main-fixture":
+			os.Exit(runMain(os.Args[2:], ""))
 		case "runner-fixture":
 			signals := make(chan os.Signal, 2)
 			signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-			code, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], signals, os.Stdout, os.Stderr)
+			code, _, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], signals, os.Stdout, os.Stderr)
 			os.Exit(code)
+		case "trap-term-fixture":
+			terms := make(chan os.Signal, 1)
+			signal.Notify(terms, syscall.SIGTERM)
+			if err := os.WriteFile(os.Args[2], []byte("ready"), 0o600); err != nil {
+				os.Exit(1)
+			}
+			<-terms
+			if err := os.WriteFile(os.Args[3], []byte("term"), 0o600); err != nil {
+				os.Exit(1)
+			}
+			time.Sleep(20 * time.Second)
+			os.Exit(0)
 		case "child-fixture":
 			os.Exit(childFixture(os.Args[2:]))
 		case "runner-cache-fixture":
@@ -123,6 +138,698 @@ func TestCommandCleanup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTemporaryDiskReleaseRequiresCreationAndCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mode         string
+		owned        bool
+		blockRun     bool
+		failRelease  bool
+		wantRelease  bool
+		wantExitCode int
+	}{
+		{name: "inherited-looking-like-private", mode: "success"},
+		{name: "created-and-cleaned", mode: "success", owned: true, wantRelease: true},
+		{name: "child-failed-but-cleaned", mode: "failure", owned: true, failRelease: true, wantRelease: true, wantExitCode: 7},
+		{name: "release-failure", mode: "success", owned: true, failRelease: true, wantRelease: true, wantExitCode: 1},
+		{name: "workspace-unverified", mode: "success", owned: true, blockRun: true, wantExitCode: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			base := filepath.Join(dir, "ChordTestRam-123-456")
+			if err := os.Mkdir(base, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.blockRun {
+				if err := os.WriteFile(filepath.Join(base, runsDirectory), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			script := `#!/bin/sh
+set -eu
+case "$1" in
+	--runner)
+		[ "$#" -eq 2 ]
+		if [ -n "$TEST_IDENTITY" ]; then
+			printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"
+		else
+			printf '%s\n' "$TEST_BASE"
+		fi
+		;;
+	--release-owned)
+		printf '%s\n' "$@" > "$TEST_RELEASE_LOG"
+		for run in "$TEST_BASE/chord-test-runs"/run-*; do
+			[ ! -e "$run" ] || exit 2
+		done
+		[ -z "$TEST_RELEASE_FAIL" ]
+		;;
+	*)
+		printf '%s\n' "$@" > "$TEST_RELEASE_LOG"
+		exit 2
+		;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, tempResolver), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var identity, failRelease string
+			if tc.owned {
+				identity = "/dev/disk43s1\n00000000-0000-4000-8000-000000000042\ndisk43\ndisk42"
+			}
+			if tc.failRelease {
+				failRelease = "1"
+			}
+			log := filepath.Join(dir, "release.log")
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "runner-main-fixture", os.Args[0], "child-fixture", tc.mode)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
+				"TEST_BASE="+base, "TEST_IDENTITY="+identity, "TEST_RELEASE_LOG="+log, "TEST_RELEASE_FAIL="+failRelease)
+			cmd.WaitDelay = cleanupGrace
+			output, err := cmd.CombinedOutput()
+			if got := commandCode(err); got != tc.wantExitCode {
+				t.Fatalf("exit = %d, want %d: %s", got, tc.wantExitCode, output)
+			}
+			if !tc.blockRun {
+				assertNoRunFiles(t, base)
+			}
+			calls, err := os.ReadFile(log)
+			if !tc.wantRelease {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected release call: %q (%v)", calls, err)
+				}
+				return
+			}
+			if want := "--release-owned\n" + base + "\n" + identity + "\n"; err != nil || string(calls) != want {
+				t.Fatalf("release arguments = %q (%v), want %q", calls, err, want)
+			}
+		})
+	}
+}
+
+func TestResolverProcessGroupSignals(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sig        syscall.Signal
+		ignoreTERM bool
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT},
+		{name: "SIGTERM", sig: syscall.SIGTERM},
+		{name: "SIGHUP", sig: syscall.SIGHUP},
+		{name: "SIGTERM-escalates-to-SIGKILL", sig: syscall.SIGTERM, ignoreTERM: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			childPIDFile := filepath.Join(dir, "child.pid")
+			readyFile := filepath.Join(dir, "ready")
+			releaseLog := filepath.Join(dir, "release.log")
+			script := `#!/bin/sh
+set -eu
+case "$1" in
+	--runner)
+		"$TEST_BIN" child-fixture hold "$TEST_CHILD_READY" &
+		child_pid=$!
+		printf '%s\n' "$child_pid" > "$TEST_CHILD_PID"
+		printf 'ready\n' > "$TEST_READY"
+		wait "$child_pid"
+		;;
+	--release-owned)
+		printf '%s\n' "$@" > "$TEST_RELEASE_LOG"
+		;;
+	*)
+		exit 2
+		;;
+esac
+`
+			if tc.ignoreTERM {
+				script = `#!/bin/sh
+set -eu
+trap '' TERM
+"$TEST_BIN" trap-term-fixture "$TEST_CHILD_READY" "$TEST_CHILD_TERM" &
+child_pid=$!
+printf '%s\n' "$child_pid" > "$TEST_CHILD_PID"
+printf 'ready\n' > "$TEST_READY"
+while :; do
+	sleep 0.1
+done
+`
+			}
+			if err := os.WriteFile(filepath.Join(dir, tempResolver), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "runner-main-fixture", os.Args[0], "child-fixture", "success")
+			cmd.Dir = dir
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			cmd.WaitDelay = cleanupGrace
+			cmd.Env = append(os.Environ(),
+				"HOME="+dir,
+				"XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
+				"TEST_BIN="+os.Args[0],
+				"TEST_CHILD_PID="+childPIDFile,
+				"TEST_CHILD_READY="+filepath.Join(dir, "child.ready"),
+				"TEST_CHILD_TERM="+filepath.Join(dir, "child.term"),
+				"TEST_READY="+readyFile,
+				"TEST_RELEASE_LOG="+releaseLog,
+			)
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			startCommand(t, cmd)
+			awaitFile(t, readyFile)
+			awaitFile(t, filepath.Join(dir, "child.ready"))
+			childPIDData := awaitFile(t, childPIDFile)
+			childPID, err := strconv.Atoi(strings.TrimSpace(string(childPIDData)))
+			if err != nil {
+				t.Fatalf("parse child pid %q: %v", childPIDData, err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(childPID, syscall.SIGKILL) })
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatal(err)
+			}
+			err = waitCommand(t, cmd)
+			if got := commandCode(err); got != 128+int(tc.sig) {
+				t.Fatalf("exit = %d, want %d (%v): %s", got, 128+int(tc.sig), err, output.String())
+			}
+			awaitProcessTerminated(t, childPID)
+			if _, statErr := os.Stat(releaseLog); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("unexpected release call after interrupted resolver: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestResolveTempDirCancellationAndDrain(t *testing.T) {
+	const validIdentity = "/dev/disk43s1\n00000000-0000-4000-8000-000000000042\ndisk43\ndisk42"
+	const emitProof = `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"
+`
+	const startEscaped = `"$TEST_BIN" child-fixture escaped "$TEST_ESCAPED"`
+	const waitEscaped = `while [ ! -s "$TEST_ESCAPED" ]; do sleep 0.01; done
+`
+	const escape = startEscaped + " &\n" + waitEscaped
+	const block = `printf '%s\n' "$$" > "$TEST_PID"
+exec sleep 30
+`
+	for _, tc := range []struct {
+		name          string
+		body          string
+		beforeStart   bool
+		signal        syscall.Signal
+		wantProof     bool
+		wantUnproven  bool
+		wantPartial   bool
+		wantErrorText string
+	}{
+		{
+			name:        "pending-signal-skips-resolver",
+			body:        block,
+			beforeStart: true,
+			signal:      syscall.SIGINT,
+		},
+		{
+			name:      "normal-exit-carries-ownership-proof",
+			body:      emitProof,
+			wantProof: true,
+		},
+		{
+			name:          "escape-retains-proof-on-cancellation",
+			body:          emitProof + escape + block,
+			signal:        syscall.SIGTERM,
+			wantUnproven:  true,
+			wantErrorText: "stdout did not reach EOF",
+		},
+		{
+			name:          "escape-holds-stdout-after-resolver-exit",
+			body:          emitProof + escape,
+			wantUnproven:  true,
+			wantErrorText: "stdout did not reach EOF",
+		},
+		{
+			name:          "escape-holds-only-stderr-after-resolver-exit",
+			body:          emitProof + startEscaped + " >/dev/null &\n" + waitEscaped,
+			wantUnproven:  true,
+			wantErrorText: "stderr did not reach EOF",
+		},
+		{
+			name:          "resolver-stalls-after-closing-stdout",
+			body:          emitProof + "exec >&-\n" + block,
+			wantProof:     true,
+			wantErrorText: "resolver did not exit after closing stdout",
+		},
+		{
+			name:          "partial-path-is-not-ownership-proof",
+			body:          "printf '%s' \"$TEST_BASE\"\n" + block,
+			signal:        syscall.SIGINT,
+			wantPartial:   true,
+			wantErrorText: "ownership proof is incomplete",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			base := filepath.Join(dir, "ChordTestRam-123-456")
+			pidFile := filepath.Join(dir, "resolver.pid")
+			escapedPIDFile := filepath.Join(dir, "escaped.pid")
+			resolver := filepath.Join(dir, "resolver.sh")
+			if err := os.WriteFile(resolver, []byte("#!/bin/sh\nset -eu\n"+tc.body), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TEST_BIN", os.Args[0])
+			t.Setenv("TEST_BASE", base)
+			t.Setenv("TEST_IDENTITY", validIdentity)
+			t.Setenv("TEST_PID", pidFile)
+			t.Setenv("TEST_ESCAPED", escapedPIDFile)
+			t.Cleanup(func() {
+				for _, file := range []string{pidFile, escapedPIDFile} {
+					if data, err := os.ReadFile(file); err == nil {
+						if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid > 0 {
+							_ = syscall.Kill(pid, syscall.SIGKILL)
+						}
+					}
+				}
+			})
+
+			signals := make(chan os.Signal, 2)
+			if tc.beforeStart {
+				signals <- tc.signal
+			}
+			type result struct {
+				res resolveResult
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				res, err := resolveTempDir(resolver, "/unused", signals, 250*time.Millisecond, nil)
+				done <- result{res: res, err: err}
+			}()
+
+			if tc.signal != 0 && !tc.beforeStart {
+				awaitFile(t, pidFile)
+				signals <- tc.signal
+			}
+
+			var got result
+			select {
+			case got = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("resolveTempDir blocked unboundedly")
+			}
+
+			if (tc.wantErrorText == "" && got.err != nil) ||
+				(tc.wantErrorText != "" && (got.err == nil || !strings.Contains(got.err.Error(), tc.wantErrorText))) {
+				t.Fatalf("error = %v, want %q", got.err, tc.wantErrorText)
+			}
+			var wantSig os.Signal
+			if tc.signal != 0 {
+				wantSig = tc.signal
+			}
+			want := resolveResult{base: base, sig: wantSig, cleanupProven: !tc.wantUnproven, incompleteProof: tc.wantPartial}
+			if tc.beforeStart {
+				want.base = ""
+				if _, err := os.Stat(pidFile); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("resolver started despite pending signal: %v", err)
+				}
+			}
+			if tc.wantProof {
+				want.identity = validIdentity
+			}
+			if got.res != want {
+				t.Fatalf("resolveTempDir = %+v, want %+v", got.res, want)
+			}
+		})
+	}
+}
+
+func TestRunMainResolverAndReleaseSignalMatrix(t *testing.T) {
+	const validIdentity = "/dev/disk43s1\n00000000-0000-4000-8000-000000000042\ndisk43\ndisk42"
+	for _, tc := range []struct {
+		name               string
+		resolverPrint      string
+		blockResolver      bool
+		childMode          string
+		blockRelease       bool
+		firstSig           syscall.Signal
+		firstSigAt         string // "resolver", "command", "release"
+		secondSig          syscall.Signal
+		wantExitCode       int
+		wantRelease        bool
+		wantCommandSkipped bool
+		wantOutputSubstrs  []string
+	}{
+		{
+			name:          "signal-after-resolver-completion-releases-owned-disk",
+			resolverPrint: `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"`,
+			childMode:     "hold",
+			firstSig:      syscall.SIGTERM,
+			firstSigAt:    "command",
+			wantExitCode:  128 + int(syscall.SIGTERM),
+			wantRelease:   true,
+		},
+		{
+			name:               "signal-during-resolver-with-complete-proof-sigint",
+			resolverPrint:      `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"`,
+			blockResolver:      true,
+			childMode:          "hold",
+			firstSig:           syscall.SIGINT,
+			firstSigAt:         "resolver",
+			wantExitCode:       128 + int(syscall.SIGINT),
+			wantRelease:        true,
+			wantCommandSkipped: true,
+		},
+		{
+			name:               "signal-during-resolver-with-complete-proof-sigterm",
+			resolverPrint:      `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"`,
+			blockResolver:      true,
+			childMode:          "hold",
+			firstSig:           syscall.SIGTERM,
+			firstSigAt:         "resolver",
+			wantExitCode:       128 + int(syscall.SIGTERM),
+			wantRelease:        true,
+			wantCommandSkipped: true,
+		},
+		{
+			name:               "signal-during-resolver-with-path-only-no-nul-retains",
+			resolverPrint:      `printf '%s\n' "$TEST_BASE"`,
+			blockResolver:      true,
+			childMode:          "success",
+			firstSig:           syscall.SIGTERM,
+			firstSigAt:         "resolver",
+			wantExitCode:       128 + int(syscall.SIGTERM),
+			wantCommandSkipped: true,
+			wantOutputSubstrs:  []string{"retained ", "incomplete"},
+		},
+		{
+			name:               "signal-during-resolver-with-nul-without-proof-lines-retains",
+			resolverPrint:      `printf '%s\000' "$TEST_BASE"`,
+			blockResolver:      true,
+			childMode:          "success",
+			firstSig:           syscall.SIGTERM,
+			firstSigAt:         "resolver",
+			wantExitCode:       128 + int(syscall.SIGTERM),
+			wantCommandSkipped: true,
+			wantOutputSubstrs:  []string{"retained ", "incomplete"},
+		},
+		{
+			name:               "signal-during-resolver-with-truncated-proof-lines-retains",
+			resolverPrint:      `printf '%s\000/dev/disk43s1\n00000000-0000-4000-8000-000000000042\n' "$TEST_BASE"`,
+			blockResolver:      true,
+			childMode:          "success",
+			firstSig:           syscall.SIGTERM,
+			firstSigAt:         "resolver",
+			wantExitCode:       128 + int(syscall.SIGTERM),
+			wantCommandSkipped: true,
+			wantOutputSubstrs:  []string{"retained ", "incomplete"},
+		},
+		{
+			name:               "signal-during-resolver-with-missing-trailing-newline-retains",
+			resolverPrint:      `printf '%s\000/dev/disk43s1\n00000000-0000-4000-8000-000000000042\ndisk43\ndisk42' "$TEST_BASE"`,
+			blockResolver:      true,
+			childMode:          "success",
+			firstSig:           syscall.SIGTERM,
+			firstSigAt:         "resolver",
+			wantExitCode:       128 + int(syscall.SIGTERM),
+			wantCommandSkipped: true,
+			wantOutputSubstrs:  []string{"retained ", "incomplete"},
+		},
+		{
+			name:              "first-signal-during-release-preserves-nonzero-command-exit-code",
+			resolverPrint:     `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"`,
+			childMode:         "failure",
+			blockRelease:      true,
+			firstSig:          syscall.SIGTERM,
+			firstSigAt:        "release",
+			wantExitCode:      7,
+			wantRelease:       true,
+			wantOutputSubstrs: []string{"release temporary disk ", "interrupted"},
+		},
+		{
+			name:              "second-signal-during-cancelled-release-preserves-first-signal-code",
+			resolverPrint:     `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"`,
+			childMode:         "hold",
+			blockRelease:      true,
+			firstSig:          syscall.SIGINT,
+			firstSigAt:        "command",
+			secondSig:         syscall.SIGTERM,
+			wantExitCode:      128 + int(syscall.SIGINT),
+			wantRelease:       true,
+			wantOutputSubstrs: []string{"release temporary disk ", "interrupted"},
+		},
+		{
+			name:              "first-signal-during-successful-command-release-returns-signal-code",
+			resolverPrint:     `printf '%s\000%s\n' "$TEST_BASE" "$TEST_IDENTITY"`,
+			childMode:         "success",
+			blockRelease:      true,
+			firstSig:          syscall.SIGTERM,
+			firstSigAt:        "release",
+			wantExitCode:      128 + int(syscall.SIGTERM),
+			wantRelease:       true,
+			wantOutputSubstrs: []string{"release temporary disk ", "interrupted"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			base := filepath.Join(dir, "ChordTestRam-123-456")
+			if err := os.Mkdir(base, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			resolverReady := filepath.Join(dir, "resolver.ready")
+			commandReady := filepath.Join(dir, "command.ready")
+			releaseReady := filepath.Join(dir, "release.ready")
+			releaseLog := filepath.Join(dir, "release.log")
+
+			resolverTail := ""
+			if tc.blockResolver {
+				resolverTail = "\n\t\tprintf 'ready\\n' > \"$TEST_RESOLVER_READY\"\n\t\texec sleep 30"
+			}
+			releaseTail := ""
+			if tc.blockRelease {
+				releaseTail = "\n\t\tprintf 'ready\\n' > \"$TEST_RELEASE_READY\"\n\t\texec sleep 30"
+			}
+			script := fmt.Sprintf(`#!/bin/sh
+set -eu
+case "$1" in
+	--runner)
+		%s%s
+		;;
+	--release-owned|--release)
+		printf '%%s\n' "$@" > "$TEST_RELEASE_LOG"%s
+		;;
+	*)
+		exit 2
+		;;
+esac
+`, tc.resolverPrint, resolverTail, releaseTail)
+			if err := os.WriteFile(filepath.Join(dir, tempResolver), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			childArgs := []string{"runner-main-fixture", os.Args[0], "child-fixture", tc.childMode}
+			if tc.childMode == "hold" {
+				childArgs = append(childArgs, commandReady)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], childArgs...)
+			cmd.Dir = dir
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			cmd.WaitDelay = cleanupGrace
+			cmd.Env = append(os.Environ(),
+				"HOME="+dir,
+				"XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
+				"TEST_BASE="+base,
+				"TEST_IDENTITY="+validIdentity,
+				"TEST_RESOLVER_READY="+resolverReady,
+				"TEST_RELEASE_READY="+releaseReady,
+				"TEST_RELEASE_LOG="+releaseLog,
+			)
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			startCommand(t, cmd)
+
+			switch tc.firstSigAt {
+			case "resolver":
+				awaitFile(t, resolverReady)
+			case "command":
+				awaitFile(t, commandReady)
+			case "release":
+				awaitFile(t, releaseReady)
+			}
+			if err := cmd.Process.Signal(tc.firstSig); err != nil {
+				t.Fatal(err)
+			}
+			if tc.secondSig != 0 {
+				awaitFile(t, releaseReady)
+				if err := cmd.Process.Signal(tc.secondSig); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := waitCommand(t, cmd)
+			if got := commandCode(err); got != tc.wantExitCode {
+				t.Fatalf("exit = %d, want %d (%v): %s", got, tc.wantExitCode, err, output.String())
+			}
+			if tc.wantCommandSkipped {
+				if _, err := os.Stat(commandReady); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("test command ran despite signal during resolver: %v", err)
+				}
+			} else {
+				assertNoRunFiles(t, base)
+			}
+			calls, readErr := os.ReadFile(releaseLog)
+			if !tc.wantRelease {
+				if !errors.Is(readErr, os.ErrNotExist) {
+					t.Fatalf("unexpected release call: %q (%v)", calls, readErr)
+				}
+			} else if want := "--release-owned\n" + base + "\n" + validIdentity + "\n"; readErr != nil || string(calls) != want {
+				t.Fatalf("release arguments = %q (%v), want %q", calls, readErr, want)
+			}
+			for _, sub := range tc.wantOutputSubstrs {
+				if !strings.Contains(output.String(), sub) {
+					t.Fatalf("output %q missing substring %q", output.String(), sub)
+				}
+			}
+			if len(tc.wantOutputSubstrs) > 0 && !strings.Contains(output.String(), base) {
+				t.Fatalf("output %q missing base path %q", output.String(), base)
+			}
+		})
+	}
+}
+
+func TestReleaseOwnedTempDir(t *testing.T) {
+	const validIdentity = "/dev/disk43s1\n00000000-0000-4000-8000-000000000042\ndisk43\ndisk42"
+	for _, tc := range []struct {
+		name       string
+		sendSig    os.Signal
+		ignoreTERM bool
+		timeout    time.Duration
+		grace      time.Duration
+		wantSig    os.Signal
+		wantErrSub string
+	}{
+		{
+			name:       "timeout-escalates-to-sigkill",
+			ignoreTERM: true,
+			timeout:    120 * time.Millisecond,
+			grace:      50 * time.Millisecond,
+			wantErrSub: "timed out",
+		},
+		{
+			name:       "signal-cancels-and-terminates-group",
+			sendSig:    syscall.SIGINT,
+			timeout:    5 * time.Second,
+			grace:      50 * time.Millisecond,
+			wantSig:    syscall.SIGINT,
+			wantErrSub: "interrupted",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			base := filepath.Join(dir, "ChordTestRam-123-456")
+			childPIDFile := filepath.Join(dir, "release-child.pid")
+			childReady := filepath.Join(dir, "release-child.ready")
+			readyFile := filepath.Join(dir, "release-ready")
+			resolver := filepath.Join(dir, "resolver.sh")
+
+			script := fmt.Sprintf(`#!/bin/sh
+set -eu
+%q child-fixture hold %q &
+printf '%%s\n' "$!" > %q
+printf 'ready\n' > %q
+wait
+`, os.Args[0], childReady, childPIDFile, readyFile)
+			if tc.ignoreTERM {
+				script = fmt.Sprintf(`#!/bin/sh
+set -eu
+trap '' TERM
+%q trap-term-fixture %q %q &
+printf '%%s\n' "$!" > %q
+printf 'ready\n' > %q
+while :; do
+	sleep 0.05
+done
+`, os.Args[0], childReady, filepath.Join(dir, "child.term"), childPIDFile, readyFile)
+			}
+			if err := os.WriteFile(resolver, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			signals := make(chan os.Signal, 2)
+			type outcome struct {
+				sig os.Signal
+				err error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				sig, err := releaseOwnedTempDir(resolver, base, validIdentity, signals, tc.timeout, tc.grace, nil)
+				done <- outcome{sig: sig, err: err}
+			}()
+			awaitFile(t, readyFile)
+			awaitFile(t, childReady)
+			childPID, err := strconv.Atoi(strings.TrimSpace(string(awaitFile(t, childPIDFile))))
+			if err != nil {
+				t.Fatalf("parse child pid: %v", err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(childPID, syscall.SIGKILL) })
+			if tc.sendSig != nil {
+				signals <- tc.sendSig
+			}
+			select {
+			case got := <-done:
+				if got.sig != tc.wantSig || got.err == nil || !strings.Contains(got.err.Error(), tc.wantErrSub) {
+					t.Fatalf("releaseOwnedTempDir = (%v, %v), want (%v, *%q*)", got.sig, got.err, tc.wantSig, tc.wantErrSub)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("releaseOwnedTempDir blocked unboundedly")
+			}
+			awaitProcessTerminated(t, childPID)
+		})
+	}
+}
+
+func awaitProcessTerminated(t *testing.T, pid int) {
+	t.Helper()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || processIsZombie(pid) {
+			return
+		}
+		select {
+		case <-timeout.C:
+			t.Fatalf("process %d did not terminate", pid)
+		case <-ticker.C:
+		}
+	}
+}
+
+// processIsZombie handles minimal Linux container PID 1 implementations that
+// do not reap reparented orphan children: once a process reaches state Z its
+// descriptors and execution have ended even though kill(pid, 0) has not become
+// ESRCH yet. Production cleanup checks intentionally stay fail-closed.
+func processIsZombie(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	end := strings.LastIndexByte(string(data), ')')
+	if end < 0 {
+		return false
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	return len(fields) > 0 && fields[0] == "Z"
 }
 
 func TestLaunchFailureCleansDirectory(t *testing.T) {
@@ -384,6 +1091,11 @@ func commandCode(err error) int {
 func assertNoRuns(t *testing.T, base string) {
 	t.Helper()
 	assertCacheUsers(t, base, 0)
+	assertNoRunFiles(t, base)
+}
+
+func assertNoRunFiles(t *testing.T, base string) {
+	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(base, runsDirectory))
 	if err != nil {
 		t.Fatal(err)

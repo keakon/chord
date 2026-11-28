@@ -199,8 +199,8 @@ func TestTerminateGroupRefusesMismatchedIdentity(t *testing.T) {
 	if foreign == pgid {
 		t.Skip("the test process shares the managed process group")
 	}
-	if _, err := terminateGroup(pid, foreign, "", 100*time.Millisecond); !errors.Is(err, ErrIdentityMismatch) {
-		t.Fatalf("terminateGroup with a foreign group = %v, want %v", err, ErrIdentityMismatch)
+	if _, err := TerminateGroup(pid, foreign, "", 100*time.Millisecond); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("TerminateGroup with a foreign group = %v, want %v", err, ErrIdentityMismatch)
 	}
 	if got, err := probeGroup(pid, pgid, ""); got != GroupAlive || err != nil {
 		t.Fatalf("group state = %v, %v, want alive: a mismatched identity still signalled", got, err)

@@ -153,7 +153,9 @@ hook) clears both exported values and command-line assignments.
 When the automatically selected RAM disk has less than 1 GiB free (or a
 quarter of its capacity, whichever is smaller), the runner first tries to
 reclaim its idle workspace there. If space is still low, it uses a writable,
-executable temporary directory on another filesystem with enough free space.
+executable temporary directory on a separate disk-backed filesystem with
+enough free space. On macOS, the fallback skips RAM-backed APFS volumes even
+when they are mounted separately.
 This check does not override an explicitly configured, usable test directory
 or reserve space for builds that start later.
 
@@ -267,7 +269,9 @@ not whether other processes still need it.
 To create one yourself:
 
 - **Linux**: `/dev/shm` is already a tmpfs, so `TMPDIR=/dev/shm` works — provided it allows executing files (Go runs the test binary from there) and has room; containers mount it `noexec` and only 64 MiB, so check with `findmnt /dev/shm` first. A dedicated tmpfs (`sudo mount -t tmpfs -o size=2g,exec tmpfs /mnt/ram`) is equivalent.
-- **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` when it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves that mount untouched — another process may already use it — and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk instead. `make test-fast` and `make race-fast` release that private disk after cleaning their test directory. An unproven cleanup or a killed runner can leave it mounted; release it with `scripts/test_tmpdir.sh --release <dir>` after its users have exited. This command never ejects the shared mount. It ejects the disk it attached when the mount provably does not use it, and otherwise leaves that disk attached and names the `diskutil eject` command in the warning. When only the owner record cannot be written, the shared mount stays in use and `--destroy` refuses it; that warning also names the `diskutil eject` command. To create a disk by hand:
+- **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` when it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves the shared mount untouched and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk. It ejects the first disk it attached only if it can verify that the shared mount does not use it. Otherwise it leaves that disk attached and prints a manual `diskutil eject` command. If writing the owner record fails, the shared mount stays in use and the warning gives a manual command; `--destroy` refuses an unverified mount.
+
+  `make test-fast` and `make race-fast` automatically release only a private disk created and identified by that invocation, after confirming test cleanup and rechecking the disk identity. They do not eject a disk backing an inherited or fallback directory. If cleanup or identity cannot be confirmed, or the runner is killed, the private disk may stay mounted. Verify the disk and make sure its users have exited before running `scripts/test_tmpdir.sh --release <dir>`. This command never ejects the shared mount. To create a disk by hand:
 
   ```bash
   dev=$(hdiutil attach -nomount ram://8388608 | awk '{print $1}')

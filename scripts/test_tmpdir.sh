@@ -22,8 +22,8 @@
 #   scripts/test_tmpdir.sh            # print the directory to use
 #   scripts/test_tmpdir.sh --existing # print an existing configured directory without probing or creating one
 #   scripts/test_tmpdir.sh --destroy  # tear down the macOS RAM disk this may create
-#   scripts/test_tmpdir.sh --release DIR  # eject DIR if it is a private RAM disk
-#   scripts/test_tmpdir.sh --runner PATH # let the Go runner reclaim its owned work before disk fallback
+#   scripts/test_tmpdir.sh --release DIR  # manually release an unused private RAM disk
+#   scripts/test_tmpdir.sh --runner PATH  # reclaim work; append NUL + identity only for a new private volume
 
 set -euo pipefail
 
@@ -119,8 +119,34 @@ is_memory_filesystem() {
 	filesystem="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
 	case "${filesystem}" in
 		tmpfs | ramfs | shm | shmfs | devtmpfs) return 0 ;;
-		*) return 1 ;;
+		/dev/disk*)
+			if [[ "$(uname -s)" == Darwin ]]; then
+				is_darwin_ram_image "${filesystem}"
+				return $?
+			fi
+			;;
 	esac
+	return 1
+}
+
+# APFS volumes on RAM and file-backed images both look like ordinary block
+# devices in df. hdiutil lists the synthesized disks with the backing image.
+is_darwin_ram_image() {
+	local device="$1" disk info count origin entities entry i j
+	[[ "${device}" =~ ^/dev/disk[0-9]+(s[0-9]+)*$ ]] || return 1
+	disk="${device%%s[0-9]*}"
+	info="$(retry_capture hdiutil info -plist)" || return 2
+	count="$(extract_plist_field "${info}" images raw -expect array)" || return 2
+	for ((i = 0; i < count; i++)); do
+		origin="$(extract_plist_field "${info}" "images.${i}.image-path" raw -expect string)" || return 2
+		[[ "${origin}" == ram://* ]] || continue
+		entities="$(extract_plist_field "${info}" "images.${i}.system-entities" raw -expect array)" || return 2
+		for ((j = 0; j < entities; j++)); do
+			entry="$(extract_plist_field "${info}" "images.${i}.system-entities.${j}.dev-entry" raw -expect string)" || return 2
+			[[ "${entry%%s[0-9]*}" == "${disk}" ]] && return 0
+		done
+	done
+	return 1
 }
 
 disk_tmpdir() {
@@ -130,8 +156,13 @@ disk_tmpdir() {
 		candidate_stats="$(volume_stats "${candidate}")" || continue
 		IFS=$'\t' read -r candidate_filesystem _ _ <<<"${candidate_stats}"
 		[[ "${candidate_filesystem}" != "${ram_filesystem}" ]] || continue
-		is_memory_filesystem "${candidate_filesystem}" && continue
 		volume_has_space "${candidate_stats}" || continue
+		if is_memory_filesystem "${candidate_filesystem}"; then
+			continue
+		elif [[ $? != 1 ]]; then
+			echo "warning: could not determine whether ${candidate} is RAM-backed; skipping it" >&2
+			continue
+		fi
 		usable "${candidate}" || continue
 		printf '%s\n' "${candidate}"
 		return 0
@@ -222,14 +253,17 @@ retry_capture() {
 # Open stdin inside each retry; a failed plutil call may have consumed it.
 extract_plist_field() {
 	local info="$1" field="$2" format="$3"
-	plutil -extract "${field}" "${format}" -o - - <<<"${info}"
+	shift 3
+	plutil -extract "${field}" "${format}" "$@" -o - - <<<"${info}"
 }
 
 mounted_identity() {
 	local dir="${1:-${mount_point}}"
 	[[ -d "${dir}" ]] || return 1
-	local info device uuid parent
+	local info mount device uuid parent
 	info="$(retry_capture diskutil info -plist "${dir}")" || return 1
+	mount="$(retry_capture extract_plist_field "${info}" MountPoint raw)" || return 1
+	[[ "${mount}" == "${dir}" ]] || return 1
 	device="$(retry_capture extract_plist_field "${info}" DeviceNode raw)" || return 1
 	uuid="$(retry_capture extract_plist_field "${info}" VolumeUUID raw)" || return 1
 	parent="$(retry_capture extract_plist_field "${info}" ParentWholeDisk raw)" || return 1
@@ -246,7 +280,7 @@ mounted_identity() {
 physical_stores_of() {
 	local parent="${1:-}" info
 	info="$(retry_capture diskutil info -plist "/dev/${parent}")" || return 1
-	retry_capture extract_plist_field "${info}" APFSPhysicalStores json
+	retry_capture extract_plist_field "${info}" APFSPhysicalStores json -expect array
 }
 
 # APFS puts a formatted RAM disk's volume in a synthesized container: the
@@ -255,11 +289,12 @@ physical_stores_of() {
 # requiring the two identifiers to match.
 parent_has_physical_store() {
 	local parent="${1:-}" device="${2:-}" stores
-	[[ "${parent}" =~ ^disk[0-9]+$ && "${device}" =~ ^disk[0-9]+$ ]] || return 1
-	stores="$(physical_stores_of "${parent}")" || return 1
+	[[ "${parent}" =~ ^disk[0-9]+$ && "${device}" =~ ^disk[0-9]+$ ]] || return 2
+	stores="$(physical_stores_of "${parent}")" || return 2
 	printf '%s' "${stores}" | grep -Eq "\"APFSPhysicalStore\"[[:space:]]*:[[:space:]]*\"${device}\""
 }
 
+# Verify ownership of an automatically managed Chord test RAM disk.
 owned_mount_identity() {
 	[[ -f "${owner_file}" && ! -L "${owner_file}" ]] || return 1
 	local recorded_device recorded_uuid recorded_parent recorded_store current
@@ -338,12 +373,12 @@ abandon_attached_disk() {
 # mount is left untouched rather than ejected or renamed: another process may
 # already use it, and its users would fail on a path that disappears mid-run.
 use_unique_ram_disk() {
-	local reason="$1" attempt name target dev volumes_root
+	local reason="$1" runner="$2" attempt name target dev volumes_root identity
 	volumes_root="$(dirname "${mount_point}")"
 	for attempt in 1 2 3 4 5; do
 		name="${volume_name}-$$-${RANDOM}"
 		target="${volumes_root}/${name}"
-		if [[ -e "${target}" ]]; then
+		if [[ -e "${target}" || -L "${target}" ]]; then
 			continue
 		fi
 		dev="$(retry_capture hdiutil attach -nomount "ram://${size_sectors}" | awk '{print $1; exit}' || true)"
@@ -352,34 +387,59 @@ use_unique_ram_disk() {
 			eject_created_device "${dev}" >/dev/null 2>&1 || true
 			return 1
 		fi
-		echo "warning: ${reason}; leaving ${mount_point} untouched and using ${target} instead (make test-fast and race-fast eject it when the run ends; otherwise run scripts/test_tmpdir.sh --release ${target})" >&2
-		printf '%s\n' "${target}"
+		echo "warning: ${reason}; leaving ${mount_point} untouched and using ${target} instead" >&2
+		if [[ -n "${runner}" ]] && identity="$(private_ram_disk_identity "${target}")" &&
+			[[ "${identity##*$'\n'}" == "${dev##*/}" ]]; then
+			printf '%s\0%s\n' "${target}" "${identity}"
+		else
+			echo "warning: after its users exit, release ${target} with scripts/test_tmpdir.sh --release ${target}" >&2
+			printf '%s\n' "${target}"
+		fi
 		return 0
 	done
 	return 1
 }
 
-# Ejects a private disk created by use_unique_ram_disk once its run is done.
-# Only that naming pattern qualifies: such a path is created fresh for one run,
-# while the shared mount may serve other processes and is left to --destroy.
+private_ram_disk_identity() {
+	local dir="$1" identity parent info count store
+	[[ ! -L "${dir}" ]] || return 1
+	identity="$(mounted_identity "${dir}")" || return 1
+	parent="${identity##*$'\n'}"
+	info="$(retry_capture diskutil info -plist "/dev/${parent}")" || return 1
+	count="$(retry_capture extract_plist_field "${info}" APFSPhysicalStores raw -expect array)" || return 1
+	[[ "${count}" == 1 ]] || return 1
+	store="$(retry_capture extract_plist_field "${info}" APFSPhysicalStores.0.APFSPhysicalStore raw)" || return 1
+	[[ "${store}" =~ ^disk[0-9]+$ && "${store}" != "${parent}" ]] || return 1
+	printf '%s\n%s\n' "${identity}" "${store}"
+}
+
+eject_matching_private_disk() {
+	local dir="$1" expected="$2" identity
+	identity="$(private_ram_disk_identity "${dir}")" && [[ "${identity}" == "${expected}" ]] || return 1
+	diskutil eject "/dev/${identity##*$'\n'}"
+}
+
 release_private_ram_disk() {
-	local dir="${1:-}" identity parent stores store
-	[[ "$(dirname "${dir}")" == "$(dirname "${mount_point}")" && "$(basename "${dir}")" =~ ^${volume_name}-[0-9]+-[0-9]+$ ]] || return 0
+	local dir="${1:-}" expected="${2:-}"
+	[[ "${dir%/*}" == "${mount_point%/*}" && "${dir##*/}" =~ ^${volume_name}-[0-9]+-[0-9]+$ ]] || return 0
 	[[ -d "${dir}" ]] || return 0
-	if identity="$(mounted_identity "${dir}")"; then
-		parent="$(sed -n '3p' <<<"${identity}")"
-		stores="$(physical_stores_of "${parent}")" || stores=""
-		store="$(grep -oE '"APFSPhysicalStore"[[:space:]]*:[[:space:]]*"disk[0-9]+"' <<<"${stores}" | grep -oE 'disk[0-9]+' || true)"
-		if [[ "${store}" =~ ^disk[0-9]+$ ]] && retry_capture diskutil eject "/dev/${store}" >/dev/null; then
+	if [[ -n "${expected}" ]]; then
+		# Device numbers can be reused after a failed eject.
+		if retry_capture eject_matching_private_disk "${dir}" "${expected}" >/dev/null; then
 			return 0
 		fi
+		echo "warning: could not verify and eject this run's private RAM disk at ${dir}; check the mount before releasing it manually" >&2
+	elif expected="$(private_ram_disk_identity "${dir}")" &&
+		retry_capture eject_matching_private_disk "${dir}" "${expected}" >/dev/null; then
+		return 0
+	else
+		echo "warning: could not release the private RAM disk at ${dir}; verify it before ejecting it manually with diskutil eject ${dir}" >&2
 	fi
-	echo "warning: could not release the private RAM disk at ${dir}; eject it manually with diskutil eject ${dir}" >&2
 	return 1
 }
 
 resolve_darwin_tmpdir() {
-	local identity dev dev_name parent unique ram_stats
+	local runner="${1:-}" identity dev dev_name parent reason ram_stats
 	# A usable mount is reused whether or not it has an owner record. The
 	# record only authorizes --destroy to eject a disk this helper created.
 	if [[ -d "${mount_point}" ]]; then
@@ -388,7 +448,7 @@ resolve_darwin_tmpdir() {
 			return 1
 		}
 		if ! volume_has_space "${ram_stats}"; then
-			resolve_auto_tmpdir "${mount_point}" "${1:-}"
+			resolve_auto_tmpdir "${mount_point}" "${runner}"
 			return $?
 		fi
 		if usable "${mount_point}"; then
@@ -412,31 +472,33 @@ resolve_darwin_tmpdir() {
 	# confirmed as this run's disk, this run gets a disk of its own instead.
 	if ! identity="$(mounted_identity)"; then
 		abandon_attached_disk "${dev}" 0
-		if unique="$(use_unique_ram_disk "created RAM disk identity could not be verified")"; then
-			printf '%s\n' "${unique}"
+		if use_unique_ram_disk "created RAM disk identity could not be verified" "${runner}"; then
 			return 0
 		fi
 		echo "warning: could not create a usable APFS RAM disk; falling back to the default temp dir" >&2
 		return 0
 	fi
 	parent="$(sed -n '3p' <<<"${identity}")"
-	if ! parent_has_physical_store "${parent}" "${dev_name}"; then
-		# The mount is not on this run's disk, so ejecting that disk cannot take
-		# the mount down.
-		abandon_attached_disk "${dev}" 1
-		if unique="$(use_unique_ram_disk "${mount_point} is not backed by the RAM disk attached in this run")"; then
-			printf '%s\n' "${unique}"
+	if parent_has_physical_store "${parent}" "${dev_name}"; then
+		# The owner record only authorizes an explicit --destroy.
+		if ! write_owner_record "${identity}" "${dev_name}"; then
+			echo "warning: created RAM disk ownership could not be recorded; using ${mount_point} anyway (eject it manually with diskutil eject ${dev})" >&2
+		fi
+		echo "${mount_point}"
+	else
+		if [[ $? == 1 ]]; then
+			abandon_attached_disk "${dev}" 1
+			reason="${mount_point} is not backed by the RAM disk attached in this run"
+		else
+			abandon_attached_disk "${dev}" 0
+			reason="created RAM disk physical store could not be verified"
+		fi
+		if use_unique_ram_disk "${reason}" "${runner}"; then
 			return 0
 		fi
 		echo "warning: could not create a usable APFS RAM disk; falling back to the default temp dir" >&2
 		return 0
 	fi
-	# The mount is this run's disk, so keep using it even when the record cannot
-	# be written; --destroy then refuses it and the warning says how to eject.
-	if ! write_owner_record "${identity}" "${dev_name}"; then
-		echo "warning: created RAM disk ownership could not be recorded; using ${mount_point} anyway (eject it manually with diskutil eject ${dev})" >&2
-	fi
-	echo "${mount_point}"
 }
 
 main() {
@@ -452,6 +514,11 @@ main() {
 			;;
 		--release)
 			release_private_ram_disk "${2:-}"
+			return
+			;;
+		--release-owned)
+			[[ $# -eq 3 && -n "$3" ]] || return 2
+			release_private_ram_disk "$2" "$3"
 			return
 			;;
 		--runner)

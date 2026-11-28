@@ -19,7 +19,7 @@ case "$1" in
 			: >"${MOCK_INFO_FAIL_MARK}"
 			exit 1
 		fi
-		printf 'mock plist\n'
+		printf 'mock plist for %s\n' "$3"
 		;;
 	erasevolume)
 		mkdir -p "$(dirname "$MOCK_MOUNT")/$3"
@@ -27,6 +27,10 @@ case "$1" in
 		;;
 	eject)
 		printf '%s\n' "$2" >>"$MOCK_EJECT_LOG"
+		if [[ -n "${MOCK_REPLACE_ON_EJECT_UUID:-}" ]]; then
+			printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_REPLACE_ON_EJECT_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+			exit 1
+		fi
 		[[ "${MOCK_EJECT_FAIL:-0}" != 1 ]] || exit 1
 		# Models ejecting a disk that does not back the shared mount: the path is
 		# another disk's volume and stays mounted.
@@ -41,9 +45,24 @@ EOF
 cat >"$tmp/bin/plutil" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-# Require stdin so a retry cannot pass using fixture-only output.
 input="$(cat)"
-[[ "$input" == "mock plist" ]] || { echo "plutil received incomplete input" >&2; exit 2; }
+if [[ "$input" == "mock image plist" ]]; then
+	case "$2" in
+		images) printf '2\n' ;;
+		images.0.image-path) printf 'ram://8388608\n' ;;
+		images.0.system-entities) printf '2\n' ;;
+		images.0.system-entities.0.dev-entry) printf '/dev/disk47\n' ;;
+		images.0.system-entities.1.dev-entry) printf '/dev/disk48\n' ;;
+		images.1.image-path) printf '/tmp/test-image.dmg\n' ;;
+		images.1.system-entities) printf '1\n' ;;
+		images.1.system-entities.0.dev-entry) printf '/dev/disk49\n' ;;
+		*) exit 2 ;;
+	esac
+	exit 0
+fi
+# Require stdin so a retry cannot pass using fixture-only output.
+[[ "$input" == "mock plist for "* ]] || { echo "plutil received incomplete input" >&2; exit 2; }
+path="${input#mock plist for }"
 if [[ "${MOCK_FAIL_FIELD_ONCE:-}" == "$2" && ! -e "$MOCK_FAIL_FIELD_MARK" ]]; then
 	: >"$MOCK_FAIL_FIELD_MARK"
 	echo "transient plist failure" >&2
@@ -51,16 +70,36 @@ if [[ "${MOCK_FAIL_FIELD_ONCE:-}" == "$2" && ! -e "$MOCK_FAIL_FIELD_MARK" ]]; th
 fi
 [[ "${MOCK_FAIL_FIELD:-}" != "$2" ]] || exit 1
 case "$2" in
+	MountPoint)
+		if [[ "$path" == "$MOCK_MOUNT" ]]; then
+			printf '%s\n' "${MOCK_REPORTED_SHARED_MOUNT:-$path}"
+		else
+			printf '%s\n' "${MOCK_REPORTED_MOUNT:-$path}"
+		fi
+		;;
 	DeviceNode) sed -n '1p' "$MOCK_DEVICE_FILE" ;;
 	VolumeUUID) sed -n '2p' "$MOCK_DEVICE_FILE" ;;
 	ParentWholeDisk) sed -n '3p' "$MOCK_DEVICE_FILE" ;;
-	APFSPhysicalStores) printf '[{"APFSPhysicalStore":"%s"}]\n' "$MOCK_PHYSICAL_STORE" ;;
+	APFSPhysicalStores)
+		if [[ "$3" == raw ]]; then
+			[[ "$4" == -expect && "$5" == array ]] || exit 2
+			printf '%s\n' "${MOCK_STORE_COUNT:-1}"
+		else
+			printf '[{"APFSPhysicalStore":"%s"}]\n' "$MOCK_PHYSICAL_STORE"
+		fi
+		;;
+	APFSPhysicalStores.0.APFSPhysicalStore) printf '%s\n' "$MOCK_PHYSICAL_STORE" ;;
 	*) exit 2 ;;
 esac
 EOF
 cat >"$tmp/bin/hdiutil" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == 'info -plist' ]]; then
+	[[ "${MOCK_HDIUTIL_INFO_FAIL:-0}" != 1 ]] || exit 1
+	printf 'mock image plist\n'
+	exit 0
+fi
 printf 'attached\n' >>"$MOCK_HDIUTIL_LOG"
 printf '/dev/disk42\n'
 EOF
@@ -75,7 +114,7 @@ if [[ "${MOCK_DF_FAIL_AFTER_RECLAIM_PATH:-}" == "$path" && -n "${MOCK_RECLAIM_MA
 fi
 capacity="${MOCK_DISK_CAPACITY:-4194304}"
 available="${MOCK_DISK_AVAILABLE:-3194304}"
-filesystem="/dev/mockdisk"
+filesystem="${MOCK_DISK_FILESYSTEM:-/dev/mockdisk}"
 if [[ "$path" == "${MOCK_RAM_DIR:-}" ]]; then
 	filesystem="tmpfs"
 	capacity="${MOCK_RAM_CAPACITY:-4194304}"
@@ -271,6 +310,27 @@ if ! output="$(resolve_darwin_tmpdir 2>"$tmp/darwin-low-space.err")" || [[ "$out
 	cat "$tmp/darwin-low-space.err" >&2
 	exit 1
 fi
+uname() { printf 'Darwin\n'; }
+if MOCK_DISK_FILESYSTEM=/dev/disk48s2 resolve_darwin_tmpdir >"$tmp/darwin-ram.out" 2>"$tmp/darwin-ram.err"; then
+	echo "Darwin fallback accepted an APFS volume backed by a RAM image" >&2
+	exit 1
+fi
+grep -qF 'no writable, executable disk temp directory' "$tmp/darwin-ram.err"
+for device in /dev/disk3s5 /dev/disk49s1; do
+	if ! output="$(MOCK_DISK_FILESYSTEM="$device" resolve_darwin_tmpdir 2>"$tmp/darwin-disk.err")" ||
+		[[ "$output" != "$MOCK_DISK_DIR" ]]; then
+		echo "Darwin fallback rejected a disk-backed volume ($device): $output" >&2
+		cat "$tmp/darwin-disk.err" >&2
+		exit 1
+	fi
+done
+if MOCK_DISK_FILESYSTEM=/dev/disk48s2 MOCK_HDIUTIL_INFO_FAIL=1 resolve_darwin_tmpdir \
+	>"$tmp/darwin-info-fail.out" 2>"$tmp/darwin-info-fail.err"; then
+	echo "Darwin fallback accepted a volume after the RAM image probe failed" >&2
+	exit 1
+fi
+grep -qF 'could not determine whether' "$tmp/darwin-info-fail.err"
+unset -f uname
 [[ "$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')" == "$before_attach" ]] || {
 	echo "Darwin resolver attached a new RAM disk while the existing mount was low on space" >&2
 	exit 1
@@ -283,8 +343,9 @@ unset MOCK_TMP_FILESYSTEM MOCK_USABLE_LOG
 original_chord_tmpdir="${CHORD_TEST_TMPDIR-}"
 original_chord_tmpdir_set="${CHORD_TEST_TMPDIR+x}"
 export MOCK_DF_FAIL_PATH="$MOCK_DISK_DIR"
-if ! output="$(CHORD_TEST_TMPDIR="$MOCK_DISK_DIR" main --runner "$tmp/bin/runner" 2>"$tmp/explicit.err")" || [[ "$output" != "$MOCK_DISK_DIR" ]]; then
-	echo "available explicit CHORD_TEST_TMPDIR lost its normal selection semantics: $output" >&2
+if ! CHORD_TEST_TMPDIR="$MOCK_DISK_DIR" main --runner "$tmp/bin/runner" >"$tmp/explicit.out" 2>"$tmp/explicit.err" ||
+	! cmp -s "$tmp/explicit.out" <(printf '%s\n' "$MOCK_DISK_DIR"); then
+	echo "explicit CHORD_TEST_TMPDIR did not return only the selected directory" >&2
 	cat "$tmp/explicit.err" >&2
 	exit 1
 fi
@@ -525,7 +586,7 @@ MOCK_INFO_FAIL=0
 MOCK_INFO_FAIL_ONCE=0
 export MOCK_INFO_FAIL MOCK_INFO_FAIL_ONCE
 
-for field in DeviceNode VolumeUUID ParentWholeDisk APFSPhysicalStores; do
+for field in MountPoint DeviceNode VolumeUUID ParentWholeDisk APFSPhysicalStores APFSPhysicalStores.0.APFSPhysicalStore; do
 	rm -f "$MOCK_FAIL_FIELD_MARK"
 	before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
 	if ! MOCK_FAIL_FIELD_ONCE="$field" release_private_ram_disk "$output" 2>"$tmp/plutil-transient.err"; then
@@ -555,7 +616,7 @@ if MOCK_EJECT_FAIL=1 release_private_ram_disk "$output" 2>"$tmp/release.err"; th
 	echo "a failed release reported success" >&2
 	exit 1
 fi
-grep -qF "eject it manually with diskutil eject ${output}" "$tmp/release.err" || {
+grep -qF "diskutil eject ${output}" "$tmp/release.err" || {
 	echo "failed release does not say how to eject the private disk" >&2
 	cat "$tmp/release.err" >&2
 	exit 1
@@ -587,5 +648,52 @@ grep -qF 'stays attached; eject it manually with diskutil eject /dev/disk42' "$t
 [[ "$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$before_eject" ]] || { echo "a mount was ejected while verifying identity" >&2; exit 1; }
 [[ -d "$mount_point" ]] || { echo "unverifiable shared mount disappeared" >&2; exit 1; }
 unset MOCK_FAIL_FIELD
+
+rmdir "$mount_point"
+unset CHORD_TEST_TMPDIR
+uname() { printf 'Darwin\n'; }
+MOCK_REPORTED_SHARED_MOUNT="$tmp/other-mount" main --runner "$tmp/bin/runner" >"$tmp/private.out" 2>"$tmp/private.err"
+unset -f uname
+private=
+IFS= read -r -d '' private <"$tmp/private.out" || {
+	echo "runner creation did not return a NUL-delimited private volume identity" >&2
+	cat "$tmp/private.err" >&2
+	exit 1
+}
+[[ "$private" == "$tmp/volumes/${volume_name}-"* && -d "$private" ]] || {
+	echo "expected a newly created private mount: $private" >&2
+	exit 1
+}
+proof="$(printf '%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" "$MOCK_PHYSICAL_STORE")"
+cmp -s "$tmp/private.out" <(printf '%s\0%s\n' "$private" "$proof") || {
+	echo "private volume identity did not match the newly attached device" >&2
+	exit 1
+}
+[[ -z "$(ls -A "$owner_dir")" ]] || { echo "private ownership was persisted" >&2; exit 1; }
+
+before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
+if main --release-owned "$private" "" 2>"$tmp/refuse.err" ||
+	MOCK_STORE_COUNT=2 main --release-owned "$private" "$proof" 2>"$tmp/refuse.err" ||
+	MOCK_PHYSICAL_STORE=disk99 main --release-owned "$private" "$proof" 2>"$tmp/refuse.err" ||
+	MOCK_REPORTED_MOUNT="$tmp/other-mount" main --release-owned "$private" "$proof" 2>"$tmp/refuse.err"; then
+	echo "automatic release accepted missing proof or a changed mount or APFS store" >&2
+	exit 1
+fi
+[[ "$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$before_eject" ]] || { echo "a mismatched disk was ejected" >&2; exit 1; }
+if MOCK_REPLACE_ON_EJECT_UUID=00000000-0000-4000-8000-000000000099 main --release-owned "$private" "$proof" 2>"$tmp/replaced.err"; then
+	echo "automatic release did not detect a replacement after eject failed" >&2
+	exit 1
+fi
+[[ "$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$((before_eject + 1))" ]] || {
+	echo "automatic release retried eject after the volume UUID changed" >&2
+	exit 1
+}
+printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+MOCK_EJECT_KEEPS_MOUNT=1 main --release-owned "$private" "$proof"
+[[ "$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$((before_eject + 2))" &&
+	"$(tail -n 1 "$MOCK_EJECT_LOG")" == "/dev/$MOCK_PHYSICAL_STORE" && -d "$mount_point" ]] || {
+	echo "automatic release did not eject exactly the owned private device" >&2
+	exit 1
+}
 
 echo "Chord tempdir reuse and ownership tests passed"
