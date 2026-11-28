@@ -10,6 +10,7 @@ import (
 
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/privatefs"
+	"github.com/keakon/chord/internal/texttruncate"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -596,5 +597,5 @@ func truncateMailboxReplySummary(text string) string {
 	if len(text) <= maxLen {
 		return text
 	}
-	return text[:maxLen] + "..."
+	return texttruncate.Bytes(text, maxLen) + "..."
 }
