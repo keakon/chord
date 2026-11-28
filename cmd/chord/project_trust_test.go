@@ -699,8 +699,16 @@ func TestProjectSkillLoaderChecksDeclarationChanges(t *testing.T) {
 	if err := os.WriteFile(skillMD, []byte("---\nname: commit\ndescription: changed helper\n---\nbody\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := load(meta); err == nil {
+	_, err = load(meta)
+	if err == nil {
 		t.Fatal("a changed declaration must fail the loader")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, `skill "commit"`) || !strings.Contains(msg, "SKILL.md was added, removed or changed") {
+		t.Fatalf("missing skill or declaration mismatch: %v", err)
+	}
+	if strings.Contains(strings.ToLower(msg), "restart") {
+		t.Fatalf("skill load error should not request a restart: %v", err)
 	}
 
 	// A skill outside every authorized root is not project-controlled.

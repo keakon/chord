@@ -459,7 +459,7 @@ func newProjectSkillLoader(inputs trust.InputSet, trustState string) agent.Proje
 				return nil, err
 			}
 			if err := verifySkillSnapshot(*matched, snapshot); err != nil {
-				return nil, fmt.Errorf("skill %q: declaration no longer matches the project configuration %s: %w; restart chord to review it", meta.Name, trustState, err)
+				return nil, fmt.Errorf("skill %q: declaration no longer matches the project configuration %s: %w", meta.Name, trustState, err)
 			}
 			return snapshot.Load()
 		}
