@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -8,6 +9,50 @@ import (
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 )
+
+func TestLiveMailboxWakeAfterRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     SubAgentMailboxKind
+		report   bool
+		owner    string
+		cancel   bool
+		fail     bool
+		wantWake bool
+	}{
+		{name: "decision", kind: SubAgentMailboxKindDecisionRequired, wantWake: true},
+		{name: "blocked", kind: SubAgentMailboxKindBlocked, wantWake: true},
+		{name: "risk", kind: SubAgentMailboxKindRiskAlert, wantWake: true},
+		{name: "progress", kind: SubAgentMailboxKindProgress},
+		{name: "report only", kind: SubAgentMailboxKindCompleted, report: true},
+		{name: "owned", kind: SubAgentMailboxKindCompleted, owner: "owner-1"},
+		{name: "user cancelled", kind: SubAgentMailboxKindCompleted, cancel: true},
+		{name: "write failed", kind: SubAgentMailboxKindCompleted, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			a.activateLoadedSession(&loadedSessionState{SessionPath: a.SessionDir()})
+			if tc.cancel {
+				a.newTurn("")
+				a.dispatch(a.abortTurn(a.turn, true))
+			}
+			msg := &SubAgentMailboxMessage{
+				MessageID: "live-mail", AgentID: "worker-1", TaskID: "task-1",
+				Kind: tc.kind, Summary: "Sample result", ReportOnly: tc.report, OwnerAgentID: tc.owner,
+			}
+			if tc.fail {
+				msg.persistFailure = errors.New("mailbox write failed")
+			}
+			a.dispatch(Event{Type: EventSubAgentMailbox, Payload: msg})
+			if paused, awake := a.mailboxDeliveryPaused.Load(), a.currentTurn() != nil; awake != tc.wantWake || paused == tc.wantWake {
+				t.Fatalf("after delivery: awake=%v, paused=%v, want wake=%v", awake, paused, tc.wantWake)
+			}
+			if tc.wantWake && (len(a.pendingSubAgentMailboxes) != 1 || a.pendingSubAgentMailboxes[0].MessageID != msg.MessageID) {
+				t.Fatalf("wake did not stage its live result: %+v", a.pendingSubAgentMailboxes)
+			}
+		})
+	}
+}
 
 // TestIdleMailboxDrainWakesWithoutUserInput pins that every mailbox message
 // reaching an idle main opens its own turn: a background job result just as

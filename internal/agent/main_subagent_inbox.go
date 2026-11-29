@@ -73,7 +73,23 @@ func (a *MainAgent) enqueueSubAgentMailbox(msg SubAgentMailboxMessage) {
 		a.requeueSubAgentMailboxInMemory(msg)
 		return
 	}
+	a.deliverLiveSubAgentMailbox(msg)
+}
+
+func (a *MainAgent) deliverLiveSubAgentMailbox(msg SubAgentMailboxMessage) {
 	a.deliverSubAgentMailbox(msg)
+	// Restore replays through deliverSubAgentMailbox directly. Only a new
+	// durable result for main can release the restore hold.
+	if msg.Kind != SubAgentMailboxKindProgress && !msg.ReportOnly && strings.TrimSpace(msg.OwnerAgentID) == "" {
+		a.releaseMailboxRestoreHold()
+	}
+}
+
+func (a *MainAgent) releaseMailboxRestoreHold() {
+	if a.mailboxRestoreHeld {
+		a.mailboxRestoreHeld = false
+		a.mailboxDeliveryPaused.Store(false)
+	}
 }
 
 // deliverSubAgentMailbox routes an already-persisted mailbox message to its
@@ -300,18 +316,9 @@ func (a *MainAgent) handleSubAgentMailboxEvent(evt Event) {
 	// through the same path as a fresh message.
 	alreadyApplied := messageID != "" && !a.markSubAgentMailboxSeen(messageID)
 	if alreadyApplied {
-		a.deliverSubAgentMailbox(*msg)
+		a.deliverLiveSubAgentMailbox(*msg)
 	} else {
 		a.enqueueSubAgentMailbox(*msg)
-	}
-	// Restore replays directly into the queue, without dispatching this event.
-	// Only a new, actual completion addressed to main releases the restore
-	// hold; a worker's self-reported status or a child's notice to its parent
-	// must not start a main turn.
-	if a.mailboxWakeOnCompletion && msg.Kind == SubAgentMailboxKindCompleted &&
-		!msg.ReportOnly && strings.TrimSpace(msg.OwnerAgentID) == "" {
-		a.mailboxWakeOnCompletion = false
-		a.mailboxDeliveryPaused.Store(false)
 	}
 	if msg.Kind != SubAgentMailboxKindProgress && !a.mailboxDeliveryPaused.Load() {
 		a.drainSubAgentInbox()

@@ -162,9 +162,11 @@ func (a *MainAgent) finishSessionTakeoverConfirmation(result takeoverConfirmatio
 	} else {
 		a.questions.waiting = false
 		a.questionWaiting.Store(len(a.questions.waits) > 0)
+		// An idle source can still have durable mailbox results from draining.
+		// Restore its delivery policy without starting unrelated queued inputs.
 		hold := result.checkpoint.MailboxDeliveryHold
 		a.mailboxDeliveryPaused.Store(hold != "")
-		a.mailboxWakeOnCompletion = hold == recovery.MailboxHoldRestore
+		a.mailboxRestoreHeld = hold == recovery.MailboxHoldRestore
 	}
 	a.resumeTakeoverTasks()
 	a.reconcileWorkflowRuns()

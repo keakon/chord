@@ -195,7 +195,7 @@ func (a *MainAgent) captureMainPauseInputs(id recovery.TransferIdentity, frozenA
 	checkpoint := &recovery.SessionPauseCheckpoint{Identity: id, CheckpointID: rand.Text(), Paused: true, FrozenAt: frozenAt}
 	if a.mailboxDeliveryPaused.Load() {
 		checkpoint.MailboxDeliveryHold = recovery.MailboxHoldExplicitResume
-		if a.mailboxWakeOnCompletion {
+		if a.mailboxRestoreHeld {
 			checkpoint.MailboxDeliveryHold = recovery.MailboxHoldRestore
 		}
 	}

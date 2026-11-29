@@ -654,7 +654,7 @@ type MainAgent struct {
 	subAgentMailboxIDs       map[string]struct{} // session-scoped idempotency keys for persisted and live mailbox events
 	subAgentMailboxConsumed  map[string]struct{} // consumed mailbox IDs loaded once and updated with ack writes
 	mailboxDeliveryPaused    atomic.Bool
-	mailboxWakeOnCompletion  bool // event-loop-owned: a live completion may release a restore hold, not a cancellation hold
+	mailboxRestoreHeld       bool // owner-loop only; a live result can release only this hold
 	pendingSubAgentMailboxes []*SubAgentMailboxMessage
 	activeSubAgentMailboxes  []*SubAgentMailboxMessage
 	activeSubAgentMailbox    *SubAgentMailboxMessage

@@ -58,6 +58,139 @@ func dispatchWorkflowTestEvent(t *testing.T, a *MainAgent, kind string) {
 	}
 }
 
+func TestStartSavedWorkflowAfterRestoreWakesParentOnChildResult(t *testing.T) {
+	a, _ := scenarioAgent(t, scriptedStreamCall{resp: &message.Response{Content: "Result noted", StopReason: "stop"}})
+	configureNestedDelegationTestRuntime(a, 2)
+	a.agentConfigs["leaf"] = &config.AgentConfig{
+		Name: "leaf", Mode: config.AgentModeSubAgent,
+		Models: map[string][]string{"default": {"sample/leaf-model"}},
+	}
+	a.rebuildCachedSubAgents()
+	a.ruleset = permission.Ruleset{{Permission: "*", Pattern: "*", Action: permission.ActionAllow}}
+	a.tools.Register(tools.NewDelegateTool(a))
+	catalog := &workflow.Catalog{GlobalDir: t.TempDir()}
+	a.SetWorkflowCatalog(catalog)
+	def := &workflow.Definition{Version: 1, Name: "nested-check", Nodes: []workflow.Node{
+		{ID: "check", Agent: "worker", Prompt: "Delegate the check and report the result."},
+	}}
+	if err := catalog.Save("global", def.Name, def, false); err != nil {
+		t.Fatal(err)
+	}
+	parent := &blockingStreamProvider{calls: []scriptedStreamCall{
+		{resp: &message.Response{StopReason: "tool_use", ToolCalls: []message.ToolCall{{
+			ID: "delegate-leaf", Name: tools.NameDelegate, Args: json.RawMessage(`{"agent_type":"leaf","description":"Check the sample"}`),
+		}}}},
+		{resp: &message.Response{StopReason: "stop", Content: "Waiting for the child result."}},
+		{resp: &message.Response{StopReason: "tool_use", ToolCalls: []message.ToolCall{{
+			ID: "complete-check", Name: tools.NameComplete, Args: json.RawMessage(`{"summary":"Check complete"}`),
+		}}}},
+	}}
+	leaf := &blockingStreamProvider{
+		streamedCh: make(chan struct{}), releaseCh: make(chan struct{}),
+		calls: []scriptedStreamCall{{holdAfterStreams: true, resp: &message.Response{
+			StopReason: "tool_use", ToolCalls: []message.ToolCall{{
+				ID: "complete-leaf", Name: tools.NameComplete, Args: json.RawMessage(`{"summary":"Sample verified"}`),
+			}},
+		}}},
+	}
+	a.SetLLMFactory(func(_ string, refs []string, _ string) *llm.Client {
+		if slices.Contains(refs, "sample/leaf-model") {
+			return testLLMClientWithProvider(leaf)
+		}
+		return testLLMClientWithProvider(parent)
+	})
+	persistRestorableSession(t, a.SessionDir())
+	if err := a.RestoreSessionAtStartup(); err != nil {
+		t.Fatal(err)
+	}
+	prepareMainRequestDirectoryFixture(t, a)
+	ctx := startWorkflowTestLoop(t, a)
+	t.Cleanup(a.cancel)
+	runID, err := a.StartSavedWorkflow(def.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childReleased := false
+	for {
+		select {
+		case evt, ok := <-a.Events():
+			if !ok {
+				t.Fatal("event loop stopped before workflow completion")
+			}
+			changed, ok := evt.(WorkflowRunChangedEvent)
+			if !ok || changed.Progress.RunID != runID {
+				continue
+			}
+			if !childReleased && changed.Progress.NeedsResume == 1 {
+				close(leaf.releaseCh)
+				childReleased = true
+			}
+			if !changed.Progress.Terminal() {
+				continue
+			}
+			if !childReleased || changed.Progress.Status != workflow.RunStatusSucceeded {
+				t.Fatalf("workflow did not complete after the child woke its parent: %+v", changed.Progress)
+			}
+			requests, _ := parent.snapshot()
+			if len(requests) != 3 || !slices.ContainsFunc(requests[2], func(m message.Message) bool {
+				return m.Mailbox != nil && strings.Contains(m.Content, "Sample verified")
+			}) {
+				t.Fatalf("parent did not receive child result in its resumed request: %+v", requests)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatalf("workflow did not finish: %+v", a.workflowEngine.Snapshot(runID))
+		}
+	}
+}
+
+func TestStartSavedWorkflowFailureKeepsMailboxRestoreHold(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantError string
+		approved        bool
+	}{
+		{name: "confirmation denied", wantError: "not confirmed"},
+		{name: "run write failed", wantError: "persist workflow run", approved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			configureNestedDelegationTestRuntime(a, 1)
+			a.rebuildCachedSubAgents()
+			a.ruleset = permission.Ruleset{
+				{Permission: tools.NameDelegate, Pattern: "*", Action: permission.ActionAllow},
+				{Permission: tools.NameWorkflow, Pattern: "*", Action: permission.ActionAsk},
+			}
+			a.confirmFn = func(context.Context, string, string, []string, []string, []permission.Rule, []permission.Rule) (ConfirmResponse, error) {
+				return ConfirmResponse{Approved: tc.approved}, nil
+			}
+			catalog := &workflow.Catalog{GlobalDir: t.TempDir()}
+			a.SetWorkflowCatalog(catalog)
+			def := &workflow.Definition{Version: 1, Name: "sample-check", Nodes: []workflow.Node{
+				{ID: "check", Agent: "worker", Prompt: "Check the sample."},
+			}}
+			if err := catalog.Save("global", def.Name, def, false); err != nil {
+				t.Fatal(err)
+			}
+			persistRestorableSession(t, a.SessionDir())
+			if err := a.RestoreSessionAtStartup(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.approved {
+				if err := os.WriteFile(filepath.Join(a.SessionDir(), "workflows"), []byte("blocked"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			startWorkflowTestLoop(t, a)
+			if id, err := a.StartSavedWorkflow(def.Name); id != "" || err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("StartSavedWorkflow = %q, %v; want %q error", id, err, tc.wantError)
+			}
+			if !a.mailboxDeliveryPaused.Load() || a.currentTurn() != nil {
+				t.Fatal("failed workflow start released the mailbox restore hold")
+			}
+		})
+	}
+}
+
 func TestWorkflowSwitchChangesRunDirectory(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	old, next := a.SessionDir(), t.TempDir()

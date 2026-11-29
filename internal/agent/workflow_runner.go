@@ -82,7 +82,9 @@ func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
 			return "", err
 		}
 	}
-	r, err := a.callWorkflow(ctx, &workflowControlPayload{SessionDir: session, Epoch: epoch, Action: "start", Definition: def, Inputs: inputs})
+	r, err := a.callWorkflow(ctx, &workflowControlPayload{
+		SessionDir: session, Epoch: epoch, Action: "start", UserStart: true, Definition: def, Inputs: inputs,
+	})
 	if err != nil {
 		return "", err
 	}

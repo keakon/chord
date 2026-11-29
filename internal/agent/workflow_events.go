@@ -42,6 +42,7 @@ type workflowControlPayload struct {
 	Epoch      uint64
 	Ctx        context.Context
 	Action     string
+	UserStart  bool
 	Definition *workflow.Definition
 	Inputs     map[string]json.RawMessage
 	RunID      string
@@ -235,6 +236,9 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 				var runID string
 				runID, result.Err = a.workflowEngine.CreateRun(payload.Definition, payload.Inputs)
 				if result.Err == nil {
+					if payload.UserStart {
+						a.releaseMailboxRestoreHold()
+					}
 					a.setInitialWorkflowSessionTitle(payload.Definition.Name)
 					a.publishWorkflowProgress(false)
 					a.dispatchWorkflowRuns()

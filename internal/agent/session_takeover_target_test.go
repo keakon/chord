@@ -164,36 +164,44 @@ func TestSessionTakeoverIdleMainPreservesMailboxDeliveryPolicy(t *testing.T) {
 			if err := target.ConfirmSessionTakeover(ctx, target.takeoverActivation(checkpoint)); err != nil {
 				t.Fatal(err)
 			}
-			wantPaused := tc.hold != ""
-			wantWake := tc.hold == recovery.MailboxHoldRestore
-			if target.mailboxDeliveryPaused.Load() != wantPaused || target.mailboxWakeOnCompletion != wantWake {
-				t.Fatalf("takeover restored mailbox paused=%v wake=%v; want %v/%v",
-					target.mailboxDeliveryPaused.Load(), target.mailboxWakeOnCompletion, wantPaused, wantWake)
-			}
 			if tc.hold != "" {
-				if target.currentTurn() != nil {
-					t.Fatal("takeover started a request while mailbox delivery was held")
-				}
-				if state := target.WaitingSubAgentMailboxMessages(); len(state) != 1 || state[0].MessageID != rows[0].MessageID {
+				if state := target.WaitingSubAgentMailboxMessages(); !target.mailboxDeliveryPaused.Load() || target.currentTurn() != nil ||
+					len(state) != 1 || state[0].MessageID != rows[0].MessageID {
 					t.Fatalf("takeover did not preserve the source mailbox hold: %+v", state)
 				}
 			}
-			if queuedInput != "" {
-				if state := target.InputQueueSnapshot(); state == nil || !state.RestoredHeld {
-					t.Fatal("takeover released the separate restored input hold")
+			switch tc.hold {
+			case recovery.MailboxHoldRestore:
+				live := backgroundResultPayload(target.instanceID, "live-job", "Check the results")
+				live.SessionDir = target.SessionDir()
+				if !target.sendEventUntil(Event{Type: EventJobFinished, SourceID: target.instanceID, Payload: live}, ctx.Done()) {
+					t.Fatal("could not send the live job result")
+				}
+			case recovery.MailboxHoldExplicitResume:
+				target.ContinueFromContext()
+			}
+			waitForBlockingStreamProviderCalls(t, provider, 1)
+			calls, _ := provider.snapshot()
+			var copies int
+			for _, msg := range calls[0] {
+				if msg.Kind == message.KindBackgroundResult && msg.Mailbox != nil && msg.Mailbox.MessageID == rows[0].MessageID {
+					copies++
 				}
 			}
-			if tc.hold == "" {
-				waitForBlockingStreamProviderCalls(t, provider, 1)
-				calls, _ := provider.snapshot()
-				var copies int
-				for _, msg := range calls[0] {
-					if msg.Kind == message.KindBackgroundResult && msg.Mailbox != nil && msg.Mailbox.MessageID == rows[0].MessageID {
-						copies++
-					}
+			if copies != 1 {
+				t.Fatalf("first target request had %d copies of the saved result, want 1", copies)
+			}
+			if queuedInput != "" {
+				if !containsBackgroundResultContent(calls[0], "Check the results") {
+					t.Fatal("first target request did not include the result that released the restore hold")
 				}
-				if copies != 1 {
-					t.Fatalf("first target request had %d copies of the saved result, want 1", copies)
+				if state := target.InputQueueSnapshot(); state == nil || !state.RestoredHeld {
+					t.Fatal("mailbox wake released the separate restored input hold")
+				}
+				for _, msg := range calls[0] {
+					if msg.InputID == queuedInput {
+						t.Fatal("mailbox wake dispatched restored user input")
+					}
 				}
 			}
 		})

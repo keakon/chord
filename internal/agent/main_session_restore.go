@@ -834,7 +834,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.restoreQuestions(loaded.Messages)
 	a.installContextNoticePresence(loaded.Messages)
 	a.mailboxDeliveryPaused.Store(true)
-	a.mailboxWakeOnCompletion = true
+	a.mailboxRestoreHeld = loaded.Takeover == nil
 	// Activation replaces the session: the replaced session's in-memory
 	// mailbox pipeline is dropped wholesale (see
 	// resetSubAgentMailboxRuntime); the mailbox ids and queues are rebuilt
