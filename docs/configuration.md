@@ -895,6 +895,10 @@ The changes that require confirmation are:
   extraction is enabled. Chord may send eligible prior project sessions to the
   named `memory.model_pool` or, when no dedicated pool is set, to the current
   main agent model pool.
+- Enabling thinking translation, changing its model pool while it is enabled,
+  or changing the pool used for durable context compaction. Chord sends a
+  preview of assistant thinking for translation and conversation history for
+  compaction.
 - Changes to an enabled hosted tool's effective settings, such as its prompt,
   provider declaration, request options, or model pool. The prompt names the
   tool, affected targets, and kind of change without showing the hosted prompt,

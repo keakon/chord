@@ -120,7 +120,7 @@ chord
 - [快速开始](./docs/quickstart_CN.md)：安装、接入模型，完成第一个任务
 - [使用指南](./docs/usage_CN.md)：日常操作、恢复和接管会话、长任务和并行工作
 - [模型配置](./docs/model-configs_CN.md) · [配置示例](./docs/examples/index_CN.md)：接入模型或自定义网关
-- [权限与安全](./docs/permissions-and-safety_CN.md)：决定哪些操作需要确认
+- [权限与安全](./docs/permissions-and-safety_CN.md)：决定哪些操作需要确认，审查项目配置改动
 - [扩展与定制](./docs/customization_CN.md)：配置多 Agent、[加载改过的技能](./docs/customization_CN.md#自己加载-skill)、设置[代码诊断和 Python 环境发现](./docs/customization_CN.md#lsp)及接入外部工具
 - [Headless 集成](./docs/headless_CN.md)：通过 `chord headless` 从其他入口操控
 - [ACP Agent 模式](./docs/acp_CN.md)：通过 `chord acp` 让 ACP 客户端（如 Zed）直接调用 Chord

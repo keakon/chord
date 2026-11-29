@@ -26,7 +26,7 @@ func (a *MainAgent) thinkingTranslationService() *thinkingtranslate.Service {
 		return a.thinkingTranslateSvc
 	}
 
-	cfg := effectiveThinkingTranslationConfig(a.globalConfig, a.projectConfig)
+	cfg := config.EffectiveThinkingTranslation(a.globalConfig, a.projectConfig)
 	if cfg == nil {
 		return nil
 	}
@@ -65,16 +65,6 @@ func (a *MainAgent) thinkingTranslationService() *thinkingtranslate.Service {
 
 	a.thinkingTranslateSvc = svc
 	return svc
-}
-
-func effectiveThinkingTranslationConfig(globalCfg, projectCfg *config.Config) *config.ThinkingTranslationConfig {
-	if projectCfg != nil && projectCfg.ThinkingTranslation != nil {
-		return projectCfg.ThinkingTranslation
-	}
-	if globalCfg != nil && globalCfg.ThinkingTranslation != nil {
-		return globalCfg.ThinkingTranslation
-	}
-	return nil
 }
 
 func (a *MainAgent) newThinkingTranslator(poolName string) (*thinkingtranslate.LLMTranslator, error) {

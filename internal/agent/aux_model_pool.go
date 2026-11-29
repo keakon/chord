@@ -17,18 +17,10 @@ func (a *MainAgent) resolveConfiguredModelPool(poolName string) ([]string, error
 	if poolName == "" {
 		return nil, fmt.Errorf("model pool name is required")
 	}
-	var sawConfig bool
-	for _, cfg := range []*config.Config{a.projectConfig, a.globalConfig} {
-		if cfg == nil {
-			continue
-		}
-		sawConfig = true
-		refs := trimModelPoolRefs(cfg.ModelPools[poolName])
-		if len(refs) > 0 {
-			return refs, nil
-		}
+	if refs := config.AuxModelPoolRefs(a.globalConfig, a.projectConfig, poolName); len(refs) != 0 {
+		return refs, nil
 	}
-	if !sawConfig {
+	if a.globalConfig == nil && a.projectConfig == nil {
 		return nil, fmt.Errorf("config not available for model pool %q", poolName)
 	}
 	return nil, fmt.Errorf("model pool %q is not defined or empty", poolName)
@@ -39,15 +31,7 @@ func (a *MainAgent) resolveConfiguredModelPool(poolName string) ([]string, error
 // means no pool was configured at all; it is the single source of the
 // project-then-global precedence every aux pool consumer shares.
 func (a *MainAgent) configuredAuxPoolName(poolName func(*config.Config) string) string {
-	for _, cfg := range []*config.Config{a.projectConfig, a.globalConfig} {
-		if cfg == nil {
-			continue
-		}
-		if pool := strings.TrimSpace(poolName(cfg)); pool != "" {
-			return pool
-		}
-	}
-	return ""
+	return config.SelectAuxModelPoolName(a.globalConfig, a.projectConfig, poolName)
 }
 
 // configuredAuxModelPoolRefs resolves a named aux model pool, preferring the
@@ -65,18 +49,6 @@ func (a *MainAgent) configuredAuxModelPoolRefs(poolName func(*config.Config) str
 		return nil, true, err
 	}
 	return refs, true, nil
-}
-
-func trimModelPoolRefs(refs []string) []string {
-	out := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		ref = strings.TrimSpace(ref)
-		if ref == "" {
-			continue
-		}
-		out = append(out, ref)
-	}
-	return out
 }
 
 func (a *MainAgent) newAuxModelPoolClient(refs []string, timeout time.Duration, outputMax int, selectedIdx int) (*llm.Client, error) {

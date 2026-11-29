@@ -22,6 +22,7 @@ func writeTrustSkill(t *testing.T, path, body string) {
 }
 
 func TestTrustDisclosureHidesCredentialsAndTerminalControls(t *testing.T) {
+	writeGlobalConfigForTrustTest(t)
 	root := t.TempDir()
 	writeProjectConfigForTrustTest(t, root, `mcp:
   sample:

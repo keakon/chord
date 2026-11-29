@@ -126,12 +126,12 @@ func TestThinkingTranslationServiceUsesProjectConfigOverride(t *testing.T) {
 		return newAuxModelPoolTestClient("openai", strings.TrimPrefix(providerModel, "openai/")), providerModel, 8192, nil
 	}
 
-	cfg := effectiveThinkingTranslationConfig(a.globalConfig, a.projectConfig)
+	cfg := config.EffectiveThinkingTranslation(a.globalConfig, a.projectConfig)
 	if cfg == nil {
-		t.Fatal("effectiveThinkingTranslationConfig() = nil, want project override")
+		t.Fatal("EffectiveThinkingTranslation() = nil, want project override")
 	}
 	if cfg.TargetLanguage != "zh-Hans" || cfg.ModelPool != "project-pool" {
-		t.Fatalf("effectiveThinkingTranslationConfig() = %+v, want project override", cfg)
+		t.Fatalf("EffectiveThinkingTranslation() = %+v, want project override", cfg)
 	}
 	if svc := a.thinkingTranslationService(); svc == nil {
 		t.Fatal("thinkingTranslationService() = nil, want initialized service")

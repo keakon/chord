@@ -487,3 +487,153 @@ func TestRiskCommandBaselineIgnoresCwdProjectCommands(t *testing.T) {
 		t.Fatalf("project commands must not be treated as overriding a global baseline: hazards=%v unreadable=%v", risk.Hazards, risk.Unreadable)
 	}
 }
+
+func TestRiskProjectThinkingTranslationRouting(t *testing.T) {
+	const baseline = trustModelProviders + `
+model_pools:
+  default: [sample/test-model@fast]
+  translation: [alternate/test-model]
+`
+	for _, tc := range []struct {
+		name    string
+		global  string
+		project string
+		reason  string
+		detail  string
+	}{
+		{
+			name:    "enable from unset",
+			project: "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			reason:  "enables thinking translation request routing",
+			detail:  `thinking translation may send assistant thinking blocks to model pool "translation" (["alternate/test-model"])`,
+		},
+		{
+			name:    "enable by defining previously missing pool",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: delayed}\n",
+			project: "model_pools: {delayed: [alternate/test-model]}\n",
+			reason:  "enables thinking translation request routing",
+			detail:  `thinking translation may send assistant thinking blocks to model pool "delayed" (["alternate/test-model"])`,
+		},
+		{
+			name:    "change pool with complete project block",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			project: "thinking_translation: {target_language: ja, model_pool: default}\n",
+			reason:  "changes thinking translation request routing",
+			detail:  `model pool "default" (["sample/test-model@fast"]) (previously model pool "translation" (["alternate/test-model"]))`,
+		},
+		{
+			name:    "redirect inherited global translation via project pool",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			project: "model_pools: {translation: ['', ' sample/test-model@fast ']}\n",
+			reason:  "changes thinking translation request routing",
+			detail:  `model pool "translation" (["sample/test-model@fast"]) (previously model pool "translation" (["alternate/test-model"]))`,
+		},
+		{
+			name:    "partial block with only pool disables over global target language",
+			global:  "thinking_translation: {target_language: zh-Hans}\n",
+			project: "thinking_translation: {model_pool: translation}\n",
+		},
+		{
+			name:    "partial block with only target language disables over enabled global",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			project: "thinking_translation: {target_language: ja}\n",
+		},
+		{
+			name:    "disable translation with null",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			project: "thinking_translation: null\n",
+		},
+		{
+			name:    "disable translation with empty pool",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			project: "thinking_translation: {target_language: zh-Hans, model_pool: \"\"}\n",
+		},
+		{
+			name:    "non-routing translation fields unchanged pool",
+			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
+			project: "thinking_translation: {target_language: ja, model_pool: ' translation ', max_chars: 500}\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			risk := checkProjectRiskGate(t, baseline+tc.global, tc.project, tc.reason != "")
+			if tc.reason != "" {
+				assertProjectRiskDetail(t, risk, tc.reason, tc.detail)
+			}
+		})
+	}
+}
+
+func TestRiskProjectCompactionRouting(t *testing.T) {
+	const baseline = trustModelProviders + `
+model_pools:
+  default: [sample/test-model@fast]
+  compact: [alternate/test-model]
+`
+	for _, tc := range []struct {
+		name    string
+		global  string
+		project string
+		reason  string
+		detail  string
+	}{
+		{
+			name:    "route compaction to dedicated pool",
+			project: "context: {compaction: {model_pool: compact}}\n",
+			reason:  "changes context compaction request routing",
+			detail:  `model pool "compact" (["alternate/test-model"]) (previously the current main agent model pool)`,
+		},
+		{
+			name:    "switch compaction between pools with sanitized threshold",
+			global:  "context: {compaction: {model_pool: compact, threshold: 0.75}}\n",
+			project: "context: {compaction: {model_pool: default, threshold: -1}}\n",
+			reason:  "changes context compaction request routing",
+			detail:  `model pool "default" (["sample/test-model@fast"]) (previously model pool "compact" (["alternate/test-model"]))`,
+		},
+		{
+			name:    "clear dedicated compaction pool back to main pool",
+			global:  "context: {compaction: {model_pool: compact}}\n",
+			project: "context: {compaction: {model_pool: \"\"}}\n",
+			reason:  "changes context compaction request routing",
+			detail:  `the current main agent model pool (previously model pool "compact" (["alternate/test-model"]))`,
+		},
+		{
+			name:    "redirect dedicated compaction pool targets with trim",
+			global:  "context: {compaction: {model_pool: compact}}\n",
+			project: "model_pools: {compact: [' ', ' sample/test-model@fast ']}\n",
+			reason:  "changes context compaction request routing",
+			detail:  `model pool "compact" (["sample/test-model@fast"]) (previously model pool "compact" (["alternate/test-model"]))`,
+		},
+		{
+			name:    "sanitized invalid threshold keeps global compaction pool unchanged",
+			global:  "context: {compaction: {model_pool: compact, threshold: 0.75}}\n",
+			project: "context: {compaction: {threshold: -1}}\n",
+		},
+		{
+			name:    "non-routing compaction tuning",
+			global:  "context: {compaction: {model_pool: compact}}\n",
+			project: "context: {compaction: {model_pool: ' compact ', threshold: 0.7, profile: archival, retain_recent_tokens: 4096}}\n",
+		},
+		{
+			name:    "unset compaction pool with tuning override",
+			project: "context: {compaction: {threshold: 0.7, profile: archival}}\n",
+		},
+		{
+			name:    "unavailable compaction route cannot send requests",
+			project: "context: {compaction: {model_pool: missing}}\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			risk := checkProjectRiskGate(t, baseline+tc.global, tc.project, tc.reason != "")
+			if tc.reason != "" {
+				assertProjectRiskDetail(t, risk, tc.reason, tc.detail)
+			}
+		})
+	}
+
+	t.Run("unrelated pool change does not trigger compaction routing hazard", func(t *testing.T) {
+		risk := checkProjectRiskGate(t, baseline+"context: {compaction: {model_pool: compact}}\n", "model_pools: {default: [alternate/test-model]}\n", true)
+		if containsHazard(risk.Hazards, "changes context compaction") {
+			t.Fatalf("unexpected compaction hazard for unrelated pool change: %+v", risk.Hazards)
+		}
+	})
+}

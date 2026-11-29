@@ -7,6 +7,7 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/llm"
 )
 
@@ -38,7 +39,7 @@ type hostedPoolConstructionFailure struct {
 // rather than falling back to the caller's pool.
 func (a *MainAgent) buildHostedPoolSnapshot(poolName string, modelPools map[string][]string) (*hostedPoolSnapshot, error) {
 	refs, exists := modelPools[poolName]
-	refs = trimModelPoolRefs(refs)
+	refs = config.TrimModelPoolRefs(refs)
 	if !exists {
 		return nil, fmt.Errorf("model pool %q is not defined", poolName)
 	}

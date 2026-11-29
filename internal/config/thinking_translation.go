@@ -19,3 +19,14 @@ type ThinkingTranslationConfig struct {
 	ModelPool      string `json:"model_pool,omitempty" yaml:"model_pool,omitempty"`
 	MaxChars       int    `json:"max_chars,omitzero" yaml:"max_chars,omitempty"`
 }
+
+// EffectiveThinkingTranslation selects the whole project block when present.
+func EffectiveThinkingTranslation(merged, project *Config) *ThinkingTranslationConfig {
+	if project != nil && project.ThinkingTranslation != nil {
+		return project.ThinkingTranslation
+	}
+	if merged != nil {
+		return merged.ThinkingTranslation
+	}
+	return nil
+}

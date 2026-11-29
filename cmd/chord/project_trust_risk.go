@@ -94,7 +94,7 @@ func assessProjectTrustRisk(globalPath string, globalData []byte, contentRoot, w
 			if loadErr != nil {
 				risk.Unreadable = true
 			} else {
-				risk.Hazards = append(risk.Hazards, compareConfigHazards(base.config, applied.Config)...)
+				risk.Hazards = append(risk.Hazards, compareConfigHazards(base.config, applied.Config, applied.Project)...)
 				for i := range risk.Hazards {
 					if risk.Hazards[i].Path == "" {
 						risk.Hazards[i].Path = config.ProjectConfigPath(contentRoot)
@@ -192,7 +192,7 @@ func buildRiskBaseline(globalPath string, globalData []byte, contentRoot, workDi
 
 // compareConfigHazards reports only capability-bearing sections. Cosmetic or
 // model-behaviour fields in the project layer do not require trust.
-func compareConfigHazards(base, applied *config.Config) []projectTrustHazard {
+func compareConfigHazards(base, applied, appliedProject *config.Config) []projectTrustHazard {
 	if base == nil || applied == nil {
 		return []projectTrustHazard{{Text: "config declaration could not be compared"}}
 	}
@@ -288,6 +288,12 @@ func compareConfigHazards(base, applied *config.Config) []projectTrustHazard {
 	}
 	out = append(out, compareModelPoolHazards(base.ModelPools, applied.ModelPools)...)
 	if hazard, changed := compareMemoryHazard(base, applied); changed {
+		out = append(out, hazard)
+	}
+	if hazard, changed := compareThinkingTranslationHazard(base, applied, appliedProject); changed {
+		out = append(out, hazard)
+	}
+	if hazard, changed := compareCompactionHazard(base, applied, appliedProject); changed {
 		out = append(out, hazard)
 	}
 	out = append(out, compareHostedToolHazards(base, applied)...)

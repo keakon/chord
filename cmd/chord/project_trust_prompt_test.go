@@ -96,6 +96,7 @@ func TestProjectTrustPromptForTrustOnceCannotRememberAuthorization(t *testing.T)
 }
 
 func TestProjectTrustPromptShowsCapabilityDetails(t *testing.T) {
+	writeGlobalConfigForTrustTest(t)
 	root := t.TempDir()
 	writeProjectConfigForTrustTest(t, root, `mcp:
   sample:
