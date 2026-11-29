@@ -7,7 +7,6 @@ import (
 	"github.com/keakon/lipgloss/v2"
 
 	"github.com/keakon/chord/internal/agent"
-	"github.com/keakon/chord/internal/tui/terminaltext"
 	uitheme "github.com/keakon/chord/internal/tui/theme"
 )
 
@@ -46,7 +45,7 @@ func TestSidebarRowsRenderStateAsIconOnly(t *testing.T) {
 		{"idle", "idle"},
 		{"", "unknown"},
 	} {
-		line, _ := sidebarEntryText(SidebarEntry{ID: "worker", TaskDesc: "ship tests", Status: tc.status}, false, 60)
+		line := sidebarEntryText(SidebarEntry{ID: "worker", TaskDesc: "ship tests", Status: tc.status}, false, 60)
 		if !strings.HasPrefix(line, "  "+statusIndicator(tc.status)+" ship tests") {
 			t.Fatalf("status %q row = %q, want icon and name", tc.status, line)
 		}
@@ -73,43 +72,23 @@ func TestSidebarSnapshotOverridesStatusCache(t *testing.T) {
 	}
 }
 
-func TestSidebarReasonLayout(t *testing.T) {
-	for _, width := range []int{40, 24, 12, 4, 3, 1, 0} {
-		for _, depth := range []int{0, 1, 8} {
-			entry := SidebarEntry{ID: "worker", TaskDesc: "检查数据库迁移 and compatibility", Status: "waiting_main", TreeDepth: depth, AwaitingOwnerReason: "\x1b[31mNeed\n a\tdecision\x1b[0m \x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\"}
-			line, reason := sidebarEntryText(entry, true, width)
-			for _, text := range []string{line, reason} {
-				if lipgloss.Width(text) > width || strings.ContainsAny(text, "\x1b\n\t") {
-					t.Fatalf("width=%d text=%q", width, text)
-				}
-			}
-			if width == 40 && !strings.Contains(line, "检查数据库迁移") {
-				t.Fatalf("missing task name: %q", line)
-			}
-			if reason != "" && strings.TrimSpace(reason) == "" {
-				t.Fatal("blank reason row")
-			}
-			entry.Status = "waiting_descendant"
-			_, reason = sidebarEntryText(entry, false, width)
-			if reason != "" {
-				t.Fatal("child wait showed owner reason")
-			}
-		}
-	}
-}
-
-func TestSidebarReasonRowOwnershipAndFocusOrder(t *testing.T) {
+func TestSidebarWaitingMainRendersSingleRow(t *testing.T) {
 	s := NewSidebar(uitheme.Default())
-	s.Update([]agent.SubAgentInfo{{InstanceID: "worker", State: "waiting_main", TaskDesc: "Migration", AwaitingOwnerReason: "Choose null handling"}}, "worker", "orchestrator")
+	s.Update([]agent.SubAgentInfo{{
+		InstanceID:  "worker",
+		State:       string(agent.SubAgentStateWaitingMain),
+		TaskDesc:    "Migration",
+		LastSummary: "Choose null handling",
+	}}, "worker", "orchestrator")
 	lines := s.buildInfoPanelRenderedLines(40)
-	if len(lines) != 3 || lines[1].AgentID != "worker" || lines[2].AgentID != "worker" || !strings.Contains(terminaltext.StripANSI(lines[2].Text), "Choose null handling") {
+	if len(lines) != 2 || lines[0].AgentID != "main" || lines[1].AgentID != "worker" {
 		t.Fatalf("rows=%+v", lines)
+	}
+	if got := len(s.buildLines(40)); got != 2 {
+		t.Fatalf("buildLines count=%d, want 2", got)
 	}
 	if strings.Join(s.AgentIDs(), ",") != "main,worker" {
 		t.Fatalf("focus order=%v", s.AgentIDs())
-	}
-	if !strings.Contains(terminaltext.StripANSI(s.ViewCompact(40)), "Choose null handling") {
-		t.Fatal("compact omitted reason")
 	}
 }
 
@@ -117,10 +96,10 @@ func TestSidebarDefaultPanelPreservesNestedNames(t *testing.T) {
 	rowWidth := rightPanelWidth - 2 - 2
 	for _, state := range []string{string(agent.SubAgentStateWaitingMain), string(agent.SubAgentStateWaitingDescendant)} {
 		for _, depth := range []int{1, 2, 3} {
-			entry := SidebarEntry{ID: "worker", TaskDesc: "Implement API", Status: state, TreeDepth: depth, AwaitingOwnerReason: "Choose an interface"}
-			line, reason := sidebarEntryText(entry, false, rowWidth)
-			if lipgloss.Width(line) > rowWidth || lipgloss.Width(reason) > rowWidth {
-				t.Fatalf("state=%s depth=%d exceeds row width: %q / %q", state, depth, line, reason)
+			entry := SidebarEntry{ID: "worker", TaskDesc: "Implement API", Status: state, TreeDepth: depth}
+			line := sidebarEntryText(entry, false, rowWidth)
+			if lipgloss.Width(line) > rowWidth {
+				t.Fatalf("state=%s depth=%d exceeds row width: %q", state, depth, line)
 			}
 			prefix := sidebarIndicator(state, false) + " " + sidebarTreePrefix(entry)
 			name := strings.TrimPrefix(line, prefix)
@@ -129,9 +108,6 @@ func TestSidebarDefaultPanelPreservesNestedNames(t *testing.T) {
 			}
 			if depth > 1 && !strings.Contains(line, entry.TaskDesc) {
 				t.Fatalf("state=%s depth=%d should retain the nested task name: %q", state, depth, line)
-			}
-			if reason != "" && len(reason)-len(strings.TrimLeft(reason, " ")) != lipgloss.Width(prefix) {
-				t.Fatalf("reason is not aligned with name: %q / %q", line, reason)
 			}
 		}
 	}

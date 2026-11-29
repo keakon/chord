@@ -306,9 +306,9 @@ func TestClickBlockErrorFocusesForCopy(t *testing.T) {
 	}
 }
 
-func TestClickInfoPanelOwnerReasonAndCollapse(t *testing.T) {
+func TestClickInfoPanelWaitingAgentAndCollapse(t *testing.T) {
 	backend := newInfoPanelAgent()
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "worker", State: "waiting_main", TaskDesc: "Migration", AwaitingOwnerReason: "Choose null handling"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "worker", State: "waiting_main", TaskDesc: "Migration"}}
 	m := NewModelWithSize(backend, 160, 60)
 	m.refreshSidebar()
 	m.layout = m.generateLayout(m.width, m.height)
@@ -319,18 +319,18 @@ func TestClickInfoPanelOwnerReasonAndCollapse(t *testing.T) {
 			rows = append(rows, hit.startY)
 		}
 	}
-	if len(rows) != 2 {
+	if len(rows) != 1 {
 		t.Fatalf("worker hit rows=%v", rows)
 	}
-	_, _ = m.Update(tea.MouseClickMsg{X: m.layout.infoPanel.Min.X + 1, Y: m.layout.infoPanel.Min.Y + rows[1], Button: tea.MouseLeft})
+	_, _ = m.Update(tea.MouseClickMsg{X: m.layout.infoPanel.Min.X + 1, Y: m.layout.infoPanel.Min.Y + rows[0], Button: tea.MouseLeft})
 	if m.focusedAgentID != "worker" || backend.focused != "worker" {
-		t.Fatal("reason click did not focus worker")
+		t.Fatal("row click did not focus worker")
 	}
 	m.infoPanelCollapsedSections[infoPanelSectionAgents] = true
 	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.viewport.height)
 	for _, hit := range m.infoPanelHitBoxes {
 		if hit.agentID == "worker" {
-			t.Fatal("collapsed reason hitbox remains")
+			t.Fatal("collapsed agent hitbox remains")
 		}
 	}
 }
@@ -338,7 +338,7 @@ func TestClickInfoPanelOwnerReasonAndCollapse(t *testing.T) {
 func TestSubAgentDisplayInvalidationOnlyRefreshesCurrentSnapshot(t *testing.T) {
 	backend := newInfoPanelAgent()
 	m := NewModel(backend)
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_main", AwaitingOwnerReason: "old reason"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_main"}}
 	m.refreshSidebar()
 	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "current", State: "running"}}
 	beforeBlocks := len(m.viewport.blocks)
@@ -356,14 +356,14 @@ func TestSubAgentDisplayInvalidationOnlyRefreshesCurrentSnapshot(t *testing.T) {
 	}
 }
 
-func TestSessionRestoreRefreshesOwnerReasonWithoutRequestEvent(t *testing.T) {
+func TestSessionRestoreRefreshesAgentsSnapshot(t *testing.T) {
 	backend := newInfoPanelAgent()
 	m := NewModel(backend)
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_main", AwaitingOwnerReason: "old reason"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_main", TaskDesc: "old task"}}
 	m.refreshSidebar()
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "restored", State: "waiting_main", AwaitingOwnerReason: "restored reason"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "restored", State: "waiting_main", TaskDesc: "restored task"}}
 	m.handleAgentEvent(agentEventMsg{event: agent.SessionRestoredEvent{}})
-	if got := terminaltext.StripANSI(m.sidebar.ViewCompact(50)); strings.Contains(got, "old reason") || !strings.Contains(got, "restored reason") {
+	if got := terminaltext.StripANSI(m.sidebar.ViewCompact(50)); strings.Contains(got, "old task") || !strings.Contains(got, "restored task") {
 		t.Fatalf("restored sidebar=%q", got)
 	}
 }

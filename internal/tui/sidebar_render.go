@@ -198,7 +198,7 @@ func (s Sidebar) buildInfoPanelRenderedLines(innerWidth int) []sidebarRenderedLi
 	var lines []sidebarRenderedLine
 	for _, entry := range s.agents {
 		isFocused := s.isFocused(entry.ID)
-		line, reason := sidebarEntryText(entry, isFocused, innerWidth)
+		line := sidebarEntryText(entry, isFocused, innerWidth)
 
 		if isFocused {
 			// Keep the pointer visible even when the agent color matches the panel.
@@ -214,13 +214,6 @@ func (s Sidebar) buildInfoPanelRenderedLines(innerWidth int) []sidebarRenderedLi
 			line = currentStyles.InfoPanelLineBg.Width(innerWidth).Render(infoPanelAgentRowStyle(entry, false).Render(line))
 		}
 		lines = append(lines, sidebarRenderedLine{Text: line, AgentID: entry.ID})
-		if reason != "" {
-			style := currentStyles.InfoPanelDim
-			if isFocused {
-				style = currentStyles.InfoPanelAgentFocusedStyle.Foreground(currentStyles.InfoPanelDim.GetForeground())
-			}
-			lines = append(lines, sidebarRenderedLine{Text: style.Width(innerWidth).Render(reason), AgentID: entry.ID})
-		}
 	}
 	return lines
 }
@@ -232,7 +225,7 @@ func (s Sidebar) buildLines(innerWidth int) []string {
 	var lines []string
 	for _, entry := range s.agents {
 		isFocused := s.isFocused(entry.ID)
-		line, reason := sidebarEntryText(entry, isFocused, innerWidth)
+		line := sidebarEntryText(entry, isFocused, innerWidth)
 
 		if isFocused {
 			line = sidebarEntryStyle(entry, true).Width(innerWidth).Render(line)
@@ -240,9 +233,6 @@ func (s Sidebar) buildLines(innerWidth int) []string {
 			line = sidebarEntryStyle(entry, false).Width(innerWidth).Render(line)
 		}
 		lines = append(lines, line)
-		if reason != "" {
-			lines = append(lines, sidebarEntryStyle(entry, isFocused).Width(innerWidth).Render(reason))
-		}
 
 		files := entry.EditedFiles
 		const maxFiles = 3

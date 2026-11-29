@@ -212,12 +212,6 @@ func (a *MainAgent) createAgentRequest(sub *SubAgent, payload tools.AgentRequest
 	if sub == nil {
 		return nil, fmt.Errorf("missing request source")
 	}
-	requestViewChanged := false
-	defer func() {
-		if requestViewChanged {
-			a.emitToTUI(SubAgentDisplayChangedEvent{})
-		}
-	}()
 	a.agentRequestPersistMu.Lock()
 	defer a.agentRequestPersistMu.Unlock()
 	a.subs.mu.RLock()
@@ -251,7 +245,6 @@ func (a *MainAgent) createAgentRequest(sub *SubAgent, payload tools.AgentRequest
 	if err := a.persistAndPublishAgentRequests(records); err != nil {
 		return nil, err
 	}
-	requestViewChanged = true
 	return cloneDurableAgentRequest(request), nil
 }
 
@@ -269,12 +262,6 @@ func (a *MainAgent) snapshotAgentRequests() map[string]*DurableAgentRequest {
 }
 
 func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.AgentResponseRequest) (tools.TaskHandle, error) {
-	requestViewChanged := false
-	defer func() {
-		if requestViewChanged {
-			a.emitToTUI(SubAgentDisplayChangedEvent{})
-		}
-	}()
 	caller, err := a.delegationCallerFromContext(ctx)
 	if err != nil {
 		return tools.TaskHandle{}, err
@@ -312,7 +299,6 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 				a.agentRequestPersistMu.Unlock()
 				return tools.TaskHandle{}, err
 			}
-			requestViewChanged = true
 			a.agentRequestPersistMu.Unlock()
 			return tools.TaskHandle{}, fmt.Errorf("request %s owner attempt is no longer current", correlationID)
 		}
@@ -337,7 +323,6 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 			a.agentRequestPersistMu.Unlock()
 			return tools.TaskHandle{}, err
 		}
-		requestViewChanged = true
 		a.agentRequestPersistMu.Unlock()
 		return tools.TaskHandle{}, fmt.Errorf("request %s source attempt is no longer current", correlationID)
 	}
@@ -346,7 +331,6 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 			a.agentRequestPersistMu.Unlock()
 			return tools.TaskHandle{}, err
 		}
-		requestViewChanged = true
 		a.agentRequestPersistMu.Unlock()
 		return tools.TaskHandle{}, fmt.Errorf("request %s source task is terminal", correlationID)
 	}
@@ -359,7 +343,6 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 			a.agentRequestPersistMu.Unlock()
 			return tools.TaskHandle{}, err
 		}
-		requestViewChanged = true
 	}
 	a.agentRequestPersistMu.Unlock()
 
@@ -419,7 +402,6 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 	if err != nil {
 		return tools.TaskHandle{}, err
 	}
-	requestViewChanged = true
 	return handle, nil
 }
 

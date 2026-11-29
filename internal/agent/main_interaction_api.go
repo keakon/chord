@@ -111,7 +111,6 @@ type AgentContextUsage struct {
 func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 	a.subs.mu.RLock()
 	sessionEpoch := a.subs.sessionEpoch
-	reasons := a.pendingOwnerReasonsLocked()
 	live := a.subs.snapshotRuntimesLocked()
 	infos := make([]SubAgentInfo, 0, len(live)+len(a.subs.taskRecords))
 	seenTasks := make(map[string]struct{}, len(live))
@@ -165,7 +164,6 @@ func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 			LastArtifact:     artifact,
 			Usage:            usage,
 		})
-		applyAwaitingOwnerReason(&infos[len(infos)-1], a.subs.taskRecords[runtime.TaskID()], reasons)
 		seenTasks[runtime.TaskID()] = struct{}{}
 	}
 	for taskID, rec := range a.subs.taskRecords {
@@ -175,24 +173,20 @@ func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 		if _, ok := seenTasks[taskID]; ok {
 			continue
 		}
-		info := a.parkedSubAgentInfo(rec)
-		applyAwaitingOwnerReason(&info, rec, reasons)
-		infos = append(infos, info)
+		infos = append(infos, a.parkedSubAgentInfo(rec))
 		seenTasks[taskID] = struct{}{}
 	}
 	a.subs.mu.RUnlock()
 	if focused := a.focusedDurableTask(); focused != nil && focused.RuntimeParked {
 		a.subs.mu.RLock()
 		rec := a.subs.taskRecords[focused.TaskID]
-		// Archived terminal tasks remain visible while focused, but cannot
-		// supply a pending coordination reason or revive an old active task.
+		// Archived terminal tasks remain visible while focused, without reviving
+		// an old active task.
 		if rec == nil && isTerminalSubAgentState(SubAgentState(focused.State)) {
 			rec = focused
 		}
 		if _, ok := seenTasks[focused.TaskID]; !ok && sessionEpoch == a.subs.sessionEpoch && rec != nil && rec.RuntimeParked && strings.TrimSpace(rec.LatestInstanceID) != "" {
-			info := a.parkedSubAgentInfo(rec)
-			applyAwaitingOwnerReason(&info, rec, a.pendingOwnerReasonsLocked())
-			infos = append(infos, info)
+			infos = append(infos, a.parkedSubAgentInfo(rec))
 		}
 		a.subs.mu.RUnlock()
 	}
