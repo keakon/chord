@@ -377,6 +377,8 @@ The full configuration is still checked. A resolved query can accompany an overa
 
 Run lightweight diagnostics for configured model calls using the same provider transport path as normal LLM requests. It loads `config.yaml` / `auth.yaml`, resolves each selected target to a canonical `provider/model[@variant]` ref, applies model and variant tuning, and reports success, latency, text chunks, token usage when available, and Responses transport (`http` or `websocket`). The command uses the same merged global + project config view as normal runtime startup.
 
+Compare the configured model with `response model` (`reported_model` in `--json`). This field shows the last non-empty model ID or version in the response used for the result. It is omitted when unavailable. A gateway may echo the requested name, so this value cannot independently verify which model ran.
+
 By default, Chord tests one representative model per configured provider. The representative is stable: the first model referenced by any `model_pools` entry for that provider, or the provider's first model by name when no pool references it. Each diagnostic target makes one request attempt by default; use `--retry` only when you explicitly want to retry transient failures. When a provider has multiple credentials, diagnostics intentionally use only the first credential so later keys cannot hide that credential's failure.
 
 ### Flags

@@ -47,6 +47,27 @@ func TestGeminiContinuationMaterializeToolSeparatesText(t *testing.T) {
 	}
 }
 
+func TestGeminiContinuationRestoreCheckpointRestoresReportedModel(t *testing.T) {
+	state := geminiDecodeState{}
+	for _, data := range []string{
+		`{"modelVersion":"sample/confirmed","candidates":[{"content":{"parts":[{"text":"kept"}]},"continuationToken":"token"}]}`,
+		`{"modelVersion":"sample/discarded","candidates":[{"content":{"parts":[{"text":"discarded"}]}}]}`,
+	} {
+		chunk, err := decodeGeminiStreamChunk([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.Consume(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.RestoreCheckpoint(nil)
+	resp, err := state.Materialize()
+	if err != nil || resp.Content != "kept" || resp.ReportedModel != "sample/confirmed" {
+		t.Fatalf("resp=%+v err=%v", resp, err)
+	}
+}
+
 func BenchmarkGeminiContinuationMaterialize(b *testing.B) {
 	for _, n := range []int{1024, 4096, 8192} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {

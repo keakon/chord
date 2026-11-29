@@ -39,6 +39,7 @@
 
 ### 改进
 
+- `chord doctor models` 会在文本和 JSON 报告中显示服务端返回的模型标识或版本，便于与配置的模型名对照。
 - 接管会在释放会话前保存已发请求的响应并结算其中的工具。目标确认后会自动继续因交接中断的工作，等待或停止的任务保持原状态。
 - 当前工作树没有虚拟环境且 Python 项目的依赖文件一致时，Pyright 可以复用其他关联 Git 工作树的环境，无需在当前工作树运行 `uv sync` 或手动设置解释器路径。
 - Responses 请求的 Chord 系统提示现在作为 `input` 的首项发送 —— 一条 developer 消息，id 由会话与指令文本推导，重试和 resume 重建出同一段前缀 —— 不再使用顶层 `instructions` 字段。显式设置为非 `null` 的 `compat.request_overrides.body.instructions` 仍作为额外字段保留；hosted 子请求与 Codex WebSocket 预热和正式请求遵循相同的 `send_prompt_cache_key` 兼容开关。GPT-6.2 及之后的模型不缓存顶层字段，系统提示不会再在每一步按未缓存输入重复计费。

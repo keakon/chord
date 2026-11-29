@@ -1303,6 +1303,130 @@ func TestRunDoctorModelsResponsesReportsHTTPTransport(t *testing.T) {
 	}
 }
 
+func TestRunDoctorModelsReportsResponseModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, providerType, stream, want string
+	}{
+		{"chat", config.ProviderTypeChatCompletions, `data: {"model":"sample/chat-version","choices":[{"delta":{"content":"hello"}}]}
+
+data: {"choices":[{"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`, "sample/chat-version"},
+		{"responses_created", config.ProviderTypeResponses, `data: {"type":"response.created","response":{"model":"sample/responses-version"}}
+
+data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"hello"}
+
+data: {"type":"response.completed","response":{"id":"resp-1","status":"completed","output":[]}}
+
+`, "sample/responses-version"},
+		{"messages", config.ProviderTypeMessages, `event: message_start
+data: {"type":"message_start","message":{"model":"sample/messages-alias"}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"fallback","from":{"model":"sample/messages-alias"},"to":{"model":"sample/messages-version"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"hello"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`, "sample/messages-version"},
+		{"gemini", config.ProviderTypeGenerateContent, `data: {"modelVersion":"sample/gemini-alias","candidates":[{"content":{"parts":[{"text":"hello"}]}}]}
+
+data: {"modelVersion":"sample/gemini-version","candidates":[{"finishReason":"STOP"}]}
+
+data: {"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}
+
+`, "sample/gemini-version"},
+		{"gemini_compatible_model_key", config.ProviderTypeGenerateContent, `data: {"model":"sample/gemini-alias","candidates":[{"content":{"parts":[{"text":"hello"}]}}]}
+
+data: {"model":"sample/gemini-version","candidates":[{"finishReason":"STOP"}]}
+
+data: {"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}
+
+`, "sample/gemini-version"},
+		{"omitted", config.ProviderTypeChatCompletions, `data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.stream)
+			}))
+			defer server.Close()
+			setupDoctorModelsConfigHome(t, fmt.Sprintf(`providers:
+  sample:
+    type: %s
+    api_url: %s/v1
+    models:
+      alias:
+        limit:
+          context: 1000
+          output: 128
+`, tc.providerType, server.URL), "sample:\n  - test-key\n")
+
+			var out bytes.Buffer
+			if err := runDoctorModels(t.Context(), doctorModelsOptions{ModelRef: "sample/alias", Timeout: 5 * time.Second, JSON: true, Out: &out}); err != nil {
+				t.Fatalf("runDoctorModels: %v\noutput: %s", err, out.String())
+			}
+			var report struct {
+				Results []map[string]json.RawMessage `json:"results"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatalf("decode JSON report: %v\n%s", err, out.String())
+			}
+			if len(report.Results) != 1 || string(report.Results[0]["model"]) != `"alias"` || string(report.Results[0]["ref"]) != `"sample/alias"` {
+				t.Fatalf("configured target changed: %s", out.String())
+			}
+			reported, present := report.Results[0]["reported_model"]
+			if tc.want == "" {
+				if present {
+					t.Fatalf("reported_model should be omitted, got %s", reported)
+				}
+			} else if string(reported) != fmt.Sprintf("%q", tc.want) {
+				t.Fatalf("reported_model = %s, want %q", reported, tc.want)
+			}
+
+			out.Reset()
+			if err := runDoctorModels(t.Context(), doctorModelsOptions{ModelRef: "sample/alias", Timeout: 5 * time.Second, Out: &out}); err != nil {
+				t.Fatalf("runDoctorModels: %v\noutput: %s", err, out.String())
+			}
+			if tc.want == "" {
+				if strings.Contains(out.String(), "response model:") {
+					t.Fatalf("reported model should be omitted:\n%s", out.String())
+				}
+			} else if !strings.Contains(out.String(), "response model: "+tc.want+"\n") {
+				t.Fatalf("reported model %q missing:\n%s", tc.want, out.String())
+			}
+		})
+	}
+}
+
+func TestRenderDoctorModelResultEscapesResponseModel(t *testing.T) {
+	var out bytes.Buffer
+	renderDoctorModelResult(&out, doctorModelsPlan{Mode: doctorModelsModeExplicitModel}, 1, 1, doctorModelResult{
+		Status: doctorModelResultSuccess, ReportedModel: "sample/alias\n\x1b[31m",
+	})
+	if !strings.Contains(out.String(), "response model: "+`sample/alias\n\x1b[31m`+"\n") {
+		t.Fatalf("reported model not safely escaped:\n%q", out.String())
+	}
+}
+
 func TestDoctorModelsRejectsUnknownCatalogBeforeNetwork(t *testing.T) {
 	cfg := &config.Config{Providers: map[string]config.ProviderConfig{"sample": {Type: config.ProviderTypeResponses, Models: map[string]config.ModelConfig{"alias": {Catalog: &config.ModelCatalogRef{ID: "unknown/model"}}}}}}
 	result := executeDoctorModelTarget(context.Background(), &doctorModelsRuntimeConfig{Cfg: cfg}, doctorModelTarget{ProviderName: "sample", ModelName: "alias"}, doctorModelsOptions{})

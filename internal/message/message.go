@@ -833,7 +833,11 @@ type Response struct {
 	// (response.completed / response.incomplete). Used by the Codex WebSocket
 	// transport for connection-scoped previous_response_id incremental requests.
 	ProviderResponseID string
-	RequestBatch       uint64
+	// ReportedModel is the last non-empty model ID or version reported by the
+	// provider in its response stream. A gateway may echo the configured name,
+	// so this is runtime-only diagnostic metadata: never persisted or replayed.
+	ReportedModel string `json:"-"`
+	RequestBatch  uint64
 	// Hosted captures provider-side (hosted) tool activity when the request
 	// declared a hosted tool. In-memory only: it is never persisted or
 	// replayed (see HostedObservation).

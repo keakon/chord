@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +104,7 @@ type doctorModelResult struct {
 	VariantName    string             `json:"variant,omitempty"`
 	CanonicalRef   string             `json:"ref,omitempty"`
 	ProviderType   string             `json:"type,omitempty"`
+	ReportedModel  string             `json:"reported_model,omitempty"`
 	Transport      string             `json:"transport,omitempty"`
 	Status         string             `json:"result"`
 	LatencySeconds float64            `json:"latency_seconds,omitzero"`
@@ -861,6 +863,9 @@ func executeDoctorModelTarget(parentCtx context.Context, runtimeCfg *doctorModel
 		result.Transport = transportProvider.LastTransportUsed()
 	}
 	result.TextChunks = textChunks
+	if resp != nil && resp.ReportedModel != "" {
+		result.ReportedModel = resp.ReportedModel
+	}
 	if err != nil {
 		result.Status = doctorModelResultFailed
 		result.Error = err.Error()
@@ -1019,6 +1024,10 @@ func renderDoctorModelResult(out io.Writer, plan doctorModelsPlan, idx, total in
 	}
 	if result.Transport != "" {
 		fmt.Fprintf(out, "%stransport: %s\n", indent, result.Transport)
+	}
+	if result.ReportedModel != "" {
+		quoted := strconv.Quote(result.ReportedModel)
+		fmt.Fprintf(out, "%sresponse model: %s\n", indent, quoted[1:len(quoted)-1])
 	}
 	fmt.Fprintf(out, "%sresult: %s\n", indent, humanDoctorModelStatus(result.Status))
 	if result.LatencySeconds > 0 {

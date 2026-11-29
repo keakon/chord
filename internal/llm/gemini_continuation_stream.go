@@ -24,7 +24,7 @@ func (e *GeminiContinuationError) Error() string { return "Gemini continuation f
 func (e *GeminiContinuationError) Unwrap() error { return e.Cause }
 
 type geminiCheckpoint struct {
-	Token                            string
+	Token, ModelVersion              string
 	PartCursor, PreviewCursor, Bytes int
 	Thinking                         bool
 	Usage                            *geminiUsageSnapshot
@@ -42,6 +42,7 @@ type geminiDecodeState struct {
 	bytes                         int
 	cb                            StreamCallback
 	finish                        string
+	modelVersion                  string
 	// firstContentAt timestamps the first visible output of the current hop:
 	// content-bearing text/thinking deltas. Tool calls stay buffered until the
 	// chain completes. The hop driver resets the timestamp at every hop start.
@@ -69,6 +70,12 @@ func (s *geminiDecodeState) Consume(chunk geminiStreamChunk) error {
 	}
 	if len(chunk.Candidates) > 1 {
 		return &GeminiContinuationError{Reason: "protocol_error"}
+	}
+	if chunk.ModelVersion != "" {
+		s.modelVersion = chunk.ModelVersion
+	} else if chunk.Model != "" {
+		// Gemini-compatible gateways may use the OpenAI-style "model" key.
+		s.modelVersion = chunk.Model
 	}
 	if len(chunk.Candidates) == 0 {
 		if chunk.UsageMetadata != nil {
@@ -137,7 +144,7 @@ func (s *geminiDecodeState) Consume(chunk geminiStreamChunk) error {
 		}
 		s.seen[digest] = struct{}{}
 		if !duplicate {
-			s.checkpoint = geminiCheckpoint{Token: c.ContinuationToken, PartCursor: len(s.parts), PreviewCursor: len(s.preview), Bytes: s.bytes, Thinking: s.thinking, Usage: geminiChunkUsage(chunk), TokenDigest: digest}
+			s.checkpoint = geminiCheckpoint{Token: c.ContinuationToken, ModelVersion: s.modelVersion, PartCursor: len(s.parts), PreviewCursor: len(s.preview), Bytes: s.bytes, Thinking: s.thinking, Usage: geminiChunkUsage(chunk), TokenDigest: digest}
 			s.hopCheckpoint = true
 			s.hopCheckpointUsageComplete = s.checkpoint.Usage.complete()
 			s.hopCheckpointUsage = mergeGeminiConfirmedUsage(s.checkpoint.Usage, s.hopCheckpointUsage)
@@ -160,6 +167,7 @@ func (s *geminiDecodeState) RestoreCheckpoint(cb StreamCallback) {
 	clear(s.preview[cp.PreviewCursor:])
 	s.preview = s.preview[:cp.PreviewCursor]
 	s.thinking, s.bytes = cp.Thinking, cp.Bytes
+	s.modelVersion = cp.ModelVersion
 	if changed && cb != nil {
 		cb(message.StreamDelta{Type: message.StreamDeltaRollback, Rollback: &message.RollbackDelta{Scope: message.RollbackScopeRequest}})
 		for _, delta := range s.preview {
@@ -169,7 +177,7 @@ func (s *geminiDecodeState) RestoreCheckpoint(cb StreamCallback) {
 }
 
 func (s *geminiDecodeState) Materialize() (*message.Response, error) {
-	resp := &message.Response{StopReason: s.finish}
+	resp := &message.Response{StopReason: s.finish, ReportedModel: s.modelVersion}
 	var text, thought strings.Builder
 	calls := make(map[int]*openAIToolAccumulator)
 	seq := geminiToolCallSeq.Add(1)

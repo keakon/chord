@@ -107,6 +107,7 @@ type responsesStreamItem struct {
 // payload we need during SSE parsing.
 type responsesCompletedPayload struct {
 	ID                   string                 `json:"id"`
+	Model                string                 `json:"model"`
 	Status               string                 `json:"status"`
 	Output               []responsesOutputEntry `json:"output"`
 	Usage                *responsesUsagePayload `json:"usage,omitzero"`
@@ -752,6 +753,17 @@ func processResponsesEventPayload(state responsesEventState, eventType string, e
 	switch eventType {
 	case "response.metadata":
 		captureResponsesTurnStateEvent(state.turnState, eventData, state.turnStateID)
+		return nil, nil, false, nil
+
+	case "response.created", "response.in_progress", "response.queued":
+		var ev struct {
+			Response struct {
+				Model string `json:"model"`
+			} `json:"response"`
+		}
+		if err := jsonv2.Unmarshal(eventData, &ev); err == nil && ev.Response.Model != "" {
+			state.resp.ReportedModel = ev.Response.Model
+		}
 		return nil, nil, false, nil
 
 	case "response.output_item.added":

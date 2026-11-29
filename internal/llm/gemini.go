@@ -227,6 +227,8 @@ type geminiStreamChunk struct {
 		FinishReason      string        `json:"finishReason"`
 		ContinuationToken string        `json:"continuationToken,omitempty"`
 	} `json:"candidates"`
+	ModelVersion  string               `json:"modelVersion"`
+	Model         string               `json:"model"`
 	UsageMetadata *geminiUsageMetadata `json:"usageMetadata,omitzero"`
 }
 
@@ -1065,6 +1067,13 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 		chunk, err := decodeGeminiStreamChunk(data)
 		if err != nil {
 			return nil, err
+		}
+		if chunk.ModelVersion != "" {
+			resp.ReportedModel = chunk.ModelVersion
+		} else if chunk.Model != "" {
+			// Gemini-compatible gateways may report the served model with the
+			// OpenAI-style "model" key instead of Gemini's "modelVersion".
+			resp.ReportedModel = chunk.Model
 		}
 		if chunk.Error != nil {
 			return nil, &APIError{

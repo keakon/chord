@@ -80,6 +80,9 @@ type sseContentBlockStart struct {
 		Data      string          `json:"data,omitempty"`        // for redacted_thinking blocks (encrypted payload)
 		ToolUseID string          `json:"tool_use_id,omitempty"` // for web_search_tool_result blocks
 		Content   json.RawMessage `json:"content,omitzero"`
+		To        struct {
+			Model string `json:"model"`
+		} `json:"to"`
 	} `json:"content_block"`
 }
 
@@ -313,6 +316,9 @@ func parseSSEStream(reader io.Reader, cb StreamCallback, collector *SSECollector
 			if resp.Usage == nil {
 				resp.Usage = &message.TokenUsage{}
 			}
+			if ev.Message.Model != "" {
+				resp.ReportedModel = ev.Message.Model
+			}
 			applyAnthropicSSEUsage(resp.Usage, ev.Message.Usage, false)
 
 		case "content_block_start":
@@ -386,6 +392,10 @@ func parseSSEStream(reader io.Reader, cb StreamCallback, collector *SSECollector
 				// Encrypted reasoning arrives whole in the start event; it must be
 				// preserved and replayed verbatim for the conversation to remain valid.
 				block.redacted = ev.ContentBlock.Data
+			case "fallback":
+				if ev.ContentBlock.To.Model != "" {
+					resp.ReportedModel = ev.ContentBlock.To.Model
+				}
 			default:
 				if strings.HasSuffix(ev.ContentBlock.Type, anthropicHostedResultSuffix) {
 					// Hosted results arrive whole in the start event. They are

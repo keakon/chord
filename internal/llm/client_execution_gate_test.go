@@ -222,7 +222,7 @@ func TestWebSocketFreezePreservesResponseAndRejectsNextWrite(t *testing.T) {
 		}
 		calls.Add(1)
 		gate.Freeze()
-		conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"response-1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}`))
+		conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"response-1","model":"sample/reported","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}`))
 	}))
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
@@ -234,7 +234,7 @@ func TestWebSocketFreezePreservesResponseAndRejectsNextWrite(t *testing.T) {
 	ctx := executiongate.WithContext(t.Context(), &gate, "task")
 	env := codexWSResponseCreate{Type: "response.create", Model: "test-model"}
 	resp, _, err := r.codexWSExecuteRequestLocked(ctx, "key", "test-model", env, nil, false, time.Now(), true, nil, "", false)
-	if err != nil || resp == nil || resp.ProviderResponseID != "response-1" {
+	if err != nil || resp == nil || resp.ProviderResponseID != "response-1" || resp.ReportedModel != "sample/reported" {
 		t.Fatalf("resp=%+v err=%v", resp, err)
 	}
 	if _, _, err := r.codexWSExecuteRequestLocked(ctx, "key", "test-model", env, nil, false, time.Now(), true, nil, "", false); !executiongate.IsPaused(err) {

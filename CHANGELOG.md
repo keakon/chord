@@ -39,6 +39,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- `chord doctor models` shows the model ID or version reported by the endpoint when available, so you can compare it with the configured name in text or JSON.
 - Session takeover saves in-flight model responses and settles their tools before releasing the session. After confirmation, the target automatically continues work interrupted by the handoff and leaves waiting or stopped tasks alone.
 - Pyright can reuse a virtual environment from another linked Git worktree when the current checkout has none and the Python project's dependency files match. The new worktree needs neither `uv sync` nor an explicit interpreter path.
 - Responses requests now send Chord's system prompt as the first `input` item — a developer message whose id is derived from the session and the text, so retries and resumed sessions rebuild the same prefix — instead of the top-level `instructions` field. A non-null explicit `compat.request_overrides.body.instructions` remains additive. Hosted subrequests and Codex WebSocket prewarm and regular requests follow the same `send_prompt_cache_key` compatibility setting. GPT-6.2 and later models do not prompt-cache the top-level field, so the system prompt is no longer re-billed as uncached input on every step.

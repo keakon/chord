@@ -1100,6 +1100,9 @@ func parseOpenAISSEStreamOptions(reader io.Reader, cb StreamCallback, collector 
 		if cb != nil {
 			cb(message.StreamDelta{Event: &message.StreamEventDelta{Type: "openai.chunk"}})
 		}
+		if chunk.Model != "" {
+			resp.ReportedModel = chunk.Model
+		}
 
 		// Process choices.
 		for _, choice := range chunk.Choices {
