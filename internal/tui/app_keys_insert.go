@@ -278,17 +278,17 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		if workflowInput(currentValue) && (m.workflowCompletionAvailable() || !m.hasCustomWorkflowCommand()) {
 			w, ok := m.agent.(workflowController)
 			if !ok || m.focusedAgentID != "" || !w.CanRunWorkflow() {
-				return m.enqueueToast("当前角色无法运行工作流", "warn")
+				return m.enqueueToast(workflowToastCannotRun, "warn")
 			}
 			if len(m.attachments) > 0 || policy != recovery.InputDeliveryNextRequest {
-				return m.enqueueToast("工作流不接受附件或延迟提交", "warn")
+				return m.enqueueToast(workflowToastRejectAttachments, "warn")
 			}
 			if !selected.Workflow || selected.Cmd == workflowCommand {
 				query := strings.TrimSpace(strings.TrimPrefix(currentValue, workflowCommand))
 				if query == "" {
-					return m.enqueueToast("没有可用的工作流", "info")
+					return m.enqueueToast(workflowToastNoneAvailable, "info")
 				}
-				return m.enqueueToast("未找到工作流: "+query, "warn")
+				return m.enqueueToast(fmt.Sprintf(workflowToastNotFoundFormat, query), "warn")
 			}
 			name := strings.TrimPrefix(selected.Cmd, workflowCommand+" ")
 			m.input.SetDisplayValueAndPastes(selected.Cmd, nil, 0)
@@ -300,7 +300,7 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 				if err != nil {
 					return workflowNotice{err.Error(), "error"}
 				}
-				return workflowNotice{"工作流已启动: " + id, "info"}
+				return workflowNotice{fmt.Sprintf(workflowToastStartedFormat, id), "info"}
 			}
 		}
 		if selected.Cmd != "" && policy == recovery.InputDeliveryNextRequest {

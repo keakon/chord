@@ -14,6 +14,11 @@ import (
 	"github.com/keakon/chord/internal/workflow"
 )
 
+const (
+	workflowTaskRetryNoticePrefix = "Workflow task status pending retry: "
+	workflowDispatchRetryNotice   = "Workflow dispatch pending retry: "
+)
+
 var (
 	ErrWorkflowRunNotFound   = errors.New("workflow run not found")
 	ErrWorkflowUnknownAction = errors.New("unknown workflow action")
@@ -117,7 +122,7 @@ func (a *MainAgent) handleWorkflowTaskChangedEvent(payload workflowTaskEvent) {
 	if a.workflowAdapter.taskRetries[taskID] == 0 {
 		if payload.delay == 0 {
 			log.Warnf("reconcile workflow task %v: %v", taskID, err)
-			a.emitToTUI(ToastEvent{Level: "warn", Message: "工作流任务状态待重试: " + err.Error()})
+			a.emitToTUI(ToastEvent{Level: "warn", Message: workflowTaskRetryNoticePrefix + err.Error()})
 		}
 		payload.delay = nextWorkflowRetryDelay(payload.delay)
 		if a.workflowAdapter.taskRetries == nil {
@@ -187,7 +192,7 @@ func (a *MainAgent) retryWorkflowDispatch(err error) {
 	delay := nextWorkflowRetryDelay(a.workflowAdapter.dispatchRetryDelay)
 	if delay == workflowRetryDelay && !errors.Is(err, workflow.ErrCancellationPending) {
 		log.Warnf("advance workflows: %v", err)
-		a.emitToTUI(ToastEvent{Level: "warn", Message: "工作流调度待重试: " + err.Error()})
+		a.emitToTUI(ToastEvent{Level: "warn", Message: workflowDispatchRetryNotice + err.Error()})
 	}
 	a.workflowAdapter.dispatchRetryDelay = delay
 	a.workflowAdapter.dispatchRetryQueued = true

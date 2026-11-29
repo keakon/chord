@@ -204,9 +204,9 @@ func TestWorkflowFileWriteNotice(t *testing.T) {
 		writes  []message.TrackedFileState
 		want    string
 	}{
-		{tools.NameWrite, message.ToolStatusSuccess, true, []message.TrackedFileState{{Path: path, Exists: true}}, "已创建工作流 project:review · 未运行"},
-		{tools.NameEdit, message.ToolStatusSuccess, false, []message.TrackedFileState{{Path: path, Exists: true}}, "已保存工作流 project:review · 未运行"},
-		{tools.NameApplyPatch, message.ToolStatusError, false, []message.TrackedFileState{{Path: path, Exists: true}}, "已保存工作流 project:review · 未运行"},
+		{tools.NameWrite, message.ToolStatusSuccess, true, []message.TrackedFileState{{Path: path, Exists: true}}, "Created workflow project:review · not run"},
+		{tools.NameEdit, message.ToolStatusSuccess, false, []message.TrackedFileState{{Path: path, Exists: true}}, "Saved workflow project:review · not run"},
+		{tools.NameApplyPatch, message.ToolStatusError, false, []message.TrackedFileState{{Path: path, Exists: true}}, "Saved workflow project:review · not run"},
 		{tools.NameWrite, message.ToolStatusError, false, nil, ""},
 		{tools.NameWrite, message.ToolStatusSuccess, true, []message.TrackedFileState{{Path: "/tmp/review.yaml", Exists: true}}, ""},
 	} {

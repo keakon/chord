@@ -14,6 +14,11 @@ import (
 	"github.com/keakon/chord/internal/workflow"
 )
 
+const (
+	workflowSaveQuestionHeader = "Save workflow"
+	workflowSaveQuestionPrompt = "Choose where to save the workflow"
+)
+
 func (a *MainAgent) WorkflowAllowsCaller(ctx context.Context) bool {
 	return tools.AgentIDFromContext(ctx) == a.instanceID
 }
@@ -179,7 +184,7 @@ func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *w
 		if len(options) == 0 {
 			return fmt.Errorf("no valid save destination for %q", name)
 		}
-		res, err := a.ExecuteQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: "保存工作流", Question: "选择工作流的保存位置", Options: options}}})
+		res, err := a.ExecuteQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: workflowSaveQuestionHeader, Question: workflowSaveQuestionPrompt, Options: options}}})
 		if err != nil {
 			return err
 		}

@@ -16,6 +16,16 @@ type workflowController interface {
 	StartSavedWorkflow(string) (string, error)
 }
 
+const (
+	workflowToastCannotRun         = "The current role cannot run workflows"
+	workflowToastRejectAttachments = "Workflows do not accept attachments or deferred submission"
+	workflowToastNoneAvailable     = "No workflows are available"
+	workflowToastNotFoundFormat    = "Workflow not found: %s"
+	workflowToastStartedFormat     = "Workflow started: %s"
+	workflowToastSavedFormat       = "Saved workflow %s · not run"
+	workflowToastCreatedFormat     = "Created workflow %s · not run"
+)
+
 type workflowNotice struct{ text, level string }
 
 type workflowNamesRefreshedMsg struct {
