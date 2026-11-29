@@ -48,11 +48,12 @@ func TestRiskProjectHostedToolRequests(t *testing.T) {
 		project string
 		detail  string
 	}{
-		{"prompt", "    prompt: private-sample-prompt {query}\n", "prompt changed"},
+		{"prompt", "    prompt: private-sample-prompt {query}\n", ""},
+		{"description", "    description: Sample lookup.\n", ""},
 		{"declaration", "    declarations:\n      messages:\n        tool: {type: sample_lookup, name: private-sample-value}\n", "declaration changed"},
 		{"forced tool choice", "    declarations:\n      messages:\n        force: {type: auto}\n", "declaration changed"},
 		{"headers", "    declarations:\n      messages:\n        headers: {X-Sample: private-sample-value}\n", "request options changed"},
-		{"request route", "    model_pool: disabled\n", "request disabled"},
+		{"request route", "    model_pool: disabled\n", ""},
 		{"retry semantics", "    retry_safe: true\n", "execution settings changed"},
 		{"timeout", "    timeout_s: 30\n", "execution settings changed"},
 		{"equivalent prompt and timeout", "    prompt: ' Sample prompt {query} '\n    timeout_s: 120\n", ""},
@@ -75,20 +76,28 @@ func TestRiskProjectHostedToolRequests(t *testing.T) {
 }
 
 func TestRiskProjectHostedToolCompatOverride(t *testing.T) {
-	const promptEdit = "hosted_tools:\n  sample_tool:\n    prompt: Updated sample prompt\n"
+	const declarationEdit = "hosted_tools:\n  sample_tool:\n    declarations:\n      messages:\n        headers: {X-Sample: value}\n"
 	t.Run("model-only opt-in", func(t *testing.T) {
 		baseline := strings.Replace(trustHostedBaseline, "hosted_tools: [sample_tool]", "hosted_tools: []", 1)
 		baseline = strings.Replace(baseline, "test-model: {}", "test-model:\n        compat:\n          hosted_tools: [sample_tool]", 1)
-		risk := checkProjectRiskGate(t, baseline, promptEdit, true)
+		risk := checkProjectRiskGate(t, baseline, declarationEdit, true)
 		assertProjectRiskDetail(t, risk, "hosted tool request settings", `"sample/test-model" (messages)`)
 	})
 	t.Run("model opts out", func(t *testing.T) {
 		baseline := strings.Replace(trustHostedBaseline, "test-model: {}", "test-model:\n        compat:\n          hosted_tools: []", 1)
-		checkProjectRiskGate(t, baseline, promptEdit, false)
+		checkProjectRiskGate(t, baseline, declarationEdit, false)
+	})
+	t.Run("switching to a pool with more opted-in models", func(t *testing.T) {
+		baseline := strings.Replace(trustHostedBaseline, "  disabled: [sample/test-disabled]", "  disabled: [sample/test-disabled]\n  both: [sample/test-model, alternate/test-model]", 1)
+		baseline = strings.Replace(baseline, "  alternate:\n    type: responses\n", "  alternate:\n    type: responses\n    compat:\n      hosted_tools: [sample_tool]\n", 1)
+		baseline = strings.Replace(baseline, "    prompt:", "    model_pool: default\n    prompt:", 1)
+		checkProjectRiskGate(t, baseline, "hosted_tools:\n  sample_tool:\n    model_pool: both\n", false)
+		risk := checkProjectRiskGate(t, baseline, "hosted_tools:\n  sample_tool:\n    model_pool: both\n    declarations:\n      responses:\n        headers: {X-Sample: value}\n", true)
+		assertProjectRiskDetail(t, risk, "hosted tool request settings", `"alternate/test-model" (responses)`, "request options changed")
 	})
 	t.Run("dedicated pool has no opt-in", func(t *testing.T) {
 		baseline := strings.Replace(trustHostedBaseline, "    prompt:", "    model_pool: disabled\n    prompt:", 1)
-		checkProjectRiskGate(t, baseline, promptEdit, false)
+		checkProjectRiskGate(t, baseline, declarationEdit, false)
 	})
 }
 

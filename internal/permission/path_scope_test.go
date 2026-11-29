@@ -78,6 +78,18 @@ func TestEvaluatePathScopeContainerRule(t *testing.T) {
 	}
 }
 
+func TestEvaluatePathScopeConfiguredExternalWorktreeRootUsesProjectRules(t *testing.T) {
+	rs := Ruleset{
+		{Permission: "*", Pattern: "*", Action: ActionDeny},
+		{Permission: "write", Pattern: "src/**", Action: ActionAllow},
+	}
+	scope := PathScope{Containers: []string{"/Users/shared-checkouts"}}
+	path := "/Users/shared-checkouts/feature/src/main.go"
+	if got := rs.EvaluatePath("write", path, scope); got != ActionAllow {
+		t.Fatalf("path under configured worktree root = %q, want project-relative allow", got)
+	}
+}
+
 // TestNormalizePathInputPrefersCheckoutRootOverCwdSubdir pins the spelling rule
 // for a session running from a subdirectory of its checkout: paths must be
 // spelled relative to the checkout root, or <checkout>/sub/foo and

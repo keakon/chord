@@ -876,48 +876,60 @@ Common uses include:
 ### Trust gate for project configuration
 
 Chord only asks for confirmation when the project layer changes something
-that can start a process, redirect requests, send session history to a model,
-or change an existing control. At discovery it compares the project
-declarations against the configuration
-that would be in effect without them (global config plus built-in roles and
-global commands/skills). A layer with no such high-risk change is applied
-silently — new guidance-only agents, new commands, and ordinary skills are guidance that
-you can still invoke or decline at use time, so they need no blanket
-approval.
+that can start a process, send requests or credentials to a destination the
+project chooses, or let a role act without confirmation. At discovery it
+compares the project declarations against the configuration that would be in
+effect without them (global config plus built-in and global roles). A layer
+with no such high-risk change is applied silently. Commands, skills, saved
+workflows, and agents that stay within the existing side-effect policy are
+guidance you can still invoke or decline at use time, and choosing among the
+providers you already configured is model selection, so neither needs a
+blanket approval.
 
 The changes that require confirmation are:
 
-- MCP servers, hooks, LSP servers, and provider/proxy/web-fetch changes that
-  start local processes or send traffic to project-declared endpoints.
-- Changes to the ordered targets in `model_pools`, or to which pools are
-  defined, even when every provider and model is already configured globally.
-- Enabling automatic memory extraction or changing its dedicated route while
-  extraction is enabled. Chord may send eligible prior project sessions to the
-  named `memory.model_pool` or, when no dedicated pool is set, to the current
-  main agent model pool.
-- Enabling thinking translation, changing its model pool while it is enabled,
-  or changing the pool used for durable context compaction. Chord sends a
-  preview of assistant thinking for translation and conversation history for
-  compaction.
-- Changes to an enabled hosted tool's effective settings, such as its prompt,
-  provider declaration, request options, or model pool. The prompt names the
-  tool, affected targets, and kind of change without showing the hosted prompt,
-  raw declaration, or header values.
-- An agent that widens an existing role's permission, changes its rules in
-  a way Chord cannot prove more restrictive, or declares its own MCP servers.
-  Rule order matters; removing a restriction can widen access.
-- An agent that adds an external backend or changes its `command`,
-  `launch_args`, or `env`. These declarations start a local process when
-  that role is delegated, regardless of its tool permission rules.
-- A command or skill that overrides an existing global command/skill, and a
-  skill that sets `context: fork`, `model`, `effort`, or `allowed_tools`.
+- MCP servers, hooks, and LSP servers. They start local processes or connect
+  to remote services.
+- A provider the project adds, or a change to where an existing provider
+  sends requests and what it sends: its endpoint, OAuth settings, preset,
+  request overrides, compatibility settings, emulation, model-level image or
+  native-tool endpoints, and similar fields. Timeouts, retries, rate limits,
+  key rotation, compression, the User-Agent, and model limits, thinking, or
+  cost metadata do not need confirmation, and neither does adding a model
+  that only sets those fields.
+- The global model proxy, a provider proxy, or the web-fetch proxy.
+- Enabling automatic memory extraction. Chord may then send eligible prior
+  project sessions to `memory.model_pool` or, when no dedicated pool is set,
+  to the current main agent model pool.
+- Changing `worktree.root`. It controls where new checkouts are created and
+  also contributes a container to path-permission matching.
+- Changes to what an enabled hosted tool sends or how it runs: its provider
+  declaration, request options such as headers, execution settings, or native
+  request mapping. The prompt names the tool, affected targets, and kind of
+  change without showing the raw declaration or header values.
+- An agent whose rules can run `shell`, `write`, `edit`, `apply_patch`,
+  `delete`, `NotebookEdit`, or `web_fetch` without confirmation where the
+  role it is compared with still asks or denies. A project agent that
+  replaces an existing role is compared with that role. A new agent is
+  compared with the `builder` role, including your global override of it.
+  Widening other tools, or turning a deny into an ask, does not need
+  confirmation, because Chord still asks before each such call.
+- An agent that declares its own MCP servers, adds an external backend, or
+  changes its `command`, `launch_args`, or `env`. These declarations start a
+  local process when that role is delegated, regardless of its tool
+  permission rules.
+
+Pool order, pools used by context compaction, thinking translation, image
+generation, memory, or hosted tools, and the pool a role uses do not need
+confirmation. Every pool target must name a configured provider, and a
+provider the project adds or redirects is gated on its own.
 
 A declaration that cannot be parsed is treated as high-risk rather than
 being assumed safe. When confirmation is needed, the prompt lists only the
 high-risk change under its source file, with the capability it adds: the
 program an MCP server, hook, or LSP server starts, the endpoint it contacts,
-the tools a role newly allows, the execution fields a skill sets, or a
-workflow's agents and node count. Unrelated declarations are not shown.
+or the tools a role runs without confirmation. Unrelated declarations are not
+shown.
 **Apply for this run only** loads the layer without saving an authorization,
 the same as `--trust-project-config`. Skipping starts
 Chord with global settings; project agents, commands, skills, and settings
@@ -936,9 +948,13 @@ and fails startup with the file path. Split oversized declarations or remove
 unused ones, or use `--skip-project-config` to start with global settings.
 These limits do not change how user-owned global skills are loaded.
 
-Authorizing records what was approved for the project. The record binds the
-declaration files by content: adding, removing, or changing any of them
-asks again if the resulting change is high-risk. A low-risk layer is applied
+**Apply and remember** records what was approved for the project: the
+declaration files and the exact content of each high-risk change. After the
+files change, Chord applies them without asking as long as every high-risk
+change is still the one you approved. A new high-risk change, or any edit to
+an approved one, asks again and lists only those changes. Approving again
+replaces the earlier approval, so restoring content you approved before also
+asks again. A low-risk layer is applied
 without a stored authorization and is re-assessed on every start, so a later
 edit that introduces a high-risk change, or a global-baseline change that
 promotes the delta, is still gated. Restarting inside a linked worktree or
@@ -1635,7 +1651,7 @@ input:
   findings: {from: inspect, path: /findings}
 ```
 
-Create or edit the YAML with `write`, `edit`, `apply_patch`, or your editor. Use `.chord/workflows/<name>.yaml` for the current project or `<config-home>/workflows/<name>.yaml` for a global workflow. Saving the file does not start a run or require a `workflow` tool call. The next time you type `/workflow`, new names appear in the menu. New or modified project definitions are marked pending review; restart Chord and review project trust before running them.
+Create or edit the YAML with `write`, `edit`, `apply_patch`, or your editor. Use `.chord/workflows/<name>.yaml` for the current project or `<config-home>/workflows/<name>.yaml` for a global workflow. Saving the file does not start a run or require a `workflow` tool call. The next time you type `/workflow`, new names appear in the menu. Project definitions added or modified after Chord started are marked pending review; restart Chord before running them.
 
 Type `/workflow` in the main TUI to list saved definitions. Type part of a name to filter the list, or use the arrow keys to highlight a workflow. Enter runs the highlighted workflow; Tab fills in its name without running it. If both scopes contain `review`, select `project:review` or `global:review`. Chord asks for declared inputs before starting. For a one-time run, ask the main agent to run a workflow without saving it. The agent calls `workflow` with `action: "start"` and an inline `plan` instead of a saved `workflow_name`.
 

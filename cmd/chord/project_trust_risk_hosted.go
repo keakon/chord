@@ -23,14 +23,35 @@ type projectHostedRequest struct {
 	native      bool
 }
 
+// projectHostedRequestMaterial is the exact request content a hosted-tool
+// hazard approves for one target.
+type projectHostedRequestMaterial struct {
+	Target      string                             `json:"target"`
+	Family      string                             `json:"family"`
+	Declaration config.HostedToolDeclarationConfig `json:"declaration"`
+	Native      bool                               `json:"native,omitzero"`
+}
+
 func compareHostedToolHazards(base, applied *config.Config) []projectTrustHazard {
-	// Provider and model-pool changes are already assessed separately.
+	// Provider changes are assessed separately; pool changes alone are model
+	// selection and need no approval.
 	if reflect.DeepEqual(base.HostedTools, applied.HostedTools) {
 		return nil
 	}
 	before := tools.ResolveHostedToolCatalog(base.HostedTools)
 	after := tools.ResolveHostedToolCatalog(applied.HostedTools)
-	oldRequests := projectHostedRequests(base, before)
+	// Compare both specs over the applied providers, pools, and each tool's
+	// applied pool, so only the hosted tool's own request content can differ.
+	// Which configured models a tool reaches is model selection, and provider
+	// changes are gated by the routing assessment.
+	samePools := maps.Clone(before)
+	for name, spec := range samePools {
+		if next, ok := after[name]; ok {
+			spec.ModelPool = next.ModelPool
+			samePools[name] = spec
+		}
+	}
+	oldRequests := projectHostedRequests(applied, samePools)
 	newRequests := projectHostedRequests(applied, after)
 	names := maps.Clone(oldRequests)
 	maps.Copy(names, newRequests)
@@ -40,19 +61,36 @@ func compareHostedToolHazards(base, applied *config.Config) []projectTrustHazard
 		targets := maps.Clone(names[name])
 		maps.Copy(targets, oldRequests[name])
 		var details []string
+		var requests []projectHostedRequestMaterial
 		for target := range targets {
 			oldReq := oldRequests[name][target]
 			newReq := newRequests[name][target]
 			changes := projectHostedChanges(before[name], after[name], oldReq, newReq)
 			if len(changes) > 0 {
 				details = append(details, fmt.Sprintf("%s for %q (%s)", strings.Join(changes, ", "), target.ref, target.family))
+				requests = append(requests, projectHostedRequestMaterial{
+					Target: target.ref, Family: target.family, Declaration: newReq.declaration, Native: newReq.native,
+				})
 			}
 		}
 		if len(details) > 0 {
 			slices.Sort(details)
+			slices.SortFunc(requests, func(a, b projectHostedRequestMaterial) int {
+				return strings.Compare(a.Target+"\x00"+a.Family, b.Target+"\x00"+b.Family)
+			})
+			spec := after[name]
 			out = append(out, projectTrustHazard{
 				Text:   "changes enabled hosted tool request settings",
 				Detail: fmt.Sprintf("hosted tool %q: %s", name, strings.Join(details, "; ")),
+				Key: projectTrustHazardKey("hosted-tool", struct {
+					Name            string                         `json:"name"`
+					Requests        []projectHostedRequestMaterial `json:"requests"`
+					ReadOnly        bool                           `json:"read_only,omitzero"`
+					ConcurrencySafe bool                           `json:"concurrency_safe,omitzero"`
+					RetrySafe       bool                           `json:"retry_safe,omitzero"`
+					TimeoutNs       int64                          `json:"timeout_ns,omitzero"`
+					ImagePaths      []string                       `json:"image_paths,omitempty"`
+				}{name, requests, spec.ReadOnly, spec.ConcurrencySafe, spec.RetrySafe, int64(spec.Timeout()), spec.ImagePaths}),
 			})
 		}
 	}
@@ -122,35 +160,27 @@ func projectHostedRequests(cfg *config.Config, catalog map[string]tools.HostedTo
 	return out
 }
 
+// projectHostedChanges reports changes to what an enabled hosted tool sends
+// or how it executes. Its prompt, description, and parameters are guidance
+// for the model, and its model pool is model selection; neither needs
+// approval. Disabling a request removes capability.
 func projectHostedChanges(before, after tools.HostedToolSpec, oldReq, newReq projectHostedRequest) []string {
 	var changes []string
 	if oldReq.native != newReq.native {
 		changes = append(changes, "native request mapping changed")
 	}
 	oldDecl, newDecl := oldReq.declaration, newReq.declaration
-	if len(oldDecl.Tool) == 0 && len(newDecl.Tool) == 0 {
+	if len(newDecl.Tool) == 0 {
 		return changes
 	}
-	if before.ModelPool != after.ModelPool {
-		changes = append(changes, "model pool changed")
-	}
-	switch {
-	case len(oldDecl.Tool) == 0:
+	if len(oldDecl.Tool) == 0 {
 		return append(changes, "request enabled")
-	case len(newDecl.Tool) == 0:
-		return append(changes, "request disabled")
-	}
-	if strings.TrimSpace(before.Prompt) != strings.TrimSpace(after.Prompt) {
-		changes = append(changes, "prompt changed")
 	}
 	if !equalHostedJSON(oldDecl.Tool, newDecl.Tool) || !equalHostedJSON(oldDecl.Force, newDecl.Force) {
 		changes = append(changes, "declaration changed")
 	}
 	if !slices.Equal(oldDecl.Include, newDecl.Include) || !maps.Equal(oldDecl.Headers, newDecl.Headers) {
 		changes = append(changes, "request options changed")
-	}
-	if before.Description != after.Description || !equalHostedJSON(before.Parameters, after.Parameters) {
-		changes = append(changes, "tool description or parameters changed")
 	}
 	if before.ReadOnly != after.ReadOnly || (before.ReadOnly && before.ConcurrencySafe != after.ConcurrencySafe) ||
 		before.RetrySafe != after.RetrySafe || before.Timeout() != after.Timeout() || !slices.Equal(before.ImagePaths, after.ImagePaths) {

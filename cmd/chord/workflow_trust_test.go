@@ -64,21 +64,23 @@ func TestProjectWorkflowTrustRechecksLaunchDirectory(t *testing.T) {
 	if err := os.WriteFile(globalPath, enabled, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := failClosedGate().resolve(globalPath, enabled, root, workDir); err == nil || !strings.Contains(err.Error(), "not authorized") {
-		t.Fatalf("workflow did not require review: %v", err)
-	}
-	gate := newProjectTrustGate(projectTrustPolicyInteractive)
-	gate.prompt = func(discovery *projectTrustDiscovery, _ string) (bool, error) {
-		if len(discovery.WorkflowFiles) != 1 || !discovery.Risk.requiresTrust() {
-			t.Fatalf("workflow not disclosed as requiring review: %+v", discovery)
-		}
-		return true, nil
-	}
+	// A saved workflow is guidance over existing roles: it applies low-risk,
+	// and the catalog still binds it to the bytes discovered at startup.
+	gate := failClosedGate()
 	plan, _, err := gate.resolve(globalPath, enabled, root, workDir)
-	if err != nil || !plan.Authorized {
-		t.Fatalf("approve workflows: plan=%+v, err=%v", plan, err)
+	if err != nil || !plan.ApplyProject || !plan.LowRisk {
+		t.Fatalf("saved workflow must apply low-risk: plan=%+v, err=%v", plan, err)
 	}
 	catalog := newWorkflowCatalog(configHome, &initAppStartupPlan{ContentRoot: root, WorkDir: workDir, TrustPlan: plan}, gate.policy)
+	if candidates := catalog.Candidates(); len(candidates) != 0 {
+		t.Fatalf("catalog listed workflows before refresh: %+v", candidates)
+	}
+	if err := catalog.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if candidates := catalog.Candidates(); len(candidates) != 1 || candidates[0].PendingReview {
+		t.Fatalf("startup-discovered workflow must not be pending review: %+v", candidates)
+	}
 	def, err := catalog.Load("project:sample")
 	if err != nil || def.Name != "sample" {
 		t.Fatalf("load unchanged workflow: definition=%+v, err=%v", def, err)

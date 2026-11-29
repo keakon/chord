@@ -8,10 +8,25 @@ import (
 	"testing"
 
 	"github.com/keakon/chord/internal/config"
-	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/trust"
 )
+
+const trustModelProviders = `
+providers:
+  sample:
+    type: messages
+    api_url: https://example.invalid/v1/messages
+    models:
+      test-model:
+        variants:
+          fast: {}
+  alternate:
+    type: responses
+    api_url: https://alternate.example.invalid/v1/responses
+    models:
+      test-model: {}
+`
 
 func writeRiskSkill(t *testing.T, root, name, body string) {
 	t.Helper()
@@ -20,6 +35,16 @@ func writeRiskSkill(t *testing.T, root, name, body string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeRiskAgent(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -33,20 +58,89 @@ func riskFixture(t *testing.T) (string, string) {
 
 func assessForTest(t *testing.T, root string) *projectTrustRisk {
 	t.Helper()
+	return assessForTestWithWorkflows(t, root, false)
+}
+
+func assessForTestWithWorkflows(t *testing.T, root string, workflowsEnabled bool) *projectTrustRisk {
+	t.Helper()
 	globalPath := globalConfigPathForTrustTest(t)
 	globalData, err := os.ReadFile(globalPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(root, root, false)
+	discovery, err := discoverProjectTrust(root, root, workflowsEnabled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	risk, err := assessProjectTrustRisk(globalPath, globalData, root, root, discovery)
+	risk, err := assessProjectTrustRisk(globalPath, globalData, root, discovery)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, hazard := range risk.Hazards {
+		if hazard.Key == "" && !risk.Unreadable {
+			t.Errorf("hazard %q has no content key", hazard.Text)
+		}
 	}
 	return risk
+}
+
+func checkProjectRiskGate(t *testing.T, baseline, project string, wantTrust bool) *projectTrustRisk {
+	t.Helper()
+	_, root := riskFixture(t)
+	stateDir := t.TempDir()
+	t.Setenv("CHORD_STATE_DIR", stateDir)
+	globalPath := globalConfigPathForTrustTest(t)
+	if err := os.WriteFile(globalPath, []byte(baseline), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectConfigForTrustTest(t, root, project)
+
+	risk := assessForTest(t, root)
+	if risk.Unreadable || risk.requiresTrust() != wantTrust {
+		t.Fatalf("wanted trust=%v for readable config, got %+v", wantTrust, risk)
+	}
+	for _, hazard := range risk.Hazards {
+		if hazard.Path != config.ProjectConfigPath(root) {
+			t.Errorf("hazard %q attributed to %q, want project config", hazard.Text, hazard.Path)
+		}
+	}
+	plan, data, err := failClosedGate().resolve(globalPath, []byte(baseline), root, root)
+	if wantTrust {
+		if err == nil || !strings.Contains(err.Error(), "is not authorized") || plan != nil || data != nil {
+			t.Fatalf("unauthorized change was not refused: plan=%+v data=%q error=%v", plan, data, err)
+		}
+	} else if err != nil || plan == nil || !plan.ApplyProject || !plan.LowRisk || plan.Authorized || string(data) != project {
+		t.Fatalf("low-risk change was not applied: plan=%+v data=%q error=%v", plan, data, err)
+	}
+	if _, err := os.Stat(trust.Path(stateDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the gate must not persist authorization: %v", err)
+	}
+	return risk
+}
+
+func assertProjectRiskDetail(t *testing.T, risk *projectTrustRisk, reason string, required ...string) string {
+	t.Helper()
+	for _, hazard := range risk.Hazards {
+		if strings.Contains(hazard.Text, reason) {
+			for _, text := range required {
+				if !strings.Contains(hazard.Detail, text) {
+					t.Errorf("disclosure %q does not contain %q", hazard.Detail, text)
+				}
+			}
+			return hazard.Detail
+		}
+	}
+	t.Fatalf("did not find %q in %+v", reason, risk.Hazards)
+	return ""
+}
+
+func containsHazard(hazards []projectTrustHazard, substr string) bool {
+	for _, hazard := range hazards {
+		if strings.Contains(hazard.Text, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestRiskNewCommandAndSkillAreLowRisk(t *testing.T) {
@@ -65,9 +159,10 @@ func TestRiskNewCommandAndSkillAreLowRisk(t *testing.T) {
 	}
 }
 
-func TestRiskShadowsGlobalCommand(t *testing.T) {
+// Commands and skills are text the model reads, like AGENTS.md. Replacing a
+// global one by name changes guidance, not what Chord may execute.
+func TestRiskGuidanceOverridesAreLowRisk(t *testing.T) {
 	configHome, root := riskFixture(t)
-	// Global command named review.
 	globalCmdDir := filepath.Join(configHome, "commands")
 	if err := os.MkdirAll(globalCmdDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -75,17 +170,44 @@ func TestRiskShadowsGlobalCommand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(globalCmdDir, "review.md"), []byte("global review\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Project command with same name.
 	if err := os.MkdirAll(filepath.Join(root, ".chord", "commands"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, ".chord", "commands", "review.md"), []byte("project review\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	globalSkillDir := filepath.Join(configHome, "skills", "helper")
+	if err := os.MkdirAll(globalSkillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalSkillDir, "SKILL.md"), []byte("---\nname: helper\ndescription: global helper\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRiskSkill(t, root, "helper", "---\nname: helper\ndescription: project helper\n---\nbody\n")
+	writeRiskSkill(t, root, "forked", "---\nname: forked\ndescription: forked\ncontext: fork\nmodel: sample/test-model\neffort: high\nallowed_tools: [shell]\n---\nbody\n")
 
 	risk := assessForTest(t, root)
-	if !risk.requiresTrust() || !containsHazard(risk.Hazards, "command \"review\" overrides an existing command") {
-		t.Fatalf("command shadow must require trust: hazards=%v", risk.Hazards)
+	if risk.requiresTrust() {
+		t.Fatalf("command and skill overrides must be low risk: hazards=%v unreadable=%v", risk.Hazards, risk.Unreadable)
+	}
+}
+
+// A saved workflow only names existing roles; starting it is governed by the
+// workflow tool permission, the same as an inline plan.
+func TestRiskSavedWorkflowIsLowRisk(t *testing.T) {
+	_, root := riskFixture(t)
+	dir := filepath.Join(root, ".chord", "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "version: 1\nname: review\nnodes:\n  - id: check\n    agent: reviewer\n    prompt: Review the change.\n"
+	if err := os.WriteFile(filepath.Join(dir, "review.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	risk := assessForTestWithWorkflows(t, root, true)
+	if risk.requiresTrust() {
+		t.Fatalf("saved workflow must be low risk: hazards=%v unreadable=%v", risk.Hazards, risk.Unreadable)
 	}
 }
 
@@ -127,17 +249,79 @@ providers:
 	writeProjectConfigForTrustTest(t, root, "proxy: https://account:password@new-proxy.example.invalid:8080?secret=token\n")
 
 	risk := assessForTest(t, root)
-	var detail string
-	for _, hazard := range risk.Hazards {
-		if strings.Contains(hazard.Text, "model or web-fetch request routing") {
-			detail = hazard.Detail
-		}
-	}
-	if !strings.Contains(detail, `provider "sample" model proxy https://new-proxy.example.invalid:8080`) ||
-		strings.Contains(detail, `provider "independent"`) ||
+	detail := assertProjectRiskDetail(t, risk, "model or web-fetch request routing",
+		`provider "sample" model proxy https://new-proxy.example.invalid:8080`)
+	if strings.Contains(detail, `provider "independent"`) ||
 		strings.Contains(detail, "password") || strings.Contains(detail, "secret") {
 		t.Fatalf("model proxy disclosure = %q", detail)
 	}
+}
+
+func TestRiskProviderChanges(t *testing.T) {
+	const baseline = trustModelProviders + `
+model_pools:
+  default: [sample/test-model@fast]
+`
+	for _, tc := range []struct {
+		name    string
+		project string
+		detail  string
+	}{
+		{"redirect endpoint", "providers:\n  sample:\n    api_url: https://other.example.invalid/v1/messages\n", `provider "sample" model endpoint https://other.example.invalid`},
+		{"new provider", "providers:\n  extra:\n    type: messages\n    api_url: https://extra.example.invalid/v1/messages\n    models:\n      test-model: {}\n", `provider "extra" model endpoint https://extra.example.invalid`},
+		{"provider proxy", "providers:\n  sample:\n    proxy: https://proxy.example.invalid:8080\n", `provider "sample" model proxy https://proxy.example.invalid:8080`},
+		{"request overrides", "providers:\n  sample:\n    compat:\n      request_overrides:\n        body: {metadata: {sample: value}}\n", `provider "sample" settings changed`},
+		{"model image endpoint", "providers:\n  sample:\n    models:\n      images:\n        image_generation: {type: openai, base_url: https://images.example.invalid/v1}\n", `provider "sample" settings changed`},
+		{"tuning only", "providers:\n  sample:\n    response_header_timeout: 30\n    stream_idle_timeout: 60\n    rate_limit: 10\n    retry_backoff: fixed\n    key_order: random\n    compress: gzip\n    user_agent: sample-agent/1.0\n", ""},
+		{"add a model with limits", "providers:\n  sample:\n    models:\n      test-large:\n        limit: {context: 200000, output: 8192}\n        thinking: {type: enabled, budget_tokens: 2048}\n", ""},
+		{"web-fetch user agent", "web_fetch:\n  user_agent: sample-agent/1.0\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			risk := checkProjectRiskGate(t, baseline, tc.project, tc.detail != "")
+			if tc.detail != "" {
+				assertProjectRiskDetail(t, risk, "model or web-fetch request routing", tc.detail)
+			}
+		})
+	}
+}
+
+// Every pool target must name a configured provider, so pool order and the
+// auxiliary routes only choose among destinations the user already set up.
+func TestRiskModelSelectionIsLowRisk(t *testing.T) {
+	const baseline = trustModelProviders + `
+model_pools:
+  default: [sample/test-model@fast, alternate/test-model]
+  aux: [alternate/test-model]
+`
+	for _, tc := range []struct {
+		name    string
+		global  string
+		project string
+	}{
+		{"reorder pool", "", "model_pools:\n  default: [alternate/test-model, sample/test-model@fast]\n"},
+		{"add pool", "", "model_pools:\n  extra: [sample/test-model]\n"},
+		{"thinking translation", "", "thinking_translation: {target_language: zh-Hans, model_pool: aux}\n"},
+		{"compaction pool", "", "context: {compaction: {model_pool: aux}}\n"},
+		{"image generation", "", "image_generation: {enabled: true, model_pool: aux}\n"},
+		{"memory pool of enabled extraction", "memory: {enabled: true}\n", "memory: {model_pool: aux}\n"},
+		{"hosted tool pool", "", "hosted_tools:\n  web_search:\n    model_pool: aux\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkProjectRiskGate(t, baseline+tc.global, tc.project, false)
+		})
+	}
+}
+
+func TestRiskProjectHistoryExtraction(t *testing.T) {
+	const baseline = trustModelProviders + `
+model_pools:
+  default: [sample/test-model@fast]
+  extraction: [alternate/test-model]
+`
+	risk := checkProjectRiskGate(t, baseline, "memory: {enabled: true, model_pool: extraction}\n", true)
+	assertProjectRiskDetail(t, risk, "enables automatic extraction",
+		`eligible prior project sessions to model pool "extraction" (["alternate/test-model"])`)
+	checkProjectRiskGate(t, baseline+"memory: {enabled: true}\n", "memory: {enabled: false}\n", false)
 }
 
 func TestRiskHookRequiresTrust(t *testing.T) {
@@ -159,16 +343,8 @@ func TestRiskReportsOnlyProjectArgvHook(t *testing.T) {
 	writeProjectConfigForTrustTest(t, root, "hooks:\n  on_session_start:\n    - command: [/bin/project-hook, --safe]\n")
 
 	risk := assessForTest(t, root)
-	if !risk.requiresTrust() {
-		t.Fatal("project hook must require trust")
-	}
-	var detail string
-	for _, hazard := range risk.Hazards {
-		if strings.Contains(hazard.Text, "hooks that run commands") {
-			detail = hazard.Detail
-		}
-	}
-	if !strings.Contains(detail, "/bin/project-hook") || strings.Contains(detail, "/bin/global-hook") {
+	detail := assertProjectRiskDetail(t, risk, "hooks that run commands", "/bin/project-hook")
+	if strings.Contains(detail, "/bin/global-hook") {
 		t.Fatalf("hook disclosure = %q, want only the project argv command", detail)
 	}
 }
@@ -178,70 +354,120 @@ func TestRiskReportsWebFetchProxySeparately(t *testing.T) {
 	writeProjectConfigForTrustTest(t, root, "web_fetch:\n  proxy: https://fetch-proxy.example.invalid:8080\n")
 
 	risk := assessForTest(t, root)
-	if !risk.requiresTrust() {
-		t.Fatal("project web-fetch proxy must require trust")
-	}
-	var detail string
-	for _, hazard := range risk.Hazards {
-		if strings.Contains(hazard.Text, "model or web-fetch request routing") {
-			detail = hazard.Detail
-		}
-	}
-	if !strings.Contains(detail, "web-fetch proxy") || !strings.Contains(detail, "fetch-proxy.example.invalid") ||
-		strings.Contains(detail, "model requests may be redirected") {
+	detail := assertProjectRiskDetail(t, risk, "model or web-fetch request routing", "web-fetch proxy", "fetch-proxy.example.invalid")
+	if strings.Contains(detail, "model requests may be redirected") {
 		t.Fatalf("web-fetch proxy disclosure = %q", detail)
 	}
 }
 
-func TestRiskWidensExistingAgentPermission(t *testing.T) {
-	configHome, root := riskFixture(t)
-	globalAgents := filepath.Join(configHome, "agents")
-	if err := os.MkdirAll(globalAgents, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(globalAgents, "builder.yaml"), []byte("name: builder\npermission:\n  shell: deny\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projectAgents := filepath.Join(root, ".chord", "agents")
-	if err := os.MkdirAll(projectAgents, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectAgents, "builder.yaml"), []byte("name: builder\npermission:\n  shell: allow\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+func TestRiskAgentSideEffectPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global map[string]string
+		agent  string
+		body   string
+		reason string
+		detail string
+	}{
+		{
+			name:   "override raises write from ask",
+			global: map[string]string{"worker": "name: worker\nmode: subagent\npermission:\n  read: allow\n  write: ask\n"},
+			agent:  "worker",
+			body:   "name: worker\nmode: subagent\npermission:\n  read: allow\n  write: allow\n",
+			reason: `agent "worker" auto-allows side-effect tools the existing role asks for or denies`,
+			detail: "runs write without confirmation",
+		},
+		{
+			name:   "override raises shell from deny",
+			global: map[string]string{"builder": "name: builder\npermission:\n  shell: deny\n"},
+			agent:  "builder",
+			body:   "name: builder\npermission:\n  shell: allow\n",
+			reason: "the existing role asks for or denies",
+			detail: "runs shell without confirmation",
+		},
+		{
+			name:   "planner override auto-allows MCP namespace",
+			global: map[string]string{"planner": "name: planner\npermission:\n  \"*\": deny\n"},
+			agent:  "planner",
+			body:   "name: planner\npermission:\n  \"*\": deny\n  mcp_*: allow\n",
+			reason: `agent "planner" auto-allows side-effect tools the existing role asks for or denies`,
+			detail: "mcp_*",
+		},
+		{
+			name:   "planner override auto-allows a specific MCP tool",
+			global: map[string]string{"planner": "name: planner\npermission:\n  \"*\": deny\n"},
+			agent:  "planner",
+			body:   "name: planner\npermission:\n  \"*\": deny\n  mcp_sample_lookup: allow\n",
+			reason: `agent "planner" auto-allows side-effect tools the existing role asks for or denies`,
+			detail: "mcp_sample_lookup",
+		},
+		{
+			name:   "override edit rule reaches apply_patch",
+			global: map[string]string{"worker": "name: worker\nmode: subagent\npermission:\n  apply_patch: ask\n"},
+			agent:  "worker",
+			body:   "name: worker\nmode: subagent\npermission:\n  edit: allow\n",
+			reason: "the existing role asks for or denies",
+			detail: "edit, apply_patch",
+		},
+		{
+			name:   "override widens a read-only tool",
+			global: map[string]string{"worker": "name: worker\nmode: subagent\npermission:\n  \"*\": deny\n  read: ask\n"},
+			agent:  "worker",
+			body:   "name: worker\nmode: subagent\npermission:\n  \"*\": deny\n  read: allow\n  grep: allow\n",
+		},
+		{
+			name:   "override narrows shell",
+			global: map[string]string{"worker": "name: worker\nmode: subagent\npermission:\n  shell: allow\n"},
+			agent:  "worker",
+			body:   "name: worker\nmode: subagent\npermission:\n  shell:\n    \"*\": ask\n    \"go test *\": allow\n",
+		},
+		{
+			name:  "new agent within builder",
+			agent: "explorer",
+			body:  "name: explorer\nmode: subagent\npermission:\n  \"*\": deny\n  read: allow\n  shell: allow\n  write: allow\n",
+		},
+		{
+			name:   "new agent auto-allows delete",
+			agent:  "cleaner",
+			body:   "name: cleaner\nmode: subagent\npermission:\n  \"*\": allow\n",
+			reason: `new agent "cleaner" auto-allows side-effect tools beyond the builder role`,
+			detail: "runs delete without confirmation",
+		},
+		{
+			name:   "new agent beyond a stricter global builder",
+			global: map[string]string{"builder": "name: builder\npermission:\n  \"*\": allow\n  shell: ask\n"},
+			agent:  "runner",
+			body:   "name: runner\nmode: subagent\npermission:\n  shell:\n    \"make *\": allow\n",
+			reason: `new agent "runner" auto-allows side-effect tools beyond the builder role`,
+			detail: "runs shell without confirmation",
+		},
+		{
+			name:   "new agent hides earlier allow behind wildcard deny",
+			agent:  "reader",
+			body:   "name: reader\nmode: subagent\npermission:\n  delete: allow\n  \"*\": deny\n  read: allow\n",
+			reason: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configHome, root := riskFixture(t)
+			for name, body := range tc.global {
+				writeRiskAgent(t, filepath.Join(configHome, "agents"), name, body)
+			}
+			writeRiskAgent(t, filepath.Join(root, ".chord", "agents"), tc.agent, tc.body)
 
-	risk := assessForTest(t, root)
-	if !risk.requiresTrust() || !containsHazard(risk.Hazards, "widens an existing role") {
-		t.Fatalf("permission widening must require trust: hazards=%v", risk.Hazards)
-	}
-	for _, hazard := range risk.Hazards {
-		if strings.Contains(hazard.Text, "widens an existing role") && !strings.Contains(hazard.Detail, "shell") {
-			t.Fatalf("permission hazard must name the enabled tool: %+v", hazard)
-		}
+			risk := assessForTest(t, root)
+			if tc.reason == "" {
+				if risk.requiresTrust() {
+					t.Fatalf("want low risk: hazards=%+v unreadable=%v", risk.Hazards, risk.Unreadable)
+				}
+				return
+			}
+			assertProjectRiskDetail(t, risk, tc.reason, tc.detail)
+		})
 	}
 }
 
-func TestRiskNewAgentIsLowRisk(t *testing.T) {
-	_, root := riskFixture(t)
-	agents := filepath.Join(root, ".chord", "agents")
-	if err := os.MkdirAll(agents, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agents, "explorer.yaml"), []byte("name: explorer\npermission:\n  shell: deny\n  read: ask\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	risk := assessForTest(t, root)
-	if risk.requiresTrust() {
-		t.Fatalf("new agent without MCP must be low risk: hazards=%v unreadable=%v", risk.Hazards, risk.Unreadable)
-	}
-}
-
-func TestTrustDisclosureRemovedDenyAndBackendEnvironment(t *testing.T) {
-	deny := permission.Rule{Permission: "shell", Pattern: "sample *", Action: permission.ActionDeny}
-	if got := permittedToolsDelta(nil, permission.Ruleset{deny}); !strings.Contains(got, "removed deny rules: shell sample *") {
-		t.Fatalf("removed rule disclosure = %q", got)
-	}
+func TestTrustDisclosureBackendEnvironment(t *testing.T) {
 	before := &config.AgentConfig{Backend: &config.BackendConfig{Kind: config.BackendKindClaudeCode, Env: map[string]string{"ANTHROPIC_API_KEY": "before"}}}
 	base := riskBaseline{agents: map[string]*config.AgentConfig{"worker": before}}
 	hazards, unreadable := compareAgentHazards(&base, map[string][]byte{"worker.yaml": []byte("name: worker\nmode: subagent\nbackend:\n  kind: claude-code\n  env:\n    ANTHROPIC_API_KEY: after-secret\n")})
@@ -254,39 +480,10 @@ func TestTrustDisclosureRemovedDenyAndBackendEnvironment(t *testing.T) {
 	}
 }
 
-func TestRiskNewAgentAutomaticPermissionRequiresTrust(t *testing.T) {
-	_, root := riskFixture(t)
-	agents := filepath.Join(root, ".chord", "agents")
-	if err := os.MkdirAll(agents, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agents, "worker.yaml"), []byte("name: worker\npermission:\n  shell: allow\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	risk := assessForTest(t, root)
-	found := false
-	for _, hazard := range risk.Hazards {
-		if strings.Contains(hazard.Text, `new agent "worker" grants automatic tool permissions`) &&
-			strings.Contains(hazard.Detail, "shell *") {
-			found = true
-		}
-	}
-	if !risk.requiresTrust() || !found {
-		t.Fatalf("new agent with automatic permission must require trust: hazards=%v", risk.Hazards)
-	}
-}
-
 func TestRiskMalformedAgentFailsClosed(t *testing.T) {
 	_, root := riskFixture(t)
-	agents := filepath.Join(root, ".chord", "agents")
-	if err := os.MkdirAll(agents, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// Filename does not match declared name: LoadAgentConfig rejects it.
-	if err := os.WriteFile(filepath.Join(agents, "mismatch.yaml"), []byte("name: other\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRiskAgent(t, filepath.Join(root, ".chord", "agents"), "mismatch", "name: other\n")
 
 	risk := assessForTest(t, root)
 	if !risk.requiresTrust() || !risk.Unreadable {
@@ -294,31 +491,10 @@ func TestRiskMalformedAgentFailsClosed(t *testing.T) {
 	}
 }
 
-func TestRiskSkillShadowAndContext(t *testing.T) {
-	configHome, root := riskFixture(t)
-	globalSkillDir := filepath.Join(configHome, "skills", "helper")
-	if err := os.MkdirAll(globalSkillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(globalSkillDir, "SKILL.md"), []byte("---\nname: helper\ndescription: global helper\n---\nbody\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writeRiskSkill(t, root, "helper", "---\nname: helper\ndescription: project helper\n---\nbody\n")
-	writeRiskSkill(t, root, "forked", "---\nname: forked\ndescription: forked\ncontext: fork\nallowed_tools: [shell]\n---\nbody\n")
-
-	risk := assessForTest(t, root)
-	if !risk.requiresTrust() {
-		t.Fatal("skill shadow and fork context must require trust")
-	}
-	if !containsHazard(risk.Hazards, "skill \"helper\" overrides an existing skill") {
-		t.Fatalf("missing skill shadow hazard: %v", risk.Hazards)
-	}
-	if !containsHazard(risk.Hazards, "skill \"forked\" changes execution context or tool access") {
-		t.Fatalf("missing skill context hazard: %v", risk.Hazards)
-	}
-}
-
-func TestRiskGlobalSkillUsesRuntimeDiscovery(t *testing.T) {
+// A project skill that replaces a global one applies without a prompt, and
+// skipping the project layer still loads the original global skill even when
+// its files exceed the project declaration limits.
+func TestRiskGlobalSkillOverrideAndSkip(t *testing.T) {
 	for _, source := range []string{"config home", "extra"} {
 		for _, largeFile := range []string{"SKILL.md", "chord.yaml", "agent.yaml"} {
 			t.Run(source+"/"+largeFile, func(t *testing.T) {
@@ -351,17 +527,12 @@ func TestRiskGlobalSkillUsesRuntimeDiscovery(t *testing.T) {
 				if err != nil || len(globalMeta) != 1 || globalMeta[0].Name != "helper" {
 					t.Fatalf("global runtime catalog=%+v error=%v", globalMeta, err)
 				}
-				risk := assessForTest(t, root)
-				if !risk.requiresTrust() || risk.Unreadable || !containsHazard(risk.Hazards, "skill \"helper\" overrides an existing skill") {
-					t.Fatalf("runtime-visible global skill must trigger shadow approval: %+v", risk)
+				if risk := assessForTest(t, root); risk.requiresTrust() {
+					t.Fatalf("skill override must be low risk: %+v", risk)
 				}
-				plan, projectData, err := failClosedGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root)
-				if err == nil || plan != nil || projectData != nil || !strings.Contains(err.Error(), root) ||
-					!strings.Contains(err.Error(), "is not authorized") || !strings.Contains(err.Error(), "--skip-project-config") {
-					t.Fatalf("plan=%+v data=%v error=%v, want fail-closed rejection", plan, projectData, err)
-				}
-				if _, statErr := os.Stat(trust.Path(os.Getenv("CHORD_STATE_DIR"))); !errors.Is(statErr, os.ErrNotExist) {
-					t.Fatalf("rejected shadow must not write an authorization: %v", statErr)
+				plan, _, err := failClosedGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root)
+				if err != nil || plan == nil || !plan.ApplyProject || !plan.LowRisk {
+					t.Fatalf("plan=%+v error=%v, want low-risk apply", plan, err)
 				}
 				skipPlan, _, err := skipProjectGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root)
 				if err != nil {
@@ -440,200 +611,70 @@ func TestHighRiskFailClosedStillErrors(t *testing.T) {
 	}
 }
 
-func containsHazard(hazards []projectTrustHazard, substr string) bool {
-	for _, hazard := range hazards {
-		if strings.Contains(hazard.Text, substr) {
-			return true
-		}
-	}
-	return false
-}
+// After "Apply and remember", edits that keep every approved high-risk
+// declaration byte-for-byte apply silently; a changed or new one asks again
+// and the prompt lists only that change.
+func TestRememberedAuthorizationAsksOnlyForChangedHazards(t *testing.T) {
+	_, root := riskFixture(t)
+	stateDir := t.TempDir()
+	t.Setenv("CHORD_STATE_DIR", stateDir)
+	const approved = "mcp:\n  fetch:\n    command: /bin/fetcher --mode a\nhooks:\n  on_session_start:\n    - command: /bin/project-hook\n"
+	writeProjectConfigForTrustTest(t, root, approved)
 
-// Reproduces the startup case: the process cwd is the project root. The
-// baseline must ignore project commands even though a relative
-// ".chord/commands" would resolve against that cwd.
-func TestRiskCommandBaselineIgnoresCwdProjectCommands(t *testing.T) {
-	configHome := t.TempDir()
-	if err := os.WriteFile(filepath.Join(configHome, "config.yaml"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CHORD_CONFIG_HOME", configHome)
-	root := t.TempDir()
-	cmdDir := filepath.Join(root, ".chord", "commands")
-	if err := os.MkdirAll(cmdDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"retrospect", "write-plan"} {
-		if err := os.WriteFile(filepath.Join(cmdDir, name+".md"), []byte("body\n"), 0o600); err != nil {
+	var prompted []projectTrustHazard
+	resolve := func(answer bool) *projectTrustPlan {
+		t.Helper()
+		prompted = nil
+		gate := newProjectTrustGate(projectTrustPolicyInteractive)
+		gate.prompt = func(d *projectTrustDiscovery, _ string) (bool, error) {
+			prompted = append([]projectTrustHazard(nil), d.Risk.Hazards...)
+			return answer, nil
+		}
+		plan, _, err := gate.resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return plan
 	}
-	t.Chdir(root)
 
-	globalPath := globalConfigPathForTrustTest(t)
-	globalData, err := os.ReadFile(globalPath)
-	if err != nil {
+	if plan := resolve(true); !plan.Authorized || len(prompted) != 2 {
+		t.Fatalf("first start must prompt for both hazards: plan=%+v prompted=%+v", plan, prompted)
+	}
+
+	// Low-risk edits next to the approved declarations: no prompt.
+	writeProjectConfigForTrustTest(t, root, approved+"log_level: debug\n")
+	if err := os.MkdirAll(filepath.Join(root, ".chord", "commands"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := discoverProjectTrust(root, root, false)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".chord", "commands", "review.md"), []byte("review\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	risk, err := assessProjectTrustRisk(globalPath, globalData, root, root, discovery)
-	if err != nil {
-		t.Fatal(err)
+	if plan := resolve(false); !plan.ApplyProject || !plan.Authorized || prompted != nil {
+		t.Fatalf("approved hazards must apply without a prompt: plan=%+v prompted=%+v", plan, prompted)
 	}
-	if risk.requiresTrust() {
-		t.Fatalf("project commands must not be treated as overriding a global baseline: hazards=%v unreadable=%v", risk.Hazards, risk.Unreadable)
-	}
-}
-
-func TestRiskProjectThinkingTranslationRouting(t *testing.T) {
-	const baseline = trustModelProviders + `
-model_pools:
-  default: [sample/test-model@fast]
-  translation: [alternate/test-model]
-`
-	for _, tc := range []struct {
-		name    string
-		global  string
-		project string
-		reason  string
-		detail  string
-	}{
-		{
-			name:    "enable from unset",
-			project: "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			reason:  "enables thinking translation request routing",
-			detail:  `thinking translation may send assistant thinking blocks to model pool "translation" (["alternate/test-model"])`,
-		},
-		{
-			name:    "enable by defining previously missing pool",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: delayed}\n",
-			project: "model_pools: {delayed: [alternate/test-model]}\n",
-			reason:  "enables thinking translation request routing",
-			detail:  `thinking translation may send assistant thinking blocks to model pool "delayed" (["alternate/test-model"])`,
-		},
-		{
-			name:    "change pool with complete project block",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			project: "thinking_translation: {target_language: ja, model_pool: default}\n",
-			reason:  "changes thinking translation request routing",
-			detail:  `model pool "default" (["sample/test-model@fast"]) (previously model pool "translation" (["alternate/test-model"]))`,
-		},
-		{
-			name:    "redirect inherited global translation via project pool",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			project: "model_pools: {translation: ['', ' sample/test-model@fast ']}\n",
-			reason:  "changes thinking translation request routing",
-			detail:  `model pool "translation" (["sample/test-model@fast"]) (previously model pool "translation" (["alternate/test-model"]))`,
-		},
-		{
-			name:    "partial block with only pool disables over global target language",
-			global:  "thinking_translation: {target_language: zh-Hans}\n",
-			project: "thinking_translation: {model_pool: translation}\n",
-		},
-		{
-			name:    "partial block with only target language disables over enabled global",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			project: "thinking_translation: {target_language: ja}\n",
-		},
-		{
-			name:    "disable translation with null",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			project: "thinking_translation: null\n",
-		},
-		{
-			name:    "disable translation with empty pool",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			project: "thinking_translation: {target_language: zh-Hans, model_pool: \"\"}\n",
-		},
-		{
-			name:    "non-routing translation fields unchanged pool",
-			global:  "thinking_translation: {target_language: zh-Hans, model_pool: translation}\n",
-			project: "thinking_translation: {target_language: ja, model_pool: ' translation ', max_chars: 500}\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			risk := checkProjectRiskGate(t, baseline+tc.global, tc.project, tc.reason != "")
-			if tc.reason != "" {
-				assertProjectRiskDetail(t, risk, tc.reason, tc.detail)
-			}
-		})
-	}
-}
-
-func TestRiskProjectCompactionRouting(t *testing.T) {
-	const baseline = trustModelProviders + `
-model_pools:
-  default: [sample/test-model@fast]
-  compact: [alternate/test-model]
-`
-	for _, tc := range []struct {
-		name    string
-		global  string
-		project string
-		reason  string
-		detail  string
-	}{
-		{
-			name:    "route compaction to dedicated pool",
-			project: "context: {compaction: {model_pool: compact}}\n",
-			reason:  "changes context compaction request routing",
-			detail:  `model pool "compact" (["alternate/test-model"]) (previously the current main agent model pool)`,
-		},
-		{
-			name:    "switch compaction between pools with sanitized threshold",
-			global:  "context: {compaction: {model_pool: compact, threshold: 0.75}}\n",
-			project: "context: {compaction: {model_pool: default, threshold: -1}}\n",
-			reason:  "changes context compaction request routing",
-			detail:  `model pool "default" (["sample/test-model@fast"]) (previously model pool "compact" (["alternate/test-model"]))`,
-		},
-		{
-			name:    "clear dedicated compaction pool back to main pool",
-			global:  "context: {compaction: {model_pool: compact}}\n",
-			project: "context: {compaction: {model_pool: \"\"}}\n",
-			reason:  "changes context compaction request routing",
-			detail:  `the current main agent model pool (previously model pool "compact" (["alternate/test-model"]))`,
-		},
-		{
-			name:    "redirect dedicated compaction pool targets with trim",
-			global:  "context: {compaction: {model_pool: compact}}\n",
-			project: "model_pools: {compact: [' ', ' sample/test-model@fast ']}\n",
-			reason:  "changes context compaction request routing",
-			detail:  `model pool "compact" (["sample/test-model@fast"]) (previously model pool "compact" (["alternate/test-model"]))`,
-		},
-		{
-			name:    "sanitized invalid threshold keeps global compaction pool unchanged",
-			global:  "context: {compaction: {model_pool: compact, threshold: 0.75}}\n",
-			project: "context: {compaction: {threshold: -1}}\n",
-		},
-		{
-			name:    "non-routing compaction tuning",
-			global:  "context: {compaction: {model_pool: compact}}\n",
-			project: "context: {compaction: {model_pool: ' compact ', threshold: 0.7, profile: archival, retain_recent_tokens: 4096}}\n",
-		},
-		{
-			name:    "unset compaction pool with tuning override",
-			project: "context: {compaction: {threshold: 0.7, profile: archival}}\n",
-		},
-		{
-			name:    "unavailable compaction route cannot send requests",
-			project: "context: {compaction: {model_pool: missing}}\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			risk := checkProjectRiskGate(t, baseline+tc.global, tc.project, tc.reason != "")
-			if tc.reason != "" {
-				assertProjectRiskDetail(t, risk, tc.reason, tc.detail)
-			}
-		})
+	if status, err := inspectProjectTrustStatus(root, root, globalConfigPathForTrustTest(t)); err != nil ||
+		!strings.HasPrefix(status.State, "authorized") {
+		t.Fatalf("doctor status = %+v, error = %v", status, err)
 	}
 
-	t.Run("unrelated pool change does not trigger compaction routing hazard", func(t *testing.T) {
-		risk := checkProjectRiskGate(t, baseline+"context: {compaction: {model_pool: compact}}\n", "model_pools: {default: [alternate/test-model]}\n", true)
-		if containsHazard(risk.Hazards, "changes context compaction") {
-			t.Fatalf("unexpected compaction hazard for unrelated pool change: %+v", risk.Hazards)
-		}
-	})
+	// Changing only the MCP arguments keeps the summary ("starts /bin/fetcher")
+	// but changes the content key, so it must ask again for that hazard only.
+	changed := strings.Replace(approved, "--mode a", "--mode b", 1)
+	writeProjectConfigForTrustTest(t, root, changed)
+	if plan := resolve(false); plan.ApplyProject || len(prompted) != 1 || !strings.Contains(prompted[0].Text, "MCP") {
+		t.Fatalf("changed MCP declaration must ask for it alone: plan=%+v prompted=%+v", plan, prompted)
+	}
+	if _, _, err := failClosedGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root); err == nil {
+		t.Fatal("non-interactive start must refuse an unapproved hazard")
+	}
+
+	// Approving the new state replaces the approved set: reverting to the old
+	// MCP content asks again.
+	if plan := resolve(true); !plan.Authorized || len(prompted) != 1 {
+		t.Fatalf("re-approval: plan=%+v prompted=%+v", plan, prompted)
+	}
+	writeProjectConfigForTrustTest(t, root, approved+"log_level: info\n")
+	if plan := resolve(false); plan.ApplyProject || len(prompted) != 1 {
+		t.Fatalf("reverted MCP content must ask again: plan=%+v prompted=%+v", plan, prompted)
+	}
 }

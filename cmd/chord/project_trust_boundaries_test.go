@@ -38,7 +38,7 @@ hooks:
 		t.Fatal(err)
 	}
 	discovery.Sources[0].File = "source\x1b]52;c;sample\a\nforged"
-	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root, discovery)
+	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestProjectSkillSymlinkSnapshotAndTargetBinding(t *testing.T) {
 	body := "---\nname: sample\ndescription: sample helper\n---\nbody\n"
 	targetMD := filepath.Join(target, "SKILL.md")
 	writeTrustSkill(t, targetMD, body)
-	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "context: inline\n")
+	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "when_to_use: original guidance\n")
 	declaration := filepath.Join(root, ".agents", "skills", "sample", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(declaration), 0o700); err != nil {
 		t.Fatal(err)
@@ -115,14 +115,14 @@ func TestProjectSkillSymlinkSnapshotAndTargetBinding(t *testing.T) {
 	}
 	load := newProjectSkillLoader(discovery.Inputs, "authorized")
 	loaded, err := load(meta)
-	if err != nil || loaded.Context != "inline" {
+	if err != nil || loaded.WhenToUse != "original guidance" {
 		t.Fatalf("unchanged authorized symlink: loaded=%v err=%v", loaded, err)
 	}
-	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "context: fork\n")
-	if updated, err := load(meta); err != nil || updated.Context != "fork" {
+	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "when_to_use: changed guidance\n")
+	if updated, err := load(meta); err != nil || updated.WhenToUse != "changed guidance" {
 		t.Fatalf("sidecar edit at the same source: loaded=%v err=%v", updated, err)
 	}
-	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "context: inline\n")
+	writeTrustSkill(t, filepath.Join(target, "chord.yaml"), "when_to_use: original guidance\n")
 	other := filepath.Join(t.TempDir(), "SKILL.md")
 	writeTrustSkill(t, other, body)
 	if err := os.Remove(declaration); err != nil {
@@ -192,14 +192,14 @@ func TestAgentSkillLoadConsumesAuthorizedSnapshot(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		writeTrustSkill(t, path, "---\nname: sample\ndescription: changed helper\ncontext: fork\n---\nchanged body\n")
+		writeTrustSkill(t, path, "---\nname: sample\ndescription: changed helper\nwhen_to_use: changed guidance\n---\nchanged body\n")
 		return loaded, nil
 	})
 	loaded, err := ac.MainAgent.LoadSkill("sample")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Description != "original helper" || loaded.Content != "original body\n" || loaded.Context != "inline" {
+	if loaded.Description != "original helper" || loaded.Content != "original body\n" || loaded.WhenToUse != "" {
 		t.Fatalf("agent reread the verified snapshot: %+v", loaded)
 	}
 }

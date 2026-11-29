@@ -108,7 +108,7 @@ proxy: https://sample:fixture-password@example.invalid?token=fixture-token
 	if err != nil {
 		t.Fatal(err)
 	}
-	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root, discovery)
+	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, discovery)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -147,7 +148,7 @@ func TestStoreAuthorizeLookupRevoke(t *testing.T) {
 	root := "/project/demo"
 	inputs := InputSet{{Root: root, Files: []FileHash{{Path: ".chord/config.yaml", SHA256: "aa"}}}}.Normalize()
 
-	if err := Authorize(storePath, root, inputs, time.Unix(1700000000, 0)); err != nil {
+	if err := Authorize(storePath, root, inputs, []string{"key-b", "key-a", "key-b"}, time.Unix(1700000000, 0)); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 	store, err := Load(storePath)
@@ -167,17 +168,21 @@ func TestStoreAuthorizeLookupRevoke(t *testing.T) {
 	if len(record.Inputs) != 1 || len(record.Inputs[0].Files) != 1 {
 		t.Fatalf("inputs not persisted: %+v", record.Inputs)
 	}
+	if !slices.Equal(record.ApprovedHazards, []string{"key-a", "key-b"}) {
+		t.Fatalf("approved hazards = %q, want sorted unique keys", record.ApprovedHazards)
+	}
 
 	reAuthorized := InputSet{{Root: root, Files: []FileHash{{Path: ".chord/config.yaml", SHA256: "bb"}}}}.Normalize()
-	if err := Authorize(storePath, root, reAuthorized, time.Unix(1700000001, 0)); err != nil {
+	if err := Authorize(storePath, root, reAuthorized, []string{"key-c"}, time.Unix(1700000001, 0)); err != nil {
 		t.Fatalf("re-authorize: %v", err)
 	}
 	store, err = Load(storePath)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if record, _ = store.Lookup(root); record.Fingerprint != reAuthorized.Fingerprint() {
-		t.Fatal("re-authorization must replace the previous record")
+	if record, _ = store.Lookup(root); record.Fingerprint != reAuthorized.Fingerprint() ||
+		!slices.Equal(record.ApprovedHazards, []string{"key-c"}) {
+		t.Fatalf("re-authorization must replace the previous record: %+v", record)
 	}
 
 	removed, err := Revoke(storePath, root)
@@ -217,10 +222,10 @@ func TestStoreLoadMissingAndCorrupt(t *testing.T) {
 
 func TestStoreAuthorizeRejectsEmptyInputs(t *testing.T) {
 	storePath := Path(filepath.Join(t.TempDir(), "state"))
-	if err := Authorize(storePath, "/p", nil, time.Now()); err == nil {
+	if err := Authorize(storePath, "/p", nil, nil, time.Now()); err == nil {
 		t.Fatal("authorize without inputs must fail")
 	}
-	if err := Authorize(storePath, "", InputSet{{Root: "/p", Files: []FileHash{{Path: "a", SHA256: "1"}}}}.Normalize(), time.Now()); err == nil {
+	if err := Authorize(storePath, "", InputSet{{Root: "/p", Files: []FileHash{{Path: "a", SHA256: "1"}}}}.Normalize(), nil, time.Now()); err == nil {
 		t.Fatal("authorize without project root must fail")
 	}
 	if _, err := os.Stat(storePath); !errors.Is(err, os.ErrNotExist) {
@@ -237,7 +242,7 @@ func TestStoreConcurrentAuthorizeKeepsBothRecords(t *testing.T) {
 		go func(i int, root string) {
 			defer wg.Done()
 			inputs := InputSet{{Root: root, Files: []FileHash{{Path: ".chord/config.yaml", SHA256: "aa"}}}}.Normalize()
-			if err := Authorize(storePath, root, inputs, time.Now()); err != nil {
+			if err := Authorize(storePath, root, inputs, nil, time.Now()); err != nil {
 				t.Errorf("authorize %s: %v", root, err)
 			}
 		}(i, root)

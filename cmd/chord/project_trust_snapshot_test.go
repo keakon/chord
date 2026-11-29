@@ -29,9 +29,7 @@ func TestProjectTrustPermissionEffectiveWidening(t *testing.T) {
 	}{
 		{"removed restriction", "", `permission: {"*": allow}`, toolname.Delete, "file.md"},
 		{"reordered tool rules", "permission:\n  \"*\": allow\n  shell: deny\n", "permission:\n  shell: deny\n  \"*\": allow\n", toolname.Shell, "echo ok"},
-		{"deny to ask", "permission: {delete: deny}", "permission: {delete: ask}", toolname.Delete, "file.md"},
 		{"path broadened", "permission:\n  write:\n    \"docs/*\": allow\n", "permission: {write: allow}", toolname.Write, "file.md"},
-		{"narrow shell ask overrides deny", "permission:\n  shell:\n    \"*\": deny\n    \"git *\": allow\n", "permission:\n  shell:\n    \"*\": deny\n    \"git *\": ask\n", toolname.Shell, "git status; echo ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configHome, root := riskFixture(t)
@@ -55,6 +53,27 @@ func TestProjectTrustPermissionEffectiveWidening(t *testing.T) {
 			}
 			if _, _, err := failClosedGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root); err == nil {
 				t.Fatalf("effective permission widening %s -> %s did not require trust", before, after)
+			}
+		})
+	}
+}
+
+// Widening a call to ask still shows the user every call, so it adds no
+// unconfirmed capability.
+func TestProjectTrustPermissionWideningToAskIsLowRisk(t *testing.T) {
+	for _, tc := range []struct {
+		name, global, project string
+	}{
+		{"deny to ask", "permission: {delete: deny}", "permission: {delete: ask}"},
+		{"narrow shell ask overrides deny", "permission:\n  shell:\n    \"*\": deny\n    \"git *\": allow\n", "permission:\n  shell:\n    \"*\": deny\n    \"git *\": ask\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configHome, root := riskFixture(t)
+			writeTrustDeclaration(t, filepath.Join(configHome, "agents", "builder.yaml"), tc.global)
+			writeTrustDeclaration(t, filepath.Join(root, ".chord", "agents", "builder.yaml"), tc.project)
+			plan, _, err := failClosedGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root)
+			if err != nil || !plan.LowRisk {
+				t.Fatalf("plan=%+v error=%v, want low-risk apply", plan, err)
 			}
 		})
 	}
@@ -132,7 +151,7 @@ func TestProjectTrustCommandUsesAuthorizedSnapshot(t *testing.T) {
 	gate := newProjectTrustGate(projectTrustPolicyInteractive)
 	gate.prompt = func(*projectTrustDiscovery, string) (bool, error) { return true, nil }
 	plan, _, err := gate.resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root)
-	if err != nil || !plan.Authorized {
+	if err != nil || !plan.ApplyProject {
 		t.Fatalf("plan=%+v error=%v", plan, err)
 	}
 	if err := verifyProjectTrustInputs(plan.Inputs, root, root, false); err != nil {
@@ -159,13 +178,13 @@ func TestProjectTrustAssessmentUsesDeclarationSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTrustDeclaration(t, agentPath, "permission: allow\n")
-	writeRiskSkill(t, root, "helper", "---\nname: helper\ndescription: A helper.\ncontext: fork\n---\nChanged content.\n")
-	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, root, discovery)
+	writeRiskSkill(t, root, "helper", "---\nname: helper\ndescription: A helper.\nwhen_to_use: changed guidance\n---\nChanged content.\n")
+	risk, err := assessProjectTrustRisk(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), root, discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if containsHazard(risk.Hazards, "skill \"helper\"") {
-		t.Fatalf("assessment reread changed skill: %v", risk.Hazards)
+	if containsHazard(risk.Hazards, `agent "builder"`) {
+		t.Fatalf("assessment reread changed agent: %v", risk.Hazards)
 	}
 	agents, err := config.ResolveAgentConfigsData(discovery.AgentFiles, "")
 	if err != nil {

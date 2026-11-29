@@ -8,7 +8,7 @@ import (
 	"github.com/keakon/chord/internal/toolname"
 )
 
-func TestRulesetMayWiden(t *testing.T) {
+func TestRulesetMayAllowAndAllowsAll(t *testing.T) {
 	parse := func(text string) Ruleset {
 		t.Helper()
 		var node yaml.Node
@@ -18,63 +18,40 @@ func TestRulesetMayWiden(t *testing.T) {
 		return ParsePermission(node.Content[0])
 	}
 	for _, tc := range []struct {
-		name    string
-		base    string
-		project string
-		want    bool
+		name      string
+		rules     string
+		tool      string
+		mayAllow  bool
+		allowsAll bool
 	}{
-		{"identical", `"*": allow
-shell: deny`, `"*": allow
-shell: deny`, false},
-		{"remove restriction", `"*": allow
-delete: ask`, `"*": allow`, true},
-		{"reorder overlapping rules", `"*": allow
-shell: deny`, `shell: deny
-"*": allow`, true},
-		{"deny to ask", `delete: deny`, `delete: ask`, true},
-		{"ask to allow", `read: ask`, `read: allow`, true},
-		{"allow to deny", `shell: allow`, `shell: deny`, false},
-		{"allow to ask", `read: allow`, `read: ask`, false},
-		{"narrow shell allow to ask", `shell:
-  "*": deny
-  "git *": allow`, `shell:
-  "*": deny
-  "git *": ask`, true},
-		{"tool glob includes shell", `"*":
-  "*": deny
-  "git *": allow`, `"*":
-  "*": deny
-  "git *": ask`, true},
-		{"path glob broadened", `write:
-  "docs/*.md": allow`, `write:
-  "*": allow`, true},
-		{"tool glob broadened", `read: allow`, `"*": allow`, true},
-		{"edit counterpart broadened", `edit: deny
-apply_patch: deny`, `edit: allow
-apply_patch: deny`, true},
-		{"same selector denies counterpart", `edit: allow
-apply_patch: allow`, `edit: deny
-apply_patch: allow`, false},
+		{"wildcard allow", `"*": allow`, toolname.Shell, true, true},
+		{"wildcard allow with ask on tool", "\"*\": allow\ndelete: ask", toolname.Delete, false, false},
+		{"tool allow overrides earlier deny", "\"*\": deny\nshell: allow", toolname.Shell, true, true},
+		{"later wildcard deny hides allow", "shell: allow\n\"*\": deny", toolname.Shell, false, false},
+		{"narrow allow over ask", "shell:\n  \"*\": ask\n  \"go test *\": allow", toolname.Shell, true, false},
+		{"narrow deny after allow", "shell:\n  \"*\": allow\n  \"rm *\": deny", toolname.Shell, true, false},
+		{"no rule", `read: allow`, toolname.Write, false, false},
+		{"path allow", "write:\n  \"docs/*\": allow", toolname.Write, true, false},
+		{"edit rule reaches apply_patch", `edit: allow`, toolname.ApplyPatch, true, true},
+		{"apply_patch ask restricts edit", "\"*\": allow\napply_patch: ask", toolname.Edit, true, false},
+		{"edit allow under wildcard deny", "edit: allow\n\"*\": deny", toolname.Edit, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base, project := parse(tc.base), parse(tc.project)
-			if got := project.MayWiden(base); got != tc.want {
-				t.Fatalf("MayWiden=%v, want %v", got, tc.want)
+			rules := parse(tc.rules)
+			if got := rules.MayAllow(tc.tool); got != tc.mayAllow {
+				t.Fatalf("MayAllow=%v, want %v", got, tc.mayAllow)
 			}
-			if !tc.want {
-				for _, prefix := range []Ruleset{
-					nil, {{Permission: "*", Pattern: "*", Action: ActionAllow}},
-					{{Permission: "*", Pattern: "*", Action: ActionDeny}},
-				} {
-					before, after := Merge(prefix, base), Merge(prefix, project)
-					for _, tool := range []string{toolname.Read, toolname.Shell, toolname.Write, toolname.Edit, toolname.ApplyPatch} {
-						for _, arg := range []string{"", "*", "file.md", "docs/file.md", "git status", "git status; echo ok"} {
-							oldAction, newAction := before.Evaluate(tool, arg), after.Evaluate(tool, arg)
-							if StricterAction(oldAction, newAction) != newAction {
-								t.Fatalf("%s %q widened %s -> %s", tool, arg, oldAction, newAction)
-							}
-						}
-					}
+			if got := rules.AllowsAll(tc.tool); got != tc.allowsAll {
+				t.Fatalf("AllowsAll=%v, want %v", got, tc.allowsAll)
+			}
+			// Both answers must be sound against concrete evaluation.
+			for _, arg := range []string{"", "*", "file.md", "docs/file.md", "go test ./...", "rm -rf build", "git status; echo ok"} {
+				action := rules.Evaluate(tc.tool, arg)
+				if action == ActionAllow && !tc.mayAllow {
+					t.Fatalf("%s %q is allowed but MayAllow=false", tc.tool, arg)
+				}
+				if action != ActionAllow && tc.allowsAll {
+					t.Fatalf("%s %q is %s but AllowsAll=true", tc.tool, arg, action)
 				}
 			}
 		})

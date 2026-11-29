@@ -180,8 +180,8 @@ func TestStartupWorktreeConfigUsesProjectRootOverride(t *testing.T) {
 	}
 }
 
-func TestPrepareStartupWorktreeAppliesLowRiskProjectRoot(t *testing.T) {
-	setProjectTrustFlagsForTest(t, false, false)
+func TestPrepareStartupWorktreeAppliesAuthorizedProjectRoot(t *testing.T) {
+	setProjectTrustFlagsForTest(t, false, true)
 	withTestStateDir(t)
 	repo := setupStartupRepo(t)
 	writeStartupTestConfig(t, "worktree:\n  root: global-wt\n")
@@ -197,11 +197,31 @@ func TestPrepareStartupWorktreeAppliesLowRiskProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision == nil || !decision.Plan.LowRisk || decision.Plan.Authorized {
-		t.Fatalf("worktree-only delta should be low risk: %+v", decision)
+	if decision == nil || decision.Plan == nil {
+		t.Fatalf("explicit trust-once returned no project trust plan: %+v", decision)
+	}
+	if !decision.Plan.ApplyProject || decision.Plan.LowRisk || decision.Plan.Authorized {
+		t.Fatalf("explicit trust-once did not apply the high-risk worktree-root change: plan=%+v", decision.Plan)
 	}
 	if info.Path != filepath.Join(repo, "project-wt", "feature") {
 		t.Fatalf("worktree path=%q", info.Path)
+	}
+}
+
+func TestPrepareStartupWorktreeRejectsUntrustedProjectRoot(t *testing.T) {
+	setProjectTrustFlagsForTest(t, false, false)
+	withTestStateDir(t)
+	repo := setupStartupRepo(t)
+	writeStartupTestConfig(t, "")
+	writeProjectConfigForTrustTest(t, repo, "worktree:\n  root: project-wt\n")
+	chdirForTest(t, repo)
+
+	if _, _, err := prepareStartupWorktree(context.Background(), "feature", false, "headless"); err == nil ||
+		!strings.Contains(err.Error(), "project configuration") {
+		t.Fatalf("prepareStartupWorktree error=%v, want untrusted project-root rejection", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "project-wt")); !os.IsNotExist(err) {
+		t.Fatalf("untrusted project worktree root was used: stat error=%v", err)
 	}
 }
 

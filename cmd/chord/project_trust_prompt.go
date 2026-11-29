@@ -141,7 +141,7 @@ func renderProjectTrustAuthorization(out io.Writer, discovery *projectTrustDisco
 		return
 	}
 	fmt.Fprintln(out, "  1) Apply and remember")
-	fmt.Fprintln(out, "     Load all declarations now; ask again only if a later change is high-risk.")
+	fmt.Fprintln(out, "     Load all declarations now; ask again only for new or changed high-risk declarations.")
 	fmt.Fprintln(out, "  2) Skip project configuration for this run")
 	fmt.Fprintln(out, "     Use global settings only; project agents, commands, skills, and workflows will not load.")
 	fmt.Fprintln(out, "  3) Apply for this run only")
@@ -198,12 +198,17 @@ func inspectProjectTrustStatus(contentRoot, workDir, globalConfigPath string) (*
 
 	// A hazard-free delta starts without an authorization record. Report that
 	// accurately instead of showing a project that runs as "not authorized".
-	risk, err := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, workDir, discovery)
+	risk, err := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, discovery)
 	if err != nil {
 		return nil, err
 	}
 	if !risk.requiresTrust() {
 		status.State = "applied (low-risk, no confirmation required)"
+		return status, nil
+	}
+	if hasRecord && !risk.Unreadable && len(risk.pendingHazards(record.ApprovedHazards)) == 0 {
+		status.State = "authorized (declarations changed; high-risk changes already approved)"
+		status.GrantedAt = formatProjectTrustTime(record.GrantedAtNs)
 		return status, nil
 	}
 	if hasRecord {

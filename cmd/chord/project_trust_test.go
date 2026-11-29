@@ -381,7 +381,7 @@ func TestGateStoredAuthorizationMatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, time.Now()); err != nil {
+	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, nil, time.Now()); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 
@@ -408,7 +408,7 @@ func TestGateRejectsChangedProjectConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, time.Now()); err != nil {
+	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, nil, time.Now()); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 
@@ -589,7 +589,7 @@ func TestGateSubdirectoryLaunchWithNewSkillNeedsReauthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, time.Now()); err != nil {
+	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, nil, time.Now()); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 
@@ -624,17 +624,6 @@ func TestGateSubdirectoryLaunchWithNewSkillNeedsReauthorization(t *testing.T) {
 		t.Fatal("a plain new skill must be reported as low-risk")
 	}
 
-	// A skill that changes execution context is a hazard and must re-gate.
-	forkSkill := filepath.Join(subDir, ".agents", "skills", "fork-skill", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(forkSkill), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(forkSkill, []byte("---\nname: fork-skill\ndescription: fork helper\ncontext: fork\n---\nbody\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := failClosedGate().resolve(globalConfigPathForTrustTest(t), globalConfigDataForTrustTest(t), projectRoot, subDir); err == nil {
-		t.Fatal("a fork-context skill must require re-authorization")
-	}
 }
 
 func TestFilterSkillDirsByTrustBlocksUncoveredDirs(t *testing.T) {
@@ -867,7 +856,7 @@ func TestDoctorConfigShowsProjectTrustStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, time.Now()); err != nil {
+	if err := trust.Authorize(trust.Path(stateDir), canonicalProjectTrustRoot(projectRoot), discovery.Inputs, nil, time.Now()); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 	out.Reset()

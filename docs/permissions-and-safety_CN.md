@@ -252,15 +252,11 @@ Chord 在**请求发出之前**匹配模型给出的 URL，并在跟随每次 HT
 
 ## 项目配置信任
 
-项目级配置与能力声明——`.chord/config.yaml`、agent 定义、命令和 skill——都是仓库内容，不是用户设置。Chord 会把它们与「不应用项目层时生效的配置」比较，只有当改动会启动进程、重定向流量或改写其他控制时才要求确认：包括 MCP server、hooks、LSP server、provider / proxy 改动、放宽已有角色权限或无法证明更严格的权限变化、新增且自动允许工具调用的 agent、外部 agent backend 启动声明、命令或 skill 覆盖全局同名项，以及带 fork 上下文或工具授权的 skill。无法解析的声明同样需要确认。新增的纯指导型代理、新增命令和普通 skill 不需要确认即可生效——它们属于你在使用时可选择调用或拒绝的参考内容。需要确认时，提示会在「需要你批准的项目配置改动」下逐条列出具体变化；拒绝或关闭提示，就按不带项目层的方式启动。
+项目级配置与能力声明——`.chord/config.yaml`、agent 定义、命令、skill 和保存的 workflow——都是仓库内容，不是用户设置。Chord 会把它们与「不应用项目层时生效的配置」比较，只有当改动会启动进程、把请求或凭据发往项目指定的目的地，或让角色不经确认就执行操作时才要求确认：包括 MCP server、hooks、LSP server、新增或改向的 provider、代理改动、启用自动记忆抽取、`worktree.root`、已启用托管工具的发送内容、可以不经确认运行 `shell`、`write`、`edit`、`apply_patch`、`delete`、`NotebookEdit` 或 `web_fetch` 而对照角色仍要求确认或拒绝的 agent，以及外部 agent backend 启动声明。无法解析的声明同样需要确认。命令、skill、保存的 workflow 以及不超出现有副作用策略的 agent 不需要确认即可生效——它们属于你在使用时可选择调用或拒绝的参考内容。在已配置的 provider 之间做选择——池内顺序，以及上下文压缩、思考翻译、图像生成、记忆或托管工具所用的池——同样无需确认。需要确认时，提示会在「需要你批准的项目配置改动」下逐条列出具体变化；拒绝或关闭提示，就按不带项目层的方式启动。
 
-权限比较保留规则顺序和限制。外部 agent 的 `backend.command`、`launch_args`、`env` 会在委派时启动本地进程，角色的工具规则不约束进程本身。配置、代理定义和命令模板使用与评估、披露相同的字节加载，后续文件编辑不能在启动期间替换已审阅内容。
+外部 agent 的 `backend.command`、`launch_args`、`env` 会在委派时启动本地进程，角色的工具规则不约束进程本身。配置、代理定义和命令模板使用与评估、披露相同的字节加载，后续文件编辑不能在启动期间替换已审阅内容。改动 `worktree.root` 需要确认：它既决定新 checkout 的创建位置，也作为容器参与路径权限匹配。
 
-模型池路由变化、启用自动抽取符合条件的项目历史会话或改变抽取路由，以及改动已启用托管工具的生效设置，也需要确认。即使项目只用全局配置中已有的 provider，这些规则也适用。
-
-项目启用思考翻译、改变已启用的思考翻译的路由，或切换持久上下文压缩所用的模型池，同样需要确认。
-
-需要授权时，授权按内容绑定这批声明文件：新增、删除或修改其中任何一个，若改动属于高危就要重新确认。低风险项目层不保存授权，每次启动都会重新评估；因此后续引入高危改动，或全局基线变化使同一 delta 升级为高危，仍会被拦下。记录以 `project-trust.json` 保存在你的 state 目录中（默认 `~/.local/state/chord/project-trust.json`，设置 `CHORD_STATE_DIR` 时为 `$CHORD_STATE_DIR/project-trust.json`）；`chord doctor config` 可以查看状态和存储路径，`chord doctor config --revoke-project-trust` 撤销授权。非交互入口（`chord headless`、ACP、`chord mcp login`，以及 `chord auth` 的 provider 登录与刷新流程）遇到未授权的高危项目层会拒绝应用并退出，同时给出处理说明；`--skip-project-config` 与 `--trust-project-config` 提供单次运行的替代方式。
+选择「应用并记住」会保存这批声明文件以及每项已批准高危改动的具体内容。之后的编辑只要每项高危改动仍是已批准的内容就直接应用；新增或修改了高危改动才会再次询问，并只列出这些改动。低风险项目层不保存授权，每次启动都会重新评估；因此后续引入高危改动，或全局基线变化使同一 delta 升级为高危，仍会被拦下。记录以 `project-trust.json` 保存在你的 state 目录中（默认 `~/.local/state/chord/project-trust.json`，设置 `CHORD_STATE_DIR` 时为 `$CHORD_STATE_DIR/project-trust.json`）；`chord doctor config` 可以查看状态和存储路径，`chord doctor config --revoke-project-trust` 撤销授权。非交互入口（`chord headless`、ACP、`chord mcp login`，以及 `chord auth` 的 provider 登录与刷新流程）遇到未授权的高危项目层会拒绝应用并退出，同时给出处理说明；`--skip-project-config` 与 `--trust-project-config` 提供单次运行的替代方式。
 
 这道门禁是同意边界，不是沙箱。它覆盖的是配置声明的内容，而不是仓库里的所有东西：配置要运行的脚本、依赖和普通源码在 checkout 之后就是受信任的。`AGENTS.md` 的目录指令和项目记忆同样只作参考，但它们的文本和其他仓库内容一样会进入模型上下文并可能影响模型行为——信任一个项目前应一并审查。完整行为见[配置：项目配置信任门禁](./configuration_CN.md#项目配置信任门禁)。
 

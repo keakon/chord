@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/keakon/chord/internal/atomicfile"
@@ -20,11 +21,14 @@ const storeVersion = 1
 // ProjectTrust is the persisted authorization record of one project root.
 // Inputs keeps the exact declaration file set the user authorized, so
 // runtime re-checks (worktree switches, dynamic skill loads) can compare
-// against what was approved instead of only the digest.
+// against what was approved instead of only the digest. ApprovedHazards
+// holds the content keys of the high-risk changes the user approved; after
+// the declaration files change, only changes outside this set ask again.
 type ProjectTrust struct {
-	Fingerprint string   `json:"fingerprint,omitempty"`
-	GrantedAtNs int64    `json:"granted_at_ns,omitzero"`
-	Inputs      InputSet `json:"inputs,omitempty"`
+	Fingerprint     string   `json:"fingerprint,omitempty"`
+	GrantedAtNs     int64    `json:"granted_at_ns,omitzero"`
+	Inputs          InputSet `json:"inputs,omitempty"`
+	ApprovedHazards []string `json:"approved_hazards,omitempty"`
 }
 
 // Store is the on-disk authorization store. Records are keyed by the
@@ -68,8 +72,9 @@ func (s *Store) Lookup(projectRoot string) (ProjectTrust, bool) {
 
 // Authorize records the user's consent for a project root under a
 // cross-process lock. It overwrites any previous record for the root:
-// re-confirmation always means the latest authorized state.
-func Authorize(storePath, projectRoot string, inputs InputSet, now time.Time) error {
+// re-confirmation always means the latest authorized state, so approvals of
+// high-risk content that is no longer declared are dropped.
+func Authorize(storePath, projectRoot string, inputs InputSet, approvedHazards []string, now time.Time) error {
 	inputs = inputs.Normalize()
 	if projectRoot == "" || inputs.Empty() {
 		return fmt.Errorf("authorize requires a project root and inputs")
@@ -88,10 +93,13 @@ func Authorize(storePath, projectRoot string, inputs InputSet, now time.Time) er
 		return err
 	}
 	store.Version = storeVersion
+	approved := slices.Clone(approvedHazards)
+	slices.Sort(approved)
 	store.Projects[projectRoot] = ProjectTrust{
-		Fingerprint: inputs.Fingerprint(),
-		GrantedAtNs: now.UnixNano(),
-		Inputs:      inputs,
+		Fingerprint:     inputs.Fingerprint(),
+		GrantedAtNs:     now.UnixNano(),
+		Inputs:          inputs,
+		ApprovedHazards: slices.Compact(approved),
 	}
 	data, err := jsonx.MarshalIndent(store, "", "  ")
 	if err != nil {

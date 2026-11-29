@@ -210,7 +210,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		}
 		if decision.Plan.ApplyProject {
 			if g.policy == projectTrustPolicyTrustOnce && g.allowTrustOncePreflightPrompt {
-				risk, riskErr := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, workDir, discovery)
+				risk, riskErr := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, discovery)
 				if riskErr != nil {
 					return nil, nil, riskErr
 				}
@@ -279,12 +279,13 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 	}
 
 	// A stored authorization is only needed when the project layer changes
-	// something that can start a process, redirect traffic, or rewrite a
-	// control. Compare against the effective no-project baseline; if the delta
-	// is hazard-free, apply it without a prompt and without persisting trust.
+	// something that can start a process, send requests or credentials to a
+	// project-chosen destination, or let a role act without confirmation.
+	// Compare against the effective no-project baseline; if the delta is
+	// hazard-free, apply it without a prompt and without persisting trust.
 	// Recomputing on every start means a later high-risk edit, or a baseline
 	// change that promotes the delta, is still gated.
-	risk, err := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, workDir, discovery)
+	risk, err := assessProjectTrustRisk(globalConfigPath, globalData, contentRoot, discovery)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -301,6 +302,25 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			CommandFiles:       discovery.CommandFiles,
 			SkillExtrasUnbound: discovery.SkillExtrasUnbound,
 		}, discovery.ConfigData, nil
+	}
+
+	// The declaration files changed since the stored authorization, but every
+	// high-risk change they contain was approved with exactly this content:
+	// apply without asking. Only new or changed hazards are disclosed below.
+	approvedHazards := risk.hazardKeys()
+	if hasRecord {
+		pending := risk.pendingHazards(record.ApprovedHazards)
+		if !risk.Unreadable && len(pending) == 0 {
+			return &projectTrustPlan{
+				ApplyProject:       true,
+				Authorized:         true,
+				Inputs:             discovery.Inputs,
+				AgentFiles:         discovery.AgentFiles,
+				CommandFiles:       discovery.CommandFiles,
+				SkillExtrasUnbound: discovery.SkillExtrasUnbound,
+			}, discovery.ConfigData, nil
+		}
+		risk.Hazards = pending
 	}
 
 	switch g.policy {
@@ -321,7 +341,7 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 			return nil, nil, err
 		}
 		if !discovery.TrustOnce {
-			if err := trust.Authorize(storePath, canonicalProjectTrustRoot(contentRoot), discovery.Inputs, time.Now()); err != nil {
+			if err := trust.Authorize(storePath, canonicalProjectTrustRoot(contentRoot), discovery.Inputs, approvedHazards, time.Now()); err != nil {
 				// A failed save must never land as authorized: run without the
 				// project layer and say why.
 				log.Warnf("trust store write failed error=%v", err)
