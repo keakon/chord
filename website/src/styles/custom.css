@@ -117,3 +117,11 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Starlight's sidebar `translations` only localizes labels, never links, so the
+   two CHANGELOG entries (one per language file) are both rendered everywhere.
+   Show only the one matching the page locale; `html[lang]` is `en` or `zh-CN`. */
+html[lang='en'] li:has(> a[data-changelog='zh']),
+html[lang='zh-CN'] li:has(> a[data-changelog='en']) {
+  display: none;
+}

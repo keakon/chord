@@ -125,10 +125,18 @@ export default defineConfig({
             { slug: 'troubleshooting', translations: { 'zh-CN': '常见问题排查' } },
             { slug: 'glossary', translations: { 'zh-CN': '术语表' } },
             {
+              // Starlight localizes only `label`, never `link`, and the repo-root
+              // CHANGELOGs are not part of the synced docs collection, so each
+              // language gets its own entry and custom.css reveals the matching
+              // one. Chinese readers must open the Chinese file, not the English one.
               label: 'Changelog',
-              translations: { 'zh-CN': '更新日志（英文）' },
-              link: 'https://github.com/keakon/chord/blob/main/CHANGELOG.md',
-              attrs: { target: '_blank', rel: 'noopener' },
+              link: `${repo}/blob/main/CHANGELOG.md`,
+              attrs: { target: '_blank', rel: 'noopener', 'data-changelog': 'en' },
+            },
+            {
+              label: '更新日志',
+              link: `${repo}/blob/main/CHANGELOG_CN.md`,
+              attrs: { target: '_blank', rel: 'noopener', 'data-changelog': 'zh' },
             },
             {
               label: 'Releases',
