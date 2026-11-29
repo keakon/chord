@@ -119,20 +119,6 @@ func (m *Model) handleSubAgentEvent(event agent.AgentEvent) (bool, agentEventEff
 				activity.AgentID = evt.AgentID
 				m.activities[evt.AgentID] = activity
 				delete(m.activities, previousAgentID)
-				// The retry-cycle substitution is keyed by agent ID: it moves
-				// with the activity while the copied state is still inside one
-				// connect/retry cycle (a live retry event re-arms it from the
-				// activity itself), and drops on both sides otherwise so the
-				// new ID cannot inherit a stale countdown.
-				override, hadOverride := m.retryCycleDisplay[previousAgentID]
-				delete(m.retryCycleDisplay, previousAgentID)
-				delete(m.retryCycleDisplay, evt.AgentID)
-				if hadOverride && retryAttemptCycleActivity(activity.Type) {
-					override.AgentID = evt.AgentID
-					m.retryCycleDisplay[evt.AgentID] = override
-				} else if activity.Type == agent.ActivityRetrying || activity.Type == agent.ActivityRetryingKey {
-					m.retryCycleDisplay[evt.AgentID] = activity
-				}
 			}
 			if changed, ok := m.activityLastChanged[previousAgentID]; ok {
 				m.activityLastChanged[evt.AgentID] = changed
@@ -494,31 +480,8 @@ func retryAttemptCycleTransition(prev, next agent.ActivityType) bool {
 	return retryAttemptCycleActivity(prev) && retryAttemptCycleActivity(next)
 }
 
-// setAgentActivity records a new activity event and keeps the retry-cycle
-// display override consistent with it. Every write to m.activities must go
-// through here (or mirror the tracker call): a direct write that skips the
-// tracker leaves a stale substitution masking the agent's real state.
+// setAgentActivity records a new activity event. Every write to m.activities
+// must go through here or mirror this assignment.
 func (m *Model) setAgentActivity(evt agent.AgentActivityEvent) {
 	m.activities[evt.AgentID] = evt
-	m.trackRetryCycleDisplay(evt)
-}
-
-// trackRetryCycleDisplay maintains the retry-phase event shown while an agent's
-// current request keeps re-entering connecting. Retry events refresh it (they
-// carry the countdown deadline of the upcoming attempt), connecting stays in
-// the current cycle, and any other type means the request moved on — waiting
-// for headers, streaming, tool work, idle — so the held display is dropped and
-// the next status-bar sample shows the real state immediately.
-func (m *Model) trackRetryCycleDisplay(evt agent.AgentActivityEvent) {
-	agentID := evt.AgentID
-	if agentID == "" {
-		agentID = "main"
-	}
-	switch evt.Type {
-	case agent.ActivityRetrying, agent.ActivityRetryingKey:
-		m.retryCycleDisplay[agentID] = evt
-	case agent.ActivityConnecting:
-	default:
-		delete(m.retryCycleDisplay, agentID)
-	}
 }
