@@ -179,20 +179,9 @@ func (c *runtimeResourceController) runIdleUnload(gen uint64) {
 		c.lsp.Stop(stopCtx)
 		cancel()
 	}
-	mcpWasLoaded := false
 	var mcpLoaded map[string]struct{}
 	if c.mcp != nil {
-		loaded := c.mcp.Clients()
-		mcpWasLoaded = len(loaded) > 0
-		if len(loaded) > 0 {
-			mcpLoaded = make(map[string]struct{}, len(loaded))
-			for name := range loaded {
-				mcpLoaded[name] = struct{}{}
-			}
-		}
-		// Unload, not Close: the runtime must be able to reconnect when the next
-		// busy cycle restores it.
-		c.mcp.Unload()
+		mcpLoaded = c.mcp.Unload()
 	}
 	c.mu.Lock()
 	c.idleUnloading = false
@@ -201,7 +190,7 @@ func (c *runtimeResourceController) runIdleUnload(gen uint64) {
 		c.idleUnloaded = true
 		c.lspUnloaded = lspUnloaded
 		c.lspLoaded = lspLoaded
-		c.mcpWasLoaded = mcpWasLoaded
+		c.mcpWasLoaded = len(mcpLoaded) != 0
 		c.mcpLoaded = mcpLoaded
 	}
 	close(done)

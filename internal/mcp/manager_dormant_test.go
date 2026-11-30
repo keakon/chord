@@ -227,6 +227,117 @@ func TestDormantWakeSingleFlight(t *testing.T) {
 	}
 }
 
+type observedDoneContext struct {
+	context.Context
+	once         sync.Once
+	doneObserved chan struct{}
+}
+
+func (ctx *observedDoneContext) Done() <-chan struct{} {
+	ctx.once.Do(func() {
+		close(ctx.doneObserved)
+	})
+	return ctx.Context.Done()
+}
+
+func TestDormantWakeCallerCancellationDoesNotCancelSharedConnect(t *testing.T) {
+	_, catalog, _, spawns := dormantState(t, deferredStdioConfig())
+	wrapped, err := catalog.DiscoverAllTools(t.Context())
+	if err != nil || len(wrapped) != 1 {
+		t.Fatal(err)
+	}
+	spawns.block = make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(spawns.block) }) }
+	defer release()
+
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	defer cancelLeader()
+	leaderResult := make(chan error, 1)
+	go func() {
+		_, err := wrapped[0].Execute(leaderCtx, json.RawMessage(`{}`))
+		leaderResult <- err
+	}()
+	spawns.waitSpawnCount(t, 2)
+
+	waiterCtx := &observedDoneContext{Context: t.Context(), doneObserved: make(chan struct{})}
+	waiterResult := make(chan error, 1)
+	go func() {
+		_, err := wrapped[0].Execute(waiterCtx, json.RawMessage(`{}`))
+		waiterResult <- err
+	}()
+	select {
+	case <-waiterCtx.doneObserved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second caller did not wait for the shared wake")
+	}
+
+	cancelLeader()
+	select {
+	case err := <-leaderResult:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled caller error = %v, want context.Canceled", err)
+		}
+		requireCallOutcome(t, err, callNotSent)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled caller did not return")
+	}
+
+	release()
+	select {
+	case err := <-waiterResult:
+		if err != nil {
+			t.Fatalf("independent waiting caller failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("independent waiting caller did not finish")
+	}
+	if spawns.count() != 2 {
+		t.Fatalf("spawns = %d, want one shared wake spawn", spawns.count())
+	}
+}
+
+func TestDormantWakeUnloadRetainsRestoreIntent(t *testing.T) {
+	m, catalog, _, spawns := dormantState(t, deferredStdioConfig())
+	wrapped, err := catalog.DiscoverAllTools(t.Context())
+	if err != nil || len(wrapped) != 1 {
+		t.Fatal(err)
+	}
+	m.Unload()
+	m.ConnectAllDeferred(t.Context(), testTargets([]ServerConfig{deferredStdioConfig()}))
+	requireDormantView(t, m)
+	spawns.block = make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(spawns.block) }) }
+	defer release()
+
+	wakeResult := make(chan error, 1)
+	go func() {
+		_, err := wrapped[0].Execute(t.Context(), json.RawMessage(`{}`))
+		wakeResult <- err
+	}()
+	spawns.waitSpawnCount(t, 2)
+	restore := m.Unload()
+	if _, ok := restore["sample"]; !ok {
+		release()
+		t.Fatalf("restore intent = %v, want sample while wake is pending", restore)
+	}
+	m.ConnectAllDeferred(t.Context(), testTargets([]ServerConfig{deferredStdioConfig()}))
+	requireDormantView(t, m)
+	release()
+	select {
+	case err := <-wakeResult:
+		if err == nil {
+			t.Fatal("wake completed successfully after its connection generation was unloaded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("wake did not stop after unload")
+	}
+	if spawns.count() != 2 {
+		t.Fatalf("restoring pending wake spawned again: %d", spawns.count())
+	}
+}
+
 func TestDormantWakeFailureIsNotSent(t *testing.T) {
 	m, catalog, _, spawns := dormantState(t, deferredStdioConfig())
 	wrapped, err := catalog.DiscoverAllTools(t.Context())

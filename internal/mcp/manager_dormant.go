@@ -67,61 +67,58 @@ func catalogCacheKey(cfg ServerConfig) string {
 // Concurrent first tool calls wait on one connection attempt; once the
 // connection is ready they proceed independently.
 type wakeAttempt struct {
-	done chan struct{}
-	err  error
+	done   chan struct{}
+	cancel context.CancelFunc
+	err    error
 }
 
 // ensureAwake connects a dormant server before a tool call resolves its client.
-// Non-dormant servers return immediately. A failed wake keeps the not-connected
-// state and returns the error, which callers must classify as not-sent because
-// the business call never reached the transport.
+// Non-dormant servers return immediately. The manager owns the shared probe;
+// each caller may stop waiting without cancelling that probe or another caller.
 func (m *Manager) ensureAwake(ctx context.Context, name string) error {
 	if m == nil {
 		return nil
 	}
-	for {
-		// The in-flight check must come first: while a wake's ConnectOne runs it
-		// has already replaced the dormant entry with a pending one, and a
-		// concurrent caller must wait for that attempt instead of failing on the
-		// not-yet-connected entry.
-		m.wakeMu.Lock()
-		attempt, inFlight := m.wakeInFlight[name]
-		if !inFlight {
-			m.mu.RLock()
-			e := m.entries[name]
-			dormant := e != nil && !e.retired && e.dormant && m.desiredLocked(name)
-			if !dormant {
-				m.mu.RUnlock()
-				m.wakeMu.Unlock()
-				return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	e := m.entries[name]
+	if m.closed || e == nil || !m.desiredLocked(name) || (e.wake == nil && !e.dormant) {
+		m.mu.Unlock()
+		return nil
+	}
+	attempt := e.wake
+	if attempt == nil {
+		wakeCtx, cancel := context.WithCancel(m.ctx)
+		attempt = &wakeAttempt{done: make(chan struct{}), cancel: cancel}
+		e.wake = attempt
+		e.dormant = false
+		e.generation++
+		ticket := m.beginConnectionLocked(e)
+		target := e.target
+		go func() {
+			defer cancel()
+			m.publish()
+			err := m.connectCandidate(wakeCtx, target, ticket)
+			m.mu.Lock()
+			if e.wake == attempt {
+				e.wake = nil
 			}
-			target := e.target
-			m.mu.RUnlock()
-			attempt = &wakeAttempt{done: make(chan struct{})}
-			if m.wakeInFlight == nil {
-				m.wakeInFlight = make(map[string]*wakeAttempt)
-			}
-			m.wakeInFlight[name] = attempt
-			m.wakeMu.Unlock()
-
-			err := m.ConnectOne(ctx, target)
-
-			m.wakeMu.Lock()
-			delete(m.wakeInFlight, name)
 			attempt.err = err
 			close(attempt.done)
-			m.wakeMu.Unlock()
+			m.mu.Unlock()
+		}()
+	}
+	m.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-attempt.done:
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		m.wakeMu.Unlock()
-		select {
-		case <-attempt.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if attempt.err != nil {
-			return attempt.err
-		}
+		return attempt.err
 	}
 }
 

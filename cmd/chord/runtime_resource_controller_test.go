@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/keakon/chord/internal/agent"
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/mcp"
 )
 
@@ -268,5 +271,62 @@ func TestRuntimeResourceControllerIdleUnloadKeepsMCPUsable(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("connecting a target without a transport should fail")
+	}
+}
+
+func TestIdleMCPStdioHelper(t *testing.T) {
+	if os.Getenv("CHORD_TEST_IDLE_MCP") == "" {
+		return
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for {
+		var req mcp.JSONRPCRequest
+		if err := in.Decode(&req); err != nil {
+			return
+		}
+		var result json.RawMessage
+		switch req.Method {
+		case "initialize":
+			result = json.RawMessage(`{"protocolVersion":"2025-06-18"}`)
+		case "tools/list":
+			result = json.RawMessage(`{"tools":[{"name":"sample","inputSchema":{"type":"object"}}]}`)
+		default:
+			continue
+		}
+		if err := out.Encode(struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      int             `json:"id"`
+			Result  json.RawMessage `json:"result"`
+		}{JSONRPC: "2.0", ID: req.ID, Result: result}); err != nil {
+			return
+		}
+	}
+}
+
+func TestRuntimeResourceControllerRestoresDormantMCPAcrossIdleCycles(t *testing.T) {
+	targets := testMCPTargets([]mcp.ServerConfig{{Name: "sample", Manual: true, Command: os.Args[0], Args: []string{"-test.run=^TestIdleMCPStdioHelper$"}, Env: []string{"CHORD_TEST_IDLE_MCP=1"}, Startup: config.MCPStartupDeferred}})
+	mgr := mcp.NewPendingManagerWithClientInfo(targets, mcp.ClientInfo{Name: "chord-test", Version: "test"}, nil)
+	defer mgr.Close()
+	mcp.NewCatalog(mgr).SetDesiredEnabled("sample", true)
+	if err := mgr.ConnectOne(t.Context(), targets[0]); err != nil {
+		t.Fatalf("initial connection: %v", err)
+	}
+	var ctrl *runtimeResourceController
+	ctrl = newRuntimeResourceController(t.Context(), nil, mgr, func(ctx context.Context) error {
+		mgr.ConnectAllDeferred(ctx, runtimeMCPReconnectConfigs(targets, ctrl.MCPLoadedNames()))
+		return nil
+	}, nil)
+	defer ctrl.Stop()
+
+	for cycle := range 2 {
+		ctrl.OnAgentActivity("main", agent.ActivityIdle)
+		ctrl.runIdleUnload(ctrl.idleGen)
+		if err := ctrl.EnsureReady(t.Context()); err != nil {
+			t.Fatalf("cycle %d restore: %v", cycle+1, err)
+		}
+		tools, snapshot := mgr.ToolSnapshot()
+		if len(tools) != 1 || snapshot.Servers[0].Catalog != mcp.CatalogCached {
+			t.Fatalf("cycle %d: tools=%d catalog=%s", cycle+1, len(tools), snapshot.Servers[0].Catalog)
+		}
 	}
 }

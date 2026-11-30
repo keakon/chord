@@ -36,6 +36,7 @@ type connectionEntry struct {
 	// the first tool call wakes the connection. cacheKey/cachedAt describe the
 	// moment the catalog below was captured and gate dormant reuse.
 	dormant  bool
+	wake     *wakeAttempt
 	cacheKey string
 	cachedAt time.Time
 }
@@ -69,8 +70,6 @@ type Manager struct {
 	version            uint64
 	onChange           func(RuntimeSnapshot)
 	unsubscribeRefresh func()
-	wakeMu             sync.Mutex
-	wakeInFlight       map[string]*wakeAttempt
 }
 
 func NewPendingManagerWithClientInfo(targets []Target, info ClientInfo, auth *AuthService) *Manager {
@@ -138,6 +137,9 @@ func (m *Manager) retireLocked(name string, reason RetireReason) *Client {
 		return nil
 	}
 	old.retired = true
+	if old.wake != nil {
+		old.wake.cancel()
+	}
 	next := &connectionEntry{target: old.target, generation: old.generation + 1, identity: old.identity, definitions: old.definitions, hashes: old.hashes, allowed: old.allowed, report: old.report, cacheKey: old.cacheKey, cachedAt: old.cachedAt}
 	next.report.OK = false
 	next.report.Connection = ConnectionDisconnected
@@ -317,11 +319,7 @@ func (m *Manager) connectTarget(ctx context.Context, target Target, allowDormant
 		m.publish()
 		return nil
 	}
-	e.pending = true
-	e.report.Connection = ConnectionConnecting
-	e.report.Catalog = CatalogLoading
-	ticket := ConnectionTicket{Ref: target.Ref, ConfigGeneration: target.ConfigGeneration, ConnectionGeneration: e.generation}
-	m.version++
+	ticket := m.beginConnectionLocked(e)
 	m.mu.Unlock()
 	closeMCPClient(client)
 	m.publish()
@@ -329,7 +327,19 @@ func (m *Manager) connectTarget(ctx context.Context, target Target, allowDormant
 	stop := context.AfterFunc(m.ctx, cancel)
 	defer stop()
 	defer cancel()
-	result := m.BuildCandidate(callCtx, target, ticket)
+	return m.connectCandidate(callCtx, target, ticket)
+}
+
+func (m *Manager) beginConnectionLocked(e *connectionEntry) ConnectionTicket {
+	e.pending = true
+	e.report.Connection = ConnectionConnecting
+	e.report.Catalog = CatalogLoading
+	m.version++
+	return ConnectionTicket{Ref: e.target.Ref, ConfigGeneration: e.target.ConfigGeneration, ConnectionGeneration: e.generation}
+}
+
+func (m *Manager) connectCandidate(ctx context.Context, target Target, ticket ConnectionTicket) error {
+	result := m.BuildCandidate(ctx, target, ticket)
 	if err := m.InstallCandidate(ticket, result); err != nil {
 		m.settleDiscardedCandidate(ticket, err)
 		return err
@@ -464,15 +474,24 @@ func (m *Manager) Close() {
 // Unload retires every current connection while keeping the manager usable:
 // unlike Close it neither cancels the manager context nor drops the credential
 // refresh subscription, so a later ConnectOne can reconnect. Runtime idle unload
-// uses this; Close stays the terminal shutdown path.
-func (m *Manager) Unload() {
+// uses the returned names to restore live and cached servers on the next turn.
+func (m *Manager) Unload() map[string]struct{} {
 	if m == nil {
-		return
+		return nil
 	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return
+		return nil
+	}
+	var restore map[string]struct{}
+	for name, e := range m.entries {
+		if (e.client != nil || e.dormant || e.wake != nil || e.pending) && m.desiredLocked(name) {
+			if restore == nil {
+				restore = make(map[string]struct{})
+			}
+			restore[name] = struct{}{}
+		}
 	}
 	clients := m.retireAllLocked(RetireIdle)
 	m.version++
@@ -481,6 +500,7 @@ func (m *Manager) Unload() {
 		closeMCPClient(client)
 	}
 	m.publish()
+	return restore
 }
 
 // retireAllLocked retires every entry and returns the clients to close once m.mu
@@ -629,6 +649,10 @@ func (m *Manager) InvalidateCandidates() {
 			continue
 		}
 		entry.generation++
+		if entry.wake != nil {
+			entry.wake.cancel()
+			entry.wake = nil
+		}
 		entry.pending = false
 		entry.report.Connection = ConnectionIdle
 		entry.report.Catalog = CatalogUnknown
