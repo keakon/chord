@@ -217,6 +217,11 @@ func (b *Block) renderToolCall(width int, spinnerFrame string) []string {
 	if b.ToolName == tools.NameCompactContext {
 		return b.renderCompactContextCall(width, spinnerFrame)
 	}
+	if b.ToolName == tools.NamePresent && b.ResultDone && toolOutcomeKindOf(b) == toolOutcomeError {
+		if lines, ok := b.renderPresentFailureCard(width); ok {
+			return lines
+		}
+	}
 	if toolUsesCompactDetailToggle(b.ToolName) {
 		return b.renderCompactExpandableToolCall(width, spinnerFrame)
 	}

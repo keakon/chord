@@ -1,13 +1,16 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	tea "github.com/keakon/bubbletea/v2"
 	"github.com/keakon/lipgloss/v2"
 	"github.com/keakon/x/ansi"
 
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 type deliveryCardHit struct {
@@ -95,6 +98,54 @@ func (b *Block) renderDeliveryCard(width int) []string {
 	body = append(body, "", toolFieldStandalone(currentStyles.DimStyle, "Enter or click a file to open"))
 
 	return b.renderToolCardWithIgnoredArgs(style, cardWidth, deliveryCardTitle(b), body, metrics.toolCardBg, cardRailPrefix("tool", b.Focused))
+}
+
+// renderPresentFailureCard keeps rejected delivery arguments readable without
+// sending structured file lists through the generic parameter preview.
+func (b *Block) renderPresentFailureCard(width int) ([]string, bool) {
+	argsJSON := strings.TrimSpace(b.Content)
+	if argsJSON == "" {
+		argsJSON = strings.TrimSpace(b.RawArgs)
+	}
+	args, err := tools.ParsePresentArgs(json.RawMessage(argsJSON))
+	if err != nil {
+		return nil, false
+	}
+
+	metrics := newDoneToolCardMetrics(width)
+	prefix := b.renderToolPrefix("")
+	header := renderToolHeaderLine(prefix, b.ToolName)
+	header = buildToolHeaderLine(header, b.ToolProgress, metrics.cardWidth, b.toolExecutionIsQueued() && b.ToolQueuedByExecutionEvent, b.toolExecutionIsRunning())
+	body := []string{header}
+	body = append(body, "")
+	body = append(body, toolFieldSection(currentStyles.ToolResultExpandedStyle, "Files"))
+	for _, file := range args.Files {
+		path := ""
+		if file.Path != nil {
+			path = displayToolPath(*file.Path, b.displayWorkingDir)
+		} else if file.Artifact != nil {
+			path = file.Artifact.RelPath
+		}
+		if path == "" {
+			return nil, false
+		}
+		body = append(body, currentStyles.DimStyle.Render("    • "+sanitizeToolDisplayText(path)))
+		if file.Description != "" {
+			appendStyledWrappedBody(&body, currentStyles.DimStyle, toolFieldBodyIndent, file.Description, metrics.contentWidth)
+		}
+	}
+	body = append(body, "")
+	appendToolOutcomeBody(&body, toolOutcomeError, toolDisplayResultContent(b), metrics.contentWidth, true)
+	body = appendToolElapsedToHeader(body, b, metrics.cardWidth)
+
+	return b.renderToolCardWithIgnoredArgs(
+		metrics.blockStyle,
+		metrics.cardWidth,
+		toolCardTitle("TOOL CALL", b.displayLabelID()),
+		body,
+		metrics.toolCardBg,
+		cardRailPrefix("tool", b.Focused),
+	), true
 }
 
 // rendersDeliveryCard reports whether this block draws the delivery card

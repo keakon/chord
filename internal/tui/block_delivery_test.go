@@ -71,6 +71,52 @@ func TestDeliveryCardUsesCompactFileRows(t *testing.T) {
 	}
 }
 
+func TestFailedPresentCardShowsFilesOnceAndKeepsError(t *testing.T) {
+	block := &Block{
+		ID:                6,
+		Type:              BlockToolCall,
+		ToolName:          "present",
+		Content:           `{"files":[{"description":"Private report","path":".chord/notes/report.md"}]}`,
+		ResultContent:     `Error: tool "present" denied by permission policy: tool denied by permission policy`,
+		ResultStatus:      message.ToolStatusError,
+		ResultDone:        true,
+		displayWorkingDir: "/project",
+	}
+	joined := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
+
+	for _, want := range []string{"TOOL CALL #7", "present", "Files:", ".chord/notes/report.md", "Private report", "denied by permission policy"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failed present card is missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, `{"files"`) || strings.Count(joined, ".chord/notes/report.md") != 1 {
+		t.Errorf("failed present card duplicated its raw arguments:\n%s", joined)
+	}
+	if strings.Count(joined, "Private report") != 1 {
+		t.Errorf("description rendered more than once:\n%s", joined)
+	}
+}
+
+func TestFailedPresentCardFallsBackForInvalidArguments(t *testing.T) {
+	block := &Block{
+		ID:            6,
+		Type:          BlockToolCall,
+		ToolName:      "present",
+		Content:       `{"files":[{"path":"report.md","unexpected":true}]}`,
+		ResultContent: "Error: invalid present arguments",
+		ResultStatus:  message.ToolStatusError,
+		ResultDone:    true,
+	}
+	joined := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
+
+	if !strings.Contains(joined, "unexpected") {
+		t.Fatalf("generic fallback hid the invalid argument:\n%s", joined)
+	}
+	if !strings.Contains(joined, "invalid present arguments") {
+		t.Fatalf("generic fallback hid the failure:\n%s", joined)
+	}
+}
+
 // Hit columns are viewport columns: they must start at the card body origin,
 // not at column zero. Starting at zero made the rail/margin open the file and
 // left the right edge of the body unclickable.
