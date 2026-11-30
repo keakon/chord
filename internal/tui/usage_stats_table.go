@@ -31,7 +31,7 @@ func usageModelItems(models map[string]*analytics.ModelStats) []overlaylist.Tabl
 			formatUsageTokens(stats.OutputTokens),
 			formatCost(stats.EstimatedCost),
 		}
-		cells = append(cells, usageSpeedCells(stats.ThroughputTokens, stats.ThroughputNs, stats.ThroughputSamples, stats.FirstOutputTotalNs, stats.FirstOutputSamples)...)
+		cells = append(cells, usageSpeedCells(stats.ThroughputTokens, stats.GenerationNs, stats.ThroughputSamples, stats.FirstOutputTotalNs, stats.FirstOutputSamples)...)
 		items = append(items, overlaylist.TableItem{ID: name, Label: name, Cells: cells})
 	}
 	return items
@@ -176,7 +176,7 @@ func usageRefAggregateItemsByUsage(groups map[string]*analytics.UsageAggregate, 
 			formatCost(agg.TotalCost),
 		}
 		if includeSpeed {
-			cells = append(cells, usageSpeedCells(agg.ThroughputTokens, agg.ThroughputNs, agg.ThroughputSamples, agg.FirstOutputTotalNs, agg.FirstOutputSamples)...)
+			cells = append(cells, usageSpeedCells(agg.ThroughputTokens, agg.GenerationNs, agg.ThroughputSamples, agg.FirstOutputTotalNs, agg.FirstOutputSamples)...)
 		}
 		items = append(items, overlaylist.TableItem{ID: key, Label: label, Cells: cells})
 	}
@@ -184,7 +184,7 @@ func usageRefAggregateItemsByUsage(groups map[string]*analytics.UsageAggregate, 
 }
 
 // usageSpeedColumns returns the tail columns shared by the session and
-// project Models tables: duration-weighted output throughput, average
+// project Models tables: duration-weighted generation speed, average
 // first-visible-output latency, and the throughput sample count.
 func usageSpeedColumns() []overlaylist.Column {
 	return []overlaylist.Column{
@@ -194,14 +194,14 @@ func usageSpeedColumns() []overlaylist.Column {
 	}
 }
 
-// formatUsageThroughput renders the duration-weighted rate output ÷ request
-// wall time: integers from ten tokens/s up, one decimal below only when the
+// formatUsageThroughput renders the duration-weighted output ÷ generation
+// time rate: integers from ten tokens/s up, one decimal below only when the
 // fraction is non-zero, and "—" without an eligible sample.
-func formatUsageThroughput(tokens, requestNs int64) string {
-	if tokens <= 0 || requestNs <= 0 {
+func formatUsageThroughput(tokens, generationNs int64) string {
+	if tokens <= 0 || generationNs <= 0 {
 		return "—"
 	}
-	tps := float64(tokens) / (float64(requestNs) / float64(time.Second))
+	tps := float64(tokens) / (float64(generationNs) / float64(time.Second))
 	if tps < 0 {
 		return "—"
 	}

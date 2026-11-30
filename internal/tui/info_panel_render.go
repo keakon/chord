@@ -150,7 +150,7 @@ func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIn
 	if speed := stats.ByModel[modelState.DisplayRef]; speed != nil {
 		appendInt64(speed.ThroughputTokens)
 		appendSep()
-		appendInt64(speed.ThroughputNs)
+		appendInt64(speed.GenerationNs)
 		appendSep()
 		appendInt64(speed.ThroughputSamples)
 		appendSep()

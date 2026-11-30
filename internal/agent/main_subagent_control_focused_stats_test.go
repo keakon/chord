@@ -235,7 +235,7 @@ func TestFocusedModelSpeedCoversEveryAttemptWhileLiveAndParked(t *testing.T) {
 	a.SwitchFocus(sub.instanceID)
 	live := a.GetSidebarUsageStats()
 	ms := live.ByModel[modelRef]
-	if ms == nil || ms.ThroughputTokens != 400 || ms.ThroughputNs != int64(4*time.Second) || ms.ThroughputSamples != 2 ||
+	if ms == nil || ms.ThroughputTokens != 400 || ms.GenerationNs != int64(3600*time.Millisecond) || ms.ThroughputSamples != 2 ||
 		ms.FirstOutputTotalNs != int64(400*time.Millisecond) || ms.FirstOutputSamples != 2 {
 		t.Fatalf("live worker model = %+v, want speed samples from both task instances", ms)
 	}

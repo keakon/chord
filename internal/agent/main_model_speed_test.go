@@ -174,11 +174,11 @@ func TestFocusedModelSpeedUsesRecordedRequestRef(t *testing.T) {
 			}
 			stats := a.GetSidebarUsageStats()
 			model := stats.ByModel[state.DisplayRef]
-			wantTokens, wantNs, wantSamples := int64(50), event.RequestNs, int64(1)
-			if tc.missingUsage {
+			wantTokens, wantNs, wantSamples := int64(50), event.RequestNs-event.FirstOutputNs, int64(1)
+			if tc.missingUsage || wantNs <= 0 {
 				wantTokens, wantNs, wantSamples = 0, 0, 0
 			}
-			if model == nil || model.ThroughputTokens != wantTokens || model.ThroughputNs != wantNs ||
+			if model == nil || model.ThroughputTokens != wantTokens || model.GenerationNs != wantNs ||
 				model.ThroughputSamples != wantSamples || model.FirstOutputTotalNs != event.FirstOutputNs || model.FirstOutputSamples != 1 {
 				t.Fatalf("sidebar model %q = %+v, want the recorded request sample", state.DisplayRef, model)
 			}

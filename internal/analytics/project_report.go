@@ -263,7 +263,7 @@ func mergeUsageAggregate(dst *UsageAggregate, src *UsageAggregate) {
 	dst.BillingTotalTokens += src.BillingTotalTokens
 	dst.TotalCost += src.TotalCost
 	dst.ThroughputTokens += src.ThroughputTokens
-	dst.ThroughputNs += src.ThroughputNs
+	dst.GenerationNs += src.GenerationNs
 	dst.ThroughputSamples += src.ThroughputSamples
 	dst.FirstOutputTotalNs += src.FirstOutputTotalNs
 	dst.FirstOutputSamples += src.FirstOutputSamples

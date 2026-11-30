@@ -120,7 +120,7 @@ func TestRecordUsageWithoutOutputDoesNotChangeThroughput(t *testing.T) {
 
 				a.recordUsage(attr, tc.usage, config.ServiceTierStandard, nil, timing)
 				ms := tracker.SessionStatsForAgent(agentID).ByModel[attr.RunningModelRef]
-				if ms.ThroughputTokens != 0 || ms.ThroughputNs != 0 || ms.ThroughputSamples != 0 {
+				if ms.ThroughputTokens != 0 || ms.GenerationNs != 0 || ms.ThroughputSamples != 0 {
 					t.Fatalf("speed without output = %+v, want no throughput sample", ms)
 				}
 				if ms.Calls != 1 || ms.FirstOutputSamples != 1 {
@@ -130,7 +130,7 @@ func TestRecordUsageWithoutOutputDoesNotChangeThroughput(t *testing.T) {
 				a.recordUsage(attr, &message.TokenUsage{InputTokens: 100, OutputTokens: 50}, config.ServiceTierStandard, nil, timing)
 				a.recordUsage(attr, tc.usage, config.ServiceTierStandard, nil, timing)
 				ms = tracker.SessionStatsForAgent(agentID).ByModel[attr.RunningModelRef]
-				if ms.ThroughputTokens != 50 || ms.ThroughputNs != int64(time.Second) || ms.ThroughputSamples != 1 {
+				if ms.ThroughputTokens != 50 || ms.GenerationNs != int64(900*time.Millisecond) || ms.ThroughputSamples != 1 {
 					t.Fatalf("speed after missing usage = %+v, want the measured sample unchanged", ms)
 				}
 			})

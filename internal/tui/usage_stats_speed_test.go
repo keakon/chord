@@ -13,9 +13,9 @@ import (
 func TestFormatUsageThroughput(t *testing.T) {
 	second := int64(time.Second)
 	cases := []struct {
-		name              string
-		tokens, requestNs int64
-		want              string
+		name                 string
+		tokens, generationNs int64
+		want                 string
 	}{
 		{"no tokens", 0, second, "—"},
 		{"no duration", 100, 0, "—"},
@@ -26,7 +26,7 @@ func TestFormatUsageThroughput(t *testing.T) {
 		{"slow one decimal", 1, 2 * second, "0.5"},
 	}
 	for _, tc := range cases {
-		if got := formatUsageThroughput(tc.tokens, tc.requestNs); got != tc.want {
+		if got := formatUsageThroughput(tc.tokens, tc.generationNs); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -100,7 +100,7 @@ func TestUsageSpeedColumns(t *testing.T) {
 func TestUsageModelItemsCarrySpeedCells(t *testing.T) {
 	second := int64(time.Second)
 	models := map[string]*analytics.ModelStats{
-		"provider/model-1": {Calls: 2, OutputTokens: 200, ThroughputTokens: 200, ThroughputNs: 2 * second, ThroughputSamples: 2, FirstOutputTotalNs: int64(600 * time.Millisecond), FirstOutputSamples: 2},
+		"provider/model-1": {Calls: 2, OutputTokens: 200, ThroughputTokens: 200, GenerationNs: 2 * second, ThroughputSamples: 2, FirstOutputTotalNs: int64(600 * time.Millisecond), FirstOutputSamples: 2},
 		"provider/model-2": {Calls: 1, OutputTokens: 10},
 	}
 	items := usageModelItems(models)
@@ -127,7 +127,7 @@ func TestUsageModelItemsCarrySpeedCells(t *testing.T) {
 func TestUsageModelsKeepNamesAndMetricsAcrossWidths(t *testing.T) {
 	second := int64(time.Second)
 	models := map[string]*analytics.ModelStats{
-		"provider/sample-model": {Calls: 2, OutputTokens: 200, ThroughputTokens: 200, ThroughputNs: 2 * second, ThroughputSamples: 2, FirstOutputTotalNs: int64(600 * time.Millisecond), FirstOutputSamples: 2},
+		"provider/sample-model": {Calls: 2, OutputTokens: 200, ThroughputTokens: 200, GenerationNs: 2 * second, ThroughputSamples: 2, FirstOutputTotalNs: int64(600 * time.Millisecond), FirstOutputSamples: 2},
 	}
 	for _, width := range []int{40, 64, 80, 120} {
 		lines := renderUsageModels(usageModelItems(models), width)
@@ -148,7 +148,7 @@ func TestUsageModelsKeepNamesAndMetricsAcrossWidths(t *testing.T) {
 func TestUsageModelsAt80ColumnTerminal(t *testing.T) {
 	stats := analytics.ModelStats{
 		Calls: 1, InputTokens: 100, OutputTokens: 50,
-		ThroughputTokens: 50, ThroughputNs: int64(time.Second), ThroughputSamples: 1,
+		ThroughputTokens: 50, GenerationNs: int64(time.Second), ThroughputSamples: 1,
 		FirstOutputTotalNs: int64(300 * time.Millisecond), FirstOutputSamples: 1,
 	}
 	m := NewModel(&sessionControlAgent{usageStats: analytics.SessionStats{
@@ -161,7 +161,7 @@ func TestUsageModelsAt80ColumnTerminal(t *testing.T) {
 		ByModelRef: map[string]*analytics.UsageAggregate{
 			"provider/model-1": {
 				LLMCalls: 1, InputTokens: 100, OutputTokens: 50,
-				ThroughputTokens: 50, ThroughputNs: int64(time.Second), ThroughputSamples: 1,
+				ThroughputTokens: 50, GenerationNs: int64(time.Second), ThroughputSamples: 1,
 				FirstOutputTotalNs: int64(300 * time.Millisecond), FirstOutputSamples: 1,
 			},
 		},

@@ -27,10 +27,11 @@ type ModelStats struct {
 	// per-agent and per-task model stats include their own samples.
 	// ThroughputTokens is the output token sum over those samples,
 	// independent of OutputTokens, which includes every purpose within
-	// the aggregate's scope. tok/s = ThroughputTokens ÷ ThroughputNs is a duration-weighted
-	// rate; persistence and restore fold sums, never rates.
+	// the aggregate's scope. GenerationNs sums the measured interval from
+	// first output to request completion.
+	// tok/s is duration-weighted; persistence and restore fold sums, never rates.
 	ThroughputTokens  int64 `json:"throughput_tokens,omitzero"`
-	ThroughputNs      int64 `json:"throughput_ns,omitzero"`
+	GenerationNs      int64 `json:"generation_ns,omitzero"`
 	ThroughputSamples int64 `json:"throughput_samples,omitzero"`
 	// FirstOutputTotalNs is the sum of first-visible-output latencies over
 	// FirstOutputSamples eligible samples. Eligibility does not require
@@ -158,10 +159,21 @@ func (c usageContribution) isSpeedSampleEligible() bool {
 	return c.purpose == UsagePurposeChat
 }
 
-// isThroughputSample reports eligibility plus a usable numerator: output
-// tokens must be present alongside the request wall clock.
+// generationNs returns the measured interval from first output to request
+// completion. Invalid or non-positive intervals have no throughput sample.
+func (c usageContribution) generationNs() int64 {
+	if c.firstOutputNs <= 0 || c.requestNs <= c.firstOutputNs {
+		return 0
+	}
+	return c.requestNs - c.firstOutputNs
+}
+
+// isThroughputSample reports eligibility plus usable output tokens and a
+// measured generation interval.
 func (c usageContribution) isThroughputSample() bool {
-	return c.isSpeedSampleEligible() && c.requestNs > 0 && c.raw.OutputTokens > 0
+	return c.isSpeedSampleEligible() &&
+		c.raw.OutputTokens > 0 &&
+		c.generationNs() > 0
 }
 
 // isFirstOutputSample reports eligibility for the first-visible-output
@@ -263,7 +275,7 @@ func addModelUsage(group map[string]*ModelStats, contribution usageContribution,
 	ms.EstimatedCost += contribution.cost
 	if includeSpeed && contribution.isThroughputSample() {
 		ms.ThroughputTokens += contribution.raw.OutputTokens
-		ms.ThroughputNs += contribution.requestNs
+		ms.GenerationNs += contribution.generationNs()
 		ms.ThroughputSamples++
 	}
 	if includeSpeed && contribution.isFirstOutputSample() {

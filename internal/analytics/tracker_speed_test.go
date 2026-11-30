@@ -40,8 +40,8 @@ func TestSpeedSamplesFoldIntoModelStats(t *testing.T) {
 	if ms == nil {
 		t.Fatal("missing model stats")
 	}
-	if ms.ThroughputTokens != 200 || ms.ThroughputNs != 4*secondNs || ms.ThroughputSamples != 2 {
-		t.Fatalf("throughput = (%d, %d, %d), want (200, 4s, 2)", ms.ThroughputTokens, ms.ThroughputNs, ms.ThroughputSamples)
+	if ms.ThroughputTokens != 200 || ms.GenerationNs != int64(3200*time.Millisecond) || ms.ThroughputSamples != 2 {
+		t.Fatalf("throughput = (%d, %d, %d), want (200, 3.2s, 2)", ms.ThroughputTokens, ms.GenerationNs, ms.ThroughputSamples)
 	}
 	if ms.FirstOutputTotalNs != latencyA+latencyB || ms.FirstOutputSamples != 2 {
 		t.Fatalf("first output = (%d, %d), want (800ms, 2)", ms.FirstOutputTotalNs, ms.FirstOutputSamples)
@@ -75,7 +75,7 @@ func TestSpeedSampleScopeSeparatesSessionAndAgent(t *testing.T) {
 
 			stats := tracker.SessionStats()
 			ms := stats.ByModel[speedTestModel]
-			if ms.ThroughputSamples != 1 || ms.ThroughputTokens != 100 || ms.ThroughputNs != secondNs {
+			if ms.ThroughputSamples != 1 || ms.ThroughputTokens != 100 || ms.GenerationNs != int64(700*time.Millisecond) {
 				t.Fatalf("session throughput = %+v, want only the main chat sample", ms)
 			}
 			if ms.FirstOutputSamples != 1 || ms.FirstOutputTotalNs != latencyA {
@@ -85,7 +85,7 @@ func TestSpeedSampleScopeSeparatesSessionAndAgent(t *testing.T) {
 				t.Fatalf("calls/output = (%d, %d), want (5, 2700)", ms.Calls, ms.OutputTokens)
 			}
 			worker := tracker.SessionStatsForAgent(sub.AgentID).ByModel[speedTestModel]
-			if worker.ThroughputTokens != 500 || worker.ThroughputNs != secondNs || worker.ThroughputSamples != 1 ||
+			if worker.ThroughputTokens != 500 || worker.GenerationNs != int64(500*time.Millisecond) || worker.ThroughputSamples != 1 ||
 				worker.FirstOutputTotalNs != latencyB || worker.FirstOutputSamples != 1 {
 				t.Fatalf("worker speed = %+v, want only its own chat sample", worker)
 			}
@@ -105,8 +105,8 @@ func TestSpeedSampleRequiresUsableOutputTokens(t *testing.T) {
 	tracker.AddUsageEvent(speedSampleEvent(speedTestModel, 0, secondNs, latencyA))
 
 	ms := tracker.SessionStats().ByModel[speedTestModel]
-	if ms.ThroughputSamples != 0 || ms.ThroughputTokens != 0 || ms.ThroughputNs != 0 {
-		t.Fatalf("throughput = (%d, %d, %d), want no sample without output tokens", ms.ThroughputTokens, ms.ThroughputNs, ms.ThroughputSamples)
+	if ms.ThroughputSamples != 0 || ms.ThroughputTokens != 0 || ms.GenerationNs != 0 {
+		t.Fatalf("throughput = (%d, %d, %d), want no sample without output tokens", ms.ThroughputTokens, ms.GenerationNs, ms.ThroughputSamples)
 	}
 	// The latency sample does not depend on usage counts.
 	if ms.FirstOutputSamples != 1 || ms.FirstOutputTotalNs != latencyA {
@@ -139,7 +139,7 @@ func TestUsageSummaryFoldsSpeedSamples(t *testing.T) {
 		t.Fatalf("total throughput = (%d, %d), want (200, 2)", summary.UsageTotal.ThroughputTokens, summary.UsageTotal.ThroughputSamples)
 	}
 	byModel := summary.ByModelRef[speedTestModel]
-	if byModel == nil || byModel.ThroughputSamples != 2 || byModel.ThroughputNs != 4*secondNs {
+	if byModel == nil || byModel.ThroughputSamples != 2 || byModel.GenerationNs != int64(3200*time.Millisecond) {
 		t.Fatalf("model throughput = %+v, want two samples", byModel)
 	}
 	byAgent := summary.ByAgent[identity.MainAgentID]
@@ -147,7 +147,7 @@ func TestUsageSummaryFoldsSpeedSamples(t *testing.T) {
 		t.Fatalf("main agent aggregate = %+v, want two latency samples", byAgent)
 	}
 	if subAgent := summary.ByAgent["sub-1"]; subAgent == nil || subAgent.ThroughputSamples != 0 ||
-		subAgent.ThroughputTokens != 0 || subAgent.ThroughputNs != 0 ||
+		subAgent.ThroughputTokens != 0 || subAgent.GenerationNs != 0 ||
 		subAgent.FirstOutputTotalNs != 0 || subAgent.FirstOutputSamples != 0 ||
 		subAgent.LLMCalls != 1 || subAgent.OutputTokens != 500 {
 		t.Fatalf("sub agent aggregate = %+v, want billed usage without speed samples", subAgent)
@@ -164,7 +164,7 @@ func TestUsageSummaryFoldsSpeedSamples(t *testing.T) {
 		t.Fatalf("date/model speed = %+v / %+v, want only main speed samples", byDate, byDateModel)
 	}
 	if byDateAgent := summary.ByDateAgent["unknown"]["sub-1"]; byDateAgent.ThroughputTokens != 0 ||
-		byDateAgent.ThroughputNs != 0 || byDateAgent.ThroughputSamples != 0 ||
+		byDateAgent.GenerationNs != 0 || byDateAgent.ThroughputSamples != 0 ||
 		byDateAgent.FirstOutputTotalNs != 0 || byDateAgent.FirstOutputSamples != 0 ||
 		byDateAgent.LLMCalls != 1 || byDateAgent.OutputTokens != 500 {
 		t.Fatalf("date/agent aggregate = %+v, want billed usage without speed samples", byDateAgent)
@@ -186,7 +186,10 @@ func TestUsageSummaryAndTrackerAgreeOnSpeedSampleEligibility(t *testing.T) {
 		{"implicit main", "", UsagePurposeChat, 100, secondNs, latencyA, true, true},
 		{"missing usage", identity.MainAgentID, UsagePurposeChat, 0, secondNs, latencyA, false, true},
 		{"missing duration", identity.MainAgentID, UsagePurposeChat, 100, 0, latencyA, false, true},
-		{"missing latency", identity.MainAgentID, UsagePurposeChat, 100, secondNs, 0, true, false},
+		{"missing latency", identity.MainAgentID, UsagePurposeChat, 100, secondNs, 0, false, false},
+		{"short generation interval", identity.MainAgentID, UsagePurposeChat, 100, secondNs, secondNs - int64(time.Nanosecond), true, true},
+		{"first output at completion", identity.MainAgentID, UsagePurposeChat, 100, secondNs, secondNs, false, true},
+		{"first output after completion", identity.MainAgentID, UsagePurposeChat, 100, secondNs, secondNs + int64(time.Nanosecond), false, true},
 		{"unmeasured", identity.MainAgentID, UsagePurposeChat, 100, 0, 0, false, false},
 		{"compaction", identity.MainAgentID, UsagePurposeCompaction, 100, secondNs, latencyA, false, false},
 		{"worker", "worker-1", UsagePurposeChat, 100, secondNs, latencyA, false, false},
@@ -202,7 +205,7 @@ func TestUsageSummaryAndTrackerAgreeOnSpeedSampleEligibility(t *testing.T) {
 
 			model := tracker.SessionStats().ByModel[speedTestModel]
 			got := summary.UsageTotal
-			if got.ThroughputTokens != model.ThroughputTokens || got.ThroughputNs != model.ThroughputNs ||
+			if got.ThroughputTokens != model.ThroughputTokens || got.GenerationNs != model.GenerationNs ||
 				got.ThroughputSamples != model.ThroughputSamples || got.FirstOutputTotalNs != model.FirstOutputTotalNs ||
 				got.FirstOutputSamples != model.FirstOutputSamples {
 				t.Fatalf("summary speed = %+v, want tracker speed %+v", got, model)
@@ -210,14 +213,14 @@ func TestUsageSummaryAndTrackerAgreeOnSpeedSampleEligibility(t *testing.T) {
 			var want UsageAggregate
 			if tc.throughput {
 				want.ThroughputTokens = tc.output
-				want.ThroughputNs = tc.requestNs
+				want.GenerationNs = tc.requestNs - tc.firstNs
 				want.ThroughputSamples = 1
 			}
 			if tc.latency {
 				want.FirstOutputTotalNs = tc.firstNs
 				want.FirstOutputSamples = 1
 			}
-			if got.ThroughputTokens != want.ThroughputTokens || got.ThroughputNs != want.ThroughputNs ||
+			if got.ThroughputTokens != want.ThroughputTokens || got.GenerationNs != want.GenerationNs ||
 				got.ThroughputSamples != want.ThroughputSamples || got.FirstOutputTotalNs != want.FirstOutputTotalNs ||
 				got.FirstOutputSamples != want.FirstOutputSamples {
 				t.Fatalf("summary speed = %+v, want %+v", got, want)
@@ -290,14 +293,14 @@ func TestSpeedSamplesSurviveLedgerReplayAndTrackerRestore(t *testing.T) {
 
 func TestSliceSummaryForRangeKeepsSpeedSamples(t *testing.T) {
 	summary := &SessionUsageSummary{
-		UsageTotal: UsageAggregate{LLMCalls: 2, ThroughputTokens: 500, ThroughputNs: 3 * secondNs, ThroughputSamples: 2, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1},
+		UsageTotal: UsageAggregate{LLMCalls: 2, ThroughputTokens: 500, GenerationNs: 3 * secondNs, ThroughputSamples: 2, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1},
 		ByDate: map[string]*UsageAggregate{
-			"2026-11-12": {LLMCalls: 1, ThroughputTokens: 100, ThroughputNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1},
-			"2026-10-01": {LLMCalls: 1, ThroughputTokens: 400, ThroughputNs: 2 * secondNs, ThroughputSamples: 1},
+			"2026-11-12": {LLMCalls: 1, ThroughputTokens: 100, GenerationNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1},
+			"2026-10-01": {LLMCalls: 1, ThroughputTokens: 400, GenerationNs: 2 * secondNs, ThroughputSamples: 1},
 		},
 		ByDateModelRef: map[string]map[string]*UsageAggregate{
-			"2026-11-12": {speedTestModel: {LLMCalls: 1, ThroughputTokens: 100, ThroughputNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1}},
-			"2026-10-01": {speedTestModel: {LLMCalls: 1, ThroughputTokens: 400, ThroughputNs: 2 * secondNs, ThroughputSamples: 1}},
+			"2026-11-12": {speedTestModel: {LLMCalls: 1, ThroughputTokens: 100, GenerationNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1}},
+			"2026-10-01": {speedTestModel: {LLMCalls: 1, ThroughputTokens: 400, GenerationNs: 2 * secondNs, ThroughputSamples: 1}},
 		},
 	}
 
@@ -309,7 +312,7 @@ func TestSliceSummaryForRangeKeepsSpeedSamples(t *testing.T) {
 		t.Fatalf("sliced total = (%d, %d), want only the in-range sample", sliced.UsageTotal.ThroughputTokens, sliced.UsageTotal.ThroughputSamples)
 	}
 	byModel := sliced.ByModelRef[speedTestModel]
-	if byModel == nil || byModel.ThroughputNs != secondNs || byModel.FirstOutputSamples != 1 {
+	if byModel == nil || byModel.GenerationNs != secondNs || byModel.FirstOutputSamples != 1 {
 		t.Fatalf("sliced model aggregate = %+v, want the in-range samples", byModel)
 	}
 
@@ -320,9 +323,9 @@ func TestSliceSummaryForRangeKeepsSpeedSamples(t *testing.T) {
 }
 
 func TestMergeUsageAggregateCarriesSpeedSums(t *testing.T) {
-	dst := &UsageAggregate{ThroughputTokens: 100, ThroughputNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1}
-	mergeUsageAggregate(dst, &UsageAggregate{ThroughputTokens: 50, ThroughputNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyB, FirstOutputSamples: 1})
-	if dst.ThroughputTokens != 150 || dst.ThroughputNs != 2*secondNs || dst.ThroughputSamples != 2 || dst.FirstOutputTotalNs != latencyA+latencyB || dst.FirstOutputSamples != 2 {
+	dst := &UsageAggregate{ThroughputTokens: 100, GenerationNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyA, FirstOutputSamples: 1}
+	mergeUsageAggregate(dst, &UsageAggregate{ThroughputTokens: 50, GenerationNs: secondNs, ThroughputSamples: 1, FirstOutputTotalNs: latencyB, FirstOutputSamples: 1})
+	if dst.ThroughputTokens != 150 || dst.GenerationNs != 2*secondNs || dst.ThroughputSamples != 2 || dst.FirstOutputTotalNs != latencyA+latencyB || dst.FirstOutputSamples != 2 {
 		t.Fatalf("merged = %+v", dst)
 	}
 }

@@ -13,10 +13,10 @@ import (
 
 func usageSpeedStats() analytics.SessionStats {
 	return analytics.SessionStats{ByModel: map[string]*analytics.ModelStats{
-		"provider/model-1":      {ThroughputTokens: 200, ThroughputNs: int64(time.Second), ThroughputSamples: 2, FirstOutputTotalNs: int64(4 * time.Second), FirstOutputSamples: 2},
-		"provider/model-2":      {ThroughputTokens: 100, ThroughputNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(2500 * time.Millisecond), FirstOutputSamples: 1},
-		"other/model-1":         {ThroughputTokens: 50, ThroughputNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(3 * time.Second), FirstOutputSamples: 1},
-		"provider/model-1@high": {ThroughputTokens: 25, ThroughputNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(5 * time.Second), FirstOutputSamples: 1},
+		"provider/model-1":      {ThroughputTokens: 200, GenerationNs: int64(time.Second), ThroughputSamples: 2, FirstOutputTotalNs: int64(4 * time.Second), FirstOutputSamples: 2},
+		"provider/model-2":      {ThroughputTokens: 100, GenerationNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(2500 * time.Millisecond), FirstOutputSamples: 1},
+		"other/model-1":         {ThroughputTokens: 50, GenerationNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(3 * time.Second), FirstOutputSamples: 1},
+		"provider/model-1@high": {ThroughputTokens: 25, GenerationNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(5 * time.Second), FirstOutputSamples: 1},
 		"provider/model-fast":   {FirstOutputTotalNs: int64(40 * time.Millisecond), FirstOutputSamples: 1},
 		"provider/model-slow":   {FirstOutputTotalNs: int64(72 * time.Second), FirstOutputSamples: 1},
 	}}
@@ -67,7 +67,7 @@ func TestModelSpeedLineTTFTUnitBoundaries(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			stats := analytics.SessionStats{ByModel: map[string]*analytics.ModelStats{
-				ref: {ThroughputTokens: 50, ThroughputNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(tt.total), FirstOutputSamples: tt.samples},
+				ref: {ThroughputTokens: 50, GenerationNs: int64(time.Second), ThroughputSamples: 1, FirstOutputTotalNs: int64(tt.total), FirstOutputSamples: tt.samples},
 			}}
 			if text := stripInfoPanelLinePadding(renderModelSpeedLine(40, stats, ref)); text != tt.want {
 				t.Fatalf("speed line = %q, want %q", text, tt.want)
@@ -80,7 +80,7 @@ func TestModelSpeedLineOmitsZeroFraction(t *testing.T) {
 	const ref = "provider/model"
 	stats := analytics.SessionStats{ByModel: map[string]*analytics.ModelStats{
 		ref: {
-			ThroughputTokens: 5, ThroughputNs: int64(time.Second), ThroughputSamples: 1,
+			ThroughputTokens: 5, GenerationNs: int64(time.Second), ThroughputSamples: 1,
 			FirstOutputTotalNs: int64(9 * time.Second), FirstOutputSamples: 1,
 		},
 	}}
@@ -166,7 +166,7 @@ func TestInfoPanelModelSpeedInvalidatesCachedPanel(t *testing.T) {
 	backend.usage = usageSpeedStats()
 	m := NewModelWithSize(backend, 100, 40)
 	first := m.renderInfoPanel(40, 40)
-	backend.usage.ByModel["provider/model-1"].ThroughputNs = int64(2 * time.Second)
+	backend.usage.ByModel["provider/model-1"].GenerationNs = int64(2 * time.Second)
 	second := m.renderInfoPanel(40, 40)
 	if first == second || !strings.Contains(ansi.Strip(second), "tok/s: 100") {
 		t.Fatalf("updated panel = %q, want speed refreshed to 100", ansi.Strip(second))

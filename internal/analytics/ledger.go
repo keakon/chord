@@ -79,10 +79,10 @@ type UsageAggregate struct {
 	// with measured timing, consistently across every summary grouping.
 	// ThroughputTokens is the output token sum over throughput samples —
 	// deliberately independent of OutputTokens, which spans every agent and
-	// purpose. tok/s = ThroughputTokens ÷ ThroughputNs is a duration-weighted
-	// rate; summary persistence and range slicing merge sums, never rates.
+	// purpose. GenerationNs sums first-output-to-completion intervals.
+	// Summary persistence and range slicing merge sums, never rates.
 	ThroughputTokens   int64 `json:"throughput_tokens,omitzero"`
-	ThroughputNs       int64 `json:"throughput_ns,omitzero"`
+	GenerationNs       int64 `json:"generation_ns,omitzero"`
 	ThroughputSamples  int64 `json:"throughput_samples,omitzero"`
 	FirstOutputTotalNs int64 `json:"first_output_total_ns,omitzero"`
 	FirstOutputSamples int64 `json:"first_output_samples,omitzero"`
@@ -1150,7 +1150,7 @@ func addUsageAggregate(dst *UsageAggregate, contribution usageContribution) {
 	}
 	if contribution.isThroughputSample() {
 		dst.ThroughputTokens += contribution.raw.OutputTokens
-		dst.ThroughputNs += contribution.requestNs
+		dst.GenerationNs += contribution.generationNs()
 		dst.ThroughputSamples++
 	}
 	if contribution.isFirstOutputSample() {

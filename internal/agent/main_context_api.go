@@ -112,7 +112,7 @@ func (a *MainAgent) usageStatsForTask(rec *DurableTaskRecord, liveInstanceID str
 			agg.ReasoningTokens += modelStats.ReasoningTokens
 			agg.EstimatedCost += modelStats.EstimatedCost
 			agg.ThroughputTokens += modelStats.ThroughputTokens
-			agg.ThroughputNs += modelStats.ThroughputNs
+			agg.GenerationNs += modelStats.GenerationNs
 			agg.ThroughputSamples += modelStats.ThroughputSamples
 			agg.FirstOutputTotalNs += modelStats.FirstOutputTotalNs
 			agg.FirstOutputSamples += modelStats.FirstOutputSamples

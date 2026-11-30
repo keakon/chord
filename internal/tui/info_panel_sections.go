@@ -933,7 +933,7 @@ func renderModelSpeedLine(lineW int, stats analytics.SessionStats, modelRef stri
 	}
 	lines := make([]string, 0, 2)
 	if ms.ThroughputSamples > 0 {
-		lines = append(lines, renderInfoPanelKVLine(lineW, "tok/s", currentStyles.InfoPanelValue.Render(formatUsageThroughput(ms.ThroughputTokens, ms.ThroughputNs))))
+		lines = append(lines, renderInfoPanelKVLine(lineW, "tok/s", currentStyles.InfoPanelValue.Render(formatUsageThroughput(ms.ThroughputTokens, ms.GenerationNs))))
 	}
 	if ttft := formatSidebarTTFT(ms.FirstOutputTotalNs, ms.FirstOutputSamples); ttft != "" {
 		lines = append(lines, renderInfoPanelKVLine(lineW, "TTFT", currentStyles.InfoPanelValue.Render(ttft)))
