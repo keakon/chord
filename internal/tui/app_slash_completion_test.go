@@ -651,9 +651,7 @@ func TestSlashCompletionMCPArgRowsMatchRealSyntax(t *testing.T) {
 		"/mcp",
 		"/mcp status",
 		"/mcp enable",
-		"/mcp enable all",
 		"/mcp disable",
-		"/mcp disable all",
 		"/mcp login",
 		"/mcp reauth",
 		"/mcp logout",
@@ -718,20 +716,66 @@ func TestSlashCompletionMCPArgRowsFilterAcrossTokens(t *testing.T) {
 	if matches := m.getSlashCompletions("/mcp enable a"); len(matches) != 1 || matches[0].Cmd != "/mcp enable all" {
 		t.Fatalf("matches = %#v, want only /mcp enable all", matches)
 	}
+	if matches := m.getSlashCompletions("/mcp disable al"); len(matches) != 1 || matches[0].Cmd != "/mcp disable all" {
+		t.Fatalf("matches = %#v, want only /mcp disable all", matches)
+	}
 	if matches := m.getSlashCompletions("/mcp enable zzz"); len(matches) != 0 {
 		t.Fatalf("matches = %#v, want no parameter rows for an unmatched argument", matches)
 	}
 	if matches := m.getSlashCompletions("/mcp s"); len(matches) != 1 || matches[0].Cmd != "/mcp status" {
 		t.Fatalf("matches = %#v, want only /mcp status", matches)
 	}
+	for _, action := range []string{"enable", "disable"} {
+		if matches := m.getSlashCompletions("/mcp " + action + " "); len(matches) != 0 {
+			t.Fatalf("matches for empty %s target = %#v, want none", action, matches)
+		}
+	}
 
 	matches := m.getSlashCompletions("/mcp ")
-	if len(matches) != len(mcpArgRows) || matches[0].Cmd != "/mcp status" {
-		t.Fatalf("matches = %#v, want all %d parameter rows", matches, len(mcpArgRows))
+	if len(matches) != 8 || matches[0].Cmd != "/mcp status" {
+		t.Fatalf("matches = %#v, want the eight subcommands starting with status", matches)
 	}
 	for _, c := range matches {
 		if c.Cmd == "/mcp" {
 			t.Fatalf("matches = %#v, the bare /mcp row should drop once the argument token starts", matches)
+		}
+	}
+}
+
+func TestMCPBulkTargetRequiresExplicitCompletion(t *testing.T) {
+	for _, action := range []string{"enable", "disable"} {
+		base := "/mcp " + action
+		for _, tc := range []struct {
+			name   string
+			input  string
+			keys   []rune
+			target string
+		}{
+			{"complete subcommand then submit", "/mcp " + action[:2], []rune{tea.KeyTab, tea.KeyEnter}, ""},
+			{"missing target", base + " ", []rune{tea.KeyEnter}, ""},
+			{"short name", base + " a", []rune{tea.KeyEnter}, " a"},
+			{"longer prefix", base + " al", []rune{tea.KeyEnter}, " al"},
+			{"continue typing", base + " a", []rune{'k', tea.KeyEnter}, " ak"},
+			{"explicit completion", base + " a", []rune{tea.KeyTab, tea.KeyEnter}, " all"},
+			{"typed all", base + " all", []rune{tea.KeyEnter}, " all"},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				backend := &sessionControlAgent{}
+				m := NewModel(backend)
+				m.mode = ModeInsert
+				m.input.SetValue(tc.input)
+				m.input.CursorEnd()
+				for _, code := range tc.keys {
+					key := tea.Key{Code: code}
+					if code == 'k' {
+						key.Text = "k"
+					}
+					_ = m.handleInsertKey(tea.KeyPressMsg(key))
+				}
+				if len(backend.sentMessages) != 1 || backend.sentMessages[0] != base+tc.target {
+					t.Fatalf("sent %q, want only %q", backend.sentMessages, base+tc.target)
+				}
+			})
 		}
 	}
 }

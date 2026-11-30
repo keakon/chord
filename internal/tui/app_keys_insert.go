@@ -303,7 +303,7 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 				return workflowNotice{fmt.Sprintf(workflowToastStartedFormat, id), "info"}
 			}
 		}
-		if selected.Cmd != "" && policy == recovery.InputDeliveryNextRequest {
+		if selected.Cmd != "" && !selected.EnterGuard && policy == recovery.InputDeliveryNextRequest {
 			trimmedInput := strings.TrimSpace(currentValue)
 			// Clamp the same way the dropdown does. Typing narrows the list
 			// without resetting the index, and an out-of-range index is the
@@ -549,7 +549,9 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 
 	case len(m.getSlashCompletions(m.input.Value())) > 0 &&
 		(keyMatches(key, m.keyMap.InsertHistoryUp) || keyMatches(key, m.keyMap.InsertHistoryDown) ||
-			(!(m.workflowCompletionAvailable() && workflowInput(m.input.Value())) && (key == "j" || key == "k"))):
+			(!(m.workflowCompletionAvailable() && workflowInput(m.input.Value())) &&
+				(key == "j" || key == "k") &&
+				!m.selectedSlashCompletion(m.getSlashCompletions(m.input.Value())).EnterGuard)):
 		matches := m.getSlashCompletions(m.input.Value())
 		if m.slashCompleteSelected >= len(matches) {
 			m.slashCompleteSelected = len(matches) - 1
@@ -629,7 +631,8 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 			}
 		}
 		if len(matches) > 0 && (key == "down" || key == "up" ||
-			(!(m.workflowCompletionAvailable() && workflowInput(value)) && (key == "j" || key == "k"))) {
+			(!(m.workflowCompletionAvailable() && workflowInput(value)) && (key == "j" || key == "k") &&
+				!m.selectedSlashCompletion(matches).EnterGuard)) {
 			if m.slashCompleteSelected >= len(matches) {
 				m.slashCompleteSelected = len(matches) - 1
 			}

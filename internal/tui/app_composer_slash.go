@@ -178,10 +178,11 @@ const workflowCommand = "/workflow"
 const mcpCommand = "/mcp"
 
 type slashCommand struct {
-	Cmd      string // e.g. "/resume"
-	Desc     string // short description for the dropdown
-	Scope    string // custom command scope, e.g. "project" or "global"; empty for built-ins
-	Workflow bool
+	Cmd        string // e.g. "/resume"
+	Desc       string // short description for the dropdown
+	Scope      string // custom command scope, e.g. "project" or "global"; empty for built-ins
+	Workflow   bool
+	EnterGuard bool // Enter preserves free-text input instead of accepting this row.
 }
 
 // CustomCommand is the exported DTO used to inject custom slash commands into
@@ -231,9 +232,9 @@ func slashCompletionLine(c slashCommand) string {
 var mcpArgRows = []slashCommand{
 	{Cmd: mcpCommand + " status", Desc: "print server status"},
 	{Cmd: mcpCommand + " enable", Desc: "enable a server by name"},
-	{Cmd: mcpCommand + " enable all", Desc: "enable every server"},
+	{Cmd: mcpCommand + " enable all", Desc: "enable all available manual servers", EnterGuard: true},
 	{Cmd: mcpCommand + " disable", Desc: "disable a server by name"},
-	{Cmd: mcpCommand + " disable all", Desc: "disable every server"},
+	{Cmd: mcpCommand + " disable all", Desc: "disable all manual servers", EnterGuard: true},
 	{Cmd: mcpCommand + " login", Desc: "start OAuth login for a server"},
 	{Cmd: mcpCommand + " reauth", Desc: "reauthorize a server"},
 	{Cmd: mcpCommand + " logout", Desc: "log out of a server"},
@@ -254,6 +255,10 @@ func appendMCPArgRows(out []slashCommand, prefix string) []slashCommand {
 	}
 	for _, row := range mcpArgRows {
 		if strings.HasPrefix(row.Cmd, prefix) {
+			// Only suggest "all" after the user starts typing its prefix.
+			if row.EnterGuard && len(prefix) <= strings.LastIndexByte(row.Cmd, ' ')+1 {
+				continue
+			}
 			out = append(out, row)
 		}
 	}
@@ -362,6 +367,8 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 	help := hintLine(hint("Tab/Enter", "complete"), hint("↑/↓", "select"), hint("Esc", "close"))
 	if m.workflowCompletionAvailable() && workflowInput(value) {
 		help = hintLine(hint("Enter", "run"), hint("Tab", "complete"), hint("↑/↓", "select"), hint("Esc", "close"))
+	} else if matches[sel].EnterGuard {
+		help = hintLine(hint("Tab", "complete"), hint("Enter", "submit input"), hint("Esc", "close"))
 	}
 
 	// Calculate dynamic width based on content
