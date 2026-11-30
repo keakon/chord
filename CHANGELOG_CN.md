@@ -62,6 +62,7 @@
 - MCP 响应的 JSON 信封无法解析时，Chord 会立即按请求 ID 结束对应调用并报告解析错误，不再等待请求超时。
 - 确认框新增只读的 `Rules requiring approval (N)` 段落，列出触发本次询问的权限规则，每条显示工具名、匹配模式和操作，例如 `shell: "rm *" → ask`。被 `delete` 规则拦下的 `apply_patch` 显示 `delete`，不会伪装成当前工具。部分工具和判定路径不会上报命中规则，段落缺失或为空都不代表没有命中规则；规则选择器列出的仍是准备保存的规则，不是本次询问的原因。
 - Slash 补全会给出 `/mcp` 的子命令候选：`status`、`enable`、`disable`、`login`、`reauth`、`logout`、`reconnect`、`cancel`，`enable`/`disable` 后还提供 `all`。只输入 `/mcp` 时默认高亮选择器行，回车直接打开 MCP server 选择器；server 名与 `--agent <definition>` 不做补全。
+- `/compact` 支持可选的焦点指引：`/compact <指引>` 让手动压缩的摘要侧重你指定的内容（最长 500 字符；超长会被拒绝而不是截断，纯空白视为未提供）。空闲触发时它进入摘要请求的 prompt，繁忙触发时附加到模型主动压缩的指令通知，不改变 checkpoint 的必需结构；裸 `/compact` 行为与之前完全一致，指引会记入压缩归档元数据。
 
 ### 修复
 

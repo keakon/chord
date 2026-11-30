@@ -36,6 +36,10 @@ type compactionArchiveMeta struct {
 	contentRoot         string
 	persistentSessionID string
 	instanceID          string
+	// userGuidance is the focus guidance captured from the /compact argument at
+	// schedule time ("" when the command had none). The worker records it in
+	// the archive's persisted metadata; it never enters the archive text.
+	userGuidance string
 }
 
 // captureCompactionArchiveMeta snapshots the archive metadata on the event
@@ -97,6 +101,7 @@ func (a *MainAgent) exportCompactionHistory(archivedHead, sourcePrefix []message
 		SourceRefs:        sourceRefs,
 		SourceFingerprint: sourceFingerprint,
 		Topics:            append([]string(nil), topics...),
+		UserGuidance:      meta.userGuidance,
 	}); err != nil {
 		return "", nil, "", err
 	}

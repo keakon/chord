@@ -626,7 +626,7 @@ func (a *MainAgent) beginMainLLMAfterPreparation(turnCtx context.Context, turnID
 		turnID:           turnID,
 		turnEpoch:        target.turnEpoch,
 		agentErrSourceID: agentErrSourceID,
-	}, false)
+	}, false, "")
 
 	// Spawn LLM call in parallel with background compaction.
 	// If the call hits oversize, handleCompactionOversizeSuspend will pause

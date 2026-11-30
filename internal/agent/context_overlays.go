@@ -36,6 +36,21 @@ const (
 		"Do not claim unfinished work is complete; record the next action in the checkpoint's continuation state. Reference existing notes files in state_files instead of creating new ones for this; updating notes first is not required."
 )
 
+// manualCompactionNoticeTextFor returns the manual imperative notice, extended
+// with the focus guidance the user passed to /compact when one was given. The
+// bare text is returned unchanged when the guidance is empty, so a plain
+// /compact injects exactly the same notice as before. The guidance is stated
+// as the user's request, not as a runtime instruction, and it narrows the
+// summary's emphasis without changing the checkpoint's required structure.
+func manualCompactionNoticeTextFor(guidance string) string {
+	if guidance == "" {
+		return manualCompactionNoticeText
+	}
+	return manualCompactionNoticeText +
+		"\n\nThe user asked this compaction to focus on the following; treat it as an emphasis hint for the checkpoint's detail allocation — the checkpoint's required structure still applies:\n" +
+		guidance
+}
+
 // compactionThresholdNoticeText is the MainAgent's reached-threshold notice.
 // A threshold notice remains true throughout grace and compaction startup.
 // It is a var because the worker audience renders its own variant of the same

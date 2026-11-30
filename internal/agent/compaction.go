@@ -292,6 +292,11 @@ type compactionHistoryMeta struct {
 	// map" in later checkpoints so the model knows what each archive covers
 	// without reading the file.
 	Topics []string `json:"topics,omitempty"`
+	// UserGuidance records the focus guidance the user passed to /compact when
+	// this archive was produced. It is provenance metadata the compaction
+	// history browser can surface, not part of the checkpoint body the model
+	// sees; empty when the compaction had no guidance.
+	UserGuidance string `json:"user_guidance,omitempty"`
 }
 
 const (

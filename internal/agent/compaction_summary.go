@@ -156,6 +156,11 @@ type compactionInput struct {
 	// checkpoint surviving transcript trimming, so recursive compaction cannot
 	// erode the previous checkpoint's structured sections one summary at a time.
 	PriorCheckpoint string
+	// UserGuidance is the focus guidance captured from the /compact argument at
+	// schedule time. It is an emphasis hint for the summarizer only: the
+	// checkpoint's required structure and headings are validated independently
+	// and unchanged. Empty for automatic compactions and bare /compact.
+	UserGuidance string
 }
 
 // compactionPromptInputs carries the auxiliary sections the compaction prompt
@@ -1259,6 +1264,11 @@ func buildCompactionPromptWithKeyFiles(input *compactionInput, historyPath strin
 	fmt.Fprintf(&sb, "Full archived history file for this compaction: %s\n", historyPath)
 	if input != nil && input.OmittedMessages > 0 {
 		fmt.Fprintf(&sb, "Compression note: the earliest %d archived message(s) were omitted from the summary input to fit the summarizer's input budget. The archived history file is authoritative for those details.\n", input.OmittedMessages)
+	}
+	if input != nil && input.UserGuidance != "" {
+		sb.WriteString("\nUser focus guidance (the user ran /compact with this focus; allocate the summary's detail accordingly — the checkpoint's required structure and headings still apply):\n")
+		sb.WriteString(input.UserGuidance)
+		sb.WriteByte('\n')
 	}
 	sb.WriteString("\nDurable session anchors (carried forward verbatim in the checkpoint):\n")
 	if input != nil {

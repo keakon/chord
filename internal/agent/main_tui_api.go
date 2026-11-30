@@ -44,7 +44,7 @@ func IsTUILocalOnlySlashCommand(content string) bool {
 		return true
 	case c == "/rename" || strings.HasPrefix(c, "/rename "):
 		return true
-	case c == "/compact":
+	case c == "/compact" || strings.HasPrefix(c, "/compact "):
 		return true
 	case c == "/yolo" || strings.HasPrefix(c, "/yolo "):
 		return true
@@ -92,8 +92,8 @@ func (a *MainAgent) executeLocalOnlySlashCommand(content string, _ []message.Con
 	case c == "/rename" || strings.HasPrefix(c, "/rename "):
 		a.handleRenameCommand(strings.TrimSpace(strings.TrimPrefix(c, "/rename")))
 		return true
-	case c == "/compact":
-		a.handleCompactCommand()
+	case c == "/compact" || strings.HasPrefix(c, "/compact "):
+		a.handleCompactCommand(strings.TrimSpace(strings.TrimPrefix(c, "/compact")), busy)
 		return true
 	case c == "/yolo" || strings.HasPrefix(c, "/yolo "):
 		a.handleYoloCommand(c, busy)

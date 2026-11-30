@@ -37,7 +37,7 @@ func TestHandleCompactCommandBusyArmsManualIntent(t *testing.T) {
 	a := manualIntentAgent(t)
 	a.newTurn("")
 
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.IsCompactionRunning() {
 		t.Fatal("busy /compact must start the summarize worker immediately")
 	}
@@ -56,7 +56,7 @@ func TestHandleCompactCommandIdleDoesNotArm(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.IsCompactionRunning() {
 		t.Fatal("idle /compact must start the summarize worker")
 	}
@@ -71,7 +71,7 @@ func TestHandleCompactCommandInvisibleToolDoesNotArm(t *testing.T) {
 	a.modelDrivenCompactionEnabled.Store(false)
 	a.newTurn("")
 
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.IsCompactionRunning() {
 		t.Fatal("busy /compact without the model-driven tool must still start the worker")
 	}
@@ -84,13 +84,13 @@ func TestHandleCompactCommandWhileWorkerRunningKeepsIntent(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.manualNoticeActive() {
 		t.Fatal("premise: the first command armed the intent")
 	}
 	planID := a.compactionState.planID
 
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if a.compactionState.planID != planID {
 		t.Fatal("a repeated /compact while the worker runs must not start a second worker")
 	}
@@ -103,14 +103,14 @@ func TestHandleCompactCommandArmedWithoutWorkerReschedules(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.manualNoticeActive() {
 		t.Fatal("premise: the first command armed the intent")
 	}
 	// The model's checkpoint displaced the worker and settled without apply:
 	// armed but no worker running.
 	a.discardCompactionForModelOverride()
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.IsCompactionRunning() {
 		t.Fatal("a repeated /compact with armed intent and no worker must reschedule")
 	}
@@ -120,7 +120,7 @@ func TestManualGateInjectsNoticeOnce(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	planID := a.compactionState.planID
 
 	// The worker is still running at the next gate: the notice stages for this
@@ -166,7 +166,7 @@ func TestManualGateRestartsWorkerWithoutInjecting(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	armedPlanID := a.compactionState.planID
 	// The model's checkpoint displaced the worker and settled without apply.
 	a.discardCompactionForModelOverride()
@@ -190,7 +190,7 @@ func TestManualArmedSuppressesAutoNoticesAndKeepsWarningClaim(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.requestBatches.reserve(a.sessionEpoch, 0)
 
 	// The threshold warning's claim stays unconsumed while the manual intent
@@ -219,7 +219,7 @@ func TestManualWorkerSkipClearsIntentAndWithdrawsNotice(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.handleManualCompactionIntentAtGate()
 	a.buildTurnOverlayMessages()
 	a.markOverlayClaimsDelivered()
@@ -262,7 +262,7 @@ func TestModelSettleKeepsIntentAndWithdrawsNotice(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.handleManualCompactionIntentAtGate()
 	a.buildTurnOverlayMessages()
 	a.markOverlayClaimsDelivered()
@@ -286,7 +286,7 @@ func TestSettlePointRestartsArmedWorkerWhenTurnDead(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	armedPlanID := a.compactionState.planID
 	a.discardCompactionForModelOverride()
 	a.turn = nil
@@ -310,7 +310,7 @@ func TestSettlePointSkipsRestartWhenTurnAlive(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.discardCompactionForModelOverride()
 
 	a.restartManualCompactionIfArmedIdle()
@@ -326,7 +326,7 @@ func TestTurnCancellationClearsIntentButKeepsWorker(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.handleManualCompactionIntentAtGate()
 	a.buildTurnOverlayMessages()
 	a.markOverlayClaimsDelivered()
@@ -354,7 +354,7 @@ func TestSessionSwitchClearsManualIntent(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.manualNoticeActive() {
 		t.Fatal("premise: the command armed the intent")
 	}
@@ -532,8 +532,8 @@ func TestManualGateAfterReadyApplyWritesNoNotice(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
-	a.armManualCompactionIntent(a.compactionState.planID)
+	a.handleCompactCommand("")
+	a.armManualCompactionIntent(a.compactionState.planID, "")
 
 	// Simulate the worker reaching the barrier-ready state and the gate
 	// applying it before any manual handling.
@@ -572,7 +572,7 @@ func TestManualRestartWorkerAppliesWithoutNotice(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	armedPlanID := a.compactionState.planID
 	a.discardCompactionForModelOverride()
 
@@ -613,7 +613,7 @@ func TestManualApplyFailureSettlesIntent(t *testing.T) {
 			a := manualIntentAgent(t)
 			a.ctxMgr.Append(manualNoticeRow(1))
 			a.contextNoticesPersisted.Store(true)
-			a.armManualCompactionIntent(1)
+			a.armManualCompactionIntent(1, "")
 			target := compactionTarget{sessionEpoch: a.sessionEpoch}
 			a.startCompactionState(1, target, compactionTriggerManual, continuationPlan{kind: compactionResumeIdle})
 			count := a.ctxMgr.MessageCount()
@@ -678,7 +678,7 @@ func TestManualWorkerFailureKeepsBreakerUntouched(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.handleCompactionFailed(Event{Payload: &compactionFailure{
 		planID: a.compactionState.planID,
 		target: a.compactionState.target,
@@ -705,7 +705,7 @@ func TestManualIntentRequiresVisibleToolForInjection(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.manualNoticeActive() {
 		t.Fatal("premise: the command armed the intent")
 	}
@@ -743,7 +743,7 @@ func TestManualArmedSurvivesUsageResets(t *testing.T) {
 	t.Parallel()
 	a := manualIntentAgent(t)
 	a.newTurn("")
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	a.manualCompactArmedPlanID.Store(a.compactionState.planID)
 
 	a.clearUsageDrivenAutoCompactRequest()

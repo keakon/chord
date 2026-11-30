@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/keakon/golog/log"
 
@@ -25,14 +26,15 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
-func (a *MainAgent) scheduleCompaction(manual bool) bool {
-	ok, _ := a.scheduleCompactionPlan(manual)
+func (a *MainAgent) scheduleCompaction(manual bool, userGuidance string) bool {
+	ok, _ := a.scheduleCompactionPlan(manual, userGuidance)
 	return ok
 }
 
 // scheduleCompactionPlan starts a compaction and reports the plan id of the
-// worker it started (0 when a compaction was already running).
-func (a *MainAgent) scheduleCompactionPlan(manual bool) (bool, uint64) {
+// worker it started (0 when a compaction was already running). userGuidance is
+// the optional /compact focus guidance; automatic triggers pass "".
+func (a *MainAgent) scheduleCompactionPlan(manual bool, userGuidance string) (bool, uint64) {
 	if a.sessionExecutionPaused() {
 		return false, 0
 	}
@@ -50,7 +52,7 @@ func (a *MainAgent) scheduleCompactionPlan(manual bool) (bool, uint64) {
 	if manual {
 		trigger = compactionTriggerManual
 	}
-	a.scheduleCompactionAsync(snapshot, planID, target, trigger)
+	a.scheduleCompactionAsync(snapshot, planID, target, trigger, userGuidance)
 	return true, planID
 }
 
@@ -63,12 +65,12 @@ func (a *MainAgent) scheduleCompactionPlan(manual bool) (bool, uint64) {
 // so the agent proactively spawns a new LLM turn with the compacted context
 // after the summary is applied — otherwise the work would silently stall the
 // moment auto compaction succeeds while no fresh user input is queued.
-func (a *MainAgent) scheduleCompactionAsync(snapshot []message.Message, planID uint64, target compactionTarget, trigger compactionTrigger) {
+func (a *MainAgent) scheduleCompactionAsync(snapshot []message.Message, planID uint64, target compactionTarget, trigger compactionTrigger, userGuidance string) {
 	resumeKind := compactionResumeAutoContinue
 	if trigger == compactionTriggerManual {
 		resumeKind = compactionResumeIdle
 	}
-	a.startCompactionAsyncWithContinuation(snapshot, planID, target, trigger, continuationPlan{kind: resumeKind, turnEpoch: target.turnEpoch}, trigger == compactionTriggerManual)
+	a.startCompactionAsyncWithContinuation(snapshot, planID, target, trigger, continuationPlan{kind: resumeKind, turnEpoch: target.turnEpoch}, trigger == compactionTriggerManual, userGuidance)
 }
 
 // Draft production must reach a terminal event within this window. The
@@ -118,9 +120,14 @@ type compactionWorkerInput struct {
 	subAgents         []SubAgentInfo
 	backgroundObjects []recovery.BackgroundObjectState
 	jobSnapshotAt     time.Time
+	// userGuidance is the optional focus guidance captured from the /compact
+	// argument at schedule time. It only shapes the summarizer's emphasis;
+	// automatic compactions and restarted workers without an armed command
+	// carry "".
+	userGuidance string
 }
 
-func (a *MainAgent) startCompactionAsyncWithContinuation(snapshot []message.Message, planID uint64, target compactionTarget, trigger compactionTrigger, continuation continuationPlan, manual bool) {
+func (a *MainAgent) startCompactionAsyncWithContinuation(snapshot []message.Message, planID uint64, target compactionTarget, trigger compactionTrigger, continuation continuationPlan, manual bool, userGuidance string) {
 	if a.sessionExecutionPaused() {
 		return
 	}
@@ -147,8 +154,11 @@ func (a *MainAgent) startCompactionAsyncWithContinuation(snapshot []message.Mess
 	originalRequest := a.captureOriginalFirstUserHint()
 	// Capture the archive metadata on the event loop: the worker exports the
 	// head to the session directory and stamps model/project/session identity,
-	// and must not read live MainAgent fields from its goroutine.
+	// and must not read live MainAgent fields from its goroutine. The command's
+	// focus guidance (already validated and trimmed by the caller) is schedule
+	// input like the rest of the capture, so it rides on the same snapshot.
 	archiveMeta := a.captureCompactionArchiveMeta()
+	archiveMeta.userGuidance = userGuidance
 
 	ctx, cancel := context.WithTimeout(a.parentCtx, compactionDraftTimeout)
 	// The worker may outlive the turn that scheduled it because compaction runs
@@ -180,6 +190,7 @@ func (a *MainAgent) startCompactionAsyncWithContinuation(snapshot []message.Mess
 		subAgents:         subAgents,
 		backgroundObjects: backgroundObjects,
 		jobSnapshotAt:     jobSnapshotAt,
+		userGuidance:      userGuidance,
 	}
 	a.compactionWg.Add(1)
 	go func(ctx context.Context, input compactionWorkerInput) {
@@ -257,26 +268,43 @@ func (a *MainAgent) maybeRunAutoCompaction() {
 		return
 	}
 	log.Infof("automatic context compaction starting from idle last_input_tokens=%v threshold_tokens=%v input_budget=%v reserved_input=%v usable_input_budget=%v compaction_budget=%v usable_compaction_budget=%v threshold=%v", decision.LastInputTokens, decision.ThresholdTokens, decision.InputBudget, decision.ReservedInput, decision.UsableInputBudget, decision.CompactionBudget, decision.UsableCompactionBudget, decision.Threshold)
-	a.scheduleCompaction(false)
+	a.scheduleCompaction(false, "")
 }
 
-// maybeRunBarrierCompaction runs compaction at the ContinuationBarrier (all
-// foreground tools done, about to call LLM again). Unlike maybeRunAutoCompaction
-// it does not require the agent to be idle, and does not emit IdleEvent.
-// handleCompactCommand dispatches /compact. Idle and model-invisible runs keep
-// the plain runtime path; a busy run with a visible compact_context also arms
-// the manual intent so the next request carries the imperative notice and the
-// model can submit its checkpoint before the worker applies (see
-// compaction_manual_intent.go).
-func (a *MainAgent) handleCompactCommand() {
-	if a.turn == nil || !a.compactContextVisible() {
-		a.scheduleCompaction(true)
+// handleCompactCommand dispatches /compact with an optional focus guidance
+// (the free-text remainder after the command word; whitespace-only counts as
+// absent). Idle and model-invisible runs keep the plain runtime path; a busy
+// run with a visible compact_context also arms the manual intent so the next
+// request carries the imperative notice and the model can submit its
+// checkpoint before the worker applies (see compaction_manual_intent.go). The
+// guidance reaches both paths: the summarize prompt as an emphasis hint and
+// the notice for the model-driven checkpoint; it never changes the checkpoint's
+// required structure. busy mirrors handleMCPCommand: a true caller runs inside
+// an active turn, so the handler must not settle the runtime on its own — the
+// validation-failure path settles only when the command came in idle.
+func (a *MainAgent) handleCompactCommand(guidance string, busy ...bool) {
+	isBusy := len(busy) > 0 && busy[0]
+	guidance = strings.TrimSpace(guidance)
+	if runes := utf8.RuneCountInString(guidance); runes > maxCompactGuidanceRunes {
+		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("/compact: focus guidance is %d runes; the limit is %d", runes, maxCompactGuidanceRunes)})
+		if !isBusy {
+			a.setIdleAndDrainPending()
+		}
 		return
 	}
-	if ok, planID := a.scheduleCompactionPlan(true); ok {
-		a.armManualCompactionIntent(planID)
+	if a.turn == nil || !a.compactContextVisible() {
+		a.scheduleCompaction(true, guidance)
+		return
+	}
+	if ok, planID := a.scheduleCompactionPlan(true, guidance); ok {
+		a.armManualCompactionIntent(planID, guidance)
 	}
 }
+
+// maxCompactGuidanceRunes bounds the /compact focus guidance. Longer input is
+// rejected instead of truncated: a silently cut focus hint would steer the
+// summary toward something the user did not ask for.
+const maxCompactGuidanceRunes = 500
 
 // produceCompactionDraftAsync archives the head, summarizes it, and builds the
 // new message list. Safe to call from a background goroutine (read-only use of
@@ -385,7 +413,7 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 	modelRef := ""
 	keepAlive := newCompactionKeepAlive(a)
 	defer keepAlive.Stop()
-	summaryText, usedModel, summarizeErr := a.summarizeCompactionHead(ctx, head, pathutil.AbbreviateHome(absHistoryPath), evidenceItems, recentTail, todos, subAgents, backgroundObjects, sessionAnchors)
+	summaryText, usedModel, summarizeErr := a.summarizeCompactionHead(ctx, head, pathutil.AbbreviateHome(absHistoryPath), evidenceItems, recentTail, todos, subAgents, backgroundObjects, sessionAnchors, input.userGuidance)
 	if errors.Is(summarizeErr, errCompactionSummaryProjection) {
 		return nil, fmt.Errorf("preserve history after invalid summary projection: %w", summarizeErr)
 	}
@@ -950,7 +978,11 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) error {
 	return nil
 }
 
-func (a *MainAgent) summarizeCompactionHead(ctx context.Context, head []message.Message, historyPath string, evidenceItems []evidenceItem, recentTail []message.Message, todos []tools.TodoItem, subAgents []SubAgentInfo, backgroundObjects []recovery.BackgroundObjectState, sessionAnchors compactionAnchors) (summary string, modelRef string, err error) {
+// summarizeCompactionHead builds the summarizer prompt and runs it. The
+// userGuidance rides outside the budget fit: it is bounded by
+// maxCompactGuidanceRunes at dispatch and must survive every degradation step
+// the fit applies to the auxiliary sections.
+func (a *MainAgent) summarizeCompactionHead(ctx context.Context, head []message.Message, historyPath string, evidenceItems []evidenceItem, recentTail []message.Message, todos []tools.TodoItem, subAgents []SubAgentInfo, backgroundObjects []recovery.BackgroundObjectState, sessionAnchors compactionAnchors, userGuidance string) (summary string, modelRef string, err error) {
 	modelRef = a.compactionModelRef()
 	client, utilityContextLimit, err := a.newCompactionClient(modelRef)
 	if err != nil {
@@ -967,6 +999,7 @@ func (a *MainAgent) summarizeCompactionHead(ctx context.Context, head []message.
 	if err != nil {
 		return "", modelRef, err
 	}
+	input.UserGuidance = userGuidance
 
 	// The prompt is assembled from the exact inputs the budget fit admitted.
 	// fitCompactionInputToContextLimit degrades the auxiliary sections (and

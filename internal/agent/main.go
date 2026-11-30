@@ -516,6 +516,12 @@ type MainAgent struct {
 	// the manual notice row; restarted workers keep the intent alive but
 	// permanently lose injection rights.
 	manualCompactArmedPlanID atomic.Uint64
+	// manualCompactGuidance holds the focus guidance the user passed to the
+	// armed busy /compact. It is replayed by the manual imperative notice and
+	// carried by the restarted manual worker. Nil when the intent carries no
+	// guidance or has been cleared; set and read on the same paths as
+	// manualCompactArmed, hence the atomic.
+	manualCompactGuidance atomic.Pointer[string]
 	// overlayClaims holds the per-window context-pressure reminder claim and
 	// the per-generation externalization warning claim. Cross-goroutine: the
 	// event loop queues, the main LLM goroutine confirms delivery at dispatch.

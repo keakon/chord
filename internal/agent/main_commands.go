@@ -264,8 +264,8 @@ func (a *MainAgent) tryHandleSlashCommand(content string) bool {
 	case c == "/new":
 		a.handleNewSessionCommand()
 		return true
-	case c == "/compact":
-		a.handleCompactCommand()
+	case c == "/compact" || strings.HasPrefix(c, "/compact "):
+		a.handleCompactCommand(strings.TrimSpace(strings.TrimPrefix(c, "/compact")))
 		return true
 	case c == "/mcp" || strings.HasPrefix(c, "/mcp "):
 		a.handleMCPCommand(c)

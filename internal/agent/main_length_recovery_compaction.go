@@ -23,7 +23,7 @@ func (a *MainAgent) scheduleCompactionForLengthRecovery() bool {
 		turnID:           a.turn.ID,
 		turnEpoch:        a.turn.Epoch,
 		agentErrSourceID: "",
-	}, false)
+	}, false, "")
 	a.handoffMainActivityToCompaction()
 	return true
 }
@@ -51,7 +51,7 @@ func (a *MainAgent) ensureOversizeDrivenCompaction() bool {
 		turnID:           a.turn.ID,
 		turnEpoch:        a.turn.Epoch,
 		agentErrSourceID: "",
-	}, false)
+	}, false, "")
 	a.emitToTUI(ToastEvent{Message: "Current context exceeds all available models; compacting context before retry", Level: "warn"})
 	return true
 }

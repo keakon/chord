@@ -29,15 +29,27 @@ func (a *MainAgent) manualNoticeActive() bool {
 }
 
 // armManualCompactionIntent arms the manual intent for the worker the command
-// just started. A re-issued /compact while an intent is already armed keeps
-// the original intent: the running (or about-to-restart) worker still owes the
-// user a compaction, and one intent writes at most one notice row.
-func (a *MainAgent) armManualCompactionIntent(planID uint64) {
+// just started, carrying the command's focus guidance ("" when the /compact
+// had no argument). A re-issued /compact while an intent is already armed keeps
+// the original intent and its guidance: the running (or about-to-restart)
+// worker still owes the user a compaction, and one intent writes at most one
+// notice row.
+func (a *MainAgent) armManualCompactionIntent(planID uint64, guidance string) {
 	if a.manualCompactArmed.Load() {
 		return
 	}
 	a.manualCompactArmedPlanID.Store(planID)
+	a.manualCompactGuidance.Store(&guidance)
 	a.manualCompactArmed.Store(true)
+}
+
+// manualCompactGuidanceText returns the focus guidance captured when the
+// manual intent was armed; empty when the intent carries none or was cleared.
+func (a *MainAgent) manualCompactGuidanceText() string {
+	if p := a.manualCompactGuidance.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // clearManualCompactionIntent drops the armed intent without touching any
@@ -46,6 +58,7 @@ func (a *MainAgent) armManualCompactionIntent(planID uint64) {
 // it is being replaced.
 func (a *MainAgent) clearManualCompactionIntent() {
 	a.manualCompactArmed.Store(false)
+	a.manualCompactGuidance.Store(nil)
 }
 
 // clearManualCompactionIntentAndWithdrawNotice drops the armed intent and
@@ -53,7 +66,7 @@ func (a *MainAgent) clearManualCompactionIntent() {
 // a terminal answer (worker skip/failed, user cancellation), so replaying the
 // imperative would only invite a checkpoint nobody asked for anymore.
 func (a *MainAgent) clearManualCompactionIntentAndWithdrawNotice() {
-	a.manualCompactArmed.Store(false)
+	a.clearManualCompactionIntent()
 	a.withdrawManualCompactionNotice()
 }
 
@@ -95,7 +108,7 @@ func (a *MainAgent) handleManualCompactionIntentAtGate() {
 		}
 		return
 	}
-	if a.scheduleCompaction(true) {
+	if a.scheduleCompaction(true, a.manualCompactGuidanceText()) {
 		a.recordCompactionPolicyAnalyticsEvent("manual_compaction_restarted")
 	}
 }
@@ -123,7 +136,7 @@ func (a *MainAgent) injectManualCompactionNoticeAtGate() {
 		return
 	}
 	a.notePressureStage(pressureStageArmed, a.currentOverlayWindowKey())
-	a.stageContextNotice(contextNoticeManual, manualCompactionNoticeText)
+	a.stageContextNotice(contextNoticeManual, manualCompactionNoticeTextFor(a.manualCompactGuidanceText()))
 }
 
 // restartManualCompactionIfArmedIdle is the settle-point fallback for a turn
@@ -136,7 +149,7 @@ func (a *MainAgent) restartManualCompactionIfArmedIdle() {
 	if !a.manualNoticeActive() || a.compactionState.isRunning() || a.turn != nil {
 		return
 	}
-	if a.scheduleCompaction(true) {
+	if a.scheduleCompaction(true, a.manualCompactGuidanceText()) {
 		a.recordCompactionPolicyAnalyticsEvent("manual_compaction_restarted")
 	}
 }

@@ -64,7 +64,7 @@ func TestHandleCompactCommandSchedulesAsyncCompaction(t *testing.T) {
 	a.ctxMgr.Append(message.Message{Role: "user", Content: "three"})
 	a.ctxMgr.Append(message.Message{Role: "assistant", Content: "four"})
 
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.IsCompactionRunning() {
 		t.Fatal("compaction state should be running after /compact scheduling")
 	}
@@ -92,7 +92,7 @@ func TestHandleCompactCommandSchedulesAsyncCompactionWhileBusy(t *testing.T) {
 	turnID := a.turn.ID
 	turnEpoch := a.turn.Epoch
 
-	a.handleCompactCommand()
+	a.handleCompactCommand("")
 	if !a.IsCompactionRunning() {
 		t.Fatal("compaction state should be running after busy /compact scheduling")
 	}
@@ -120,7 +120,7 @@ func TestScheduleCompactionSkipsWhenAlreadyRunning(t *testing.T) {
 	a := newTestMainAgent(t, projectRoot)
 	a.startCompactionState(7, compactionTarget{sessionEpoch: a.sessionEpoch}, compactionTriggerUsageDriven, continuationPlan{kind: compactionResumeIdle})
 
-	if ok := a.scheduleCompaction(false); ok {
+	if ok := a.scheduleCompaction(false, ""); ok {
 		t.Fatal("scheduleCompaction should return false while compaction is already running")
 	}
 	pending := a.currentCompactionPendingCall()

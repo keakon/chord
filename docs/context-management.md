@@ -408,6 +408,15 @@ working, shows progress in the background compaction status slot, and applies
 at the next safe continuation/idle barrier rather than interrupting the active
 turn immediately.
 
+`/compact` accepts an optional focus guidance argument: `/compact <guidance>`
+steers what the summary emphasizes (for example, `/compact keep the OAuth
+flow decisions`). Guidance is capped at 500 characters; longer input is
+rejected rather than truncated, and whitespace-only counts as no guidance. It
+is an emphasis hint for the background summary and the model-driven
+checkpoint — it never changes the checkpoint's required structure — and it is
+recorded in the archive metadata so the compaction history browser can show
+where each archive's focus came from.
+
 While `context.compaction.model_driven` is enabled and the agent is busy, a
 `/compact` also asks the model to checkpoint on its own: a persistent
 instruction (shown as a "COMPACT REQUESTED" card) rides every request until a

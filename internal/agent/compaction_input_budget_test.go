@@ -253,7 +253,7 @@ func TestSummarizeCompactionHeadSendsExactlyTheBudgetedInputs(t *testing.T) {
 	todos := []tools.TodoItem{{ID: "t1", Status: "pending", Content: strings.Repeat("outstanding todo detail ", 60)}}
 
 	historyPath := filepath.Join(a.sessionDir, "history-1.md")
-	summary, _, err := a.summarizeCompactionHead(context.Background(), head, historyPath, nil, nil, todos, subAgents, backgroundObjects, compactionAnchors{})
+	summary, _, err := a.summarizeCompactionHead(context.Background(), head, historyPath, nil, nil, todos, subAgents, backgroundObjects, compactionAnchors{}, "")
 	if err != nil {
 		t.Fatalf("summarizeCompactionHead error: %v", err)
 	}

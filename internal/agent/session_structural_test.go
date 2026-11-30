@@ -35,7 +35,7 @@ func TestSessionStructuralFreezesRuntimeMutations(t *testing.T) {
 	if err := a.setCurrentModelPool("default"); !executiongate.IsPaused(err) {
 		t.Fatalf("pool = %v", err)
 	}
-	if ok, _ := a.scheduleCompactionPlan(false); ok {
+	if ok, _ := a.scheduleCompactionPlan(false, ""); ok {
 		t.Fatal("compaction scheduled after freeze")
 	}
 }

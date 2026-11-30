@@ -118,7 +118,7 @@ func TestStageBoundaryPressureConditions(t *testing.T) {
 		{"unknown", func(a *MainAgent) { a.ctxMgr.ClearLastTokenUsage() }},
 		{"stale", func(a *MainAgent) { a.ctxMgr.InvalidateSizeObservation() }},
 		{"invisible", func(a *MainAgent) { a.modelDrivenCompactionEnabled.Store(false) }},
-		{"manual", func(a *MainAgent) { a.armManualCompactionIntent(1) }},
+		{"manual", func(a *MainAgent) { a.armManualCompactionIntent(1, "") }},
 		{"running", func(a *MainAgent) { a.compactionSlotActive.Store(true) }},
 		{"no_budget", func(a *MainAgent) {
 			a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(1000, 1000, 1000, 1000, 0.8)
