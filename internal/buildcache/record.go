@@ -14,12 +14,11 @@ type userRecord struct {
 	BootID string `json:"boot_id,omitempty"`
 }
 
-// reapUsers removes records that provably describe dead owners. A record is
-// allowed to survive process death: the supervised command may have escaped
-// its process group, and a descendant in another session can keep writing
-// cache entries after its parent is gone. Only a different boot proves that
-// every owner recorded before it is gone. It returns how many records may
-// still belong to live owners and how many stale records were removed.
+// reapUsers removes records that provably describe dead owners. A previous
+// boot proves its owners are gone. Current, unknown, or malformed records
+// remain protected because a command may have left descendants in another
+// session. It returns how many records may still belong to live owners and how
+// many stale records were removed.
 func (c *Cache) reapUsers(bootID string) (live, reaped int, err error) {
 	dir := filepath.Join(c.root, "users")
 	entries, err := os.ReadDir(dir)
@@ -29,8 +28,11 @@ func (c *Cache) reapUsers(bootID string) (live, reaped int, err error) {
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
 		record, ok := readUserRecord(path)
-		// Age and process death cannot exclude an escaped descendant.
-		if !ok || bootID == "" || record.BootID == bootID {
+		if !ok || bootID == "" {
+			live++
+			continue
+		}
+		if record.BootID == bootID {
 			live++
 			continue
 		}

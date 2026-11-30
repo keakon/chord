@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/externalsupervisor"
 	"github.com/keakon/chord/internal/jsonx"
 )
 
@@ -27,6 +28,55 @@ func writeRecord(t *testing.T, c *Cache, id string, record userRecord) {
 	}
 	if err := os.WriteFile(filepath.Join(c.root, "users", id), data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func writeSupervisorReceipt(t *testing.T, dir string, receipt externalsupervisor.Receipt) {
+	t.Helper()
+	data, err := jsonx.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, receipt.RunID+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReapCurrentBootOwnerDoesNotTrustCleanupReceipt(t *testing.T) {
+	bootID := systemBootID()
+	if bootID == "" {
+		t.Skip("system boot identity unavailable")
+	}
+	c := newCache(t)
+	id := strings.Repeat("a", 32)
+	receiptDir := t.TempDir()
+	if err := c.Begin(id); err != nil {
+		t.Fatal(err)
+	}
+	record := struct {
+		BootID       string `json:"boot_id"`
+		ReceiptDir   string `json:"receipt_dir"`
+		OutputClosed bool   `json:"output_closed"`
+	}{
+		BootID:       bootID,
+		ReceiptDir:   receiptDir,
+		OutputClosed: true,
+	}
+	data, err := jsonx.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.root, "users", id), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeSupervisorReceipt(t, receiptDir, externalsupervisor.Receipt{
+		Version: 2,
+		RunID:   id,
+		Cleanup: externalsupervisor.Cleanup{Proven: true},
+	})
+	live, reaped, err := c.reapUsers(bootID)
+	if err != nil || live != 1 || reaped != 0 {
+		t.Fatalf("same-boot record with cleanup receipt: live=%d reaped=%d err=%v", live, reaped, err)
 	}
 }
 

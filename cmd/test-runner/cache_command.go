@@ -113,7 +113,7 @@ func reportCacheTrim(cache *buildcache.Cache, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Cache is within budget: %.2f GiB; no entries removed.\n", float64(result.After)/(1<<30))
 	}
 	if result.Reaped > 0 {
-		fmt.Fprintf(stdout, "Removed %d previous-boot usage record(s).\n", result.Reaped)
+		fmt.Fprintf(stdout, "Removed %d stale build cache usage record(s).\n", result.Reaped)
 	}
 	if result.OverBudget {
 		fmt.Fprintln(stdout, "Cache remains over budget after cleanup.")

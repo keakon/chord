@@ -55,11 +55,17 @@ func supervise(args []string) int {
 		}
 	}
 	receipt, err := externalsupervisor.LoadReceipt(dir, id)
-	if err != nil || !receipt.Cleanup.Proven {
+	if err != nil {
 		return 1
 	}
 	cache, err := buildcache.Open(args[2])
-	if err != nil || cache.End(id) != nil {
+	if err != nil {
+		return 1
+	}
+	if !receipt.Cleanup.Proven {
+		return 1
+	}
+	if err := cache.End(id); err != nil {
 		return 1
 	}
 	// Publish last: a recovery process may remove the directory immediately

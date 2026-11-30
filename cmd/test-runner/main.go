@@ -341,7 +341,7 @@ func reportCacheTrimResult(result buildcache.Result, err error, diagnostics io.W
 			float64(result.Before-result.After)/(1<<30), result.Removed, float64(result.After)/(1<<30))
 	}
 	if result.Reaped > 0 {
-		fmt.Fprintf(diagnostics, "test-runner: reaped %d stale cache user record(s)\n", result.Reaped)
+		fmt.Fprintf(diagnostics, "test-runner: removed %d stale build cache usage record(s)\n", result.Reaped)
 	}
 	if result.OverBudget {
 		fmt.Fprintln(diagnostics, "test-runner: cache remains over budget after cleanup")

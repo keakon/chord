@@ -61,9 +61,8 @@ func validateDirectories(root string) error {
 
 func (c *Cache) Dir() string { return filepath.Join(c.root, "go-build") }
 
-// Begin records use before starting any process that can access Dir. The
-// record carries the boot identity so Trim can reap it after a restart even
-// if the supervisor died before End proved command completion.
+// Begin records use before starting any process that can access Dir. The boot
+// identity lets Trim recover records only after a different system boot.
 func (c *Cache) Begin(id string) error {
 	if !validID(id) {
 		return fmt.Errorf("invalid build cache user: %q", id)
@@ -141,9 +140,9 @@ func (c *Cache) lock(nonblocking bool) (*os.File, error) {
 	return file, nil
 }
 
-// Trim enforces the idle cache budget. Records from a different boot can be
-// reaped, but current or unknown owners prevent eviction: Go may reopen a
-// cached path any time before the command exits.
+// Trim enforces the idle cache budget. Only owners with provable cleanup
+// evidence can be reaped; uncertain owners prevent eviction because Go may
+// reopen a cached path any time before the command exits.
 func (c *Cache) Trim() (Result, error) {
 	lock, err := c.lock(true)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
