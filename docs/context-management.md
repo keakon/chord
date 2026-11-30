@@ -120,6 +120,10 @@ reminder, orange/yellow from the reminder up to the threshold, red at the
 threshold. The request-side reminder and warning overlays, by contrast, are
 only injected while `model_driven` is enabled (see below).
 
+When you view a built-in SubAgent's transcript after its runtime is released,
+the sidebar shows its last saved context reading with `≈`, without a
+percentage or gauge. If no reading was saved, the sidebar shows `unknown`.
+
 The context size behind these threshold decisions comes from provider-reported usage: the latest
 response's usage when it carries one; otherwise a frozen estimate calibrated
 from a trusted usage sample previously reported by the active model. After a

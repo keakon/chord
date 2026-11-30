@@ -189,15 +189,10 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 	// percent = current / usable input budget.
 	// Color the Context value and its gauge from the focused agent's pressure
 	// lines: orange once usage reaches the reminder line, red once it reaches
-	// the auto-compaction threshold. Agents without usage-driven lines (focused
-	// SubAgent, parked target) fall back to the fixed 50/80% lines.
+	// the auto-compaction threshold. A live SubAgent without usage-driven lines
+	// falls back to the fixed 50/80% lines.
 	current, limit := m.agent.GetContextStats()
 	usageState := m.agent.GetContextUsageState()
-	percent := 0.0
-	if limit > 0 {
-		percent = float64(current) / float64(limit)
-	}
-	reminder, threshold := m.contextPressureLinesForFocusedModel()
 	reduction := m.agent.GetContextReductionStats()
 	currentBytes := m.agent.GetContextBytes()
 	msgCount := m.agent.GetContextMessageCount()
@@ -213,15 +208,25 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 
 	usageLines := []string{currentStyles.InfoPanelLineBg.Width(lineW).Render(currentStyles.InfoPanelTitle.Render("USAGE"))}
 	if current > 0 || limit > 0 || currentBytes > 0 || msgCount > 0 {
-		gauge := m.renderContextGauge(width-6, percent, reminder, threshold)
-		contextValueStr := fmt.Sprintf("%s (%s)", formatTokens(current), formatPercent(percent))
-		if usageState == ctxmgr.ContextUsageEstimated || usageState == ctxmgr.ContextUsageStale {
-			contextValueStr = "≈" + contextValueStr
+		contextValue := "unknown"
+		if current > 0 || limit > 0 {
+			contextValue = formatTokens(current)
+			if usageState == ctxmgr.ContextUsageEstimated || usageState == ctxmgr.ContextUsageStale {
+				contextValue = "≈" + contextValue
+			}
 		}
-		usageLines = append(usageLines,
-			renderInfoPanelKVLine(lineW, "Context", contextValueStyle(percent, reminder, threshold).Render(contextValueStr)),
-			currentStyles.InfoPanelLineBg.Width(lineW).Render(gauge),
-		)
+		if limit > 0 {
+			percent := float64(current) / float64(limit)
+			reminder, threshold := m.contextPressureLinesForFocusedModel()
+			contextValue = fmt.Sprintf("%s (%s)", contextValue, formatPercent(percent))
+			gauge := m.renderContextGauge(width-6, percent, reminder, threshold)
+			usageLines = append(usageLines,
+				renderInfoPanelKVLine(lineW, "Context", contextValueStyle(percent, reminder, threshold).Render(contextValue)),
+				currentStyles.InfoPanelLineBg.Width(lineW).Render(gauge),
+			)
+		} else {
+			usageLines = append(usageLines, renderInfoPanelKVLine(lineW, "Context", currentStyles.InfoPanelValue.Render(contextValue)))
+		}
 		if currentBytes > 0 && msgCount > 0 {
 			bytesValue := bytefmt.Short(int64(currentBytes))
 			if isMain && reduction.Bytes > 0 {

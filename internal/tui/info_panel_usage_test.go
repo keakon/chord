@@ -88,7 +88,7 @@ func TestInfoPanelSubAgentUsageKeepsGrowingAfterCheckpoint(t *testing.T) {
 	m := NewModel(backend)
 	m.setFocusedAgent("worker-1")
 	first := terminaltext.StripANSI(m.renderInfoPanel(50, 24))
-	if !strings.Contains(first, "Context: 0 (0%)") ||
+	if !strings.Contains(first, "Context: unknown") ||
 		!strings.Contains(first, "Bytes: 4.0 KB") ||
 		!strings.Contains(first, "Messages: 4") {
 		t.Fatalf("incorrect initial sidebar:\n%s", first)
@@ -336,6 +336,31 @@ func TestRenderInfoPanelStaleReadingIsMarkedApproximate(t *testing.T) {
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
 	if len(lines) == 0 || lines[0] != "Context: ≈12.3k (6%)" {
 		t.Fatalf("a reading kept from a previous model window should be marked approximate, got %#v", lines)
+	}
+}
+
+func TestRenderInfoPanelRetainedReadingWithoutBudget(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.contextCurrent = 128_000
+	backend.contextLimit = 0
+	backend.contextUsageState = ctxmgr.ContextUsageStale
+	backend.contextBytes = 4096
+	backend.contextMessageCount = 4
+	m := NewModel(backend)
+	m.setFocusedAgent("worker-1")
+
+	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
+	want := []string{"Context: ≈128.0k", "Bytes: 4.0 KB", "Messages: 4"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("retained context without a budget should render no percentage or gauge, got %#v, want %#v", lines, want)
+	}
+
+	backend.contextCurrent = 0
+	backend.contextUsageState = ctxmgr.ContextUsageUnknown
+	lines = infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
+	want[0] = "Context: unknown"
+	if !slices.Equal(lines, want) {
+		t.Fatalf("missing context reading should render no percentage or gauge, got %#v, want %#v", lines, want)
 	}
 }
 

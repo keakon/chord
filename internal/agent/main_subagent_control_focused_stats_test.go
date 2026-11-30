@@ -7,6 +7,7 @@ import (
 
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 )
@@ -24,6 +25,7 @@ func TestParkedSubAgentFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 
 	sub := newControllableTestSubAgent(t, a, "adhoc-park-focus")
 	sub.agentDefName = "worker"
+	sub.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 4000, OutputTokens: 321})
 	a.usageTracker.RecordForAgent(sub.instanceID, "test/worker", nil, message.TokenUsage{InputTokens: 7, OutputTokens: 3})
 	sub.setState(SubAgentStateCompleted, "done")
 	a.syncTaskRecordFromSub(sub, "")
@@ -36,8 +38,11 @@ func TestParkedSubAgentFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 	if stats.InputTokens != 7 || stats.OutputTokens != 3 {
 		t.Fatalf("parked usage = %#v, want worker-only stats", stats)
 	}
-	if current, limit := a.GetContextStats(); current != 0 || limit != 0 {
-		t.Fatalf("parked context stats = (%d, %d), want unavailable zeros", current, limit)
+	if current, limit := a.GetContextStats(); current != 4321 || limit != 0 {
+		t.Fatalf("parked context stats = (%d, %d), want (4321, 0)", current, limit)
+	}
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
+		t.Fatalf("parked context usage state = %q, want stale", got)
 	}
 	if got := a.CurrentPoolName(); got != "base" {
 		t.Fatalf("CurrentPoolName() = %q, want worker base pool", got)
@@ -70,6 +75,7 @@ func TestSettledTaskFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 	a.activeConfig = a.agentConfigs["builder"]
 	a.usageTracker.RecordForAgent(identity.MainAgentID, "test/main", nil, message.TokenUsage{InputTokens: 100})
 	a.ctxMgr.Append(message.Message{Role: "user", Content: "main-msg"})
+	a.ctxMgr.RestoreContextReading(9000)
 
 	const taskID = "settled-facade-task"
 	const instanceID = "settled-facade-worker-1"
@@ -83,6 +89,7 @@ func TestSettledTaskFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 			ResumePolicy:      taskResumePolicyNotify,
 			SettlementDurable: true,
 			SelectedModelRef:  "test/worker",
+			ContextReading:    4321,
 			UpdatedAt:         time.Now(),
 		},
 	})
@@ -101,9 +108,11 @@ func TestSettledTaskFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 		t.Fatalf("settled usage = %#v, want the settled task's 7/3 tokens, not the main role's numbers", stats)
 	}
 
-	// Context frame: no live context manager, so unavailable zeros.
-	if current, limit := a.GetContextStats(); current != 0 || limit != 0 {
-		t.Fatalf("settled context stats = (%d, %d), want unavailable zeros", current, limit)
+	if current, limit := a.GetContextStats(); current != 4321 || limit != 0 {
+		t.Fatalf("settled context stats = (%d, %d), want (4321, 0)", current, limit)
+	}
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
+		t.Fatalf("settled context usage state = %q, want stale", got)
 	}
 
 	// Message count/bytes come from the settled transcript rows, not the main

@@ -133,7 +133,8 @@ func (a *MainAgent) GetContextStats() (current, limit int) {
 		return target.sub.GetContextStats()
 	}
 	if target.parked || target.settled {
-		return 0, 0
+		// The task retains its last reading, but not the budget that produced it.
+		return target.task.ContextReading, 0
 	}
 	return a.ctxMgr.EffectiveContextTokens(), a.ctxMgr.GetUsableCompactionBudget()
 }
@@ -150,6 +151,9 @@ func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 		return target.sub.GetContextUsageState()
 	}
 	if target.parked || target.settled {
+		if target.task.ContextReading > 0 {
+			return ctxmgr.ContextUsageStale
+		}
 		return ctxmgr.ContextUsageUnknown
 	}
 	state := a.ctxMgr.ContextUsageState()
