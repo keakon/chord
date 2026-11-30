@@ -26,14 +26,14 @@ func TestSnapshotLoadUsesCapturedDeclarations(t *testing.T) {
 	if err = os.WriteFile(path, []byte("---\nname: sample\ndescription: changed helper\n---\nchanged body\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "chord.yaml"), []byte("context: fork\n"), 0o600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "chord.yaml"), []byte("when_to_use: changed guidance\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := snapshot.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Description != "original helper" || loaded.Context != "inline" || loaded.Content != "original body\n" {
+	if loaded.Description != "original helper" || loaded.WhenToUse != "" || loaded.Content != "original body\n" {
 		t.Fatalf("snapshot changed: %+v", loaded)
 	}
 }

@@ -59,7 +59,6 @@ func filterVisibleSkills(loaded []*Meta, allow func(*Meta) bool) []*Meta {
 		}
 		copyMeta := *meta
 		copyMeta.Paths = slices.Clone(meta.Paths)
-		copyMeta.AllowedTools = slices.Clone(meta.AllowedTools)
 		copyMeta.Resources = slices.Clone(meta.Resources)
 		copyMeta.Discovered = true
 		out = append(out, &copyMeta)

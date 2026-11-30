@@ -274,7 +274,7 @@ hunk 行在匹配时不含换行符，因此 `read` 返回的 LF 文本适用于
 
 两个工具共享**文件权限族**（基于路径的授权）。对路径的单次批准适用于两个编辑工具。
 
-在权限规则、hook 过滤器和技能 `allowed_tools` 中，正式名称是 `edit` 和 `apply_patch`。`patch` 作为 `apply_patch` 的旧别名仍被接受，已有配置可以继续工作。
+在权限规则和 hook 过滤器中，正式名称是 `edit` 和 `apply_patch`。`patch` 作为 `apply_patch` 的旧别名仍被接受，已有配置可以继续工作。
 
 ### 权限配置
 

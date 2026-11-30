@@ -1,6 +1,6 @@
 # 内置工具
 
-本页列出模型可调用的全部内置工具名。在 agent 的 `permission:` 规则、hook 的 `tools:` 过滤器和 skill 的 `allowed_tools` 列表中，请使用这些名称的原样拼写。
+本页列出模型可调用的全部内置工具名。在 agent 的 `permission:` 规则和 hook 的 `tools:` 过滤器中，请使用这些名称的原样拼写。
 
 `allow` / `ask` / `deny` 的判定方式（包括编排类工具之间的特殊耦合）见[权限与安全](./permissions-and-safety_CN.md)。
 

@@ -516,118 +516,26 @@ Body
 	}
 }
 
-func TestParseFrontmatter_ContextFork(t *testing.T) {
+// Keys Chord does not interpret, such as other agents' execution fields, are
+// ignored instead of rejecting the skill.
+func TestParseFrontmatter_IgnoresUninterpretedKeys(t *testing.T) {
 	input := `---
-name: "fork-skill"
-description: "Runs in fork context"
+name: "sample-skill"
+description: "Sample"
 context: "fork"
----
-Body
-`
-	fm, _, err := parseFrontmatter(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fm.Context != "fork" {
-		t.Errorf("context: got %q, want 'fork'", fm.Context)
-	}
-}
-
-func TestParseFrontmatter_ContextInline(t *testing.T) {
-	input := `---
-name: "inline-skill"
-description: "Runs inline"
-context: "inline"
----
-Body
-`
-	fm, _, err := parseFrontmatter(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fm.Context != "inline" {
-		t.Errorf("context: got %q, want 'inline'", fm.Context)
-	}
-}
-
-func TestParseFrontmatter_ContextDefaultsToInline(t *testing.T) {
-	input := `---
-name: "default-skill"
-description: "Default context"
----
-Body
-`
-	fm, _, err := parseFrontmatter(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fm.Context != "" {
-		t.Errorf("context: got %q, want empty", fm.Context)
-	}
-}
-
-func TestNormalizeContext(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"fork", "fork"},
-		{"Fork", "fork"},
-		{"FORK", "fork"},
-		{"fork ", "fork"},
-		{"inline", "inline"},
-		{"", "inline"},
-		{"other", "inline"},
-	}
-	for _, tt := range tests {
-		got := normalizeContext(tt.input)
-		if got != tt.want {
-			t.Errorf("normalizeContext(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
-func TestParseFrontmatter_AllowedTools(t *testing.T) {
-	input := `---
-name: "tool-skill"
-description: "Skill with allowed tools"
-allowed_tools:
-  - "Shell"
-  - "Read"
-  - "Write"
----
-Body
-`
-	fm, _, err := parseFrontmatter(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(fm.AllowedTools) != 3 {
-		t.Fatalf("allowed_tools: got %d items, want 3", len(fm.AllowedTools))
-	}
-	if fm.AllowedTools[0] != "Shell" || fm.AllowedTools[1] != "Read" || fm.AllowedTools[2] != "Write" {
-		t.Errorf("allowed_tools: got %v", fm.AllowedTools)
-	}
-}
-
-func TestParseFrontmatter_ModelAndEffort(t *testing.T) {
-	input := `---
-name: "model-skill"
-description: "Skill with model override"
-model: "claude-opus-4.7"
+model: "sample/test-model"
 effort: "high"
+allowed_tools:
+  - "shell"
 ---
 Body
 `
-	fm, _, err := parseFrontmatter(input)
+	fm, body, err := parseFrontmatter(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if fm.Model != "claude-opus-4.7" {
-		t.Errorf("model: got %q", fm.Model)
-	}
-	if fm.Effort != "high" {
-		t.Errorf("effort: got %q", fm.Effort)
+	if fm.Name != "sample-skill" || fm.Description != "Sample" || body != "Body\n" {
+		t.Fatalf("frontmatter=%+v body=%q", fm, body)
 	}
 }
 
@@ -639,10 +547,6 @@ func TestLoadMeta_ExtendedFrontmatter(t *testing.T) {
 		"description":              "Test",
 		"when_to_use":              "For testing",
 		"argument_hint":            "--test",
-		"context":                  "fork",
-		"model":                    "sonnet",
-		"effort":                   "medium",
-		"allowed_tools":            []string{"Shell"},
 		"paths":                    []string{"**/*.go"},
 		"disable-model-invocation": true,
 	}, "Body\n")
@@ -656,18 +560,6 @@ func TestLoadMeta_ExtendedFrontmatter(t *testing.T) {
 	}
 	if meta.ArgsHint != "--test" {
 		t.Errorf("argument_hint: got %q", meta.ArgsHint)
-	}
-	if meta.Context != "fork" {
-		t.Errorf("context: got %q", meta.Context)
-	}
-	if meta.Model != "sonnet" {
-		t.Errorf("model: got %q", meta.Model)
-	}
-	if meta.Effort != "medium" {
-		t.Errorf("effort: got %q", meta.Effort)
-	}
-	if len(meta.AllowedTools) != 1 || meta.AllowedTools[0] != "Shell" {
-		t.Errorf("allowed_tools: got %v", meta.AllowedTools)
 	}
 	if len(meta.Paths) != 1 || meta.Paths[0] != "**/*.go" {
 		t.Errorf("paths: got %v", meta.Paths)
@@ -692,11 +584,8 @@ Body
 	}
 	// Write sidecar chord.yaml
 	sidecar := `when_to_use: "Sidecar when to use"
-context: "fork"
-model: "gpt-5.5"
-effort: "high"
-allowed_tools:
-  - "Shell"
+paths:
+  - "**/*.go"
 `
 	if err := os.WriteFile(filepath.Join(dir, "chord.yaml"), []byte(sidecar), 0644); err != nil {
 		t.Fatalf("write sidecar: %v", err)
@@ -709,17 +598,8 @@ allowed_tools:
 	if meta.WhenToUse != "Sidecar when to use" {
 		t.Errorf("when_to_use: got %q", meta.WhenToUse)
 	}
-	if meta.Context != "fork" {
-		t.Errorf("context: got %q", meta.Context)
-	}
-	if meta.Model != "gpt-5.5" {
-		t.Errorf("model: got %q", meta.Model)
-	}
-	if meta.Effort != "high" {
-		t.Errorf("effort: got %q", meta.Effort)
-	}
-	if len(meta.AllowedTools) != 1 || meta.AllowedTools[0] != "Shell" {
-		t.Errorf("allowed_tools: got %v", meta.AllowedTools)
+	if len(meta.Paths) != 1 || meta.Paths[0] != "**/*.go" {
+		t.Errorf("paths: got %v", meta.Paths)
 	}
 }
 
@@ -760,10 +640,8 @@ func TestSidecarOverridesFrontmatter(t *testing.T) {
 		"name":        "override-skill",
 		"description": "Original",
 		"when_to_use": "Original when",
-		"context":     "inline",
 	}, "Body\n")
 	sidecar := `when_to_use: "Sidecar when"
-context: "fork"
 disable-model-invocation: true
 `
 	if err := os.WriteFile(filepath.Join(dir, "chord.yaml"), []byte(sidecar), 0644); err != nil {
@@ -776,9 +654,6 @@ disable-model-invocation: true
 	}
 	if meta.WhenToUse != "Sidecar when" {
 		t.Errorf("sidecar should override frontmatter; got when_to_use=%q", meta.WhenToUse)
-	}
-	if meta.Context != "fork" {
-		t.Errorf("sidecar should override frontmatter; got context=%q", meta.Context)
 	}
 	if !meta.DisableModelInvocation {
 		t.Error("sidecar should be able to set disable-model-invocation")

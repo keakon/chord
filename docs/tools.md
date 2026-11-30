@@ -1,6 +1,6 @@
 # Built-in tools
 
-This page lists every built-in tool name the model can call. Use these exact names in agent `permission:` rules, hook `tools:` filters, and skill `allowed_tools` lists.
+This page lists every built-in tool name the model can call. Use these exact names in agent `permission:` rules and hook `tools:` filters.
 
 For how `allow` / `ask` / `deny` are evaluated, including the special coupling between the orchestration tools, see [Permissions & Safety](./permissions-and-safety.md).
 

@@ -48,12 +48,11 @@ func TestPathActivationRevisionSetAndIdentity(t *testing.T) {
 }
 
 func TestPathActivationCatalogSnapshotOwnsMetadata(t *testing.T) {
-	original := &Meta{Name: "sample", Location: filepath.Join(t.TempDir(), "SKILL.md"), Description: "old", Paths: []string{"src/**"}, AllowedTools: []string{"read"}, Resources: []string{"reference.txt"}}
+	original := &Meta{Name: "sample", Location: filepath.Join(t.TempDir(), "SKILL.md"), Description: "old", Paths: []string{"src/**"}, Resources: []string{"reference.txt"}}
 	catalog := SnapshotCatalog([]*Meta{original})
 	descriptor := PathActivationDescriptor(catalog[0])
 	original.Description = "new"
 	original.Paths[0] = "docs/**"
-	original.AllowedTools[0] = "bash"
 	original.Resources[0] = "changed.txt"
 	if !PathActivationDescriptor(catalog[0]).Match("src/main.go") || PathActivationDescriptor(catalog[0]).Revision != descriptor.Revision || catalog[0].Description != "old" || catalog[0].Resources[0] != "reference.txt" {
 		t.Fatal("installed catalog changed through caller metadata")

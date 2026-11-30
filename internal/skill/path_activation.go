@@ -53,14 +53,11 @@ func BuildPathDescriptor(meta *Meta) PathDescriptor {
 	d.Patterns = slices.Clone(meta.Paths)
 	slices.Sort(d.Patterns)
 	d.Patterns = slices.Compact(d.Patterns)
-	allowed := slices.Clone(meta.AllowedTools)
-	slices.Sort(allowed)
-	allowed = slices.Compact(allowed)
 	revision := struct {
-		Name, Description, WhenToUse, ArgumentHint, Context, Model, Effort string
-		AllowedTools, Paths, Resources                                     []string
-		DisableModelInvocation                                             bool
-	}{meta.Name, meta.Description, meta.WhenToUse, meta.ArgsHint, meta.Context, meta.Model, meta.Effort, allowed, d.Patterns, meta.Resources, meta.DisableModelInvocation}
+		Name, Description, WhenToUse, ArgumentHint string
+		Paths, Resources                           []string
+		DisableModelInvocation                     bool
+	}{meta.Name, meta.Description, meta.WhenToUse, meta.ArgsHint, d.Patterns, meta.Resources, meta.DisableModelInvocation}
 	data, _ := jsonx.Marshal(revision)
 	sum := sha256.Sum256(data)
 	d.Revision = hex.EncodeToString(sum[:])
@@ -134,7 +131,6 @@ func SnapshotCatalog(catalog []*Meta) []*Meta {
 			copyMeta.Location = filepath.Clean(location)
 			copyMeta.RootDir = filepath.Dir(copyMeta.Location)
 		}
-		copyMeta.AllowedTools = slices.Clone(meta.AllowedTools)
 		copyMeta.Paths = slices.Clone(meta.Paths)
 		copyMeta.Resources = slices.Clone(meta.Resources)
 		descriptor := BuildPathDescriptor(&copyMeta)

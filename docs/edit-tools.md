@@ -290,7 +290,7 @@ Both tools work well. Choose based on model training:
 
 Both tools share the **file permission family** (path-based authorization). A single approval for a path applies to both editing tools.
 
-In permission rules, hook filters, and skill `allowed_tools`, the formal names are `edit` and `apply_patch`. `patch` is accepted as a legacy alias for `apply_patch`, so existing configurations keep working.
+In permission rules and hook filters, the formal names are `edit` and `apply_patch`. `patch` is accepted as a legacy alias for `apply_patch`, so existing configurations keep working.
 
 ### Permission Configuration
 

@@ -63,6 +63,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Skill frontmatter and sidecar keys `context`, `model`, `effort`, and `allowed_tools` are no longer read. They never changed how a skill runs, although the tool reference listed skill `allowed_tools` as a place for tool names; skills that set them still load unchanged. Restrict tools with agent `permission:` rules instead.
 - The `AGENTS` section keeps one compact row per task: waiting tasks no longer render an extra truncated coordination-request line in the narrow sidebar.
 - On macOS, `make test-fast` and `make race-fast` no longer eject disks backing inherited test directories. Automatic release is limited to the verified private RAM disk created for that run, after cleanup.
 - Session takeover stops waiting when the source exits without leaving a complete paused checkpoint. It reports `status_unknown` so you can inspect the session before resuming or resending a request.

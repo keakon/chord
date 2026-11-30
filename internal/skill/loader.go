@@ -31,10 +31,6 @@ type Meta struct {
 	Invoked         bool            // true when loaded via the Skill tool in the current session
 	WhenToUse       string          // optional: guidance for when to use this skill
 	ArgsHint        string          // optional: hint for skill arguments
-	Context         string          // optional: "inline" (default) or "fork"
-	Model           string          // optional: override model for fork context
-	Effort          string          // optional: effort level for fork context
-	AllowedTools    []string        // optional: tool allowlist for fork context
 	Paths           []string        // optional: conditional activation glob patterns
 	Resources       []string        // optional: files relative to the skill root the body depends on
 	// SidecarSource names the sidecar file that contributed to this metadata
@@ -58,16 +54,12 @@ type Skill struct {
 
 // frontmatter holds the YAML fields parsed from the SKILL.md header.
 type frontmatter struct {
-	Name         string   `yaml:"name"`
-	Description  string   `yaml:"description"`
-	WhenToUse    string   `yaml:"when_to_use"`
-	ArgsHint     string   `yaml:"argument_hint"`
-	Context      string   `yaml:"context"`
-	Model        string   `yaml:"model"`
-	Effort       string   `yaml:"effort"`
-	AllowedTools []string `yaml:"allowed_tools"`
-	Paths        []string `yaml:"paths"`
-	Resources    []string `yaml:"resources"`
+	Name        string   `yaml:"name"`
+	Description string   `yaml:"description"`
+	WhenToUse   string   `yaml:"when_to_use"`
+	ArgsHint    string   `yaml:"argument_hint"`
+	Paths       []string `yaml:"paths"`
+	Resources   []string `yaml:"resources"`
 	// DisableModelInvocation is the ecosystem-compatible
 	// `disable-model-invocation` key. It is a pointer so a sidecar can override
 	// the frontmatter in both directions; nil means the key was not declared.
@@ -173,23 +165,10 @@ func buildMeta(declarationPath, absPath string, fm frontmatter) *Meta {
 		DeclarationPath:        declarationPath,
 		WhenToUse:              fm.WhenToUse,
 		ArgsHint:               fm.ArgsHint,
-		Context:                normalizeContext(fm.Context),
-		Model:                  fm.Model,
-		Effort:                 fm.Effort,
-		AllowedTools:           fm.AllowedTools,
 		Paths:                  fm.Paths,
 		Resources:              normalizeResourceList(fm.Resources),
 		DisableModelInvocation: fm.DisableModelInvocation != nil && *fm.DisableModelInvocation,
 	}
-}
-
-// normalizeContext returns "fork" when s is "fork" (case-insensitive),
-// otherwise returns "inline" (the default context mode).
-func normalizeContext(s string) string {
-	if strings.EqualFold(strings.TrimSpace(s), "fork") {
-		return "fork"
-	}
-	return "inline"
 }
 
 // LoadSkill loads a single skill from a SKILL.md file.
@@ -262,18 +241,6 @@ func applySidecarMeta(name string, sidecar frontmatter, meta *Meta) {
 	}
 	if sidecar.ArgsHint != "" {
 		meta.ArgsHint = sidecar.ArgsHint
-	}
-	if sidecar.Context != "" {
-		meta.Context = normalizeContext(sidecar.Context)
-	}
-	if sidecar.Model != "" {
-		meta.Model = sidecar.Model
-	}
-	if sidecar.Effort != "" {
-		meta.Effort = sidecar.Effort
-	}
-	if len(sidecar.AllowedTools) > 0 {
-		meta.AllowedTools = sidecar.AllowedTools
 	}
 	if len(sidecar.Paths) > 0 {
 		meta.Paths = sidecar.Paths
