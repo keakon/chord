@@ -67,6 +67,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Context-notice cards from a SubAgent now appear only in that agent's view, and a notice arriving after transcript rebuild no longer creates a duplicate card.
 - Cancelled SubAgents now leave an expanded `AGENT CANCELLED` card in their transcript. The durable card records the actor and reason, includes dropped queued inputs for external workers, and stays out of model requests.
 - Skill frontmatter and sidecar keys `context`, `model`, `effort`, and `allowed_tools` are no longer read. They never changed how a skill runs, although the tool reference listed skill `allowed_tools` as a place for tool names; skills that set them still load unchanged. Restrict tools with agent `permission:` rules instead.
 - The `AGENTS` section keeps one compact row per task: waiting tasks no longer render an extra truncated coordination-request line in the narrow sidebar.

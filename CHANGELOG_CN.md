@@ -67,6 +67,7 @@
 
 ### 修复
 
+- SubAgent 的上下文通知卡片现在只显示在对应代理的界面；转录重建后到达的通知事件也不再生成重复卡片。
 - SubAgent 取消后会在自己的转录中留下默认展开的 `AGENT CANCELLED` 卡片。持久卡片记录发起方和原因，外部 worker 的卡片还会显示被丢弃的排队输入数；这些取消元数据不会发送给模型。
 - 不再读取 skill frontmatter 与侧车文件中的 `context`、`model`、`effort`、`allowed_tools`。这些字段从未改变 skill 的执行方式，但工具参考文档曾把 skill `allowed_tools` 列为工具名的使用位置；设置了它们的 skill 仍照常加载。需要限制工具时，请使用 agent 的 `permission:` 规则。
 - `AGENTS` 区每个任务保持单行紧凑布局：等待协调的任务不再额外渲染一行被截断的协调请求摘要。

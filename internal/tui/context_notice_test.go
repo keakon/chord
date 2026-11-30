@@ -151,6 +151,7 @@ func TestContextNoticePartialWithdrawalKeepsSurvivorPosition(t *testing.T) {
 
 func TestContextNoticeEventAttributesSubAgentCard(t *testing.T) {
 	m := NewModelWithSize(nil, 120, 30)
+	m.focusedAgentID = "worker-1"
 	m.viewport.AppendBlock(&Block{ID: 1, Type: BlockUser, Content: "hello", MsgIndex: 0})
 
 	_ = m.handleAgentEvent(agentEventMsg{event: agent.ContextNoticeEvent{
@@ -171,6 +172,46 @@ func TestContextNoticeEventAttributesSubAgentCard(t *testing.T) {
 	}
 	if card.AgentID != "worker-1" {
 		t.Fatalf("card agent = %q, want the emitting SubAgent", card.AgentID)
+	}
+}
+
+func TestContextNoticeEventDoesNotDuplicateRestoredCardOrShowUnfocusedAgent(t *testing.T) {
+	const agentID = "worker-1"
+	const noticeText = "Compaction is imminent."
+	fa := &focusedMessagesAgent{messagesByFocus: map[string][]message.Message{
+		"": {{Role: message.RoleUser, Content: "main"}},
+		agentID: {
+			{Role: message.RoleUser, Content: "task"},
+			{Role: message.RoleUser, Kind: message.KindContextNotice, Content: noticeText, NoticeLevel: "imminent"},
+		},
+	}}
+	m := NewModelWithSize(fa, 120, 30)
+	event := agent.ContextNoticeEvent{
+		Level:        "imminent",
+		Message:      noticeText,
+		MessageIndex: 1,
+		AgentID:      agentID,
+	}
+
+	_ = m.handleAgentEvent(agentEventMsg{event: event})
+	for _, block := range m.viewport.blocks {
+		if block != nil && block.NoticeLevel != "" && block.AgentID == agentID {
+			t.Fatalf("unfocused agent notice appeared in the main view: %+v", block)
+		}
+	}
+
+	m.setFocusedAgent(agentID)
+	_ = m.handleAgentEvent(agentEventMsg{event: event})
+	_ = m.handleAgentEvent(agentEventMsg{event: event})
+
+	var notices int
+	for _, block := range m.viewport.blocks {
+		if block != nil && block.NoticeLevel != "" && block.AgentID == agentID && block.MsgIndex == event.MessageIndex {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("focused transcript contains %d copies of the notice, want 1", notices)
 	}
 }
 

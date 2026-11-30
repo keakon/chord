@@ -225,6 +225,17 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.markBlockSettled(block)
 		return true, effects
 	case agent.ContextNoticeEvent:
+		if evt.AgentID != m.focusedAgentID {
+			return true, effects
+		}
+		if m.viewport != nil {
+			for _, block := range m.viewport.blocks {
+				if block != nil && block.Type == BlockStatus && block.NoticeLevel != "" &&
+					block.AgentID == evt.AgentID && block.MsgIndex == evt.MessageIndex {
+					return true, effects
+				}
+			}
+		}
 		// Surface the same context-pressure signal the model receives as a
 		// card. The agent persisted the notice as a KindContextNotice message
 		// before emitting this event, so the card is backed by a real
