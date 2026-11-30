@@ -248,23 +248,28 @@ func (m *Model) handleSubAgentEvent(event agent.AgentEvent) (bool, agentEventEff
 
 		m.setAgentActivity(evt)
 		effects.refreshSidebar = true
+		now := time.Now()
+		if evt.Type == agent.ActivityConnecting {
+			// Each connecting event marks a new outbound request attempt. Retry
+			// wait states keep the previous attempt's anchor until this point.
+			m.activityStartTime[evt.AgentID] = now
+			m.activityLastChanged[evt.AgentID] = now
+		}
 		if evt.Type != prev.Type {
-			now := time.Now()
 			normalizedAgentID := evt.AgentID
 			if normalizedAgentID == "" || normalizedAgentID == "main" {
 				normalizedAgentID = "main"
 			}
-			// Alternation inside one connect/retry cycle (connecting ↔ retrying)
-			// is the same request re-probing, so the elapsed anchor set when the
-			// cycle began must hold across it; moving it per flip would reset the
-			// status-bar elapsed on every flip, storm or not. The 100ms window
-			// still guards every other transition pair.
-			if !retryAttemptCycleTransition(prev.Type, evt.Type) {
+			// Retry-state changes do not start another request. The next
+			// connecting event above resets elapsed time when the retry begins.
+			if evt.Type != agent.ActivityConnecting && !retryAttemptCycleTransition(prev.Type, evt.Type) {
 				if lastChanged, ok := m.activityLastChanged[evt.AgentID]; !ok || now.Sub(lastChanged) >= 100*time.Millisecond {
 					m.activityStartTime[evt.AgentID] = now
 				}
 			}
-			m.activityLastChanged[evt.AgentID] = now
+			if evt.Type != agent.ActivityConnecting {
+				m.activityLastChanged[evt.AgentID] = now
+			}
 			if evt.Type != agent.ActivityIdle {
 				if m.terminalTitleBackgroundCompletedAgentID == normalizedAgentID {
 					m.terminalTitleBackgroundCompletedAgentID = ""
@@ -458,10 +463,10 @@ func subAgentStatusSuspendsActivity(status string) bool {
 	}
 }
 
-// retryAttemptCycleActivity reports whether an activity type is part of one LLM
-// request's connect/retry cycle: connecting, and the retry states that re-enter
-// connecting after a failed attempt. Transitions between them carry no new work
-// phase, so the elapsed anchor must hold across the whole cycle.
+// retryAttemptCycleActivity reports whether an activity type belongs to an LLM
+// request's connect/retry cycle. Connecting events mark individual attempts;
+// retry states preserve the current attempt's elapsed anchor until the next
+// connecting event arrives.
 func retryAttemptCycleActivity(t agent.ActivityType) bool {
 	switch t {
 	case agent.ActivityConnecting, agent.ActivityRetrying, agent.ActivityRetryingKey:
@@ -471,11 +476,10 @@ func retryAttemptCycleActivity(t agent.ActivityType) bool {
 	}
 }
 
-// retryAttemptCycleTransition reports whether both sides of an activity
-// transition stay inside one connect/retry cycle. A slow alternation inside the
-// cycle (or a burst of alternating status events under a zero-backoff failure
-// storm) crosses the elapsed-anchor debounce window on every flip, so cycle
-// transitions hold the anchor instead of relying on that window.
+// retryAttemptCycleTransition reports whether an activity transition remains
+// inside one connect/retry cycle. Transitions to retry states preserve the
+// anchor regardless of how long the attempt took; connecting events reset it
+// separately because they begin a new outbound attempt.
 func retryAttemptCycleTransition(prev, next agent.ActivityType) bool {
 	return retryAttemptCycleActivity(prev) && retryAttemptCycleActivity(next)
 }

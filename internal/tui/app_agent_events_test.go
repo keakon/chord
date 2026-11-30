@@ -139,40 +139,45 @@ func BenchmarkWaitForAgentEventPacedStreamTextMicroBatch(b *testing.B) {
 	b.ReportMetric(float64(totalBatches)/float64(totalEvents), "batches/event")
 }
 
-func TestActivityAnchorHoldsAcrossRetryCycle(t *testing.T) {
+func TestActivityAnchorResetsForEachConnectionAttempt(t *testing.T) {
 	m := NewModelWithSize(nil, 180, 24)
 	send := func(typ agent.ActivityType) {
 		t.Helper()
 		_ = m.handleAgentEvent(agentEventMsg{event: agent.AgentActivityEvent{AgentID: "main", Type: typ}})
 	}
 	send(agent.ActivityConnecting)
-	start := m.activityStartTime["main"]
-	if start.IsZero() {
+	firstAttempt := m.activityStartTime["main"]
+	if firstAttempt.IsZero() {
 		t.Fatal("connecting did not set the elapsed anchor")
 	}
-	// Alternation inside one connect/retry cycle holds the anchor even when
-	// every flip lands outside the 100ms debounce window (a slow flip pair, or
-	// a zero-backoff failure storm rendering at batch granularity).
-	time.Sleep(150 * time.Millisecond)
+	staleAnchor := firstAttempt.Add(-time.Minute)
+	m.activityStartTime["main"] = staleAnchor
+	m.activityLastChanged["main"] = time.Now()
 	send(agent.ActivityRetrying)
-	if got := m.activityStartTime["main"]; !got.Equal(start) {
-		t.Fatalf("retrying moved the elapsed anchor: %v -> %v", start, got)
+	if got := m.activityStartTime["main"]; !got.Equal(staleAnchor) {
+		t.Fatalf("retry wait moved the elapsed anchor: %v -> %v", staleAnchor, got)
 	}
-	time.Sleep(150 * time.Millisecond)
 	send(agent.ActivityRetryingKey)
-	if got := m.activityStartTime["main"]; !got.Equal(start) {
-		t.Fatalf("key retry moved the elapsed anchor: %v -> %v", start, got)
+	if got := m.activityStartTime["main"]; !got.Equal(staleAnchor) {
+		t.Fatalf("key retry moved the elapsed anchor: %v -> %v", staleAnchor, got)
 	}
-	time.Sleep(150 * time.Millisecond)
 	send(agent.ActivityConnecting)
-	if got := m.activityStartTime["main"]; !got.Equal(start) {
-		t.Fatalf("reconnecting moved the elapsed anchor: %v -> %v", start, got)
+	secondAttempt := m.activityStartTime["main"]
+	if !secondAttempt.After(staleAnchor) {
+		t.Fatalf("new connection did not reset the elapsed anchor: got %v, want after %v", secondAttempt, staleAnchor)
 	}
-	// Leaving the cycle starts a new phase anchor.
-	time.Sleep(150 * time.Millisecond)
-	send(agent.ActivityWaitingHeaders)
-	if got := m.activityStartTime["main"]; !got.After(start) {
-		t.Fatalf("leaving the retry cycle did not move the elapsed anchor: %v -> %v", start, got)
+	if got := m.statusBarElapsedTextAt("main", time.Now()); got != "0s" {
+		t.Fatalf("new connection elapsed = %q, want 0s", got)
+	}
+
+	// The transport can emit connecting again without an intervening retry
+	// status; a repeated connection event still starts a fresh attempt.
+	staleAnchor = secondAttempt.Add(-time.Minute)
+	m.activityStartTime["main"] = staleAnchor
+	m.activityLastChanged["main"] = time.Now()
+	send(agent.ActivityConnecting)
+	if got := m.activityStartTime["main"]; !got.After(staleAnchor) {
+		t.Fatalf("repeated connecting did not reset the elapsed anchor: got %v, want after %v", got, staleAnchor)
 	}
 }
 
