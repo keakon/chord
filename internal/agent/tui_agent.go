@@ -230,11 +230,10 @@ type UsageReporter interface {
 	// (0 if unknown).
 	GetContextStats() (current, limit int)
 	// GetContextUsageState reports the observation state behind GetContextStats:
-	// observed, estimated (frozen), stale (kept from a previous model window or restored session
-	// until a new response replaces it), or unknown. Unknown renders as 0 and
-	// never triggers compaction; the frozen estimate and the stale reading must
-	// be marked as approximate, because they are not current provider-observed
-	// readings.
+	// observed, estimated (frozen), stale (not confirmed for the current model),
+	// restored (loaded from a session), or unknown. Unknown renders as 0 and
+	// never triggers compaction; only usage reported by the current model's
+	// response is exact, and all other displayed readings are approximate.
 	GetContextUsageState() ctxmgr.ContextUsageState
 	// ContextPressureLinesForModelRef returns the context-pressure reminder and
 	// auto-compaction lines that a model at modelRef would manage its context

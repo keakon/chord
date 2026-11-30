@@ -49,7 +49,9 @@ type Manager struct {
 	observedValid        bool
 	frozenValid          bool
 	projection           usageProjection
-	// A restored reading is for display only; it cannot trigger compaction.
+	// Restored readings and retired model observations are display-only and
+	// must be marked approximate in the context gauge.
+	restoredReading         bool
 	observationStale        bool
 	calibrationInputTokens  int
 	calibrationContextBytes int
@@ -527,9 +529,8 @@ type calibrationSample struct {
 
 // ContextUsageState is the observation state behind the context gauge. observed
 // = latest main response carried usage; estimated = latest missed usage but a
-// frozen calibration estimate exists; stale = a retired model reading or
-// restored
-// session reading kept for display only; unknown = no usable
+// frozen calibration estimate exists; stale = a reading retired by a model
+// switch; restored = a persisted display-only reading; unknown = no usable
 // sample: 0. The auto-compaction trigger reads stale as unknown and never
 // triggers on it (see AutoCompactDecision).
 type ContextUsageState string
@@ -538,6 +539,7 @@ const (
 	ContextUsageObserved  ContextUsageState = "observed"
 	ContextUsageEstimated ContextUsageState = "estimated"
 	ContextUsageStale     ContextUsageState = "stale"
+	ContextUsageRestored  ContextUsageState = "restored"
 	ContextUsageUnknown   ContextUsageState = "unknown"
 )
 
@@ -584,6 +586,7 @@ func (m *Manager) computeFrozenEstimateLocked() int {
 // an explicit invalidation changes it.
 func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 	m.mu.Lock()
+	m.restoredReading = false
 	m.projection = usageProjection{
 		bytes:      m.estimatorContextBytesLocked(),
 		images:     m.imageEstimateTokens,
@@ -693,15 +696,17 @@ func (m *Manager) LastTotalContextTokens() int {
 }
 
 // ContextUsageState reports the display state behind the gauge: observed,
-// estimated (frozen), stale (a restored reading kept until a new
-// response replaces it), or unknown. AutoCompactDecision's UsageState is the
-// trigger-side view, where stale reads as unknown.
+// estimated (frozen), stale (retired by a model switch), restored (loaded from
+// a session snapshot), or unknown. AutoCompactDecision's UsageState is the
+// trigger-side view, where stale and restored both read as unknown.
 func (m *Manager) ContextUsageState() ContextUsageState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	switch {
 	case !m.observedValid && !m.frozenValid:
 		return ContextUsageUnknown
+	case m.restoredReading:
+		return ContextUsageRestored
 	case m.observationStale:
 		return ContextUsageStale
 	case m.observedValid:
@@ -732,8 +737,8 @@ func (m *Manager) MessageCount() int {
 
 // RestoreContextReading restores a display-only reading from a session snapshot.
 // A snapshot has no current request/model observation, so it must never restore
-// trigger authority. The next response replaces this stale reading with usage
-// or a frozen estimate. Restoring zero also clears a previous session's sample.
+// trigger authority. The next response replaces this display-only reading with
+// usage or a frozen estimate. Restoring zero also clears a previous session's sample.
 func (m *Manager) RestoreContextReading(tokens int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -742,6 +747,7 @@ func (m *Manager) RestoreContextReading(tokens int) {
 	m.observationRatioCache = 0
 	m.lastTotalContextTokens = max(tokens, 0)
 	m.observedValid = tokens > 0
+	m.restoredReading = tokens > 0
 	m.observationStale = tokens > 0
 }
 
@@ -761,6 +767,7 @@ func (m *Manager) clearLastTokenUsageLocked() {
 	m.lastInputTokens = 0
 	m.lastTotalContextTokens = 0
 	m.observedValid = false
+	m.restoredReading = false
 	m.observationStale = false
 	m.frozenEstimateTokens = 0
 	m.frozenValid = false
@@ -775,6 +782,7 @@ func (m *Manager) clearLastTokenUsageLocked() {
 func (m *Manager) InvalidateSizeObservation() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.restoredReading = false
 	m.observationStale = m.observedValid || m.frozenValid
 	m.observationCalibration = nil
 	m.observationRatioCache = 0

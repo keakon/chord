@@ -45,8 +45,8 @@ func TestRehydrateRestoresPersistedContextReading(t *testing.T) {
 	if current, _ := restored.GetContextStats(); current != 4321 {
 		t.Fatalf("rehydrated context reading = %d, want 4321", current)
 	}
-	if state := restored.GetContextUsageState(); state != ctxmgr.ContextUsageStale {
-		t.Fatalf("rehydrated context usage state = %q, want stale display-only reading", state)
+	if state := restored.GetContextUsageState(); state != ctxmgr.ContextUsageRestored {
+		t.Fatalf("rehydrated context usage state = %q, want restored display-only reading", state)
 	}
 }
 

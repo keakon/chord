@@ -184,6 +184,9 @@ func TestMixedMissingUsageKeepsSameModelCalibration(t *testing.T) {
 	if got := m.EffectiveContextTokens(); got != want {
 		t.Fatalf("mixed frozen estimate = %d, want %d using the same-model ratio", got, want)
 	}
+	if got := m.ContextUsageState(); got != ContextUsageEstimated {
+		t.Fatalf("usage state after a calibrated response misses usage = %v, want estimated", got)
+	}
 }
 
 // A durable context rewrite drops the stale reading too: the messages it
@@ -208,7 +211,7 @@ func TestRestoreContextReadingIsDisplayOnly(t *testing.T) {
 	m := NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
 	m.UpdateFromUsage(message.TokenUsage{InputTokens: 900})
 	m.RestoreContextReading(950)
-	if got := m.ContextUsageState(); got != ContextUsageStale {
+	if got := m.ContextUsageState(); got != ContextUsageRestored {
 		t.Fatalf("state=%v", got)
 	}
 	if got := m.EffectiveContextTokens(); got != 950 {
@@ -216,6 +219,10 @@ func TestRestoreContextReadingIsDisplayOnly(t *testing.T) {
 	}
 	if d := m.AutoCompactDecision(); d.ShouldCompact || d.EffectiveInputTokens != 0 {
 		t.Fatalf("decision=%+v", d)
+	}
+	m.InvalidateSizeObservation()
+	if got := m.ContextUsageState(); got != ContextUsageStale {
+		t.Fatalf("state after model switch = %v, want stale", got)
 	}
 	m.RestoreContextReading(0)
 	if m.ContextUsageState() != ContextUsageUnknown || m.EffectiveContextTokens() != 0 {

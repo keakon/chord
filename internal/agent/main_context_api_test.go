@@ -8,7 +8,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-func TestMainContextStatsRequireMatchingModelObservation(t *testing.T) {
+func TestMainContextStatsMarkOnlyKnownModelSwitchAsStale(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
 	a.SetProviderModelRef("sample/model-a")
@@ -21,6 +21,12 @@ func TestMainContextStatsRequireMatchingModelObservation(t *testing.T) {
 	if got, limit := a.GetContextStats(); got != 700 || a.GetContextUsageState() != ctxmgr.ContextUsageObserved {
 		t.Fatalf("matching model context = %d (%v), want 700 (observed), limit=%d", got, a.GetContextUsageState(), limit)
 	}
+
+	a.setUsageObservationModelRef("")
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
+		t.Fatalf("usage without current-model ownership = %v, want stale until ownership is confirmed", got)
+	}
+	a.setUsageObservationModelRef("sample/model-a")
 
 	a.llmMu.Lock()
 	a.runningModelRef = "sample/model-b"
@@ -39,8 +45,8 @@ func TestMainContextStatsRequireMatchingModelObservation(t *testing.T) {
 	if got, _ := a.GetContextStats(); got != 650 {
 		t.Fatalf("restored context = %d, want stale display value 650", got)
 	}
-	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
-		t.Fatalf("restored context state = %v, want stale", got)
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageRestored {
+		t.Fatalf("restored context state = %v, want restored", got)
 	}
 }
 

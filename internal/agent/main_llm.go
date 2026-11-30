@@ -951,6 +951,15 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 		if errors.Is(err, context.Canceled) {
 			return nil, fmt.Errorf("LLM stream failed: %w", err)
 		}
+		if requestStarted.Load() && isLLMRequestTimeout(err) {
+			a.modelUpdateMu.Lock()
+			a.llmMu.Lock()
+			if a.llmClient == llmClient {
+				a.ctxMgr.NoteMissingUsage()
+			}
+			a.llmMu.Unlock()
+			a.modelUpdateMu.Unlock()
+		}
 		callStatus := llmClient.LastCallStatus()
 		// If the context is oversized, suspend behind an in-flight compaction or
 		// proactively start oversize-driven compaction when auto compact is enabled.

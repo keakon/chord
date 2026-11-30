@@ -59,6 +59,7 @@ func TestInfoPanelCacheIncludesRequestReductionSurface(t *testing.T) {
 func TestInfoPanelShowsContextBytesAndReducedRatio(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 42_600
+	backend.contextUsageState = ctxmgr.ContextUsageObserved
 	backend.contextBytes = 200_000
 	backend.contextLimit = 100_000
 	backend.contextMessageCount = 370
@@ -295,6 +296,7 @@ func TestRenderInfoPanelShowsUsageWhenContextNonZero(t *testing.T) {
 func TestRenderInfoPanelShowsUsageUsesInputBudgetRatherThanTotalContextWindow(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 50_000
+	backend.contextUsageState = ctxmgr.ContextUsageObserved
 	backend.contextLimit = 100_000
 	m := NewModel(backend)
 
@@ -304,14 +306,14 @@ func TestRenderInfoPanelShowsUsageUsesInputBudgetRatherThanTotalContextWindow(t 
 	}
 }
 
-func TestRenderInfoPanelUnknownUsageShowsPlainZero(t *testing.T) {
+func TestRenderInfoPanelUnknownUsageShowsZeroWithoutApproximateMarker(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextLimit = 100_000
 	m := NewModel(backend)
 
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
 	if len(lines) == 0 || lines[0] != "Context: 0 (0%)" {
-		t.Fatalf("a session without usage should render a plain zero context line, got %#v", lines)
+		t.Fatalf("a session without usage should show an unmarked zero, got %#v", lines)
 	}
 }
 
@@ -327,15 +329,27 @@ func TestRenderInfoPanelFrozenEstimateIsMarkedApproximate(t *testing.T) {
 	}
 }
 
-func TestRenderInfoPanelStaleReadingIsMarkedApproximate(t *testing.T) {
+func TestRenderInfoPanelStaleReadingIsNotMarkedApproximate(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 12_300
 	backend.contextUsageState = ctxmgr.ContextUsageStale
 	m := NewModel(backend)
 
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
-	if len(lines) == 0 || lines[0] != "Context: ≈12.3k (6%)" {
-		t.Fatalf("a reading kept from a previous model window should be marked approximate, got %#v", lines)
+	if len(lines) == 0 || lines[0] != "Context: 12.3k (6%)" {
+		t.Fatalf("a stale reading should retain its last usage without an estimate marker, got %#v", lines)
+	}
+}
+
+func TestRenderInfoPanelRestoredReadingIsNotMarkedApproximate(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.contextCurrent = 12_300
+	backend.contextUsageState = ctxmgr.ContextUsageRestored
+	m := NewModel(backend)
+
+	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
+	if len(lines) == 0 || lines[0] != "Context: 12.3k (6%)" {
+		t.Fatalf("a restored reading should retain its last usage without an estimate marker, got %#v", lines)
 	}
 }
 
@@ -350,7 +364,7 @@ func TestRenderInfoPanelRetainedReadingWithoutBudget(t *testing.T) {
 	m.setFocusedAgent("worker-1")
 
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
-	want := []string{"Context: ≈128.0k", "Bytes: 4.0 KB", "Messages: 4"}
+	want := []string{"Context: 128.0k", "Bytes: 4.0 KB", "Messages: 4"}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("retained context without a budget should render no percentage or gauge, got %#v, want %#v", lines, want)
 	}
@@ -384,6 +398,7 @@ func TestInfoPanelCacheIncludesUsageState(t *testing.T) {
 func TestRenderInfoPanelUsageGroupsContextMessagesAndCache(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 159_100
+	backend.contextUsageState = ctxmgr.ContextUsageObserved
 	backend.contextBytes = 86_323
 	backend.contextMessageCount = 360
 	backend.contextReduction = agent.ContextReductionStats{Messages: 12, Bytes: 86_323, CurrentBytes: 86_323, CurrentMessages: 12}
@@ -803,6 +818,7 @@ func TestRenderInfoPanelUsageHidesNegligibleByteReduction(t *testing.T) {
 func TestRenderInfoPanelUsageStandardWidthShowsCurrentStableLayout(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 211_000
+	backend.contextUsageState = ctxmgr.ContextUsageObserved
 	backend.contextLimit = 1_000_000
 	backend.contextMessageCount = 452
 	backend.usage = analytics.SessionStats{

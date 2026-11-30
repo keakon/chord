@@ -140,8 +140,8 @@ func (a *MainAgent) GetContextStats() (current, limit int) {
 }
 
 // GetContextUsageState reports the observation state behind GetContextStats for
-// the focused agent. A retired reading remains stale for approximate display;
-// decision consumers validate model ownership separately.
+// the focused agent. Usage reported by the current response is exact; an
+// observed reading becomes stale when a different current model is known.
 func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 	target := a.focusedAgentSnapshot()
 	if externalBackendForTarget(target) != "" {
@@ -152,12 +152,12 @@ func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 	}
 	if target.parked || target.settled {
 		if target.task.ContextReading > 0 {
-			return ctxmgr.ContextUsageStale
+			return ctxmgr.ContextUsageRestored
 		}
 		return ctxmgr.ContextUsageUnknown
 	}
 	state := a.ctxMgr.ContextUsageState()
-	if state == ctxmgr.ContextUsageUnknown {
+	if state == ctxmgr.ContextUsageUnknown || state == ctxmgr.ContextUsageRestored || state == ctxmgr.ContextUsageStale {
 		return state
 	}
 	a.llmMu.RLock()
@@ -167,10 +167,7 @@ func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 		runningModelRef = a.providerModelRef
 	}
 	a.llmMu.RUnlock()
-	if observationModelRef != "" && runningModelRef != "" && observationModelRef != runningModelRef {
-		return ctxmgr.ContextUsageStale
-	}
-	if observationModelRef == "" && runningModelRef != "" && state != ctxmgr.ContextUsageStale {
+	if observationModelRef == "" || runningModelRef == "" || observationModelRef != runningModelRef {
 		return ctxmgr.ContextUsageStale
 	}
 	return state

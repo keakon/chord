@@ -282,7 +282,7 @@ func (s agentTestChunkTranslator) TranslateChunk(ctx context.Context, targetLang
 // restored manager must never promote any saved reading to trigger authority.
 func TestSessionSnapshotRestoresContextReadingWithoutPressure(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []ctxmgr.ContextUsageState{ctxmgr.ContextUsageObserved, ctxmgr.ContextUsageEstimated, ctxmgr.ContextUsageStale, ctxmgr.ContextUsageUnknown} {
+	for _, kind := range []ctxmgr.ContextUsageState{ctxmgr.ContextUsageObserved, ctxmgr.ContextUsageEstimated, ctxmgr.ContextUsageStale, ctxmgr.ContextUsageRestored, ctxmgr.ContextUsageUnknown} {
 		t.Run(string(kind), func(t *testing.T) {
 			a := newTestMainAgent(t, t.TempDir())
 			a.ctxMgr.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: "sample"}})
@@ -291,6 +291,8 @@ func TestSessionSnapshotRestoresContextReadingWithoutPressure(t *testing.T) {
 			case ctxmgr.ContextUsageEstimated:
 				a.ctxMgr.NoteMissingUsage()
 			case ctxmgr.ContextUsageStale:
+				a.ctxMgr.InvalidateSizeObservation()
+			case ctxmgr.ContextUsageRestored:
 				a.ctxMgr.RestoreContextReading(900000)
 			case ctxmgr.ContextUsageUnknown:
 				a.ctxMgr.ClearLastTokenUsage()
@@ -312,7 +314,7 @@ func TestSessionSnapshotRestoresContextReadingWithoutPressure(t *testing.T) {
 			if got, _ := a.GetContextStats(); got != want {
 				t.Fatalf("reading=%d want=%d", got, want)
 			}
-			state := ctxmgr.ContextUsageStale
+			state := ctxmgr.ContextUsageRestored
 			if want == 0 {
 				state = ctxmgr.ContextUsageUnknown
 			}

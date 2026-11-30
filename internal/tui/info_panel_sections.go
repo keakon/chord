@@ -178,14 +178,10 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 	// current is the usage-only reading the auto-compaction decision compares
 	// against its threshold: the last observed post-response baseline, the
 	// single frozen estimate when the latest response missed usage, or 0 when
-	// unknown. Unknown is what a session that has not called the model yet
-	// looks like, so it renders as a plain 0 with no extra mark and never
-	// triggers; the frozen estimate is computed rather than observed and is
-	// marked with ≈. A model/window change keeps the previous window's reading
-	// on the gauge until a new response replaces it, marked with the same ≈
-	// because it no longer describes the current model's window. Post-response growth
-	// never moves the value, so the gauge reads the same pressure the trigger
-	// does, except that a stale reading is display-only and never triggers.
+	// unknown. Unknown renders its zero sentinel without ≈; only frozen
+	// estimates use the marker. Post-response growth never moves the value, so
+	// the gauge reads the same pressure the trigger does, except that
+	// non-current readings never trigger.
 	// percent = current / usable input budget.
 	// Color the Context value and its gauge from the focused agent's pressure
 	// lines: orange once usage reaches the reminder line, red once it reaches
@@ -211,7 +207,8 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 		contextValue := "unknown"
 		if current > 0 || limit > 0 {
 			contextValue = formatTokens(current)
-			if usageState == ctxmgr.ContextUsageEstimated || usageState == ctxmgr.ContextUsageStale {
+			switch usageState {
+			case ctxmgr.ContextUsageEstimated:
 				contextValue = "≈" + contextValue
 			}
 		}

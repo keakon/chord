@@ -74,6 +74,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			// save its partial for three rounds and then discard the fourth.
 			s.preserveInterruptedPartial()
 		}
+		noteMissingUsageAfterLLMTimeout(s.ctxMgr, s.pauseRequestStarted.Load(), result.err)
 		s.sendEvent(Event{
 			Type:    EventAgentError,
 			Payload: result.err,

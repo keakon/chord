@@ -41,8 +41,8 @@ func TestParkedSubAgentFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 	if current, limit := a.GetContextStats(); current != 4321 || limit != 0 {
 		t.Fatalf("parked context stats = (%d, %d), want (4321, 0)", current, limit)
 	}
-	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
-		t.Fatalf("parked context usage state = %q, want stale", got)
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageRestored {
+		t.Fatalf("parked context usage state = %q, want restored", got)
 	}
 	if got := a.CurrentPoolName(); got != "base" {
 		t.Fatalf("CurrentPoolName() = %q, want worker base pool", got)
@@ -111,8 +111,8 @@ func TestSettledTaskFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 	if current, limit := a.GetContextStats(); current != 4321 || limit != 0 {
 		t.Fatalf("settled context stats = (%d, %d), want (4321, 0)", current, limit)
 	}
-	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
-		t.Fatalf("settled context usage state = %q, want stale", got)
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageRestored {
+		t.Fatalf("settled context usage state = %q, want restored", got)
 	}
 
 	// Message count/bytes come from the settled transcript rows, not the main
