@@ -331,7 +331,7 @@ func TestJobOutputWaitExitTimesOutWithNoticeWhileJobKeepsRunning(t *testing.T) {
 		"still running",
 		"no output 0s",
 		"Waiting again only repeats this check",
-		"completion arrives as a durable message at your next request, and an idle agent is woken",
+		"if completion notifications remain enabled until the job finishes, a durable message arrives at your next request and wakes an idle agent; stopping a job can suppress that notification",
 		"end the turn with a one-line note that the result is pending",
 	} {
 		if !strings.Contains(out, want) {

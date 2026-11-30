@@ -282,6 +282,9 @@ func TestJobOutputWaitOutputIsBoundedOnAQuietJob(t *testing.T) {
 	if !strings.Contains(out, "[status: running]") {
 		t.Fatalf("quiet wait:output = %q, want the job still running", out)
 	}
+	if !strings.Contains(out, "do other work instead of polling") {
+		t.Fatalf("quiet wait:output = %q, want pending-work guidance", out)
+	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("quiet wait:output blocked for %s, want it bounded by the runtime budget", elapsed)
 	}
@@ -306,8 +309,8 @@ func TestJobOutputEscalatesRepeatedNonBlockingEmptyReads(t *testing.T) {
 	}
 
 	first := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	if strings.Contains(first, "[notice]") || strings.Contains(first, "rejected automatically") {
-		t.Fatalf("first empty read = %q, want a plain status", first)
+	if !strings.Contains(first, "do other work instead of polling") || strings.Contains(first, "stop polling") {
+		t.Fatalf("first empty read = %q, want pending-work guidance without a polling warning", first)
 	}
 	second := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
 	if !strings.Contains(second, "[notice]") {
@@ -344,8 +347,90 @@ func TestJobOutputPollStreakResetsAfterNewOutput(t *testing.T) {
 		t.Fatalf("wait:output = %q, want the late output", out)
 	}
 	after := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	if strings.Contains(after, "[notice]") || strings.Contains(after, "rejected automatically") {
+	if strings.Contains(after, "stop polling") || strings.Contains(after, "rejected automatically") {
 		t.Fatalf("read after fresh output = %q, want the streak reset", after)
+	}
+}
+
+func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	j := &job{
+		ID: "job-pending", AgentID: jobTestOwner, status: jobStatusRunning,
+		detached: true, eventSender: &recordingEventSender{ch: make(chan any, 1)},
+		output: newTailWriter(maxOutputBytes), done: make(chan struct{}),
+	}
+	globalJobRegistry.jobs[j.ID] = j
+
+	ownerOut, err := (JobOutputTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": j.ID, "wait": "none"}))
+	if err != nil {
+		t.Fatalf("owner JobOutputTool.Execute: %v", err)
+	}
+	for _, want := range []string{
+		"job is still running",
+		"do other work instead of polling",
+		"completion notification is enabled",
+		"wake an idle agent",
+	} {
+		if !strings.Contains(ownerOut, want) {
+			t.Fatalf("owner job_output = %q, want %q", ownerOut, want)
+		}
+	}
+
+	mainCtx := WithJobAccess(WithAgentID(context.Background(), "main-agent"), JobAccess{MainAgentID: "main-agent"})
+	otherOwnerOut, err := (JobOutputTool{}).Execute(mainCtx, mustMarshal(t, map[string]any{"job_id": j.ID, "wait": "none"}))
+	if err != nil {
+		t.Fatalf("main agent JobOutputTool.Execute: %v", err)
+	}
+	for _, want := range []string{
+		"do other work instead of polling",
+		"does not subscribe you to its completion notification",
+		"coordinate with its owner",
+	} {
+		if !strings.Contains(otherOwnerOut, want) {
+			t.Fatalf("non-owner job_output = %q, want %q", otherOwnerOut, want)
+		}
+	}
+	if strings.Contains(otherOwnerOut, "an idle agent is woken") {
+		t.Fatalf("non-owner job_output = %q, must not promise an owner notification", otherOwnerOut)
+	}
+}
+
+func TestJobOutputPendingNoticeDoesNotPromiseSuppressedNotification(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	j := &job{
+		ID: "job-killed-pending", AgentID: jobTestOwner, status: jobStatusRunning,
+		detached: true, eventSender: &recordingEventSender{ch: make(chan any, 1)},
+		cancelCh: make(chan string, 1), output: newTailWriter(maxOutputBytes),
+		done: make(chan struct{}),
+	}
+	globalJobRegistry.jobs[j.ID] = j
+
+	if _, err := (JobKillTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": j.ID})); err != nil {
+		t.Fatalf("JobKillTool.Execute: %v", err)
+	}
+	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
+	if strings.Contains(out, "completion notification is enabled") || strings.Contains(out, "wake an idle agent") {
+		t.Fatalf("job_output promised a suppressed completion notification: %q", out)
+	}
+	if !strings.Contains(out, "completion notification is not currently enabled") {
+		t.Fatalf("job_output = %q, want notification-disabled guidance", out)
+	}
+}
+
+func TestJobOutputPendingNoticeDoesNotPromiseWithoutEventSender(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	j := &job{
+		ID: "job-no-sender", AgentID: jobTestOwner, status: jobStatusRunning,
+		detached: true, output: newTailWriter(maxOutputBytes), done: make(chan struct{}),
+	}
+	globalJobRegistry.jobs[j.ID] = j
+
+	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
+	if strings.Contains(out, "completion notification is enabled") || strings.Contains(out, "wake an idle agent") {
+		t.Fatalf("job_output promised a completion notification without an event sender: %q", out)
+	}
+	if !strings.Contains(out, "completion notification is not currently enabled") {
+		t.Fatalf("job_output = %q, want notification-disabled guidance", out)
 	}
 }
 
@@ -367,7 +452,7 @@ func TestJobOutputDescriptionDistinguishesWaitPurposes(t *testing.T) {
 func TestJobOutputDescriptionLimitsCompletionNotificationsToOwner(t *testing.T) {
 	desc := JobOutputTool{}.Description()
 	for _, want := range []string{
-		"For your own jobs, completion arrives as a durable message at your next request, and an idle agent is woken, so do other work instead of waiting again",
+		"For your own jobs, if completion notifications remain enabled until the job finishes, a durable message arrives at your next request and wakes an idle agent; stopping a job can suppress that notification",
 		"Reading another agent's job does not subscribe you to its completion notification",
 		"coordinate with its owner instead",
 	} {

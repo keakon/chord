@@ -166,6 +166,9 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 	if streak >= jobOutputPollWarnStreak {
 		note = jobOutputPollNotice(streak)
 	}
+	if note == "" && !j.isFinished() {
+		note = jobOutputPendingNotice(j, reader)
+	}
 	return renderJobOutput(j, chunk, dropped, note), nil
 }
 
@@ -231,6 +234,16 @@ func jobWaitNotice(j *job, outcome jobWaitOutcome, exitTimeouts int, waited time
 	return fmt.Sprintf("[notice] wait: exit timed out after %s; job %s is still running; %s. %s %s", formatWaitDuration(waited), j.ID, quiet, lead, jobOutputWaitGuidance)
 }
 
+func jobOutputPendingNotice(j *job, reader string) string {
+	if reader == strings.TrimSpace(j.AgentID) {
+		if j.state().NotifiesOnFinish {
+			return "[notice] job is still running; do other work instead of polling. A completion notification is enabled; if the job is not stopped before it finishes, a durable message will arrive at your next request and wake an idle agent. Read again only if the next step needs new output or the terminal result."
+		}
+		return "[notice] job is still running; do other work instead of polling. A completion notification is not currently enabled for this job; read again only if the next step needs new output or the terminal result."
+	}
+	return "[notice] job is still running; do other work instead of polling. Reading another agent's job does not subscribe you to its completion notification; coordinate with its owner. Read again only if the next step needs new output or the terminal result."
+}
+
 func formatWaitDuration(d time.Duration) string {
 	if d < 0 {
 		d = 0
@@ -254,7 +267,7 @@ const (
 const jobOutputWaitGuidance = "Use `wait: output` when the next step needs an output chunk expected within the wait cap; the job may keep running. " +
 	"Use `wait: exit` when the next step needs a terminal result expected within the cap. " +
 	"Renew `wait: output` only while new chunks advance the next step; progress logs alone do not justify renewals when only the final result matters. " +
-	"For your own jobs, completion arrives as a durable message at your next request, and an idle agent is woken, so do other work instead of waiting again; if nothing is left, end the turn with a one-line note that the result is pending. " +
+	"For your own jobs, if completion notifications remain enabled until the job finishes, a durable message arrives at your next request and wakes an idle agent; stopping a job can suppress that notification. Do other work instead of waiting again; if nothing is left, end the turn with a one-line note that the result is pending. " +
 	"Reading another agent's job does not subscribe you to its completion notification; coordinate with its owner instead."
 
 func jobOutputPollNotice(streak int) string {
