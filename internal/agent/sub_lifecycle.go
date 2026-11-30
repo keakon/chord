@@ -647,7 +647,25 @@ func (s *SubAgent) usageAndContextSnapshot() (AgentUsage, int) {
 
 // GetContextUsageState reports the observation state behind GetContextStats.
 func (s *SubAgent) GetContextUsageState() ctxmgr.ContextUsageState {
-	return s.ctxMgr.ContextUsageState()
+	state := s.ctxMgr.ContextUsageState()
+	if state == ctxmgr.ContextUsageUnknown || state == ctxmgr.ContextUsageRestored || state == ctxmgr.ContextUsageStale {
+		return state
+	}
+	s.llmMu.RLock()
+	observationModelRef := s.usageObservationModelRef
+	client := s.llmClient
+	s.llmMu.RUnlock()
+	if client == nil {
+		return ctxmgr.ContextUsageStale
+	}
+	runningModelRef := client.RunningModelRef()
+	if runningModelRef == "" {
+		runningModelRef = client.PrimaryModelRef()
+	}
+	if observationModelRef == "" || runningModelRef == "" || observationModelRef != runningModelRef {
+		return ctxmgr.ContextUsageStale
+	}
+	return state
 }
 
 // GetContextMessageCount returns the number of messages in this agent's context (for sidebar).

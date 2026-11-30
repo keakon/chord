@@ -17,12 +17,10 @@ const (
 	// before the summary-based compaction takes over.
 	minCompactionGracePeriodBatches = 2
 	// compactionGraceHardCeilingRatio is the observed-urgency bypass: once the
-	// latest observation (or the single frozen estimate when usage missed)
-	// reaches this fraction of the usable input budget the grace is skipped (or
-	// cut short) and compaction starts immediately. It no longer guards against
-	// a pre-request size collision; it only measures how urgent the last
-	// observation already is. Unknown (no observation, no frozen estimate) never
-	// reaches it and simply consumes its batches like any other deferred request.
+	// latest provider observation reaches this fraction of the usable input
+	// budget the grace is skipped (or cut short) and compaction starts
+	// immediately. It no longer guards against a pre-request size collision; it
+	// only measures how urgent the last provider observation already is.
 	compactionGraceHardCeilingRatio = 0.95
 )
 
@@ -83,7 +81,8 @@ func (a *MainAgent) usageDrivenCompactionGraceDefers(snapshot []message.Message)
 }
 
 func compactionGraceHardCeilingReached(decision ctxmgr.AutoCompactDecision) bool {
-	return decision.UsableInputBudget > 0 &&
+	return decision.UsageState == ctxmgr.ContextUsageObserved &&
+		decision.UsableInputBudget > 0 &&
 		float64(decision.EffectiveInputTokens) >= float64(decision.UsableInputBudget)*compactionGraceHardCeilingRatio
 }
 

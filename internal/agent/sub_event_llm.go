@@ -24,6 +24,14 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		log.Debugf("SubAgent: discarding stale LLM response agent=%v result_turn=%v current_turn=%v", s.instanceID, result.turnID, s.currentTurnID())
 		return
 	}
+	if result.modelRef == "" {
+		if client, _ := s.llmSnapshot(); client != nil {
+			result.modelRef = client.RunningModelRef()
+			if result.modelRef == "" {
+				result.modelRef = client.PrimaryModelRef()
+			}
+		}
+	}
 	// A completed request is real worker progress: refresh the heartbeat and
 	// clear the silence-watchdog recovery tally so a healthy round trip never
 	// counts against future watchdog budgets.
@@ -34,6 +42,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	// worker identity with the sticky cursor before any recovery restart: an
 	// attempt that never emitted visible output must not keep defining it.
 	s.syncRunningModelRefToCursorHead()
+	s.invalidateContextUsageForModel(result.modelRef)
 	if executiongate.IsPaused(result.err) {
 		if result.resp == nil {
 			s.preserveInterruptedPartial()
@@ -62,6 +71,9 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			s.continueLLMWithPendingUserMessages()
 			return
 		}
+		if result.requestTimedOut {
+			s.noteMissingContextUsageForModel(result.requestTimedOutModelRef)
+		}
 		if !llm.IsContextLengthExceeded(result.err) && s.recoverTerminalResponse(s.interruptedRequestRecoveryInstruction(), result.err) {
 			return
 		}
@@ -74,7 +86,6 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			// save its partial for three rounds and then discard the fourth.
 			s.preserveInterruptedPartial()
 		}
-		noteMissingUsageAfterLLMTimeout(s.ctxMgr, s.pauseRequestStarted.Load(), result.err)
 		s.sendEvent(Event{
 			Type:    EventAgentError,
 			Payload: result.err,
@@ -272,11 +283,11 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 
 	// Update token usage (does not auto-compact, but tracks stats).
 	// Missing usage freezes one estimate when samples exist, else unknown.
+	var usage message.TokenUsage
 	if resp.Usage != nil {
-		s.ctxMgr.UpdateFromUsage(*resp.Usage)
-	} else {
-		s.ctxMgr.NoteMissingUsage()
+		usage = *resp.Usage
 	}
+	s.updateContextUsageForModel(result.modelRef, usage)
 
 	// Control tool results are as durable as regular tool intents: complete
 	// and escalate may settle the task before any batch dispatcher is reached.

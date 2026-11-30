@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -755,6 +756,15 @@ func isTimeoutLikeError(err error) bool {
 		return true
 	}
 	return errorChainContainsAll(err, "timeout")
+}
+
+func isRequestTimeoutError(err error) bool {
+	if isTimeoutLikeError(err) {
+		return true
+	}
+	apiErr, ok := errors.AsType[*APIError](err)
+	return ok && apiErr != nil &&
+		(apiErr.StatusCode == http.StatusRequestTimeout || apiErr.StatusCode == http.StatusGatewayTimeout)
 }
 
 // isConnectionEstablishmentTimeout reports a net.Error timeout while the client

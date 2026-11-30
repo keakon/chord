@@ -233,7 +233,7 @@ func (g *GeminiProvider) streamGeminiHop(ctx context.Context, frozen geminiFroze
 	if cb != nil {
 		cb(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}})
 	}
-	cr := NewProviderChunkTimeoutReader(reader, g.provider, 20*time.Minute, cancel)
+	cr := NewProviderChunkTimeoutReader(reader, g.provider, 20*time.Minute, cancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	decoder := newLLMSSEReader(cr, cb, geminiContinuationSSEMaxLineBytes, nil)
 	var readErr error

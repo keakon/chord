@@ -415,7 +415,7 @@ func (g *GeminiProvider) CompleteStream(
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, g.provider, DefaultChunkTimeout, streamCancel)
+	cr := NewProviderChunkTimeoutReader(httpResp.Body, g.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	resp, parseErr := parseGeminiSSEStream(cr, traceCB, collector)
 

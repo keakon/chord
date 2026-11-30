@@ -458,7 +458,7 @@ func TestShouldAutoCompactUsageAuthorityNotCanceledByLowerEstimate(t *testing.T)
 	}
 }
 
-func TestShouldAutoCompactUsesPayloadByteCalibrationWhenUsageMissing(t *testing.T) {
+func TestPayloadByteCalibrationDoesNotTriggerAutoCompact(t *testing.T) {
 	m := NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
 	m.RestoreMessages([]message.Message{{Role: "user", Content: strings.Repeat("a", 100)}})
 	m.UpdateFromUsage(message.TokenUsage{InputTokens: 400})
@@ -476,8 +476,8 @@ func TestShouldAutoCompactUsesPayloadByteCalibrationWhenUsageMissing(t *testing.
 	if got := decision.EffectiveInputTokens; got != 1000 {
 		t.Fatalf("EffectiveInputTokens = %d, want 1000", got)
 	}
-	if !decision.ShouldCompact {
-		t.Fatal("expected byte-calibrated estimate to trigger automatic compaction")
+	if decision.ShouldCompact {
+		t.Fatal("estimated context usage must not trigger automatic compaction")
 	}
 }
 
@@ -491,9 +491,8 @@ func TestEffectiveContextTokensMatchesAutoCompactDecision(t *testing.T) {
 	if got, want := m.EffectiveContextTokens(), m.AutoCompactDecision().EffectiveInputTokens; got != want {
 		t.Fatalf("EffectiveContextTokens() = %d, want decision EffectiveInputTokens %d", got, want)
 	}
-	// A response that misses usage freezes one estimate for the request that
-	// just finished; the gauge reads the same frozen value as the trigger, and
-	// later appends move neither.
+	// A response that misses usage freezes one display estimate for the request
+	// that just finished; later appends move neither the gauge nor the trigger.
 	m.Append(message.Message{Role: "tool", Content: strings.Repeat("b", 150)})
 	m.UpdateFromUsage(message.TokenUsage{})
 
@@ -505,7 +504,7 @@ func TestEffectiveContextTokensMatchesAutoCompactDecision(t *testing.T) {
 	}
 }
 
-func TestShouldAutoCompactUsesContextByteCalibrationForToolCalls(t *testing.T) {
+func TestContextByteCalibrationForToolCallsDoesNotTriggerAutoCompact(t *testing.T) {
 	m := NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
 	m.RestoreMessages([]message.Message{{Role: "user", Content: strings.Repeat("a", 100)}})
 	m.UpdateFromUsage(message.TokenUsage{InputTokens: 400})
@@ -517,8 +516,8 @@ func TestShouldAutoCompactUsesContextByteCalibrationForToolCalls(t *testing.T) {
 	if got := decision.EstimatedInputTokens; got != 1000 {
 		t.Fatalf("EstimatedInputTokens = %d, want 1000 from tool-call context bytes", got)
 	}
-	if !decision.ShouldCompact {
-		t.Fatal("expected tool-call context bytes to trigger automatic compaction")
+	if decision.ShouldCompact {
+		t.Fatal("estimated tool-call context usage must not trigger automatic compaction")
 	}
 }
 

@@ -165,15 +165,17 @@ func (c *Client) ResetReplayCompatibility() {
 // CallStatus describes the effective model-routing outcome of the most recent
 // CompleteStream call.
 type CallStatus struct {
-	SelectedModelRef    string
-	RunningModelRef     string
-	RunningAttemptAt    time.Time
-	RunningContextLimit int
-	RunningInputLimit   int
-	FallbackTriggered   bool
-	FallbackReason      string
-	FallbackExhausted   bool
-	ServiceTier         config.ServiceTier
+	SelectedModelRef        string
+	RunningModelRef         string
+	RunningAttemptAt        time.Time
+	RunningContextLimit     int
+	RunningInputLimit       int
+	FallbackTriggered       bool
+	FallbackReason          string
+	FallbackExhausted       bool
+	RequestTimedOut         bool
+	RequestTimedOutModelRef string
+	ServiceTier             config.ServiceTier
 }
 
 // RequestSnapshot keeps the projected messages and currently callable dynamic

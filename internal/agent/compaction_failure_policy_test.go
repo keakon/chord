@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
@@ -138,6 +139,35 @@ func TestIdleAutoCompactionClearsStaleRequestBelowCurrentThreshold(t *testing.T)
 	}
 	if got := a.autoCompactFailureState; got != (autoCompactionFailureState{}) {
 		t.Fatalf("autoCompactFailureState = %+v, want zero value", got)
+	}
+}
+
+func TestIdleAutoCompactionKeepsArmedRequestWithoutObservedUsage(t *testing.T) {
+	t.Parallel()
+	projectRoot := t.TempDir()
+	a := newTestMainAgentWithConfig(t, projectRoot, &config.Config{Context: config.ContextConfig{
+		Compaction: config.CompactionConfig{Threshold: 0.8},
+	}}, nil)
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(10000, 10000, 10000, 0, 0.8)
+	a.ctxMgr.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: strings.Repeat("x", 1000)}})
+	if !a.ctxMgr.UpdateFromUsageForModel(a.llmClient.NextRequestModelRef(), message.TokenUsage{InputTokens: 9000}) {
+		t.Fatal("observed threshold crossing was not recorded")
+	}
+	a.armUsageDrivenAutoCompactRequest()
+	if !a.ctxMgr.NoteMissingUsageForModel(a.llmClient.NextRequestModelRef()) {
+		t.Fatal("missing usage did not produce a model-calibrated estimate")
+	}
+	if got := a.ctxMgr.ContextUsageState(); got != ctxmgr.ContextUsageEstimated {
+		t.Fatalf("usage state = %v, want estimated", got)
+	}
+
+	a.appliedCompactionModelRef = a.mainModelRefLocked()
+	a.maybeRunAutoCompaction()
+	if !a.autoCompactRequested.Load() {
+		t.Fatal("an estimated reading must not revoke a request armed by observed usage")
+	}
+	if a.IsCompactionRunning() {
+		t.Fatal("an estimated reading must not start idle automatic compaction")
 	}
 }
 

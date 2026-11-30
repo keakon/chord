@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/keakon/golog/log"
@@ -23,6 +24,7 @@ type streamTargetAttemptResult struct {
 	pendingRoundWait      roundCoolingWait
 	coolingCause          *keyCooldownCause
 	hadRequestAttempt     bool
+	requestTimedOut       bool
 	roundHadUsableReply   bool
 	skipProvider          bool
 	// Connection evidence accumulates across keys and retries independently
@@ -320,6 +322,8 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 		result.hadRequestAttempt = true
 		timing := &responseTiming{startedAt: time.Now(), tracker: tracker, modelRef: modelRef, report: reportDiscarded}
 		attemptCtx := ctx
+		attemptTimedOut := &atomic.Bool{}
+		attemptSent := &atomic.Bool{}
 		if prepareAttempt != nil {
 			inputBudget := t.inputLimit
 			if hasModelCfg {
@@ -344,6 +348,12 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				windowLimit: max(int64(c.CompactionBudgetForModelRef(modelRef))-observer.reservedInput, 0),
 			})
 		}
+		attemptCtx = WithRequestTimeoutObserver(attemptCtx, func() {
+			attemptTimedOut.Store(true)
+		})
+		attemptCtx = WithRequestStarted(attemptCtx, func() {
+			attemptSent.Store(true)
+		})
 		attemptCtx = context.WithValue(attemptCtx, continuationTargetKey{}, continuationTarget{ref: modelRef, tier: t.serviceTier})
 		// Record the slice the provider will convert. It is the slice the body
 		// cache pins, and completeWithNativeTools may rewrite tools and tuning
@@ -381,6 +391,8 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				tracker.Callback(delta)
 			},
 		)
+		result.requestTimedOut = result.requestTimedOut ||
+			(attemptSent.Load() && (attemptTimedOut.Load() || isRequestTimeoutError(err)))
 		if err != nil || (resp != nil && resp.StopReason == "interrupted") {
 			timing.discard()
 		}

@@ -175,13 +175,10 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 		// Context and token usage belong to a model Chord sent requests to.
 		return ""
 	}
-	// current is the usage-only reading the auto-compaction decision compares
-	// against its threshold: the last observed post-response baseline, the
-	// single frozen estimate when the latest response missed usage, or 0 when
-	// unknown. Unknown renders its zero sentinel without ≈; only frozen
-	// estimates use the marker. Post-response growth never moves the value, so
-	// the gauge reads the same pressure the trigger does, except that
-	// non-current readings never trigger.
+	// current is the usage-only display reading: the latest observed
+	// post-response baseline, a frozen estimate when the latest response missed
+	// usage, or 0 when unknown. Only estimated, stale, or restored readings use
+	// the approximate marker; none can trigger automatic compaction.
 	// percent = current / usable input budget.
 	// Color the Context value and its gauge from the focused agent's pressure
 	// lines: orange once usage reaches the reminder line, red once it reaches
@@ -207,8 +204,8 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 		contextValue := "unknown"
 		if current > 0 || limit > 0 {
 			contextValue = formatTokens(current)
-			switch usageState {
-			case ctxmgr.ContextUsageEstimated:
+			if current > 0 && (usageState == ctxmgr.ContextUsageEstimated ||
+				usageState == ctxmgr.ContextUsageStale || usageState == ctxmgr.ContextUsageRestored) {
 				contextValue = "≈" + contextValue
 			}
 		}

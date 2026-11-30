@@ -329,27 +329,27 @@ func TestRenderInfoPanelFrozenEstimateIsMarkedApproximate(t *testing.T) {
 	}
 }
 
-func TestRenderInfoPanelStaleReadingIsNotMarkedApproximate(t *testing.T) {
+func TestRenderInfoPanelStaleReadingIsMarkedApproximate(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 12_300
 	backend.contextUsageState = ctxmgr.ContextUsageStale
 	m := NewModel(backend)
 
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
-	if len(lines) == 0 || lines[0] != "Context: 12.3k (6%)" {
-		t.Fatalf("a stale reading should retain its last usage without an estimate marker, got %#v", lines)
+	if len(lines) == 0 || lines[0] != "Context: ≈12.3k (6%)" {
+		t.Fatalf("a stale reading should retain its last usage with an approximate marker, got %#v", lines)
 	}
 }
 
-func TestRenderInfoPanelRestoredReadingIsNotMarkedApproximate(t *testing.T) {
+func TestRenderInfoPanelRestoredReadingIsMarkedApproximate(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 12_300
 	backend.contextUsageState = ctxmgr.ContextUsageRestored
 	m := NewModel(backend)
 
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
-	if len(lines) == 0 || lines[0] != "Context: 12.3k (6%)" {
-		t.Fatalf("a restored reading should retain its last usage without an estimate marker, got %#v", lines)
+	if len(lines) == 0 || lines[0] != "Context: ≈12.3k (6%)" {
+		t.Fatalf("a restored reading should retain its last usage with an approximate marker, got %#v", lines)
 	}
 }
 
@@ -364,7 +364,7 @@ func TestRenderInfoPanelRetainedReadingWithoutBudget(t *testing.T) {
 	m.setFocusedAgent("worker-1")
 
 	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
-	want := []string{"Context: 128.0k", "Bytes: 4.0 KB", "Messages: 4"}
+	want := []string{"Context: ≈128.0k", "Bytes: 4.0 KB", "Messages: 4"}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("retained context without a budget should render no percentage or gauge, got %#v, want %#v", lines, want)
 	}

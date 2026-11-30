@@ -78,13 +78,14 @@ type chunkTimeoutDiagnostics interface {
 // (implements net.Error) instead of context.Canceled, so higher-level retry
 // classification can distinguish timeout handling from ordinary cancellation.
 type ChunkTimeoutReader struct {
-	r        io.Reader
-	cancel   func()
-	mu       sync.Mutex
-	timer    *time.Timer
-	timeout  time.Duration
-	fixed    time.Duration
-	timedOut atomic.Bool
+	r         io.Reader
+	cancel    func()
+	mu        sync.Mutex
+	timer     *time.Timer
+	timeout   time.Duration
+	fixed     time.Duration
+	timedOut  atomic.Bool
+	onTimeout func()
 
 	lastReadBytes       int
 	lastReadErr         string
@@ -107,11 +108,14 @@ type ChunkTimeoutReader struct {
 // NewChunkTimeoutReader wraps r with per-chunk deadline enforcement.
 // initialTimeout is the timeout for the first chunk.
 // cancel must cancel the context used for the HTTP request (so the read unblocks).
-func NewChunkTimeoutReader(r io.Reader, initialTimeout time.Duration, cancel func()) *ChunkTimeoutReader {
+func NewChunkTimeoutReader(r io.Reader, initialTimeout time.Duration, cancel func(), onTimeout ...func()) *ChunkTimeoutReader {
 	cr := &ChunkTimeoutReader{
 		r:       r,
 		cancel:  cancel,
 		timeout: initialTimeout,
+	}
+	if len(onTimeout) > 0 {
+		cr.onTimeout = onTimeout[0]
 	}
 	cr.timer = time.AfterFunc(initialTimeout, cr.fireTimeout)
 	return cr
@@ -122,16 +126,16 @@ func NewChunkTimeoutReader(r io.Reader, initialTimeout time.Duration, cancel fun
 // to switch to their built-in slow-phase timeout. Terminal drain may still
 // shorten a provider-level timeout so completed content is not held hostage by
 // optional protocol trailers.
-func NewProviderChunkTimeoutReader(r io.Reader, provider *ProviderConfig, initialTimeout time.Duration, cancel func()) *ChunkTimeoutReader {
+func NewProviderChunkTimeoutReader(r io.Reader, provider *ProviderConfig, initialTimeout time.Duration, cancel func(), onTimeout ...func()) *ChunkTimeoutReader {
 	var cr *ChunkTimeoutReader
 	if provider != nil {
 		if d := provider.StreamIdleTimeout(); d > 0 {
-			cr = NewChunkTimeoutReader(r, d, cancel)
+			cr = NewChunkTimeoutReader(r, d, cancel, onTimeout...)
 			cr.fixed = d
 		}
 	}
 	if cr == nil {
-		cr = NewChunkTimeoutReader(r, initialTimeout, cancel)
+		cr = NewChunkTimeoutReader(r, initialTimeout, cancel, onTimeout...)
 	}
 	if provider != nil {
 		cr.SetTotalTimeout(provider.StreamTotalTimeout())
@@ -162,11 +166,17 @@ func (cr *ChunkTimeoutReader) fireTimeout() {
 	cr.timeoutFiredAt = time.Now()
 	cr.mu.Unlock()
 	cr.timedOut.Store(true)
+	if cr.onTimeout != nil {
+		cr.onTimeout()
+	}
 	cr.cancel()
 }
 
 func (cr *ChunkTimeoutReader) fireTotalTimeout() {
 	cr.totalTimedOut.Store(true)
+	if cr.onTimeout != nil {
+		cr.onTimeout()
+	}
 	cr.cancel()
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
@@ -78,20 +79,21 @@ func (m *Model) pendingQuitFingerprint(now time.Time) string {
 }
 
 type statusBarAgentSnapshot struct {
-	currentRole      string
-	viewingLabel     string
-	viewingColor     string
-	sessionID        string
-	backend          string
-	modelRef         string
-	proxyInUse       bool
-	effectiveTier    config.ServiceTier
-	tokenUsage       message.TokenUsage
-	cost             float64
-	contextCurrent   int
-	contextLimit     int
-	contextReminder  float64
-	contextThreshold float64
+	currentRole        string
+	viewingLabel       string
+	viewingColor       string
+	sessionID          string
+	backend            string
+	modelRef           string
+	proxyInUse         bool
+	effectiveTier      config.ServiceTier
+	tokenUsage         message.TokenUsage
+	cost               float64
+	contextCurrent     int
+	contextLimit       int
+	contextApproximate bool
+	contextReminder    float64
+	contextThreshold   float64
 }
 
 type statusBarInputs struct {
@@ -266,6 +268,9 @@ func (m *Model) statusBarSnapshot() statusBarAgentSnapshot {
 		snap.tokenUsage = m.agent.GetTokenUsage()
 		snap.cost = m.agent.GetSidebarUsageStats().EstimatedCost
 		snap.contextCurrent, snap.contextLimit = m.agent.GetContextStats()
+		usageState := m.agent.GetContextUsageState()
+		snap.contextApproximate = snap.contextCurrent > 0 && (usageState == ctxmgr.ContextUsageEstimated ||
+			usageState == ctxmgr.ContextUsageStale || usageState == ctxmgr.ContextUsageRestored)
 		snap.contextReminder, snap.contextThreshold = m.contextPressureLinesForFocusedModel()
 	} else {
 		snap.viewingLabel = m.computeStatusBarCurrentAgentLabel("")
@@ -492,7 +497,7 @@ func (m *Model) statusBarFingerprint(now time.Time) string {
 	snap := inputs.Snapshot
 	statusActivity := inputs.StatusActivity
 	usage := snap.tokenUsage
-	fmt.Fprintf(&b, "%d|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%t|%t|%t|%t|%t|%s|%s|%s|%s|%s|%t|%t|%d|%d|%d|%d|%f|%d|%d|%f|%f|%t|%d",
+	fmt.Fprintf(&b, "%d|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%t|%t|%t|%t|%t|%s|%s|%s|%s|%s|%t|%t|%d|%d|%d|%d|%f|%d|%d|%t|%f|%f|%t|%d",
 		inputs.Width,
 		inputs.Height,
 		m.mode,
@@ -529,6 +534,7 @@ func (m *Model) statusBarFingerprint(now time.Time) string {
 		snap.cost,
 		snap.contextCurrent,
 		snap.contextLimit,
+		snap.contextApproximate,
 		snap.contextReminder,
 		snap.contextThreshold,
 		snap.proxyInUse,

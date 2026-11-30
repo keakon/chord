@@ -92,6 +92,7 @@ func TestSubAgentCompactionUsesSharedModelThreshold(t *testing.T) {
 			sub.switchModel(client, "worker", mc.Limit.Context)
 			// Discard the system-prompt change to isolate the threshold boundary.
 			sub.ctxMgr.RestoreMessages(messages)
+			reportSubAgentTestUsage(t, sub, client.RunningModelRef(), estimated)
 			prepared := sub.prepareContextForLLM(llmRequestInput{Messages: messages}).Messages
 			if got := len(prepared) < len(messages); got != tc.compact {
 				t.Fatalf("compacted = %v, want %v; message counts = %d/%d", got, tc.compact, len(messages), len(prepared))

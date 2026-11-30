@@ -37,14 +37,13 @@ func TestPressureNoticeRequiresTargetModelUsage(t *testing.T) {
 	}
 }
 
-// The context size behind a pressure notice comes only from usage readings:
-// the observed baseline, the frozen estimate when the latest response missed
-// usage after calibration on the same model. A byte-based
-// request-surface estimate never stands in for a missing sample — without a
-// usable reading the size reads 0 and crosses no line.
+// Pressure notices use same-model provider usage only. A frozen estimate
+// remains available to the gauge, but does not stand in for an observed
+// reading or cross a notice threshold.
 func TestPressureNoticeNeverFallsBackToByteEstimate(t *testing.T) {
 	t.Parallel()
 	a := noticeRequestAgent(t)
+	a.ctxMgr.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: "small request"}})
 	budget := 100000 + a.effectiveCompactionReservedInput()
 	valid := func() (bool, bool) {
 		return a.pressureNoticeValidity("provider/model", budget, a.contextTokensForModel("provider/model"))
@@ -63,14 +62,24 @@ func TestPressureNoticeNeverFallsBackToByteEstimate(t *testing.T) {
 	// The reading, not the request surface, decides: a crossing usage sample
 	// fires on a tiny surface, and a below-line reading stays quiet on a huge
 	// one.
-	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 99000})
+	a.ctxMgr.UpdateFromUsageForModel("provider/model", message.TokenUsage{InputTokens: 99000})
 	a.setUsageObservationModelRef("provider/model")
 	if pressure, upper := valid(); !pressure || !upper {
 		t.Fatal("a crossing usage reading must justify notices on a tiny surface")
 	}
-	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 1000})
+	a.ctxMgr.UpdateFromUsageForModel("provider/model", message.TokenUsage{InputTokens: 1000})
 	if pressure, upper := valid(); pressure || upper {
 		t.Fatal("a below-line usage reading must not justify notices on a huge surface")
+	}
+	a.ctxMgr.Append(message.Message{Role: message.RoleTool, Content: strings.Repeat("expanded context ", 2000)})
+	if !a.ctxMgr.NoteMissingUsageForModel("provider/model") {
+		t.Fatal("precondition: expected a frozen estimate after missing usage")
+	}
+	if a.ctxMgr.ContextUsageState() != ctxmgr.ContextUsageEstimated || a.ctxMgr.EffectiveContextTokens() == 0 {
+		t.Fatal("missing usage should preserve an estimated gauge reading")
+	}
+	if pressure, upper := valid(); pressure || upper {
+		t.Fatal("a frozen estimate must not justify a pressure notice")
 	}
 }
 

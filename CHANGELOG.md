@@ -41,6 +41,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- Context-usage estimates now stay display-only and no longer trigger threshold compaction or pressure notices. The sidebar marks estimates and readings retained across model switches with `≈`; estimates use only the same model's latest reported usage, and a real provider context-length error still follows oversize recovery when automatic compaction is enabled.
 - `chord doctor models` shows the model ID or version reported by the endpoint when available, so you can compare it with the configured name in text or JSON.
 - Session takeover saves in-flight model responses and settles their tools before releasing the session. After confirmation, the target automatically continues work interrupted by the handoff and leaves waiting or stopped tasks alone.
 - Pyright can reuse a virtual environment from another linked Git worktree when the current checkout has none and the Python project's dependency files match. The new worktree needs neither `uv sync` nor an explicit interpreter path.

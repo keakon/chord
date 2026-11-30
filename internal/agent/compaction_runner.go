@@ -17,6 +17,7 @@ import (
 	"github.com/keakon/chord/internal/agent/checkpointfmt"
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/llm"
@@ -241,6 +242,12 @@ func (a *MainAgent) maybeRunAutoCompaction() {
 	// wider window.
 	a.applyModelCompactionConfig()
 	decision := a.ctxMgr.AutoCompactDecision()
+	if decision.UsageState == ctxmgr.ContextUsageEstimated {
+		// The request was armed by an observed threshold crossing. A missing or
+		// retired reading cannot revoke that evidence; wait for provider usage or
+		// an explicit window reset.
+		return
+	}
 	if !decision.ShouldCompact {
 		log.Infof("automatic context compaction request cleared before idle compaction last_input_tokens=%v threshold_tokens=%v input_budget=%v reserved_input=%v usable_input_budget=%v compaction_budget=%v usable_compaction_budget=%v threshold=%v", decision.LastInputTokens, decision.ThresholdTokens, decision.InputBudget, decision.ReservedInput, decision.UsableInputBudget, decision.CompactionBudget, decision.UsableCompactionBudget, decision.Threshold)
 		a.clearUsageDrivenAutoCompactRequest()
@@ -378,9 +385,9 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 		return nil, ctx.Err()
 	}
 
-	index, err := a.nextCompactionIndexForAgent(archiveMeta.sessionDir)
-	if err != nil {
-		return nil, fmt.Errorf("determine compaction index: %w", err)
+	index, indexErr := a.nextCompactionIndexForAgent(archiveMeta.sessionDir)
+	if indexErr != nil {
+		return nil, fmt.Errorf("determine compaction index: %w", indexErr)
 	}
 
 	// head is the filtered archive view; the refs must cover the raw prefix
@@ -391,8 +398,8 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 	}
 	absHistoryMetaPath := compactionHistoryMetaPath(absHistoryPath)
 	transactionID := fmt.Sprintf("%d-%d", planID, index)
-	if err := writeCompactionTransactionManifest(archiveMeta.sessionDir, compactionTransactionManifest{TransactionID: transactionID, SourceFingerprint: sourceFingerprint, ArchivePath: absHistoryPath, ArchiveMetaPath: absHistoryMetaPath, TranscriptIndex: index, Status: compactionTransactionPrepared}); err != nil {
-		return nil, fmt.Errorf("write compaction transaction: %w", err)
+	if manifestErr := writeCompactionTransactionManifest(archiveMeta.sessionDir, compactionTransactionManifest{TransactionID: transactionID, SourceFingerprint: sourceFingerprint, ArchivePath: absHistoryPath, ArchiveMetaPath: absHistoryMetaPath, TranscriptIndex: index, Status: compactionTransactionPrepared}); manifestErr != nil {
+		return nil, fmt.Errorf("write compaction transaction: %w", manifestErr)
 	}
 	// Any failure after the archive is written must remove it: a cancelled
 	// worker otherwise leaves orphan history-*.md / .status.json files behind.

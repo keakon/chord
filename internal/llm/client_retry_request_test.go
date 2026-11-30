@@ -76,6 +76,71 @@ func TestClient_400ErrorTriesFallbackModel(t *testing.T) {
 	}
 }
 
+type requestStartedFailureProvider struct {
+	err error
+}
+
+func (p requestStartedFailureProvider) CompleteStream(
+	ctx context.Context,
+	_, _, _ string,
+	_ []message.Message,
+	_ []message.ToolDefinition,
+	_ int,
+	_ RequestTuning,
+	_ StreamCallback,
+) (*message.Response, error) {
+	markRequestStarted(ctx)
+	return nil, p.err
+}
+
+func TestClientRequestTimeoutStatusAndFallbackModel(t *testing.T) {
+	t.Parallel()
+	for _, statusCode := range []int{408, 504} {
+		t.Run(fmt.Sprint(statusCode), func(t *testing.T) {
+			primaryCfg := testProviderConfigWithKeys("strict", "strict-model", []string{"key-a"})
+			fallbackCfg := testProviderConfig("compatible", "compatible-model")
+			primaryImpl := &recordingProvider{}
+			primaryImpl.calls = []scriptedCall{{
+				err: &APIError{StatusCode: 400, Message: "The `reasoning_content` in the thinking mode must be passed back to the API."},
+			}}
+			fallbackImpl := requestStartedFailureProvider{err: &APIError{StatusCode: statusCode}}
+			client := NewClient(primaryCfg, primaryImpl, "strict-model", 512, "")
+			status := &CallStatus{}
+			_, err := callCompleteStreamWithRetryForTest(
+				client,
+				context.Background(),
+				primaryCfg,
+				primaryImpl,
+				"strict-model",
+				512,
+				RequestTuning{},
+				"",
+				[]message.Message{{Role: message.RoleUser, Content: "hello"}},
+				nil,
+				nil,
+				true,
+				[]FallbackModel{{
+					ProviderConfig: fallbackCfg,
+					ProviderImpl:   fallbackImpl,
+					ModelID:        "compatible-model",
+					MaxTokens:      512,
+				}},
+				1,
+				status,
+			)
+			if err == nil {
+				t.Fatal("expected fallback timeout error")
+			}
+			if !status.RequestTimedOut {
+				t.Fatal("RequestTimedOut = false, want true for HTTP timeout status")
+			}
+			if status.RequestTimedOutModelRef != "compatible/compatible-model" {
+				t.Fatalf("RequestTimedOutModelRef = %q, want compatible/compatible-model", status.RequestTimedOutModelRef)
+			}
+		})
+	}
+}
+
 func TestClientCompleteStreamCompatible400CoolsKeyAndRotates(t *testing.T) {
 	cfg := testCompatibleResponsesProviderConfigWithKeys("gateway", "gpt-test", []string{"k1", "k2"})
 	disableRetryDelayForTest(cfg)

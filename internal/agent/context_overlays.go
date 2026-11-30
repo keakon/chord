@@ -761,6 +761,9 @@ func (a *MainAgent) queueContextPressureReminder(decision ctxmgr.AutoCompactDeci
 		a.armContextPressureNoticeCleanup()
 		return
 	}
+	if decision.UsageState != ctxmgr.ContextUsageObserved {
+		return
+	}
 	if a.contextPressureBelowReminderLine(decision, reminderPct) {
 		// Usage withdrew below the reminder line: the crossing that armed the
 		// request is no longer justified, so the next gate must not start
@@ -809,6 +812,9 @@ func (a *MainAgent) queueContextPressureReminder(decision ctxmgr.AutoCompactDeci
 // "no reminder" as "below the line" (that would disarm a justified
 // usage-driven compaction request).
 func (a *MainAgent) contextPressureBelowReminderLine(decision ctxmgr.AutoCompactDecision, reminderPct float64) bool {
+	if decision.UsageState != ctxmgr.ContextUsageObserved {
+		return false
+	}
 	threshold := decision.Threshold
 	usable := decision.UsableCompactionBudget
 	if threshold <= 0 || usable <= 0 {

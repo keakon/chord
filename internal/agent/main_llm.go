@@ -951,16 +951,18 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 		if errors.Is(err, context.Canceled) {
 			return nil, fmt.Errorf("LLM stream failed: %w", err)
 		}
-		if requestStarted.Load() && isLLMRequestTimeout(err) {
+		callStatus := llmClient.LastCallStatus()
+		if requestStarted.Load() && callStatus.RequestTimedOut {
 			a.modelUpdateMu.Lock()
 			a.llmMu.Lock()
 			if a.llmClient == llmClient {
-				a.ctxMgr.NoteMissingUsage()
+				if a.ctxMgr.NoteMissingUsageForModel(callStatus.RequestTimedOutModelRef) {
+					a.usageObservationModelRef = callStatus.RequestTimedOutModelRef
+				}
 			}
 			a.llmMu.Unlock()
 			a.modelUpdateMu.Unlock()
 		}
-		callStatus := llmClient.LastCallStatus()
 		// If the context is oversized, suspend behind an in-flight compaction or
 		// proactively start oversize-driven compaction when auto compact is enabled.
 		if oversize {
@@ -1031,12 +1033,14 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	currentClient := a.llmClient == llmClient
 	if resp.Usage != nil {
 		if currentClient {
-			a.ctxMgr.UpdateFromUsage(*resp.Usage)
-			a.usageObservationModelRef = callStatus.RunningModelRef
+			if a.ctxMgr.UpdateFromUsageForModel(callStatus.RunningModelRef, *resp.Usage) {
+				a.usageObservationModelRef = callStatus.RunningModelRef
+			}
 		}
 	} else if currentClient {
-		a.ctxMgr.NoteMissingUsage()
-		a.usageObservationModelRef = callStatus.RunningModelRef
+		if a.ctxMgr.NoteMissingUsageForModel(callStatus.RunningModelRef) {
+			a.usageObservationModelRef = callStatus.RunningModelRef
+		}
 	}
 	a.llmMu.Unlock()
 	a.modelUpdateMu.Unlock()

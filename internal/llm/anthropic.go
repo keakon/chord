@@ -461,7 +461,7 @@ func (a *AnthropicProvider) CompleteStream(
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, a.provider, DefaultChunkTimeout, streamCancel)
+	cr := NewProviderChunkTimeoutReader(httpResp.Body, a.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	// Event deltas are trace-only diagnostics: construct them only when a trace
 	// collector will observe them.

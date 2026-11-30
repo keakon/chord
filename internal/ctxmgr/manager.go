@@ -74,6 +74,7 @@ type Manager struct {
 	// missing-usage reading; the planning window may span model switches.
 	observationCalibration []calibrationSample
 	observationRatioCache  float64
+	modelUsageCalibration  map[string]modelUsageCalibration
 	maxTokens              int
 	inputBudget            int
 	compactionBudget       int
@@ -398,6 +399,7 @@ func (m *Manager) RestoreMessages(msgs []message.Message) {
 	m.contextBytes = messageContextBytes(replaced)
 	m.imagePayloadBytes, m.imageEstimateTokens = message.ImagePartAccounting(replaced)
 	m.rebuildToolCallIDIndexLocked()
+	m.modelUsageCalibration = nil
 	m.calibrationInputTokens = 0
 	m.calibrationContextBytes = 0
 	m.calibrationImageTokens = 0
@@ -409,6 +411,7 @@ func (m *Manager) RestoreMessages(msgs []message.Message) {
 		m.observedValid = false
 		m.frozenEstimateTokens = 0
 		m.frozenValid = false
+		m.modelUsageCalibration = nil
 	}
 }
 
@@ -527,12 +530,17 @@ type calibrationSample struct {
 	bytes  int
 }
 
+type modelUsageCalibration struct {
+	inputTokens  int
+	contextBytes int
+	imageTokens  int
+}
+
 // ContextUsageState is the observation state behind the context gauge. observed
 // = latest main response carried usage; estimated = latest missed usage but a
 // frozen calibration estimate exists; stale = a reading retired by a model
 // switch; restored = a persisted display-only reading; unknown = no usable
-// sample: 0. The auto-compaction trigger reads stale as unknown and never
-// triggers on it (see AutoCompactDecision).
+// sample: 0. AutoCompactDecision permits only observed usage to trigger.
 type ContextUsageState string
 
 const (
@@ -586,17 +594,88 @@ func (m *Manager) computeFrozenEstimateLocked() int {
 // an explicit invalidation changes it.
 func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 	m.mu.Lock()
+	m.updateFromUsageLocked(usage)
+	m.mu.Unlock()
+}
+
+// UpdateFromUsageForModel updates the current display reading from a response
+// associated with modelRef. A response with missing prompt usage may only
+// estimate from that model's most recent observed baseline; otherwise the last
+// display value is retained unchanged.
+func (m *Manager) UpdateFromUsageForModel(modelRef string, usage message.TokenUsage) bool {
+	if modelRef == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.accumulateUsageStatsLocked(usage)
+	if _, known := message.ContextPromptTokens(usage); !known {
+		sample, ok := m.modelUsageCalibration[modelRef]
+		if !ok || sample.inputTokens <= 0 {
+			return false
+		}
+		contextBytes := m.estimatorContextBytesLocked()
+		if contextBytes == 0 && m.imageEstimateTokens == 0 {
+			return false
+		}
+		textTokens := max(sample.inputTokens-sample.imageTokens, 0)
+		estimate := m.imageEstimateTokens
+		if sample.contextBytes > 0 && contextBytes > 0 {
+			estimate += int((int64(textTokens) * int64(contextBytes)) / int64(sample.contextBytes))
+		}
+		if estimate <= 0 {
+			return false
+		}
+		m.projection = usageProjection{
+			bytes:      contextBytes,
+			images:     m.imageEstimateTokens,
+			generation: m.historyGeneration,
+		}
+		m.lastInputTokens = 0
+		m.lastTotalContextTokens = 0
+		m.observedValid = false
+		m.frozenEstimateTokens = estimate
+		m.frozenValid = true
+		m.observationStale = false
+		m.restoredReading = false
+		return true
+	}
+
+	m.updateFromUsageLockedWithoutStats(usage)
+	if m.observedValid {
+		if m.modelUsageCalibration == nil {
+			m.modelUsageCalibration = make(map[string]modelUsageCalibration)
+		}
+		inputTokens, _ := message.ContextPromptTokens(usage)
+		m.modelUsageCalibration[modelRef] = modelUsageCalibration{
+			inputTokens:  inputTokens,
+			contextBytes: m.estimatorContextBytesLocked(),
+			imageTokens:  m.imageEstimateTokens,
+		}
+	}
+	return m.observedValid
+}
+
+func (m *Manager) updateFromUsageLocked(usage message.TokenUsage) {
+	m.accumulateUsageStatsLocked(usage)
+	m.updateFromUsageLockedWithoutStats(usage)
+}
+
+func (m *Manager) accumulateUsageStatsLocked(usage message.TokenUsage) {
+	m.stats.InputTokens += usage.InputTokens
+	m.stats.OutputTokens += usage.OutputTokens
+	m.stats.CacheReadTokens += usage.CacheReadTokens
+	m.stats.CacheWriteTokens += usage.CacheWriteTokens
+	m.stats.ReasoningTokens += usage.ReasoningTokens
+}
+
+func (m *Manager) updateFromUsageLockedWithoutStats(usage message.TokenUsage) {
 	m.restoredReading = false
 	m.projection = usageProjection{
 		bytes:      m.estimatorContextBytesLocked(),
 		images:     m.imageEstimateTokens,
 		generation: m.historyGeneration,
 	}
-	m.stats.InputTokens += usage.InputTokens
-	m.stats.OutputTokens += usage.OutputTokens
-	m.stats.CacheReadTokens += usage.CacheReadTokens
-	m.stats.CacheWriteTokens += usage.CacheWriteTokens
-	m.stats.ReasoningTokens += usage.ReasoningTokens
 	if _, known := message.ContextPromptTokens(usage); !known {
 		frozen := m.computeFrozenEstimateLocked()
 		m.lastInputTokens = 0
@@ -610,7 +689,6 @@ func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 			m.frozenEstimateTokens = 0
 			m.frozenValid = false
 		}
-		m.mu.Unlock()
 		return
 	}
 	fullPrompt, _ := message.ContextPromptTokens(usage)
@@ -644,7 +722,6 @@ func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 			}
 		}
 	}
-	m.mu.Unlock()
 }
 
 // NoteMissingUsage records that the latest main response carried no provider
@@ -652,6 +729,12 @@ func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 // records unknown (display 0, never trigger).
 func (m *Manager) NoteMissingUsage() {
 	m.UpdateFromUsage(message.TokenUsage{})
+}
+
+// NoteMissingUsageForModel records a response from modelRef that carried no
+// context usage, using only that model's latest observed byte calibration.
+func (m *Manager) NoteMissingUsageForModel(modelRef string) bool {
+	return m.UpdateFromUsageForModel(modelRef, message.TokenUsage{})
 }
 
 // GetStats returns the cumulative token usage.
@@ -743,6 +826,7 @@ func (m *Manager) RestoreContextReading(tokens int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.clearLastTokenUsageLocked()
+	m.modelUsageCalibration = nil
 	m.observationCalibration = nil
 	m.observationRatioCache = 0
 	m.lastTotalContextTokens = max(tokens, 0)
@@ -774,6 +858,7 @@ func (m *Manager) clearLastTokenUsageLocked() {
 	m.calibrationInputTokens = 0
 	m.calibrationContextBytes = 0
 	m.calibrationImageTokens = 0
+	m.modelUsageCalibration = nil
 }
 
 // InvalidateSizeObservation retires the reading on a model switch. It stays
@@ -881,8 +966,8 @@ type AutoCompactDecision struct {
 // lastReadingLocked returns the last known reading in either frame: the
 // observed baseline when the latest response carried usage, else the frozen
 // estimate, else 0 (unknown). It never includes the live growth estimate:
-// post-response appends must not move the gauge or the trigger until fresh
-// provider usage arrives. Must hold at least an RLock.
+// post-response appends must not move the gauge until another response settles.
+// Must hold at least an RLock.
 func (m *Manager) lastReadingLocked() int {
 	if m.observedValid {
 		return max(m.lastTotalContextTokens, m.lastInputTokens)
@@ -904,8 +989,8 @@ func (m *Manager) observedEffectiveLocked() int {
 	return m.lastReadingLocked()
 }
 
-// usageStateLocked returns the trigger-frame state behind ShouldCompact; stale
-// reads as unknown. Must hold at least an RLock.
+// usageStateLocked returns the observation state; stale reads as unknown.
+// Must hold at least an RLock.
 func (m *Manager) usageStateLocked() ContextUsageState {
 	if m.observationStale {
 		return ContextUsageUnknown
@@ -930,12 +1015,23 @@ func (m *Manager) EffectiveContextTokens() int {
 	return m.lastReadingLocked()
 }
 
+// ObservedContextTokens returns the latest provider-reported context size, or
+// 0 when only an estimate or restored reading is available.
+func (m *Manager) ObservedContextTokens() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.observedValid || m.observationStale {
+		return 0
+	}
+	return m.lastTotalContextTokens
+}
+
 // AutoCompactDecision returns the current automatic compaction threshold inputs.
-// The trigger uses only provider observations (or the single frozen estimate
-// when the latest response missed usage); a stale reading kept for the gauge
-// counts as unknown here. EstimatedInputTokens stays as the live planning
-// estimate for capacity consumers, but ShouldCompact never reads it: unknown
-// (0) never compacts.
+// ShouldCompact uses only provider observations. A frozen estimate may remain
+// available to the gauge and advisory consumers, but never supplies trigger
+// authority; a stale reading kept for the gauge counts as unknown here.
+// EstimatedInputTokens stays as the live planning estimate for capacity
+// consumers.
 func (m *Manager) AutoCompactDecision() AutoCompactDecision {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -952,7 +1048,8 @@ func (m *Manager) AutoCompactDecision() AutoCompactDecision {
 	estimatedInputTokens := m.estimatedInputTokensFromPayloadBytesLocked()
 	effectiveInputTokens := m.observedEffectiveLocked()
 	state := m.usageStateLocked()
-	shouldCompact := m.threshold > 0 && usableCompaction > 0 && effectiveInputTokens > 0 && float64(effectiveInputTokens)/float64(usableCompaction) >= m.threshold
+	shouldCompact := state == ContextUsageObserved && m.threshold > 0 && usableCompaction > 0 &&
+		effectiveInputTokens > 0 && float64(effectiveInputTokens)/float64(usableCompaction) >= m.threshold
 	return AutoCompactDecision{
 		LastInputTokens:        m.lastInputTokens,
 		EstimatedInputTokens:   estimatedInputTokens,

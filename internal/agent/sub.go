@@ -35,10 +35,13 @@ import (
 // The turnID field is used for staleness detection: results from cancelled
 // turns are silently discarded.
 type llmResult struct {
-	resp       *message.Response
-	err        error
-	turnID     uint64
-	requestSeq uint64
+	resp                    *message.Response
+	err                     error
+	turnID                  uint64
+	requestSeq              uint64
+	modelRef                string
+	requestTimedOut         bool
+	requestTimedOutModelRef string
 }
 
 // toolResult carries a single tool execution result back to the event loop.
@@ -120,26 +123,27 @@ type SubAgent struct {
 	// bytes). Both are immutable after construction; resultContractMu guards
 	// only the terminal failure diagnostics, which the run loop writes and the
 	// main event loop reads when the task settles.
-	resultSchema            map[string]any
-	resultSchemaJSON        json.RawMessage
-	resultContractMu        sync.Mutex
-	resultContract          *TaskContractDiagnostics
-	ownerMu                 sync.RWMutex
-	ownerAgentID            string
-	ownerTaskID             string
-	depth                   int
-	joinToOwner             bool
-	delegation              config.DelegationConfig
-	color                   string // optional ANSI color code from agent config for TUI display
-	llmMu                   sync.RWMutex
-	llmClient               *llm.Client
-	lspFollowupSource       LSPFollowupSource
-	stagedLSPFollowup       *lspFollowup
-	stagedLSPFollowupMu     sync.Mutex
-	deferredLSPFollowupMu   sync.Mutex
-	deferredLSPFollowupFrom int
-	deferredLSPFollowup     bool
-	llmRequestInFlight      atomic.Bool
+	resultSchema             map[string]any
+	resultSchemaJSON         json.RawMessage
+	resultContractMu         sync.Mutex
+	resultContract           *TaskContractDiagnostics
+	ownerMu                  sync.RWMutex
+	ownerAgentID             string
+	ownerTaskID              string
+	depth                    int
+	joinToOwner              bool
+	delegation               config.DelegationConfig
+	color                    string // optional ANSI color code from agent config for TUI display
+	llmMu                    sync.RWMutex
+	llmClient                *llm.Client
+	usageObservationModelRef string
+	lspFollowupSource        LSPFollowupSource
+	stagedLSPFollowup        *lspFollowup
+	stagedLSPFollowupMu      sync.Mutex
+	deferredLSPFollowupMu    sync.Mutex
+	deferredLSPFollowupFrom  int
+	deferredLSPFollowup      bool
+	llmRequestInFlight       atomic.Bool
 	// llmRequestSeq counts this agent's LLM request goroutines. It is written
 	// only by the run loop before spawning one, so the goroutine can capture a
 	// stable streaming-segment identity (see StreamSegmentEndedEvent).
@@ -1289,14 +1293,18 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 			return // turn cancelled
 		}
 
+		callStatus := llmClient.LastCallStatus()
+		resultModelRef := callStatus.RunningModelRef
+		if resultModelRef == "" {
+			resultModelRef = llmClient.RunningModelRef()
+		}
+		if resultModelRef == "" {
+			resultModelRef = llmClient.PrimaryModelRef()
+		}
 		// Track usage for cost analytics (mirrors MainAgent.callLLM).
 		if err == nil && resp != nil {
-			callStatus := llmClient.LastCallStatus()
 			selectedRef := llmClient.PrimaryModelRef()
-			runningRef := callStatus.RunningModelRef
-			if runningRef == "" {
-				runningRef = llmClient.RunningModelRef()
-			}
+			runningRef := resultModelRef
 			// Set context limit so the info panel gauge shows correct capacity
 			// when TUI focus is on this SubAgent (mirrors MainAgent.callLLM).
 			if runningRef != "" {
@@ -1351,7 +1359,15 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 		}
 
 		select {
-		case s.llmCh <- &llmResult{resp: resp, err: err, turnID: turn.ID, requestSeq: requestSeq}:
+		case s.llmCh <- &llmResult{
+			resp:                    resp,
+			err:                     err,
+			turnID:                  turn.ID,
+			requestSeq:              requestSeq,
+			modelRef:                resultModelRef,
+			requestTimedOut:         callStatus.RequestTimedOut,
+			requestTimedOutModelRef: callStatus.RequestTimedOutModelRef,
+		}:
 			resultQueued = true
 		case <-s.parentCtx.Done():
 		}
@@ -1387,6 +1403,7 @@ func (s *SubAgent) newSubLLMStreamReducer(turn *Turn, promoteStreamingActivity f
 		turn.noteProducingModelRef(runningRef)
 		prev := strings.TrimSpace(client.RunningModelRef())
 		client.NoteRunningModelRef(runningRef)
+		s.invalidateContextUsageForModel(runningRef)
 		if runningRef == prev {
 			return
 		}
@@ -1504,10 +1521,54 @@ func (s *SubAgent) syncRunningModelRefToCursorHead() {
 	}
 	prev := strings.TrimSpace(client.RunningModelRef())
 	client.NoteRunningModelRef(ref)
+	s.invalidateContextUsageForModel(ref)
 	if ref == prev {
 		return
 	}
 	s.parent.emitToTUI(RunningModelChangedEvent{AgentID: s.instanceID, ProviderModelRef: client.PrimaryModelRef(), RunningModelRef: ref})
+}
+
+func (s *SubAgent) invalidateContextUsageForModel(modelRef string) {
+	s.llmMu.Lock()
+	defer s.llmMu.Unlock()
+	if s.usageObservationModelRef != "" && s.usageObservationModelRef != modelRef {
+		s.ctxMgr.InvalidateSizeObservation()
+		s.usageObservationModelRef = ""
+	}
+}
+
+func (s *SubAgent) updateContextUsageForModel(modelRef string, usage message.TokenUsage) bool {
+	if modelRef == "" {
+		return false
+	}
+	s.llmMu.Lock()
+	defer s.llmMu.Unlock()
+	if s.usageObservationModelRef != "" && s.usageObservationModelRef != modelRef {
+		s.ctxMgr.InvalidateSizeObservation()
+		s.usageObservationModelRef = ""
+	}
+	if !s.ctxMgr.UpdateFromUsageForModel(modelRef, usage) {
+		return false
+	}
+	s.usageObservationModelRef = modelRef
+	return true
+}
+
+func (s *SubAgent) noteMissingContextUsageForModel(modelRef string) bool {
+	if modelRef == "" {
+		return false
+	}
+	s.llmMu.Lock()
+	defer s.llmMu.Unlock()
+	if s.usageObservationModelRef != "" && s.usageObservationModelRef != modelRef {
+		s.ctxMgr.InvalidateSizeObservation()
+		s.usageObservationModelRef = ""
+	}
+	if !s.ctxMgr.NoteMissingUsageForModel(modelRef) {
+		return false
+	}
+	s.usageObservationModelRef = modelRef
+	return true
 }
 
 // ---------------------------------------------------------------------------

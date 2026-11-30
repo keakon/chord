@@ -161,7 +161,7 @@ func (a *MainAgent) applyModelCompactionConfig() {
 	// invalidation above leaves the decision unknown, so a request armed under
 	// the previous window is cleared here: the new window must not be
 	// force-compacted by an old crossing, and it arms again only once a
-	// response supplies usage or a frozen estimate against its own line.
+	// response supplies actual usage against its own line.
 	if modelChanged {
 		if a.contextTokensForModel(modelRef) > 0 && a.ctxMgr.AutoCompactDecision().ShouldCompact {
 			a.armUsageDrivenAutoCompactRequest()

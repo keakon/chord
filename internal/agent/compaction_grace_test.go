@@ -192,6 +192,34 @@ func TestCompactionGraceHardCeilingBypass(t *testing.T) {
 	}
 }
 
+func TestCompactionGraceIgnoresEstimatedHardCeiling(t *testing.T) {
+	t.Parallel()
+	a := graceTestAgent(t, 0.85)
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(1000000, 1000000, 1000000, 0, 0.8)
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("x", 1000)})
+	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 850000})
+	snapshot := a.ctxMgr.Snapshot()
+	if !a.usageDrivenCompactionGraceDefers(snapshot) {
+		t.Fatal("observed threshold crossing must start grace")
+	}
+
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("y", 1000)})
+	a.ctxMgr.NoteMissingUsage()
+	decision := a.ctxMgr.AutoCompactDecision()
+	if decision.UsageState != ctxmgr.ContextUsageEstimated || decision.EffectiveInputTokens < 950000 {
+		t.Fatalf("estimated reading = %d (%v), want an estimate above the hard ceiling", decision.EffectiveInputTokens, decision.UsageState)
+	}
+	if compactionGraceHardCeilingReached(decision) {
+		t.Fatal("estimated usage must not reach the hard ceiling")
+	}
+	if !a.usageDrivenCompactionGraceDefers(snapshot) {
+		t.Fatal("estimated usage must not end an active grace period")
+	}
+	if !a.compactionGraceActive || a.compactionGraceExhausted {
+		t.Fatalf("estimate changed grace state: active=%v exhausted=%v", a.compactionGraceActive, a.compactionGraceExhausted)
+	}
+}
+
 func TestCompactionGraceEndsWhenModelDrivenSettlesWithoutApply(t *testing.T) {
 	t.Parallel()
 	a := graceTestAgent(t, 0.85)

@@ -86,7 +86,7 @@ func (m *Model) appendStatusBarModelPills(pills []string, snap statusBarAgentSna
 		pills = append(pills, currentStyles.PillStyle.Render(formatCost(snap.cost)))
 	}
 
-	ctxStr := formatContextPill(snap.contextCurrent, snap.contextLimit)
+	ctxStr := formatContextPillState(snap.contextCurrent, snap.contextLimit, snap.contextApproximate)
 	if ctxStr != "" {
 		pills = append(pills, renderContextPill(ctxStr, snap.contextCurrent, snap.contextLimit, snap.contextReminder, snap.contextThreshold))
 	}
@@ -100,11 +100,14 @@ func renderStatusBarViewingPill(label, color string) string {
 	return currentStyles.PillStyle.Foreground(lipgloss.Color(color)).Render("◉ " + label)
 }
 
-func formatContextPill(current, limit int) string {
+func formatContextPillState(current, limit int, approximate bool) string {
 	if current == 0 {
 		return ""
 	}
 	tok := formatTokens(current)
+	if approximate {
+		tok = "≈" + tok
+	}
 	if limit <= 0 {
 		return "(" + tok + ")"
 	}

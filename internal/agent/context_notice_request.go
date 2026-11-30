@@ -132,7 +132,7 @@ func (a *MainAgent) contextTokensForModel(modelRef string) int {
 	if modelRef == "" || modelRef != a.usageObservationModelRef {
 		return 0
 	}
-	return a.ctxMgr.EffectiveContextTokens()
+	return a.ctxMgr.ObservedContextTokens()
 }
 
 func (a *MainAgent) pressureNoticeValidity(modelRef string, compactionBudget, tokens int) (pressure, compaction bool) {

@@ -11,9 +11,29 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 )
+
+func configureSubAgentTestContext(t *testing.T, sub *SubAgent, contextBudget, inputBudget, compactionBudget int) string {
+	t.Helper()
+	provider := llm.NewProviderConfig("sample", config.ProviderConfig{
+		Type:   config.ProviderTypeMessages,
+		Models: map[string]config.ModelConfig{"context-test": {}},
+	}, []string{"key"})
+	client := llm.NewClient(provider, stubProvider{}, "context-test", 1024, "")
+	sub.switchModel(client, "context-test", 0)
+	sub.ctxMgr.SetTokenBudgets(contextBudget, inputBudget, compactionBudget, 0)
+	return client.RunningModelRef()
+}
+
+func reportSubAgentTestUsage(t *testing.T, sub *SubAgent, modelRef string, inputTokens int) {
+	t.Helper()
+	if !sub.updateContextUsageForModel(modelRef, message.TokenUsage{InputTokens: inputTokens}) {
+		t.Fatalf("failed to record observed context usage for %q", modelRef)
+	}
+}
 
 func TestSubAgentContextLengthRecoveryCompressesAndRetriesOnce(t *testing.T) {
 	t.Parallel()
@@ -31,7 +51,7 @@ func TestSubAgentContextLengthRecoveryCompressesAndRetriesOnce(t *testing.T) {
 
 	parent, sub := newMixedBatchTestSubAgent(t)
 	parent.globalConfig = config.DefaultConfig()
-	parent.globalConfig.Context.Compaction.Threshold = 0
+	parent.globalConfig.Context.Compaction.Threshold = 0.5
 	// The test drives the LLM loop by hand, so give the turn its own cancellable
 	// context: the join at the end must be able to abort the request the
 	// SubAgent issues after a plain-text reply.
@@ -126,9 +146,6 @@ func TestSubAgentProactiveContextCompressionRecordsReductionStats(t *testing.T) 
 	sub.ownerAgentID = "main"
 	parent.globalConfig = config.DefaultConfig()
 	parent.globalConfig.Context.Compaction.Threshold = 0.5
-	sub.llmClient.Close()
-	sub.llmClient = nil // This test supplies its own token budgets.
-	sub.ctxMgr.SetTokenBudgets(3000, 2400, 2400, 0)
 	messages := []message.Message{{Role: message.RoleUser, Content: sub.taskDesc}}
 	for range 12 {
 		messages = append(messages,
@@ -137,6 +154,10 @@ func TestSubAgentProactiveContextCompressionRecordsReductionStats(t *testing.T) 
 		)
 	}
 	sub.ctxMgr.RestoreMessages(messages)
+	estimated := estimateMessagesTokens(sub.ctxMgr, messages)
+	modelRef := configureSubAgentTestContext(t, sub, 3000, 2400, 2400)
+	sub.ctxMgr.RestoreMessages(messages)
+	reportSubAgentTestUsage(t, sub, modelRef, estimated)
 	sub.setCompactionTransient("Context checkpoint not applied: stale outcome.")
 
 	prepared := sub.prepareContextForLLM(llmRequestInput{Messages: messages}).Messages
@@ -156,6 +177,13 @@ func TestSubAgentProactiveContextCompressionRecordsReductionStats(t *testing.T) 
 	}
 	if len(prepared) < 2 || !prepared[0].IsCompactionSummary || prepared[1].IsCompactionSummary {
 		t.Fatal("proactive compression must put the checkpoint first")
+	}
+	if got := sub.GetContextUsageState(); got != ctxmgr.ContextUsageUnknown {
+		t.Fatalf("context usage state after compaction = %v, want unknown until the next provider response", got)
+	}
+	preparedAgain := sub.prepareContextForLLM(llmRequestInput{Messages: prepared}).Messages
+	if len(preparedAgain) != len(prepared) {
+		t.Fatalf("second request preparation changed message count after compaction: %d -> %d", len(prepared), len(preparedAgain))
 	}
 	foundCheckpoint := false
 	for _, msg := range prepared {
@@ -203,18 +231,18 @@ func TestSubAgentCompactionSeparatesFixedThresholdFromRequestSafety(t *testing.T
 		fixedScale int
 		requestPct int
 		compact    bool
+		observed   bool
 	}{
-		{"fixed threshold crossed with roomy request", 1, 400, true},
-		{"below fixed threshold and request limit", 4, 200, false},
-		{"request limit exceeded below fixed threshold", 4, 75, true},
+		{"fixed threshold crossed with roomy request", 1, 400, true, true},
+		{"below fixed threshold and request limit", 4, 200, false, true},
+		{"request limit exceeded below fixed threshold", 4, 75, true, true},
+		{"estimated usage is display-only", 2, 400, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, sub := newMixedBatchTestSubAgent(t)
 			t.Cleanup(sub.cancel)
 			parent.globalConfig = config.DefaultConfig()
 			parent.globalConfig.Context.Compaction.Threshold = 0.5
-			sub.llmClient.Close()
-			sub.llmClient = nil // This test supplies its own token budgets.
 			messages := []message.Message{{Role: message.RoleUser, Content: "task"}}
 			for range 12 {
 				messages = append(messages,
@@ -224,7 +252,11 @@ func TestSubAgentCompactionSeparatesFixedThresholdFromRequestSafety(t *testing.T
 			}
 			sub.ctxMgr.RestoreMessages(messages)
 			estimated := estimateMessagesTokens(sub.ctxMgr, messages)
-			sub.ctxMgr.SetTokenBudgets(estimated*5, estimated*tc.requestPct/100, estimated*tc.fixedScale, 0)
+			modelRef := configureSubAgentTestContext(t, sub, estimated*5, estimated*tc.requestPct/100, estimated*tc.fixedScale)
+			sub.ctxMgr.RestoreMessages(messages)
+			if tc.observed {
+				reportSubAgentTestUsage(t, sub, modelRef, estimated)
+			}
 			prepared := sub.prepareContextForLLM(llmRequestInput{Messages: messages}).Messages
 			if got := len(prepared) < len(messages); got != tc.compact {
 				t.Fatalf("compacted = %v, want %v; messages before/after = %d/%d", got, tc.compact, len(messages), len(prepared))
@@ -233,12 +265,52 @@ func TestSubAgentCompactionSeparatesFixedThresholdFromRequestSafety(t *testing.T
 	}
 }
 
+func TestSubAgentContextLengthRecoveryDisabledThreshold(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	parent.globalConfig = config.DefaultConfig()
+	parent.globalConfig.Context.Compaction.Threshold = 0
+	sub.ctxMgr.SetTokenBudgets(12000, 10000, 10000, 0)
+	if sub.recoverFromContextLength(&llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}) {
+		t.Fatal("disabled automatic compaction must reject context-length recovery")
+	}
+}
+
+func TestSubAgentTimeoutRecordsMissingUsageBeforeTerminalRecovery(t *testing.T) {
+	t.Parallel()
+	_, sub := newMixedBatchTestSubAgent(t)
+	sub.parent.globalConfig = config.DefaultConfig()
+	ctx, cancel := context.WithCancel(sub.parentCtx)
+	sub.turn.Ctx = ctx
+	messages := []message.Message{{Role: message.RoleUser, Content: strings.Repeat("task ", 200)}}
+	sub.ctxMgr.RestoreMessages(messages)
+	modelRef := configureSubAgentTestContext(t, sub, 12000, 10000, 10000)
+	sub.ctxMgr.RestoreMessages(messages)
+	reportSubAgentTestUsage(t, sub, modelRef, 1000)
+	sub.ctxMgr.Append(message.Message{Role: message.RoleTool, Content: strings.Repeat("result ", 200)})
+
+	sub.handleLLMResponse(&llmResult{
+		turnID:                  sub.turn.ID,
+		modelRef:                modelRef,
+		requestTimedOut:         true,
+		requestTimedOutModelRef: modelRef,
+		err:                     context.DeadlineExceeded,
+	})
+	if got := sub.GetContextUsageState(); got != ctxmgr.ContextUsageEstimated {
+		t.Fatalf("context usage state after timeout = %v, want estimated before terminal recovery", got)
+	}
+
+	cancel()
+	sub.llmWG.Wait()
+}
+
 func TestSubAgentContextLengthRecoveryIsBounded(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
 	sub.ctxMgr.SetTokenBudgets(12000, 10000, 10000, 0)
 	sub.turn.SubAgentContextRecoveryCount = 1
-	err := &llm.ContextLengthExceededError{ProviderMessage: "too long"}
+	err := &llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}
 	if sub.recoverFromContextLength(err) {
 		t.Fatal("second context recovery attempt should be rejected")
 	}
@@ -259,6 +331,8 @@ func TestSubAgentContextLengthRecoveryIsBounded(t *testing.T) {
 func TestSubAgentContextLengthRecoveryPreservesToolPairs(t *testing.T) {
 	t.Parallel()
 	_, sub := newMixedBatchTestSubAgent(t)
+	sub.parent.globalConfig = config.DefaultConfig()
+	sub.parent.globalConfig.Context.Compaction.Threshold = 0.5
 	ctx, cancel := context.WithCancel(sub.parentCtx)
 	defer cancel()
 	sub.turn.Ctx = ctx
@@ -272,7 +346,7 @@ func TestSubAgentContextLengthRecoveryPreservesToolPairs(t *testing.T) {
 		)
 	}
 	sub.ctxMgr.RestoreMessages(messages)
-	if !sub.recoverFromContextLength(&llm.ContextLengthExceededError{ProviderMessage: "too long"}) {
+	if !sub.recoverFromContextLength(&llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}) {
 		t.Fatal("recoverFromContextLength() = false, want true")
 	}
 	if _, dropped := message.RepairOrphanToolResults(sub.ctxMgr.Snapshot()); dropped != 0 {

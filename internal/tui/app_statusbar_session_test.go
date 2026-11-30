@@ -107,14 +107,17 @@ func TestRenderStatusBarOmitsShortHelp(t *testing.T) {
 }
 
 func TestFormatContextPillOmitsZeroCurrent(t *testing.T) {
-	if got := formatContextPill(0, 0); got != "" {
-		t.Fatalf("formatContextPill(0,0) = %q, want empty", got)
+	if got := formatContextPillState(0, 0, false); got != "" {
+		t.Fatalf("formatContextPillState(0,0,false) = %q, want empty", got)
 	}
-	if got := formatContextPill(0, 128_000); got != "" {
-		t.Fatalf("formatContextPill(0,limit) = %q, want empty", got)
+	if got := formatContextPillState(0, 128_000, false); got != "" {
+		t.Fatalf("formatContextPillState(0,limit,false) = %q, want empty", got)
 	}
-	if got := formatContextPill(1000, 128_000); got == "" || !strings.Contains(got, "1.0k") {
-		t.Fatalf("formatContextPill(1000,128000) = %q, want non-empty with token count", got)
+	if got := formatContextPillState(1000, 128_000, false); got == "" || !strings.Contains(got, "1.0k") {
+		t.Fatalf("formatContextPillState(1000,128000,false) = %q, want non-empty with token count", got)
+	}
+	if got := formatContextPillState(1000, 128_000, true); !strings.Contains(got, "≈1.0k") {
+		t.Fatalf("formatContextPillState() = %q, want approximate token count", got)
 	}
 }
 

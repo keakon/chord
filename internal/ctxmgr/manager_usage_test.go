@@ -21,6 +21,9 @@ func TestObservedBaselineDoesNotGrowWithAppends(t *testing.T) {
 	if got := m.EffectiveContextTokens(); got != 400 {
 		t.Fatalf("EffectiveContextTokens() = %d, want the observed 400", got)
 	}
+	if got := m.ObservedContextTokens(); got != 400 {
+		t.Fatalf("ObservedContextTokens() = %d, want the observed 400", got)
+	}
 	if m.ShouldAutoCompact() {
 		t.Fatal("400 tokens under an 800-token line must not trigger")
 	}
@@ -50,6 +53,9 @@ func TestModelSwitchRetiresObservationAndCalibration(t *testing.T) {
 	}
 	if got := m.EffectiveContextTokens(); got != 900000 {
 		t.Fatalf("EffectiveContextTokens() = %d, want stale display 900000", got)
+	}
+	if got := m.ObservedContextTokens(); got != 0 {
+		t.Fatalf("ObservedContextTokens() = %d, want 0 after model switch", got)
 	}
 	if decision := m.AutoCompactDecision(); decision.UsageState != ContextUsageUnknown || decision.EffectiveInputTokens != 0 || decision.ShouldCompact {
 		t.Fatalf("stale switch reading influenced compaction: %+v", decision)
@@ -187,6 +193,9 @@ func TestMixedMissingUsageKeepsSameModelCalibration(t *testing.T) {
 	if got := m.ContextUsageState(); got != ContextUsageEstimated {
 		t.Fatalf("usage state after a calibrated response misses usage = %v, want estimated", got)
 	}
+	if got := m.ObservedContextTokens(); got != 0 {
+		t.Fatalf("ObservedContextTokens() = %d, want 0 for an estimated reading", got)
+	}
 }
 
 // A durable context rewrite drops the stale reading too: the messages it
@@ -216,6 +225,9 @@ func TestRestoreContextReadingIsDisplayOnly(t *testing.T) {
 	}
 	if got := m.EffectiveContextTokens(); got != 950 {
 		t.Fatalf("reading=%d", got)
+	}
+	if got := m.ObservedContextTokens(); got != 0 {
+		t.Fatalf("ObservedContextTokens() = %d, want 0 for a restored reading", got)
 	}
 	if d := m.AutoCompactDecision(); d.ShouldCompact || d.EffectiveInputTokens != 0 {
 		t.Fatalf("decision=%+v", d)
@@ -253,5 +265,50 @@ func TestMissingUsageWithoutSamplesStaysUnknown(t *testing.T) {
 	}
 	if decision.ShouldCompact {
 		t.Fatal("unknown usage must never trigger automatic compaction")
+	}
+}
+
+func TestModelUsageCalibrationIsIsolatedAndEstimateDisplayOnly(t *testing.T) {
+	m := NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
+	m.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: strings.Repeat("a", 100)}})
+	if !m.UpdateFromUsageForModel("provider/model-a", message.TokenUsage{InputTokens: 400}) {
+		t.Fatal("model A usage was not recorded")
+	}
+
+	m.InvalidateSizeObservation()
+	if m.NoteMissingUsageForModel("provider/model-b") {
+		t.Fatal("model B must not estimate from model A usage")
+	}
+	if got := m.ContextUsageState(); got != ContextUsageStale {
+		t.Fatalf("usage state after model B misses usage = %v, want stale", got)
+	}
+	if got := m.EffectiveContextTokens(); got != 400 {
+		t.Fatalf("model A reading after model B misses usage = %d, want retained 400", got)
+	}
+
+	m.Append(message.Message{Role: message.RoleTool, Content: strings.Repeat("b", 100)})
+	if !m.NoteMissingUsageForModel("provider/model-a") {
+		t.Fatal("model A should estimate from its own previous usage")
+	}
+	if got := m.EffectiveContextTokens(); got != 800 {
+		t.Fatalf("model A frozen estimate = %d, want 800", got)
+	}
+	if decision := m.AutoCompactDecision(); decision.ShouldCompact {
+		t.Fatalf("frozen estimate must not trigger compaction: %+v", decision)
+	}
+
+	m.InvalidateSizeObservation()
+	if !m.UpdateFromUsageForModel("provider/model-b", message.TokenUsage{InputTokens: 600}) {
+		t.Fatal("model B usage was not recorded")
+	}
+	m.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("c", 200)})
+	if !m.NoteMissingUsageForModel("provider/model-b") {
+		t.Fatal("model B should estimate from its own previous usage")
+	}
+	if got := m.EffectiveContextTokens(); got != 1200 {
+		t.Fatalf("model B frozen estimate = %d, want 1200", got)
+	}
+	if decision := m.AutoCompactDecision(); decision.ShouldCompact {
+		t.Fatalf("model B estimate must not trigger compaction: %+v", decision)
 	}
 }

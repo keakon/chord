@@ -25,8 +25,12 @@ func noticeTestSubAgent(t *testing.T, reminder float64) (*MainAgent, *SubAgent) 
 }
 
 func deliverSubPressureReminder(t *testing.T, sub *SubAgent, requestSeq uint64) {
+	deliverSubPressureReminderForModel(t, sub, "", requestSeq)
+}
+
+func deliverSubPressureReminderForModel(t *testing.T, sub *SubAgent, modelRef string, requestSeq uint64) {
 	t.Helper()
-	if sub.observeSubContextPressure("", 4500, 10000, 0.5, 8000) {
+	if sub.observeSubContextPressure(modelRef, 4500, 10000, 0.5, 8000) {
 		t.Fatal("approaching usage must not defer compaction")
 	}
 	notice, ok := sub.stagedContextNoticeOverlay()
@@ -120,12 +124,12 @@ func TestSubAgentContextPressureAbruptCrossingBypassesGraceWithWarning(t *testin
 func TestSubAgentPrepareContextAbruptCrossingCompactsAndKeepsWarning(t *testing.T) {
 	t.Parallel()
 	_, sub := noticeTestSubAgent(t, 0.4)
-	sub.llmClient.Close()
-	sub.llmClient = nil
 	messages := workerCompactionHistory()
 	sub.ctxMgr.RestoreMessages(messages)
 	estimated := estimateMessagesTokens(sub.ctxMgr, messages)
-	sub.ctxMgr.SetTokenBudgets(estimated*2, estimated*2, estimated*10/6, 0)
+	modelRef := configureSubAgentTestContext(t, sub, estimated*2, estimated*2, estimated*10/6)
+	sub.ctxMgr.RestoreMessages(messages)
+	reportSubAgentTestUsage(t, sub, modelRef, estimated)
 
 	prepared := sub.prepareContextForLLM(llmRequestInput{Messages: messages}).Messages
 	if len(prepared) >= len(messages) {
@@ -324,16 +328,17 @@ func TestSubAgentContextNoticeEmitPersistsRowAndEmitsEvent(t *testing.T) {
 func TestSubAgentPrepareContextDefersCompactionDuringGrace(t *testing.T) {
 	t.Parallel()
 	_, sub := noticeTestSubAgent(t, 0.4)
-	sub.llmClient.Close()
-	sub.llmClient = nil // This test supplies its own token budgets.
 	messages := workerCompactionHistory()
 	sub.ctxMgr.RestoreMessages(messages)
-	deliverSubPressureReminder(t, sub, 1)
-	messages = sub.ctxMgr.Snapshot()
 	estimated := estimateMessagesTokens(sub.ctxMgr, messages)
+	modelRef := configureSubAgentTestContext(t, sub, estimated*2, estimated*2, estimated*10/6)
+	sub.ctxMgr.RestoreMessages(messages)
+	deliverSubPressureReminderForModel(t, sub, modelRef, 1)
+	messages = sub.ctxMgr.Snapshot()
+	observed := estimateMessagesTokens(sub.ctxMgr, messages)
 	// usage ≈ 0.6 of the compaction budget (threshold 0.5), safely below the
 	// 0.95 hard ceiling of the request budget.
-	sub.ctxMgr.SetTokenBudgets(estimated*2, estimated*2, estimated*10/6, 0)
+	reportSubAgentTestUsage(t, sub, modelRef, observed)
 
 	prepared := sub.prepareContextForLLM(llmRequestInput{Messages: messages}).Messages
 	if len(prepared) != len(messages) {

@@ -47,7 +47,7 @@ is unaffected and always holds the full, untrimmed original.
 
 Compaction summaries are based on user requests, visible replies, and execution records; independent thinking is excluded from the summary input. Analysis and decision rationale already written in assistant replies remain included. Summaries may omit details; consult the history archive when you need to verify them.
 
-Automatic compaction primarily uses input usage reported by the provider, and falls back to one estimate frozen from recent trusted usage when a response omits it. After the threshold is reached, it normally starts before the next model request, not merely because a response ended. Compaction already in progress can finish and apply its result safely. A request paused for exceeding the context limit resumes after compaction.
+Automatic compaction uses only input usage reported by the provider. A response without usage can leave the last reading visible or show a byte-calibrated estimate from that model's most recent usage, marked `≈`; estimates never trigger threshold compaction. After actual usage reaches the threshold, compaction normally starts before the next model request, not merely because a response ended. A real provider context-length error also starts oversize-recovery compaction when automatic compaction is enabled. With `threshold: 0`, Chord stops and reports the error instead. Compaction already in progress can finish and apply its result safely.
 
 ## Context compaction
 
@@ -100,14 +100,13 @@ through `<<:`. There is no `context.compaction.models` map.
 Main agents and SubAgents share the effective compaction threshold: explicit
 model settings take precedence over explicit global settings, catalog
 recommendations and the built-in default. SubAgents resolve the threshold and
-budgets from the current model-pool cursor before each request, using local
-token estimates and a lightweight checkpoint. A threshold of `0` disables
-proactive compaction for both agent types. SubAgents also recover from
-provider context-length errors; the main agent stops oversized requests and
-suggests `/compact`. `reminder` drives the pressure reminders for both agent
-types when `model_driven` is enabled — a SubAgent measures usage with local
-token estimates instead of provider usage and receives the same approaching
-and reached notices. The
+budgets from the current model-pool cursor before each request. Both agent
+types use provider-reported usage for threshold compaction and pressure
+notices; local estimates are display-only. A threshold of `0` disables
+automatic compaction. When enabled, SubAgents and the main agent recover from
+real provider context-length errors; when disabled, the request stops and the
+error is reported. `reminder` drives pressure reminders for both agent types
+when `model_driven` is enabled. The
 Haiku 5.5 profile recommends `threshold: 0.10` and `reminder: 0.08`: compaction
 near 87K tokens and main-agent reminders near 70K for small tasks and subtasks.
 This is not a hard billing cap that guarantees prompts below 100K.
@@ -124,20 +123,18 @@ When you view a built-in SubAgent's transcript after its runtime is released,
 the sidebar shows its last saved context reading with `≈`, without a
 percentage or gauge. If no reading was saved, the sidebar shows `unknown`.
 
-The context size behind these threshold decisions comes from provider-reported usage: the latest
-response's usage when it carries one; otherwise a frozen estimate calibrated
-from a trusted usage sample previously reported by the active model. After a
-switch or fallback to a different model, Chord does not use the previous
-model's reading as an estimate for the new model. Until the new model reports
-actual usage, its context usage is unknown; if its first response omits usage,
-it remains unknown. Later responses without usage can use the existing frozen
-estimate after that same model has reported a trusted sample. A restored
-session follows the separate handling described below. With no usable sample
-for the active model, context pressure is unknown and crosses no line, so
-Chord sends neither a reminder nor automatic compaction, no matter how large
-the pasted or assembled request is. The one exception is a real
-context-length error from the provider, which forces compaction regardless of
-any local measurement.
+The context size behind threshold decisions comes only from provider-reported
+usage for the active model. A successful response without usage may be shown
+using a byte-scaled estimate based on that model's latest actual usage; a real
+request timeout may use the same estimate. The estimate is display-only and
+does not trigger threshold compaction or pressure notices. If the active model
+has no usage sample, Chord keeps the prior reading without estimating from a
+different model; an empty session with no reading shows an exact `0`. After a
+model switch, the previous model's reading remains visible with `≈` until the
+new model reports usage. Restored readings are also display-only and marked
+`≈`. A real provider context-length error is handled separately: automatic
+compaction recovers and retries when enabled; with `threshold: 0`, Chord stops
+and reports the error.
 
 With model-driven compaction enabled, Chord can also remind the main agent at
 a candidate stage boundary: a newly delivered task-completion report or a
@@ -189,7 +186,7 @@ While model-driven compaction is enabled (`compact_context` visible), the first 
 
 Pressure notifications have two thresholds: the reminder line and the automatic-compaction line. Each threshold adds one persistent notice, retained in the conversation and displayed as a card. Grace and compaction startup share the upper-threshold notice; later requests reuse the history without adding reminders or countdowns. One request never stacks two pressure notices: the highest applicable level is injected (manual `/compact` instruction, then the threshold warning, then the grace countdown, then the reminder), while notices already delivered keep replaying from the conversation until their own invalidation.
 
-Request reduction only permits reconsidering a notice when it changes the prefix before that notice. Chord then re-derives the notice levels from the current usage reading; changes after a notice leave it in place. When switching or falling back to a different model, Chord withdraws notices based on the previous model's reading and does not issue a reminder or `COMPACT WARNING` from that reading. Pressure remains unknown until the new model reports actual usage; Chord then evaluates notices against that usage and the new model's thresholds. A missing usage field in the new model's first response leaves pressure unknown. A restored session follows its separate display-only handling below. Estimates select notifications only; they do not trigger automatic compaction.
+Request reduction only permits reconsidering a notice when it changes the prefix before that notice. Chord then re-derives the notice levels from the current usage reading; changes after a notice leave it in place. When switching or falling back to a different model, Chord withdraws notices based on the previous model's reading and does not issue a reminder or `COMPACT WARNING` from that reading. Pressure remains unknown until the new model reports actual usage; Chord then evaluates notices against that usage and the new model's thresholds. A missing usage field in the new model's first response leaves pressure unknown. A restored session follows its separate display-only handling below. Estimates do not select pressure notices or trigger automatic compaction.
 
 The grace is skipped or cut short once usage reaches 95% of the usable input budget (a single batch that pulled in large tool output cannot ride the grace into a provider oversize rejection) and ends as soon as a model-driven request settles without applying (skip / failure / cancel) after the crossing: the model already took its shot, so the safety net takes over on the next gate. A request that settled while usage was still below the threshold does not spend the grace. The grace is spent once per window; any durable apply, session switch, restore, or model change starts a fresh window.
 
@@ -354,8 +351,8 @@ answered `compact_context` call; an abrupt crossing warns and starts
 deterministic compaction immediately. Each notice is stored as a durable
 context notice and shown as a card attributed to the emitting SubAgent. The
 headless `context_notice` event carries the same worker ID in
-`target_agent_id`. Usage is measured with the worker's local token estimates
-rather than provider usage. Proactive, oversize-recovery, and model-driven
+`target_agent_id`. Threshold compaction and pressure notices use provider-
+reported usage; local estimates are display-only. Proactive, oversize-recovery, and model-driven
 compaction all end the window, remove old notice rows, and rebuild the
 worker's view. With `model_driven` disabled or the tool denied, SubAgent
 compaction stays fully runtime-owned.
@@ -374,9 +371,9 @@ Provider usage is the authority for this automatic trigger. Chord does not use l
 
 There is one fallback for missing usage: after Chord receives a trusted non-zero `input_tokens` sample, it records the context-contributing message byte size for that sample, including content plus replayed tool-call arguments, thinking blocks, and reasoning text.
 
-If a later response omits usage or reports zero, Chord scales that sample by the byte ratio, freezes the result as that request's estimate, and can trigger automatic compaction when it reaches `threshold`. The frozen value does not grow with messages appended afterwards: only the next response or an applied compaction replaces it. The sidebar shows it as `≈` to mark it as an estimate, while a session with no trusted sample yet stays at `0` and never triggers from it. This byte-calibrated estimate is only an early compaction signal; it is not used for billing or as an exact context-window measurement.
+If a later response omits usage, Chord scales the active model's latest actual usage by the ratio between the recorded and current context-contributing message bytes. It freezes the result for display and marks it `≈`; the estimate does not trigger automatic compaction or pressure notices. Without a sample for that model, the reading stays unchanged, and an empty session remains at exact `0`. The frozen value does not grow with later appends; another response or an applied compaction replaces it. Estimates are not used for billing or as exact context-window measurements.
 
-Switching models retires the previous reading for context-pressure decisions: it is not used as an estimate against the new model's budget or thresholds. The sidebar may keep showing that reading, marked `≈`, as a historical value until a new response replaces it; it cannot trigger pressure notices or automatic compaction for the new model. A response with actual usage supplies the new reading. If the new model's first response omits usage, its pressure state remains unknown; a later response without usage can use a frozen byte-calibrated estimate only after that model has reported a trusted sample. A failing request after the switch does not supply a new reading. Restoring a session also keeps its saved reading for display only, marked `≈`; it cannot trigger pressure notices or automatic compaction until a new response replaces it.
+Switching models keeps the previous reading visible with `≈`, but never uses it as the new model's sample or to trigger pressure notices or automatic compaction. Once the new model reports usage, a later response without usage can be estimated from that model's own latest sample. A missing reading is not replaced with a cross-model estimate. Restoring a session also keeps its saved reading for display only, marked `≈`; it cannot trigger pressure notices or automatic compaction. Real provider context-length errors use the separate oversize-recovery path when automatic compaction is enabled.
 
 **Additional fixed headroom example (only when needed)**:
 

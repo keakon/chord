@@ -1010,7 +1010,7 @@ func (r *ResponsesProvider) sendAndParse(
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, r.provider, DefaultChunkTimeout, streamCancel)
+	cr := NewProviderChunkTimeoutReader(httpResp.Body, r.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	visibleReasoningText := responsesVisibleReasoningText(r.provider, model)
 	resp, _, parseErr := parseResponsesSSEWithOutputItemsAndTurnState(cr, cb, collector, turnState, turnStateIdentity, freeform, hosted != nil || captureNative, visibleReasoningText)

@@ -5,6 +5,22 @@ import (
 )
 
 type requestDispatchContextKey struct{}
+type requestTimeoutObserverContextKey struct{}
+
+type requestTimeoutObserver struct {
+	onTimeout func()
+}
+
+func WithRequestTimeoutObserver(ctx context.Context, onTimeout func()) context.Context {
+	return context.WithValue(ctx, requestTimeoutObserverContextKey{}, requestTimeoutObserver{onTimeout: onTimeout})
+}
+
+func NotifyRequestTimedOut(ctx context.Context) {
+	observer, ok := ctx.Value(requestTimeoutObserverContextKey{}).(requestTimeoutObserver)
+	if ok && observer.onTimeout != nil {
+		observer.onTimeout()
+	}
+}
 
 // RequestDispatch records adapter evidence on the request goroutine. An
 // untracked provider remains conservative: its failures may have been sent.

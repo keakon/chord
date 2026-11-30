@@ -8,6 +8,7 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
@@ -36,6 +37,10 @@ func (s *SubAgent) applyModelCompactionConfig() (string, float64) {
 
 func (s *SubAgent) recoverFromContextLength(err error) bool {
 	if s == nil || s.turn == nil || !llm.IsContextLengthExceeded(err) || s.turn.SubAgentContextRecoveryCount >= 1 {
+		return false
+	}
+	_, threshold := s.applyModelCompactionConfig()
+	if threshold <= 0 {
 		return false
 	}
 	messages := s.ctxMgr.Snapshot()
@@ -80,15 +85,18 @@ func (s *SubAgent) prepareContextForLLM(input llmRequestInput) (prepared llmRequ
 	if budget <= 0 {
 		return input
 	}
-	estimated := estimateMessagesTokens(s.ctxMgr, projectGeneratedImagePreviews(messages))
+	if s.GetContextUsageState() != ctxmgr.ContextUsageObserved {
+		return input
+	}
+	actualUsage := s.ctxMgr.EffectiveContextTokens()
 	requestBudget := s.ctxMgr.GetUsableInputBudget()
 	// Pressure observation stages this request's overlay and grants the
 	// model-driven grace; a deferred request goes out without the
 	// deterministic compaction so the model can checkpoint first.
-	if s.observeSubContextPressure(modelRef, estimated, budget, threshold, requestBudget) {
+	if s.observeSubContextPressure(modelRef, actualUsage, budget, threshold, requestBudget) {
 		return input
 	}
-	if estimated < int(float64(budget)*threshold) && (requestBudget <= 0 || estimated < requestBudget) {
+	if actualUsage < int(float64(budget)*threshold) && (requestBudget <= 0 || actualUsage < requestBudget) {
 		return input
 	}
 	target := int(float64(budget) * threshold * 0.85)
@@ -96,7 +104,7 @@ func (s *SubAgent) prepareContextForLLM(input llmRequestInput) (prepared llmRequ
 		target = min(target, int(float64(requestBudget)*0.85))
 	}
 	if compressed, ok := s.compactContextForTarget(messages, target, "proactive context budget protection"); ok {
-		log.Infof("SubAgent proactively compressed context agent=%v turn_id=%v before=%v after=%v estimated_tokens=%v target_tokens=%v", s.instanceID, s.turn.ID, len(messages), len(compressed), estimated, target)
+		log.Infof("SubAgent proactively compressed context agent=%v turn_id=%v before=%v after=%v observed_tokens=%v target_tokens=%v", s.instanceID, s.turn.ID, len(messages), len(compressed), actualUsage, target)
 		return snapshotLLMRequest(s.ctxMgr)
 	}
 	return input
@@ -203,6 +211,7 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 		}
 	}
 	s.ctxMgr.RestoreMessages(compressed)
+	s.ctxMgr.ClearLastTokenUsage()
 	s.restoreTaskToolChanges(compressed)
 	// A deterministic rewrite supersedes any checkpoint outcome that was
 	// waiting for the next request. The model-driven caller sets its own

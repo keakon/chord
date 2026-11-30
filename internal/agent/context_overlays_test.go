@@ -252,6 +252,62 @@ func TestContextPressureBelowReminderLineDisabledLineIsNotBelow(t *testing.T) {
 	}
 }
 
+func TestEstimatedUsageDoesNotWithdrawArmedCompaction(t *testing.T) {
+	t.Parallel()
+	a := newContextPolicyTestAgent(t.TempDir())
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
+	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{
+		Threshold: 0.8,
+		Reminder:  0.7,
+	}}}
+	enableTestCompactContext(a)
+	a.ctxMgr.RestoreMessages([]message.Message{
+		{Role: message.RoleUser, Content: strings.Repeat("x", 100)},
+		{Role: message.RoleAssistant, ThinkingBlocks: []message.ThinkingBlock{{Thinking: strings.Repeat("y", 4000)}}, StopReason: "interrupted"},
+	})
+	if !a.ctxMgr.UpdateFromUsageForModel("sample/test-model", message.TokenUsage{InputTokens: 750}) {
+		t.Fatal("initial observed usage was not recorded")
+	}
+	a.noteContextPressureReminderAttached()
+	a.markOverlayClaimsDelivered()
+
+	if !a.ctxMgr.UpdateFromUsageForModel("sample/test-model", message.TokenUsage{InputTokens: 850}) {
+		t.Fatal("threshold-crossing usage was not recorded")
+	}
+	if !a.ctxMgr.AutoCompactDecision().ShouldCompact {
+		t.Fatal("observed usage did not cross the compaction threshold")
+	}
+	a.armUsageDrivenAutoCompactRequest()
+	bytesBefore := ctxmgr.EstimateMessagesBytes(a.ctxMgr.Snapshot())
+	if err := prepareContextContinuation(a.ctxMgr, nil, func([]message.Message) error { return nil }, false); err != nil {
+		t.Fatalf("prepareContextContinuation: %v", err)
+	}
+	if after := ctxmgr.EstimateMessagesBytes(a.ctxMgr.Snapshot()); after >= bytesBefore {
+		t.Fatalf("continuation did not shrink the context: before=%d after=%d", bytesBefore, after)
+	}
+	if !a.usageDrivenCompactionGraceDefers(a.ctxMgr.Snapshot()) {
+		t.Fatal("observed crossing did not start the grace period")
+	}
+	if !a.ctxMgr.NoteMissingUsageForModel("sample/test-model") {
+		t.Fatal("missing usage did not produce a model-calibrated estimate")
+	}
+	decision := a.ctxMgr.AutoCompactDecision()
+	if decision.UsageState != ctxmgr.ContextUsageEstimated ||
+		float64(decision.EffectiveInputTokens)/float64(decision.UsableCompactionBudget) >= 0.7 {
+		t.Fatalf("premise broken: reading=%d budget=%d state=%v should be an estimate below the reminder line",
+			decision.EffectiveInputTokens, decision.UsableCompactionBudget, decision.UsageState)
+	}
+	if a.contextPressureBelowReminderLine(decision, -1) {
+		t.Fatal("estimated usage must not be used to withdraw an armed request")
+	}
+
+	a.queueContextPressureReminder(decision)
+	if !a.autoCompactRequested.Load() || !a.compactionGraceActive || a.compactionGraceExhausted {
+		t.Fatalf("estimated usage withdrew the observed request/grace: armed=%v active=%v exhausted=%v",
+			a.autoCompactRequested.Load(), a.compactionGraceActive, a.compactionGraceExhausted)
+	}
+}
+
 func TestQueueContextPressureReminderDeliveredOnceAcrossRequests(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()

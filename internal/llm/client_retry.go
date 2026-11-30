@@ -439,6 +439,10 @@ func (c *Client) completeStreamWithRetry(
 			// Collect the target's cache entries before branching: a failed
 			// target may have cached a body on the way to its error.
 			bodyCachePins = append(bodyCachePins, targetResult.bodyCachePins...)
+			if targetResult.requestTimedOut {
+				status.RequestTimedOut = true
+				status.RequestTimedOutModelRef = t.displayRef()
+			}
 			if targetErr != nil {
 				// An escalated preserved interruption carries the partial text
 				// forward: the caller saves it as the interrupted assistant

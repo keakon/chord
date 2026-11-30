@@ -607,7 +607,7 @@ func (o *OpenAIProvider) CompleteStream(
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, o.provider, DefaultChunkTimeout, streamCancel)
+	cr := NewProviderChunkTimeoutReader(httpResp.Body, o.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	inferFinishReason := false
 	if chatCompat != nil {

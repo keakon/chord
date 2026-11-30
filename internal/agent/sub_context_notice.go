@@ -59,11 +59,10 @@ type subContextNoticeState struct {
 // Called from prepareContextForLLM. Returns true when the request should go
 // out without deterministic compaction.
 //
-// The usage ratio is estimated/budget — applyModelCompactionConfig returns
-// the threshold, not a usage. Guards mirror the MainAgent queue: no notices
-// without a threshold, a budget, and a visible compact_context; the
-// approaching level additionally requires an enabled reminder line.
-func (s *SubAgent) observeSubContextPressure(modelRef string, estimated, budget int, threshold float64, requestBudget int) bool {
+// The usage ratio is based on provider-reported tokens. Guards mirror the
+// MainAgent queue: no notices without a threshold, a budget, and a visible
+// compact_context; the approaching level also requires an enabled reminder.
+func (s *SubAgent) observeSubContextPressure(modelRef string, usageTokens, budget int, threshold float64, requestBudget int) bool {
 	st := &s.subNotices
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -74,7 +73,7 @@ func (s *SubAgent) observeSubContextPressure(modelRef string, estimated, budget 
 	if threshold <= 0 || budget <= 0 || !s.compactContextRegistered {
 		return false
 	}
-	usage := float64(estimated) / float64(budget)
+	usage := float64(usageTokens) / float64(budget)
 	// "Whichever line is reached first": a configured reminder line at or
 	// above the threshold never injects on its own — such requests already
 	// carry the reached notice.
@@ -93,7 +92,7 @@ func (s *SubAgent) observeSubContextPressure(modelRef string, estimated, budget 
 	}
 
 	overThreshold := usage >= threshold
-	overRequestBudget := requestBudget > 0 && estimated >= requestBudget
+	overRequestBudget := requestBudget > 0 && usageTokens >= requestBudget
 	if !overThreshold && !overRequestBudget {
 		return false
 	}
@@ -101,7 +100,7 @@ func (s *SubAgent) observeSubContextPressure(modelRef string, estimated, budget 
 	// compaction for the crossing request plus one more, but only after the
 	// model has received an approaching notice. A sudden crossing has no
 	// countdown to answer and compacts immediately.
-	hardCeiling := requestBudget > 0 && estimated >= int(float64(requestBudget)*compactionGraceHardCeilingRatio)
+	hardCeiling := requestBudget > 0 && usageTokens >= int(float64(requestBudget)*compactionGraceHardCeilingRatio)
 	deferred := false
 	switch {
 	case st.graceExhausted || hardCeiling || st.ccCalled:
