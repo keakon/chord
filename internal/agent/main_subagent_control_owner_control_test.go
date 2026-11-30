@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -296,6 +297,8 @@ func TestCancelSubAgentCancelsPendingToolAndReleasesSlot(t *testing.T) {
 func TestCancelSubAgentAdmissionsDuringCreateReleasesSlotOnce(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
+	hooks := &synchronizedTaskHookRecorder{}
+	a.hookEngine = hooks
 	configureNestedDelegationTestRuntime(a, 2)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -335,6 +338,9 @@ func TestCancelSubAgentAdmissionsDuringCreateReleasesSlotOnce(t *testing.T) {
 	}
 	if rec := a.taskRecordByTaskID("adhoc-1"); rec != nil {
 		t.Fatalf("task record = %#v, want nil after cancellation", rec)
+	}
+	if starts := hooks.snapshot(hook.OnTaskStart); len(starts) != 0 {
+		t.Fatalf("rolled-back admission emitted start: %#v", starts)
 	}
 	if got := a.governor.snapshot().RuntimeInUse; got != 0 {
 		t.Fatalf("runtime in use = %d, want 0: the slot must be released exactly once across cancel and create rollback", got)

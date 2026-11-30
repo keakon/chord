@@ -59,6 +59,8 @@ type HookConfig struct {
 	OnWaitQuestion           []HookEntry `json:"on_wait_question,omitempty" yaml:"on_wait_question,omitempty"`
 	OnAgentError             []HookEntry `json:"on_agent_error,omitempty" yaml:"on_agent_error,omitempty"`
 	OnToolBatchComplete      []HookEntry `json:"on_tool_batch_complete,omitempty" yaml:"on_tool_batch_complete,omitempty"`
+	OnTaskStart              []HookEntry `json:"on_task_start,omitempty" yaml:"on_task_start,omitempty"`
+	OnTaskComplete           []HookEntry `json:"on_task_complete,omitempty" yaml:"on_task_complete,omitempty"`
 }
 
 // HookCommand is a union type that accepts either a shell string or an argv list.

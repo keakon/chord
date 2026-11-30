@@ -21,13 +21,13 @@ Hook stdout that is not valid JSON is treated as a parse failure and the hook is
 
 ## Hook categories
 
-Chord groups the 14 trigger points into three categories that decide what the hook can return:
+Chord groups the 16 trigger points into three categories that decide what the hook can return:
 
 | Category       | Points                                                                       | Behavior                                                                                              |
 | -------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | **sync**       | `on_tool_call`, `on_before_llm_call`, `on_before_tool_result_append`         | Synchronous interceptor. Stdout JSON `{"action": "continue\|block\|modify", "message": "...", "data": {...}}`. `block` aborts the action; `modify` replaces the data flowing downstream. |
 | **automation** | `on_tool_batch_complete`                                                     | Async background task. Stdout JSON `{"status": "...", "summary": "...", "body": "...", "severity": "...", "append_context": bool, "notify": bool}`. Result can be joined into the next context, optionally. |
-| **observer**   | All other points (`on_idle`, `on_session_start`, `on_after_llm_call`, ...)   | Stdout is logged as a plain string, but cannot block or modify. Pure side-effect.                      |
+| **observer**   | All other points (`on_idle`, `on_session_start`, `on_after_llm_call`, `on_task_start`, ...)   | Stdout is logged as a plain string, but cannot block or modify. Pure side-effect.                      |
 
 ## Trigger points
 
@@ -47,10 +47,64 @@ Chord groups the 14 trigger points into three categories that decide what the ho
 | `on_wait_confirm`                | observer    | A tool needs user confirmation (permission `ask`)                                                   | `tool_name`, `args`                                                 |
 | `on_wait_question`               | observer    | The model asked a question and is waiting for an answer                                             | `question`                                                          |
 | `on_agent_error`                 | observer    | An agent reports an error (LLM error, tool failure, etc.)                                           | `error`, `error_kind`                                               |
+| `on_task_start`                  | observer    | A delegated task attempt starts (fresh admission, or a resume that reopens a settled task as a new attempt) | `task_id`, `attempt`, `agent_def_name`, `state`                     |
+| `on_task_complete`               | observer    | A task attempt settles into a terminal outcome (`completed` / `failed` / `cancelled`)                | `task_id`, `outcome`, `summary`, `changed_files`                    |
 
 The exact `data` fields can evolve. To stay future-proof, treat unknown fields as opaque and rely on the keys you actually need.
 
 `project_root` is the session's working directory — the checkout the session runs in, which is the worktree when the session is working in one. It is not necessarily the repository's main checkout; use `git rev-parse --show-toplevel` inside the hook if you need the checkout root.
+
+## Task lifecycle events
+
+Chord emits each of these observer events at most once per task attempt:
+
+| Point              | When it fires                                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on_task_start`    | A task attempt is registered at admission: a fresh delegation is admitted, or a resume reopens a settled task as a new attempt. Resuming the same attempt never fires. |
+| `on_task_complete` | A task attempt settles into a terminal outcome (`completed`, `failed` or `cancelled`) and the settlement is durably recorded for the first time during an active run (including online catch-up writes; never replayed). |
+
+Delivery is best effort: each event runs the hook on a background goroutine bounded by the hook's own timeout, and nothing is retried or replayed. Delivery on process shutdown and command execution order across events are not guaranteed. When no hook is configured for a point, no external command is started.
+
+The task binds its session and **owner** at admission. The envelope identifies that owner (the agent the work was delegated from, not the worker): `agent_id`/`agent_kind` are the main agent or the delegating SubAgent, `selected_model`/`running_model` come from the owner (falling back to the owner's persisted record when the owner is offline, or left empty if unavailable), and `turn_id` is the owner's turn at event time (unset when the event happens outside a turn, e.g. an expiry sweep of a parked task). The worker's identity lives in the payload.
+
+`on_task_start` `data`:
+
+| Field            | Type   | Meaning                                                                |
+| ---------------- | ------ | ---------------------------------------------------------------------- |
+| `task_id`        | string | Task identity                                                          |
+| `attempt`        | number | The attempt that is starting (1 for a fresh delegation)                 |
+| `agent_def_name` | string | Configured agent type the task runs as                                  |
+| `task_desc`      | string | Delegation description, truncated at 2048 bytes                         |
+| `depth`          | number | Delegation depth (1 = delegated directly by the main agent)             |
+| `owner_agent_id` | string | Owner agent ID (empty when the main agent owns the task)                |
+| `owner_task_id`  | string | Owner's task ID (empty when the main agent owns the task)               |
+| `state`          | string | Task state at registration. It can be `idle`, for example on the first registration of an external task or when an internal task reopens. |
+| `external`       | bool   | The task runs on an external coding-agent backend                       |
+
+`on_task_complete` `data`:
+
+| Field                               | Type        | Meaning                                                                            |
+| ----------------------------------- | ----------- | ---------------------------------------------------------------------------------- |
+| `task_id`                           | string      | Task identity                                                                       |
+| `attempt`                           | number      | The attempt that settled                                                            |
+| `agent_def_name`                    | string      | Configured agent type the task ran as                                               |
+| `task_desc`                         | string      | Delegation description, truncated at 2048 bytes                                     |
+| `depth`                             | number      | Delegation depth                                                                    |
+| `owner_agent_id` / `owner_task_id`  | string      | Owner identity (empty when the main agent owns the task)                            |
+| `outcome`                           | string      | Terminal outcome: `completed`, `failed` or `cancelled`                              |
+| `summary`                           | string      | Settlement summary, truncated at 2048 bytes                                         |
+| `changed_files`                     | list        | Runtime-observed changed files as `{"path": ...}` items (mirrors `actual_files_changed`) |
+| `reported_files_changed`            | string list | The worker's self-reported files, first 50 entries                                  |
+| `actual_files_changed`              | string list | The runtime-observed files, first 50 entries                                        |
+| `reported_files_changed_truncated` / `actual_files_changed_truncated` | bool | `true` when the 50-entry cap dropped entries        |
+| `file_attribution_incomplete`       | bool        | The runtime could not attribute every observed change to this task                  |
+| `external`                          | bool        | The task ran on an external coding-agent backend                                    |
+
+Filter behavior for these points:
+
+- `agents`, `agent_kinds` and `models` match the envelope, i.e. the task's **owner**, not the worker.
+- `paths` and `min_changed_files` operate on `changed_files` — the runtime observation, not the worker's self-report. `on_task_start` carries no files, so those filters never match it.
+- `only_on_error` never matches: task payloads carry no `error` field.
 
 ## Envelope
 
@@ -142,8 +196,8 @@ hooks:
       timeout: 10                             # seconds; default 30
       tools: ["shell"]                         # glob match on tool name
       paths: ["src/**/*.go"]                  # glob match on relevant paths
-      agents: ["main", "reviewer"]            # glob match on agent name
-      agent_kinds: ["main", "subagent"]       # exact match
+      agents: ["main", "reviewer-*"]          # glob match on agent instance ID
+      agent_kinds: ["main", "sub"]            # exact match
       models: ["anthropic/*"]                 # glob match on selected/running model
       min_changed_files: 0                    # only run if at least N files changed
       only_on_error: false                    # only run when there is an error in payload
@@ -236,6 +290,27 @@ hooks:
         redacted=$(jq '.data.output |= (gsub("sk-[A-Za-z0-9_-]{20,}"; "sk-REDACTED"))' <<<"$envelope")
         echo "{\"action\":\"modify\",\"data\": $(jq '.data' <<<"$redacted")}"
 ```
+
+### 5. Forward task completions to CI (observer)
+
+```yaml
+hooks:
+  on_task_complete:
+    - name: ci-on-task-complete
+      shell: |
+        envelope=$(cat)
+        jq -n \
+          --arg id "$(jq -r '.data.task_id' <<<"$envelope")" \
+          --arg outcome "$(jq -r '.data.outcome' <<<"$envelope")" \
+          --arg summary "$(jq -r '.data.summary' <<<"$envelope")" \
+          '{task_id: $id, outcome: $outcome, summary: $summary}' \
+          | curl -sS -X POST -H 'Content-Type: application/json' -d @- \
+              "$TASK_WEBHOOK_URL"
+      environment:
+        TASK_WEBHOOK_URL: https://ci.example.invalid/hooks/chord
+```
+
+Every settled attempt persisted during an active run triggers the webhook (delivery on process shutdown is not guaranteed). Narrow it with filters if needed: `agent_kinds: ["main"]` keeps only tasks owned by the main agent, or `agents: ["reviewer-*"]` matches owner instance IDs for a delegating role.
 
 ## Debugging hooks
 

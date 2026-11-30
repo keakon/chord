@@ -822,6 +822,8 @@ func hookDefsFromConfig(hc config.HookConfig) []hook.HookDef {
 	addEntries(hook.OnWaitQuestion, hc.OnWaitQuestion)
 	addEntries(hook.OnAgentError, hc.OnAgentError)
 	addEntries(hook.OnToolBatchComplete, hc.OnToolBatchComplete)
+	addEntries(hook.OnTaskStart, hc.OnTaskStart)
+	addEntries(hook.OnTaskComplete, hc.OnTaskComplete)
 
 	return defs
 }

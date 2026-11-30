@@ -25,6 +25,7 @@
 
 ### 新功能
 
+- 新增 `on_task_start` 和 `on_task_complete` hook，在委派任务开始一次新尝试或结果落盘时执行后台命令，适用于通知或允许偶尔漏发的后续自动化。
 - 每个 MCP server 可用 `timeout_ms`（毫秒）限制单次工具调用的等待时长。不设置时，HTTP server 沿用 120 秒的传输默认值，stdio server 则无限等待；超时的调用按「结果未知」收口，结果会提示模型先核实外部状态再重试。`chord doctor mcp` 会显示每个 server 的生效超时及其来源。
 - `/stats` 的 Models 表新增主对话的每模型输出速度（`tok/s`）、首可见输出平均延迟（`TTFT`）和吞吐量样本数（`Samples`）。信息面板的 MODEL 区显示当前焦点代理在所显示提供商、模型和变体上的指标，子代理按任务跨尝试和恢复累计。已收到可见输出的失败请求计入 TTFT。`tok/s` 只使用已完成请求的实际耗时和提供商回报的输出 token，不使用本地估算值。侧栏隐藏无样本的指标及不足 `1ms` 的 TTFT。
 - 新增可选的长工具链进度提醒：默认关闭，需在 `config.yaml` 里设 `progress_reminder: true` 开启。开启后，主代理长时间调用工具却没有正文汇报时，Chord 会提醒它更新进展；提醒显示为默认折叠的 `PROGRESS REMINDER` 卡片，`headless` 客户端可订阅 `progress_notice`。

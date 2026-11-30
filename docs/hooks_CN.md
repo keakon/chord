@@ -21,13 +21,13 @@ stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执�
 
 ## Hook 类别
 
-14 个触发点按类别分为三类，决定 hook 能返回什么：
+16 个触发点按类别分为三类，决定 hook 能返回什么：
 
 | 类别            | 触发点                                                                          | 行为                                                                                                                |
 | --------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | **sync（同步）** | `on_tool_call`、`on_before_llm_call`、`on_before_tool_result_append`            | 同步拦截。stdout 输出 `{"action": "continue\|block\|modify", "message": "...", "data": {...}}`。`block` 终止动作；`modify` 用 `data` 替换下游载荷。 |
 | **automation**  | `on_tool_batch_complete`                                                        | 异步任务。stdout 输出 `{"status": "...", "summary": "...", "body": "...", "severity": "...", "append_context": bool, "notify": bool}`。结果可选地拼回上下文。 |
-| **observer**    | 其余 10 个（`on_idle`、`on_session_start`、`on_after_llm_call` 等）             | stdout 仅写入日志，无法 block 或 modify。纯副作用。                                                                 |
+| **observer**    | 其余 12 个（`on_idle`、`on_session_start`、`on_after_llm_call`、`on_task_start` 等） | stdout 仅写入日志，无法 block 或 modify。纯副作用。                                                                 |
 
 ## 触发点
 
@@ -47,10 +47,64 @@ stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执�
 | `on_wait_confirm`                 | observer    | 工具需要用户确认（permission 为 `ask`）                                               | `tool_name`、`args`                                         |
 | `on_wait_question`                | observer    | 模型反问，等待回答                                                                    | `question`                                                  |
 | `on_agent_error`                  | observer    | Agent 报错（LLM 错、工具失败等）                                                      | `error`、`error_kind`                                       |
+| `on_task_start`                   | observer    | 委派任务的 attempt 即将启动（新准入，或恢复时重开一个已结算任务为新 attempt）          | `task_id`、`attempt`、`agent_def_name`、`state`             |
+| `on_task_complete`                | observer    | 任务 attempt 落到终态（`completed` / `failed` / `cancelled`）                         | `task_id`、`outcome`、`summary`、`changed_files`            |
 
 `data` 内部具体字段会随版本演进。为了保证平稳集成：没用到的字段当作不透明对待，只依赖你真正需要的 key。
 
 `project_root` 是**会话的工作目录**——即会话当前所在的 checkout；会话在 worktree 中时就是该 worktree，不一定是仓库的主工作区。需要 checkout 根时，在 hook 里跑 `git rev-parse --show-toplevel`。
+
+## 任务生命周期事件
+
+每次委派任务尝试中，Chord 对以下两类事件各最多派发一次：
+
+| 触发点              | 触发时机                                                                                              |
+| ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `on_task_start`     | 任务 attempt 准入注册时触发：新委派准入成功，或恢复时把已结算任务重开为新 attempt。同一 attempt 的恢复/续跑不触发。 |
+| `on_task_complete`  | 任务 attempt 落到终态（`completed`、`failed` 或 `cancelled`），且在运行中首次成功落盘时派发（包括在线补写，不做重放）。 |
+
+投递是尽力而为（best effort）：事件在后台 goroutine 上运行 hook，受 hook 自身超时约束，没有重试或重放；不保证进程关闭时送达，也不保证事件命令的执行顺序。某个触发点未配置 hook 时不启动外部命令。
+
+任务在准入时绑定所属会话与 **owner**。Envelope 标识的是该任务的 owner（委派任务的 agent，而不是 worker 本身）：`agent_id`/`agent_kind` 是主 agent 或委派的 SubAgent；`selected_model`/`running_model` 来自 owner（owner 离线时采用该 owner 的持久记录，无法获取时留空）；`turn_id` 是事件发生时 owner 的当前 turn（事件发生在 turn 之外时缺省，例如对搁置任务的过期扫描）。worker 的任务身份在 payload 中。
+
+`on_task_start` 的 `data`：
+
+| 字段             | 类型   | 含义                                                                    |
+| ---------------- | ------ | ----------------------------------------------------------------------- |
+| `task_id`        | string | 任务标识                                                                 |
+| `attempt`        | number | 正在启动的 attempt（新委派为 1）                                          |
+| `agent_def_name` | string | 任务运行的 agent 类型                                                     |
+| `task_desc`      | string | 委派描述，截断到 2048 字节                                                |
+| `depth`          | number | 委派深度（直接委派为 1）                                                  |
+| `owner_agent_id` | string | owner agent ID（主 agent 持有时为空）                                     |
+| `owner_task_id`  | string | owner 的任务 ID（主 agent 持有时为空）                                    |
+| `state`          | string | 注册时的任务状态。首次注册外部任务或重新打开内部任务时，可以是 `idle`。 |
+| `external`       | bool   | 任务是否运行在外部 coding-agent 后端上                                    |
+
+`on_task_complete` 的 `data`：
+
+| 字段                                | 类型        | 含义                                                                        |
+| ----------------------------------- | ----------- | --------------------------------------------------------------------------- |
+| `task_id`                           | string      | 任务标识                                                                     |
+| `attempt`                           | number      | 结算的 attempt                                                               |
+| `agent_def_name`                    | string      | 任务运行的 agent 类型                                                        |
+| `task_desc`                         | string      | 委派描述，截断到 2048 字节                                                   |
+| `depth`                             | number      | 委派深度                                                                     |
+| `owner_agent_id` / `owner_task_id`  | string      | owner 身份（主 agent 持有时为空）                                            |
+| `outcome`                           | string      | 终态结果：`completed`、`failed` 或 `cancelled`                                |
+| `summary`                           | string      | 结算摘要，截断到 2048 字节                                                   |
+| `changed_files`                     | list        | runtime 观测到的改动文件，`{"path": ...}` 项（与 `actual_files_changed` 一致） |
+| `reported_files_changed`            | string list | worker 自述的文件列表，最多前 50 条                                          |
+| `actual_files_changed`              | string list | runtime 观测的文件列表，最多前 50 条                                         |
+| `reported_files_changed_truncated` / `actual_files_changed_truncated` | bool | 超过 50 条被截断时为 `true`                         |
+| `file_attribution_incomplete`       | bool        | runtime 无法把每个观测到的改动归因到本任务                                   |
+| `external`                          | bool        | 任务运行在外部 coding-agent 后端上                                           |
+
+这些触发点的过滤器行为：
+
+- `agents`、`agent_kinds`、`models` 匹配 envelope，即任务的 **owner**，而不是 worker。
+- `paths` 与 `min_changed_files` 作用于 `changed_files`——runtime 观测值，不是 worker 自述。`on_task_start` 不带文件，所以这两个过滤器永远不匹配它。
+- `only_on_error` 永远不匹配：任务 payload 不含 `error` 字段。
 
 ## Envelope
 
@@ -142,8 +196,8 @@ hooks:
       timeout: 10                             # 秒，默认 30
       tools: ["shell"]                         # glob 匹配 tool 名
       paths: ["src/**/*.go"]                  # glob 匹配相关路径
-      agents: ["main", "reviewer"]            # glob 匹配 agent 名
-      agent_kinds: ["main", "subagent"]       # 精确匹配
+      agents: ["main", "reviewer-*"]          # glob 匹配 agent 实例 ID
+      agent_kinds: ["main", "sub"]            # 精确匹配
       models: ["anthropic/*"]                 # glob 匹配 selected/running model
       min_changed_files: 0                    # 至少 N 个文件改动才跑
       only_on_error: false                    # 仅 payload 含错误时跑
@@ -236,6 +290,27 @@ hooks:
         redacted=$(jq '.data.output |= (gsub("sk-[A-Za-z0-9_-]{20,}"; "sk-REDACTED"))' <<<"$envelope")
         echo "{\"action\":\"modify\",\"data\": $(jq '.data' <<<"$redacted")}"
 ```
+
+### 5. 任务完成后转发给 CI（observer）
+
+```yaml
+hooks:
+  on_task_complete:
+    - name: ci-on-task-complete
+      shell: |
+        envelope=$(cat)
+        jq -n \
+          --arg id "$(jq -r '.data.task_id' <<<"$envelope")" \
+          --arg outcome "$(jq -r '.data.outcome' <<<"$envelope")" \
+          --arg summary "$(jq -r '.data.summary' <<<"$envelope")" \
+          '{task_id: $id, outcome: $outcome, summary: $summary}' \
+          | curl -sS -X POST -H 'Content-Type: application/json' -d @- \
+              "$TASK_WEBHOOK_URL"
+      environment:
+        TASK_WEBHOOK_URL: https://ci.example.invalid/hooks/chord
+```
+
+运行期间每个首次成功落盘的结算 attempt 都会触发 webhook（不保证进程关闭时送达）。需要收窄范围时用过滤器：`agent_kinds: ["main"]` 只保留主 agent 持有的任务，`agents: ["reviewer-*"]` 按实例 ID 匹配某个委派角色。
 
 ## 调试 hook
 

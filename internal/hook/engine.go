@@ -36,6 +36,8 @@ const (
 	OnWaitQuestion           = "on_wait_question"
 	OnAgentError             = "on_agent_error"
 	OnToolBatchComplete      = "on_tool_batch_complete"
+	OnTaskStart              = "on_task_start"
+	OnTaskComplete           = "on_task_complete"
 )
 
 const (
@@ -243,6 +245,12 @@ func (e *CommandEngine) HasSyncHooks(point string) bool {
 }
 
 func (e *CommandEngine) FireBackground(ctx context.Context, env Envelope) {
+	// No hook is configured for this point: skip the goroutine entirely so
+	// high-frequency background events cost nothing for users who only hooked
+	// other points.
+	if len(e.hooks[env.Point]) == 0 {
+		return
+	}
 	go func() {
 		if _, err := e.Fire(ctx, env); err != nil {
 			log.Warnf("background hook execution failed point=%v error=%v", env.Point, err)

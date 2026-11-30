@@ -255,11 +255,13 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 	}
 	w.takeSlot()
 	registration := w.buildTaskRecord(current, "", a.explicitUserTurnCount.Load(), time.Now())
+	bumpedAttempt := false
 	if isTerminalSubAgentState(SubAgentState(current.State)) {
 		registration.Attempt++
 		registration.LatestSettlement, registration.LastCompletion = nil, nil
 		registration.SettlementDurable = false
 		registration.ClosedReason = ""
+		bumpedAttempt = true
 	}
 	// Pending inputs already have durable transcript entries. Only new input
 	// is appended; neither completed nor outcome-unknown turns are replayed.
@@ -269,7 +271,8 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 			return nil, err
 		}
 	}
-	if err = a.persistTaskRegistryRecord(a.sessionDir, record.TaskID, registration); err != nil {
+	registrationSessionDir := a.sessionDir
+	if err = a.persistTaskRegistryRecord(registrationSessionDir, record.TaskID, registration); err != nil {
 		return nil, fmt.Errorf("persist external task activation: %w", err)
 	}
 	a.subs.mu.Lock()
@@ -282,6 +285,12 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 	a.subs.mu.Unlock()
 	committed = true
 	a.migrateSubAgentOwnerIdentity(record.LatestInstanceID, w.instanceID)
+	if bumpedAttempt {
+		// The resume opened a new attempt for a settled task, so it announces
+		// the attempt start like a fresh admission. A same-attempt resume of a
+		// parked external task stays silent.
+		a.fireTaskStartHook(registrationSessionDir, registration, true)
+	}
 	w.startRuntime()
 	a.emitToTUI(AgentStartedEvent{AgentID: w.instanceID, PreviousAgentID: record.LatestInstanceID,
 		TaskID: w.taskID, AgentType: w.agentDefName, Description: w.taskDesc,

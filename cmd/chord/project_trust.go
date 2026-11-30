@@ -1090,6 +1090,8 @@ func projectHookEvents() []projectHookEvent {
 		{"on_wait_question", func(c config.HookConfig) []config.HookEntry { return c.OnWaitQuestion }},
 		{"on_agent_error", func(c config.HookConfig) []config.HookEntry { return c.OnAgentError }},
 		{"on_tool_batch_complete", func(c config.HookConfig) []config.HookEntry { return c.OnToolBatchComplete }},
+		{"on_task_start", func(c config.HookConfig) []config.HookEntry { return c.OnTaskStart }},
+		{"on_task_complete", func(c config.HookConfig) []config.HookEntry { return c.OnTaskComplete }},
 	}
 }
 

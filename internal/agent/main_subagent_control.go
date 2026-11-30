@@ -660,14 +660,17 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 	}
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()
+	sessionDir := a.SessionDir()
 	a.subs.mu.RLock()
 	previous := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
 	a.subs.mu.RUnlock()
 	if !taskAlreadySettled(previous, sub) {
 		return nil
 	}
+	bumped := false
+	var next *DurableTaskRecord
 	if previous != nil {
-		next := cloneDurableTaskRecord(previous)
+		next = cloneDurableTaskRecord(previous)
 		next.Attempt = previous.Attempt + 1
 		next.LatestSettlement = nil
 		next.SettlementDurable = false
@@ -680,7 +683,7 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		next.UpdatedAt = time.Now()
 		// Persist before publishing: a failed write must not leave memory
 		// claiming an attempt the journal never saw.
-		if err := a.persistTaskRegistryRecord(a.sessionDir, taskID, next); err != nil {
+		if err := a.persistTaskRegistryRecord(sessionDir, taskID, next); err != nil {
 			return fmt.Errorf("persist new attempt for task %s: %w", taskID, err)
 		}
 		a.subs.mu.Lock()
@@ -691,6 +694,7 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		a.subs.taskRecords[taskID] = next
 		a.subs.notifyTaskChangeLocked()
 		a.subs.mu.Unlock()
+		bumped = true
 	}
 	// A runtime left in a terminal state can never accept a turn again
 	// (canStartUserTurn requires Running), so the fresh attempt starts from the
@@ -700,6 +704,11 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 			return fmt.Errorf("SubAgent %s cannot prepare terminal runtime for reuse", sub.instanceID)
 		}
 		a.noteSubAgentStateTransition(sub, SubAgentStateIdle)
+	}
+	if bumped {
+		// The new attempt is durably committed and the runtime is ready for it:
+		// announce the attempt start like a fresh admission.
+		a.fireTaskStartHook(sessionDir, next, false)
 	}
 	return nil
 }
@@ -1004,6 +1013,9 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	a.subs.mu.Unlock()
 	a.persistSubAgentRecoverySnapshot(sub, taskID)
 	clientCommitted = true
+	if baseWasTerminal {
+		a.fireTaskStartHook(registrationSessionDir, rehydratedRecord, false)
+	}
 	a.admissionMu.Unlock()
 	a.migrateSubAgentOwnerIdentity(previousAgentID, sub.instanceID)
 	a.focusedTaskMu.RLock()

@@ -41,10 +41,16 @@ func (w *externalWorker) persistExternalTerminalSettlement(completion *Completio
 	// Retain the exact bytes even on a write error: a complete line may have
 	// reached disk before fsync failed, and retry must not conflict with it.
 	w.terminalSettlement = cloneTaskSettlement(settlement)
-	if err := appendTaskSettlement(owner.dir, settlement); err != nil {
+	offset, err := appendTaskSettlementWithRollbackOffset(owner.dir, settlement)
+	if err != nil {
 		w.persistence.markDegraded(err)
 		log.Warnf("persist external terminal settlement task=%v instance=%v error=%v", w.taskID, w.instanceID, err)
 		return
 	}
 	w.terminalSettlementDurable = true
+	// The journal append is durable, so the settlement is a real terminal
+	// outcome even when shutdown has stopped event dispatch — announce it.
+	if offset >= 0 {
+		w.parent.fireTaskCompleteHook(owner.dir, record, settlement)
+	}
 }

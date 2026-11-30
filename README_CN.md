@@ -123,6 +123,7 @@ chord
 - [模型诊断](./docs/cli_CN.md#chord-doctor-models)：测试模型连接，对照配置的模型名和服务端返回的模型名
 - [权限与安全](./docs/permissions-and-safety_CN.md)：决定哪些操作需要确认，审查项目配置改动
 - [扩展与定制](./docs/customization_CN.md)：配置多 Agent、[加载改过的技能](./docs/customization_CN.md#自己加载-skill)、设置[代码诊断和 Python 环境发现](./docs/customization_CN.md#lsp)及接入外部工具
+- [Hooks](./docs/hooks_CN.md)：在委派任务启动、结算等 Chord 事件发生时执行命令
 - [Headless 集成](./docs/headless_CN.md)：通过 `chord headless` 从其他入口操控
 - [ACP Agent 模式](./docs/acp_CN.md)：通过 `chord acp` 让 ACP 客户端（如 Zed）直接调用 Chord
 - [排障](./docs/troubleshooting_CN.md) · [完整文档目录](./docs/index_CN.md)

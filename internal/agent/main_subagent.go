@@ -1175,6 +1175,9 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 	admissionCommitted = true
 	clientCommitted = true
 	initialMessageCommitted = true
+	// Registration and slot transfer are final. Capture the start before
+	// launching the worker or letting a session switch replace its owner.
+	a.fireTaskStartHook(registrationSessionDir, registrationRecord, agentDef.IsExternalBackend())
 	// Start while still holding admissionMu: a session switch's
 	// external-worker snapshot takes the same lock, and a runtime that is
 	// registered but not yet started would be skipped there as "no process

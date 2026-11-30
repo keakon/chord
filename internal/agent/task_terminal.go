@@ -75,6 +75,7 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()
+	sessionDir := a.SessionDir()
 
 	a.subs.mu.RLock()
 	previous := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
@@ -125,13 +126,18 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 		settlement = existing
 		durable = previous.SettlementDurable
 		if !durable {
-			journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(a.sessionDir, settlement)
+			journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 			durable = persistErr == nil
 		}
 	} else {
-		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(a.sessionDir, settlement)
+		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 		durable = persistErr == nil
 	}
+	// The task lifecycle hook fires only when this call's journal append landed:
+	// a duplicate of an already-durable settlement appended nothing, and a
+	// guarded append that later loses its compare-and-transition is rolled back
+	// below, so neither is a new terminal outcome.
+	journalAppended := journalRollbackOffset >= 0 && persistErr == nil
 
 	// The settlement journal append is durable before the runtime transitions.
 	// A guarded commit that then loses (a concurrent reactivation already moved
@@ -144,7 +150,7 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 	committed := false
 	defer func() {
 		if !committed {
-			rollbackAppendedSettlement(a.sessionDir, taskID, journalRollbackOffset, persistErr)
+			rollbackAppendedSettlement(sessionDir, taskID, journalRollbackOffset, persistErr)
 		}
 	}()
 	if hook := a.terminalCommitGuardHook; hook != nil {
@@ -201,6 +207,9 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 	// degrades durability (persistErr is returned so callers can tell a real
 	// refusal from a committed-but-degraded outcome).
 	committed = true
+	if journalAppended {
+		a.fireTaskCompleteHook(sessionDir, rec, settlement)
+	}
 	if err := a.persistTaskRegistry(); err != nil && persistErr == nil {
 		persistErr = err
 	}
@@ -279,6 +288,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()
+	sessionDir := a.SessionDir()
 
 	a.subs.mu.RLock()
 	previous := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
@@ -338,18 +348,22 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 			ref := *settlement.Completion.ResultRef
 			settlement.ResultRef = &ref
 		}
-		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(a.sessionDir, settlement)
+		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 		durable = persistErr == nil
 	} else if !durable {
-		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(a.sessionDir, settlement)
+		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 		durable = persistErr == nil
 	}
+	// The task lifecycle hook fires only when this call's journal append landed
+	// and the record commit below accepts it: an already-durable settlement
+	// appended nothing, and the guarded back-off below rolls the append back.
+	journalAppended := journalRollbackOffset >= 0 && persistErr == nil
 
 	a.subs.mu.Lock()
 	rec := a.subs.taskRecords[taskID]
 	if rec == nil || (rec.Attempt != 0 && rec.Attempt != attempt) || (guard != nil && !guard(rec)) {
 		a.subs.mu.Unlock()
-		rollbackAppendedSettlement(a.sessionDir, taskID, journalRollbackOffset, persistErr)
+		rollbackAppendedSettlement(sessionDir, taskID, journalRollbackOffset, persistErr)
 		return ""
 	}
 	next := cloneDurableTaskRecord(rec)
@@ -380,6 +394,9 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 
+	if journalAppended {
+		a.fireTaskCompleteHook(sessionDir, next, settlement)
+	}
 	if err := a.persistTaskRegistry(); err != nil && persistErr == nil {
 		persistErr = err
 	}
@@ -397,6 +414,7 @@ func (a *MainAgent) retryTaskSettlementDurability(key taskAttemptKey) (*DurableT
 	taskID := key.TaskID
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()
+	sessionDir := a.SessionDir()
 	a.subs.mu.RLock()
 	rec := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
 	a.subs.mu.RUnlock()
@@ -440,13 +458,15 @@ func (a *MainAgent) retryTaskSettlementDurability(key taskAttemptKey) (*DurableT
 			settlement.ResultRef = &ref
 		}
 	}
-	if err := appendTaskSettlement(a.sessionDir, settlement); err != nil {
+	offset, err := appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
+	if err != nil {
 		return rec, err
 	}
 	a.subs.mu.Lock()
 	current := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
 	if current == nil || current.Attempt != settlement.Attempt {
 		a.subs.mu.Unlock()
+		rollbackAppendedSettlement(sessionDir, taskID, offset, nil)
 		return rec, fmt.Errorf("task %s attempt changed during settlement checkpoint", taskID)
 	}
 	current.LatestSettlement = cloneTaskSettlement(settlement)
@@ -460,6 +480,9 @@ func (a *MainAgent) retryTaskSettlementDurability(key taskAttemptKey) (*DurableT
 	change := a.workflowTaskChange(current, epoch)
 	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
+	if offset >= 0 {
+		a.fireTaskCompleteHook(sessionDir, current, settlement)
+	}
 	if err := a.persistTaskRegistry(); err != nil {
 		log.Warnf("settlement journal recovered but task registry cache remains stale task_id=%v error=%v", taskID, err)
 	}

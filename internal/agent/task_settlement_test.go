@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -670,6 +671,8 @@ func TestLiveGuardedCommitRollsBackJournalWhenReactivationWins(t *testing.T) {
 func TestLiveExpirySettleStaysCommittedWhenRegistryWriteDegraded(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
+	hooks := &synchronizedTaskHookRecorder{}
+	a.hookEngine = hooks
 	sub := newControllableTestSubAgent(t, a, "task-live-expiry-degraded")
 	sub.setState(SubAgentStateWaitingMain, "needs main reply")
 	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
@@ -696,5 +699,8 @@ func TestLiveExpirySettleStaysCommittedWhenRegistryWriteDegraded(t *testing.T) {
 	}
 	if got := settlements[taskAttemptKey{TaskID: sub.taskID, Attempt: 1}]; got == nil || got.Outcome != string(SubAgentStateCancelled) {
 		t.Fatalf("journal after degraded live expiry = %#v, want the cancelled settlement", settlements)
+	}
+	if got := hooks.snapshot(hook.OnTaskComplete); len(got) != 1 || got[0].Data.(map[string]any)["task_id"] != sub.taskID {
+		t.Fatalf("completion after registry write failure = %#v, want one for %q", got, sub.taskID)
 	}
 }

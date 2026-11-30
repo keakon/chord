@@ -410,6 +410,167 @@ func classifyAgentError(err error) string {
 	}
 }
 
+// Task lifecycle hook payload budgets. The task description and the completion
+// summary are prose a hook consumes as text, and the file lists cap at a
+// bounded number of entries, so a delegation that touched thousands of files
+// never produces an unbounded envelope.
+const (
+	taskHookMaxTextBytes   = 2048
+	taskHookMaxFileEntries = 50
+)
+
+// buildTaskStartHookData builds the on_task_start payload from the durable task
+// record persisted at admission. Every field is an admission-time observation;
+// the external flag comes from the resolved agent definition rather than the
+// runtime, so a task is marked external before its backend process exists.
+func buildTaskStartHookData(record *DurableTaskRecord, external bool) map[string]any {
+	return map[string]any{
+		"task_id":        record.TaskID,
+		"attempt":        record.Attempt,
+		"agent_def_name": record.AgentDefName,
+		"task_desc":      truncateTaskHookText(record.TaskDesc),
+		"depth":          record.Depth,
+		"owner_agent_id": record.OwnerAgentID,
+		"owner_task_id":  record.OwnerTaskID,
+		"state":          record.State,
+		"external":       external,
+	}
+}
+
+// buildTaskCompleteHookData builds the on_task_complete payload from the
+// durable task record and the settlement the runtime just appended. Completion
+// facts come only from the observed settlement envelope: reported_files_changed
+// is the worker's self-report, actual_files_changed (and changed_files, which
+// mirrors it for the engine's path and changed-file filters) is the runtime's
+// own observation, and file_attribution_incomplete flags unverifiable
+// attribution. outcome is the settlement's terminal verdict, so the payload
+// carries no separate state field.
+func buildTaskCompleteHookData(record *DurableTaskRecord, settlement *TaskSettlement) map[string]any {
+	reported, reportedTruncated := truncateTaskHookFiles(nil)
+	actual, actualTruncated := truncateTaskHookFiles(nil)
+	attributionIncomplete := false
+	if completion := settlement.Completion; completion != nil {
+		reported, reportedTruncated = truncateTaskHookFiles(completion.ReportedFilesChanged)
+		actual, actualTruncated = truncateTaskHookFiles(completion.ActualFilesChanged)
+		attributionIncomplete = completion.FileAttributionIncomplete
+	}
+	return map[string]any{
+		"task_id":                          settlement.TaskID,
+		"attempt":                          settlement.Attempt,
+		"agent_def_name":                   record.AgentDefName,
+		"task_desc":                        truncateTaskHookText(record.TaskDesc),
+		"depth":                            record.Depth,
+		"owner_agent_id":                   record.OwnerAgentID,
+		"owner_task_id":                    record.OwnerTaskID,
+		"outcome":                          settlement.Outcome,
+		"summary":                          truncateTaskHookText(blankToDefault(settlement.Summary, record.LastSummary)),
+		"changed_files":                    taskHookChangedFileList(actual),
+		"reported_files_changed":           reported,
+		"actual_files_changed":             actual,
+		"reported_files_changed_truncated": reportedTruncated,
+		"actual_files_changed_truncated":   actualTruncated,
+		"file_attribution_incomplete":      attributionIncomplete,
+		"external":                         record.ExternalSession != nil,
+	}
+}
+
+// taskHookChangedFileList renders the observed changed files in the engine's
+// standard changed_files shape ({"path": ...} items, the same shape
+// on_tool_batch_complete emits), so paths and min_changed_files filters apply
+// to task events the way they do to tool batch events.
+func taskHookChangedFileList(files []string) []any {
+	out := make([]any, 0, len(files))
+	for _, file := range files {
+		out = append(out, map[string]any{"path": file})
+	}
+	return out
+}
+
+// truncateTaskHookText bounds prose copied into a task hook payload, keeping
+// the prefix valid UTF-8 at the byte budget.
+func truncateTaskHookText(s string) string {
+	return texttruncate.Bytes(s, taskHookMaxTextBytes)
+}
+
+// truncateTaskHookFiles copies at most taskHookMaxFileEntries entries of a file
+// list into a hook payload and reports whether entries were dropped. The
+// returned slice is never nil so the payload always carries a JSON array.
+func truncateTaskHookFiles(files []string) ([]string, bool) {
+	n := min(len(files), taskHookMaxFileEntries)
+	out := make([]string, n)
+	copy(out, files[:n])
+	return out, len(files) > taskHookMaxFileEntries
+}
+
+// taskHookOwnerEnvelope resolves nested owners by durable task identity so a
+// rehydrated owner supplies its current model even after its instance changes.
+// A parked owner has no turn; use the retained record's model references
+// without reading archives or falling back to the main agent's model.
+func (a *MainAgent) taskHookOwnerEnvelope(env hook.Envelope, ownerAgentID, ownerTaskID string) hook.Envelope {
+	if ownerAgentID == "" && ownerTaskID == "" {
+		env.AgentID, env.AgentKind, env.TurnID = a.instanceID, "main", a.currentTurnID()
+		_, _, env.SelectedModel, env.RunningModel = a.llmSnapshot()
+		env.RunningModel = blankToDefault(env.RunningModel, env.SelectedModel)
+		return env
+	}
+	env.AgentID, env.AgentKind = ownerAgentID, "sub"
+	a.subs.mu.RLock()
+	owner := a.subs.subAgentLocked(ownerAgentID)
+	if ownerTaskID != "" {
+		if owner == nil || owner.taskID != ownerTaskID {
+			owner = a.subs.subAgentByTaskIDLocked(ownerTaskID)
+		}
+		if rec := a.subs.taskRecords[ownerTaskID]; owner == nil && rec != nil {
+			env.SelectedModel, env.RunningModel = rec.SelectedModelRef, rec.RunningModelRef
+		}
+	}
+	a.subs.mu.RUnlock()
+	if owner != nil {
+		env.AgentID, env.TurnID = owner.instanceID, owner.currentTurnID()
+		env.SelectedModel, env.RunningModel = subSelectedModelRef(owner), subRunningModelRef(owner)
+	}
+	return env
+}
+
+// fireTaskHookEnvelope dispatches a task lifecycle event in the background
+// with the session bound by the registration or settlement. A turn can end
+// before the settlement lands, so the engine's timeout bounds the hook
+// instead of the turn's context.
+func (a *MainAgent) fireTaskHookEnvelope(point, sessionDir string, record *DurableTaskRecord, data map[string]any) {
+	env := newHookEnvelope(point, sessionDir, 0, "", "", a.effectiveToolBaseDir(), "", "", data)
+	env = a.taskHookOwnerEnvelope(env, strings.TrimSpace(record.OwnerAgentID), strings.TrimSpace(record.OwnerTaskID))
+	a.hookEngine.FireBackground(context.Background(), env)
+}
+
+// fireTaskStartHook announces that a task attempt is starting, in the
+// background. Every path that opens a new attempt fires it exactly once — a
+// fresh admission, an attempt-incrementing reactivation of a settled task, and
+// an external backend resume that bumps the attempt — while a same-attempt
+// resume or replay never reaches it.
+func (a *MainAgent) fireTaskStartHook(sessionDir string, record *DurableTaskRecord, external bool) {
+	if a == nil || record == nil {
+		return
+	}
+	// Owner migration can update a published record in place.
+	a.subs.mu.RLock()
+	snapshot := *record
+	a.subs.mu.RUnlock()
+	a.fireTaskHookEnvelope(hook.OnTaskStart, sessionDir, &snapshot, buildTaskStartHookData(&snapshot, external))
+}
+
+// fireTaskCompleteHook announces a settled terminal outcome in the background.
+// Callers fire it only after the settlement journal append landed durably and
+// the terminal commit was accepted; a rolled-back append produces no event.
+func (a *MainAgent) fireTaskCompleteHook(sessionDir string, record *DurableTaskRecord, settlement *TaskSettlement) {
+	if a == nil || record == nil || settlement == nil {
+		return
+	}
+	a.subs.mu.RLock()
+	snapshot := *record
+	a.subs.mu.RUnlock()
+	a.fireTaskHookEnvelope(hook.OnTaskComplete, sessionDir, &snapshot, buildTaskCompleteHookData(&snapshot, settlement))
+}
+
 func (a *MainAgent) fireHook(ctx context.Context, point string, turnID uint64, data map[string]any) (*hook.Result, error) {
 	return a.fireHookInDir(ctx, point, turnID, a.effectiveToolBaseDir(), data)
 }
