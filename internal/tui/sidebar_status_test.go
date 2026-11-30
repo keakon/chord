@@ -13,7 +13,7 @@ import (
 func TestSidebarStatusCategories(t *testing.T) {
 	s := NewSidebar(uitheme.Default())
 	s.Update(nil, "main", "orchestrator")
-	if s.AgentsSummary() != "0 agents" || s.Visible() {
+	if s.AgentsSummary() != "1/1" || s.Visible() {
 		t.Fatal("empty child list")
 	}
 	for _, state := range []string{
@@ -22,12 +22,32 @@ func TestSidebarStatusCategories(t *testing.T) {
 	} {
 		s.agents = append(s.agents, SidebarEntry{ID: state, Status: state})
 	}
-	want := "11"
+	want := "3/12"
 	if got := s.AgentsSummary(); got != want {
 		t.Fatalf("summary=%q want=%q", got, want)
 	}
+	s.agents[0].Status = string(agent.SubAgentStateRunning)
+	if got := s.AgentsSummary(); got != "2/12" {
+		t.Fatalf("summary with running main=%q want=%q", got, "2/12")
+	}
 	if statusIndicator("") != "◇" {
 		t.Fatal("unknown indicator")
+	}
+}
+
+func TestSidebarMainStatusTracksActivity(t *testing.T) {
+	for _, tc := range []struct {
+		activity agent.ActivityType
+		want     string
+	}{
+		{activity: agent.ActivityIdle, want: string(agent.SubAgentStateIdle)},
+		{activity: agent.ActivityWaitingInput, want: string(agent.SubAgentStateWaitingMain)},
+		{activity: agent.ActivityExecuting, want: string(agent.SubAgentStateRunning)},
+		{activity: agent.ActivityCompacting, want: string(agent.SubAgentStateRunning)},
+	} {
+		if got := sidebarMainStatus(tc.activity); got != tc.want {
+			t.Errorf("sidebarMainStatus(%q) = %q, want %q", tc.activity, got, tc.want)
+		}
 	}
 }
 

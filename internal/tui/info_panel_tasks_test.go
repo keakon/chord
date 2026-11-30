@@ -269,14 +269,14 @@ func TestRenderInfoPanelAgentsPreserveInfoPanelBackground(t *testing.T) {
 	if len(section) < 2 {
 		t.Fatalf("AGENTS section = %#v, want rows", section)
 	}
-	if section[0] != "▸ ○ builder" {
-		t.Fatalf("AGENTS main row = %q, want %q", section[0], "▸ ○ builder")
+	if section[0] != "▸ … builder" {
+		t.Fatalf("AGENTS main row = %q, want %q", section[0], "▸ … builder")
 	}
 	if section[1] != "◇ ship tests" {
 		t.Fatalf("AGENTS sub-agent row = %q, want %q", section[1], "◇ ship tests")
 	}
 
-	assertInfoPanelRowPainted(t, rendered, "▸ ○ builder", "focused agent")
+	assertInfoPanelRowPainted(t, rendered, "▸ … builder", "focused agent")
 	entryPrefix := currentStyles.InfoPanelAgentEntryStyle.Render("  ◇ ship tests")
 	if !strings.Contains(rendered, entryPrefix) {
 		t.Fatalf("AGENTS sub-agent line should preserve info-panel background with collapsible content indent; want %q in output", entryPrefix)
@@ -285,9 +285,11 @@ func TestRenderInfoPanelAgentsPreserveInfoPanelBackground(t *testing.T) {
 
 func TestRenderInfoPanelAgentsOmitCompactingActivity(t *testing.T) {
 	backend := newInfoPanelAgent()
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "agent-1", TaskDesc: "ship tests"}}
+	backend.currentRole = "builder"
 	m := NewModel(backend)
-	m.sidebar.Update([]agent.SubAgentInfo{{InstanceID: "agent-1", TaskDesc: "ship tests"}}, "main", "builder")
 	m.activities["main"] = agent.AgentActivityEvent{AgentID: "main", Type: agent.ActivityCompacting}
+	m.refreshSidebar()
 	rendered := m.renderInfoPanel(56, 24)
 
 	section := infoPanelSectionLines(infoPanelPlainLines(rendered), "▼ AGENTS")
@@ -311,8 +313,8 @@ func TestRenderInfoPanelAgentsRefreshWhenFocusChangesWithoutModelChange(t *testi
 	if len(before) < 2 {
 		t.Fatalf("AGENTS section before focus switch = %#v, want rows", before)
 	}
-	if before[0] != " ▸ ○ builder" {
-		t.Fatalf("AGENTS main row before focus switch = %q, want %q", before[0], " ▸ ○ builder")
+	if before[0] != " ▸ … builder" {
+		t.Fatalf("AGENTS main row before focus switch = %q, want %q", before[0], " ▸ … builder")
 	}
 	if before[1] != "   ◇ ship tests" {
 		t.Fatalf("AGENTS sub-agent row before focus switch = %q, want %q", before[1], "   ◇ ship tests")
@@ -323,15 +325,15 @@ func TestRenderInfoPanelAgentsRefreshWhenFocusChangesWithoutModelChange(t *testi
 	if len(after) < 2 {
 		t.Fatalf("AGENTS section after focus switch = %#v, want rows", after)
 	}
-	if after[0] != "   ○ builder" {
-		t.Fatalf("AGENTS main row after focus switch = %q, want %q", after[0], "   ○ builder")
+	if after[0] != "   … builder" {
+		t.Fatalf("AGENTS main row after focus switch = %q, want %q", after[0], "   … builder")
 	}
 	if after[1] != " ▸ ◇ ship tests" {
 		t.Fatalf("AGENTS sub-agent row after focus switch = %q, want %q", after[1], " ▸ ◇ ship tests")
 	}
 }
 
-func TestRenderInfoPanelAgentsHeaderShowsPlainCount(t *testing.T) {
+func TestRenderInfoPanelAgentsHeaderShowsCompletedAndTotal(t *testing.T) {
 	backend := newInfoPanelAgent()
 	m := NewModel(backend)
 	subs := make([]agent.SubAgentInfo, 0, 3)
@@ -344,8 +346,8 @@ func TestRenderInfoPanelAgentsHeaderShowsPlainCount(t *testing.T) {
 	}
 
 	plain := terminaltext.StripANSI(m.renderInfoPanel(48, 24))
-	if !strings.Contains(plain, "AGENTS · 3") || strings.Contains(plain, "AGENTS · 3 ✗") {
-		t.Fatalf("AGENTS header should show a plain child count, got %q", plain)
+	if !strings.Contains(plain, "AGENTS · 1/4") || strings.Contains(plain, "AGENTS · 1/4 ✗") {
+		t.Fatalf("AGENTS header should show completed and total counts, got %q", plain)
 	}
 	if strings.Contains(plain, "failed") {
 		t.Fatalf("AGENTS rows should not spell out failure state, got %q", plain)
@@ -359,8 +361,8 @@ func TestRenderInfoPanelCollapsedAgentsShowsHeaderOnly(t *testing.T) {
 	m.infoPanelCollapsedSections[infoPanelSectionAgents] = true
 
 	plain := terminaltext.StripANSI(m.renderInfoPanel(48, 24))
-	if !strings.Contains(plain, "▶ AGENTS · 1") {
-		t.Fatalf("collapsed AGENTS header should include a plain count, got %q", plain)
+	if !strings.Contains(plain, "▶ AGENTS · 1/2") {
+		t.Fatalf("collapsed AGENTS header should include completed and total counts, got %q", plain)
 	}
 	section := infoPanelSectionLines(infoPanelPlainLines(plain), "▶ AGENTS")
 	if len(section) != 0 {
@@ -392,8 +394,8 @@ func TestRenderInfoPanelAgentsRendersEveryAgentWithoutOverflowRow(t *testing.T) 
 	if joined := strings.Join(section, "\n"); strings.Contains(joined, "more") {
 		t.Fatalf("AGENTS must not collapse the tail behind an overflow row; section=%#v", section)
 	}
-	if section[0] != "▸ ○ builder" {
-		t.Fatalf("AGENTS main row = %q, want %q", section[0], "▸ ○ builder")
+	if section[0] != "▸ … builder" {
+		t.Fatalf("AGENTS main row = %q, want %q", section[0], "▸ … builder")
 	}
 	joined := strings.Join(section, "\n")
 	for i := range agents {

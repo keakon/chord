@@ -8,6 +8,7 @@ import (
 	tea "github.com/keakon/bubbletea/v2"
 
 	"github.com/keakon/chord/internal/agent"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
@@ -144,6 +145,51 @@ func TestClickInfoPanelAgentRowSwitchesFocus(t *testing.T) {
 	}
 	if backend.focused != "agent-1" {
 		t.Fatalf("backend focused agent after AGENTS click = %q, want agent-1", backend.focused)
+	}
+}
+
+func TestInfoPanelAgentSummaryIncludesMainAndTracksItsActivity(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.subAgents = []agent.SubAgentInfo{
+		{InstanceID: "running-worker", State: string(agent.SubAgentStateRunning)},
+		{InstanceID: "waiting-worker", State: string(agent.SubAgentStateWaitingMain)},
+	}
+	m := NewModelWithSize(backend, 140, 24)
+	m.activities[identity.MainAgentID] = agent.AgentActivityEvent{AgentID: identity.MainAgentID, Type: agent.ActivityExecuting}
+	m.refreshSidebar()
+	if got := m.sidebar.AgentsSummary(); got != "0/3" {
+		t.Fatalf("AgentsSummary() while main is running = %q, want %q", got, "0/3")
+	}
+	if got, _ := m.sidebar.FindStatus(identity.MainAgentID); got != string(agent.SubAgentStateRunning) {
+		t.Fatalf("main status = %q, want running", got)
+	}
+
+	m.activities[identity.MainAgentID] = agent.AgentActivityEvent{AgentID: identity.MainAgentID, Type: agent.ActivityWaitingInput}
+	m.refreshSidebar()
+	if got := m.sidebar.AgentsSummary(); got != "0/3" {
+		t.Fatalf("AgentsSummary() while main waits for input = %q, want %q", got, "0/3")
+	}
+
+	m.setFocusedAgent("running-worker")
+	m.layout = m.generateLayout(m.width, m.height)
+	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.viewport.height)
+	clickY := -1
+	for _, hit := range m.infoPanelHitBoxes {
+		if hit.agentID == identity.MainAgentID {
+			clickY = m.layout.infoPanel.Min.Y + hit.startY
+			break
+		}
+	}
+	if clickY < 0 {
+		t.Fatal("expected AGENTS row hitbox for main")
+	}
+	updated, _ := m.Update(tea.MouseClickMsg{X: m.layout.infoPanel.Min.X + 1, Y: clickY, Button: tea.MouseLeft})
+	model, ok := updated.(*Model)
+	if !ok {
+		t.Fatalf("Update returned %T, want *Model", updated)
+	}
+	if model.focusedAgentID != "" || backend.focused != "" {
+		t.Fatal("main row click did not focus the main agent")
 	}
 }
 

@@ -5,23 +5,37 @@ import (
 
 	"github.com/keakon/lipgloss/v2"
 
+	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
-// AgentsSummary reports the child count for the section header. Each agent row
-// already carries its own status icon, so the header stays a plain count for
-// consistency with the LSP and MCP headers.
+// AgentsSummary reports the number of completed agents and total visible agents.
 func (s Sidebar) AgentsSummary() string {
-	count := 0
+	completed := 0
 	for _, entry := range s.agents {
-		if entry.ID != "main" {
-			count++
+		if entry.ID == "main" {
+			if entry.Status == string(agent.SubAgentStateIdle) {
+				completed++
+			}
+			continue
+		}
+		switch entry.Status {
+		case "done", string(agent.SubAgentStateCompleted):
+			completed++
 		}
 	}
-	if count == 0 {
-		return "0 agents"
+	return fmt.Sprintf("%d/%d", completed, len(s.agents))
+}
+
+func sidebarMainStatus(activity agent.ActivityType) string {
+	switch activity {
+	case "", agent.ActivityIdle:
+		return string(agent.SubAgentStateIdle)
+	case agent.ActivityWaitingInput:
+		return string(agent.SubAgentStateWaitingMain)
+	default:
+		return string(agent.SubAgentStateRunning)
 	}
-	return fmt.Sprint(count)
 }
 
 // sidebarEntryText computes plain text only; containers supply their own styles.

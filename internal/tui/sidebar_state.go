@@ -125,7 +125,7 @@ func (s *Sidebar) Update(subAgents []agent.SubAgentInfo, focusedID, mainRole str
 	mainEntry := SidebarEntry{
 		ID:       "main",
 		TaskDesc: mainLabel,
-		Status:   "running",
+		Status:   string(agent.SubAgentStateIdle),
 	}
 	if existing, ok := existingByID["main"]; ok {
 		mainEntry.EditedFiles = existing.EditedFiles

@@ -8,6 +8,7 @@ import (
 	tea "github.com/keakon/bubbletea/v2"
 
 	agentrt "github.com/keakon/chord/internal/agent"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -375,6 +376,13 @@ func (m *Model) refreshSidebar() {
 	}
 	mainRole := m.agent.CurrentRole()
 	m.sidebar.Update(subAgents, focusedID, mainRole)
+	mainStatus := sidebarMainStatus(m.activities[identity.MainAgentID].Type)
+	for i := range m.sidebar.agents {
+		if m.sidebar.agents[i].ID == identity.MainAgentID {
+			m.sidebar.agents[i].Status = mainStatus
+			break
+		}
+	}
 	if local, ok := m.agent.(*agentrt.MainAgent); ok {
 		if cfg := local.CurrentRoleConfig(); cfg != nil {
 			for i := range m.sidebar.agents {
