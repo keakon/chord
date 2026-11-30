@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/keakon/golog/log"
 
@@ -20,9 +21,9 @@ import (
 // fresh chance to drop them. Anchors are therefore copied forward verbatim and
 // the summarizer is told not to reproduce them.
 const (
-	compactAnchorsMaxConstraints  = 12
-	compactAnchorsConstraintChars = 240
-	compactAnchorsRequestChars    = message.CompactionAnchorRequestChars
+	compactAnchorsMaxConstraints          = 12
+	compactAnchorsOriginalConstraintChars = 240
+	compactAnchorsRequestChars            = message.CompactionAnchorRequestChars
 	// When the constraint list overflows, the oldest entries are kept as well
 	// as the newest: early constraints tend to be project-wide ground rules,
 	// while recent ones describe the task at hand. Only the middle is dropped.
@@ -176,7 +177,7 @@ func buildCompactionAnchors(previous compactionAnchors, originalRequest string, 
 	if originalBasis == "" {
 		originalBasis = originalRequest
 	}
-	originalConstraint := message.CompactionAnchorLine(originalBasis, compactAnchorsConstraintChars)
+	originalConstraint := message.CompactionAnchorLine(originalBasis, compactAnchorsOriginalConstraintChars)
 	originalKey := anchorDedupKey(originalConstraint)
 	virtualOriginal := ""
 	if originalConstraint != "" && !slices.ContainsFunc(previous.SupersededConstraints, func(line string) bool {
@@ -239,7 +240,7 @@ func buildCompactionAnchors(previous compactionAnchors, originalRequest string, 
 			// a later user restatement must pass through the reactivation fold.
 			continue
 		}
-		appendConstraintLine(message.CompactionAnchorLine(item.Excerpt, compactAnchorsConstraintChars))
+		appendConstraintLine(compactionEvidenceAnchorLine(item))
 	}
 	// Carry the previous superseded history forward, bounded so recursive
 	// compaction cannot grow it without limit.
@@ -257,6 +258,17 @@ func buildCompactionAnchors(previous compactionAnchors, originalRequest string, 
 		next.OmittedNote = previous.OmittedNote
 	}
 	return next
+}
+
+func compactionConstraintAnchorLine(text string) string {
+	return message.CompactionAnchorLine(text, utf8.RuneCountInString(text)+len([]rune("\n...\n")))
+}
+
+func compactionEvidenceAnchorLine(item evidenceItem) string {
+	if item.AnchorText != "" {
+		return compactionConstraintAnchorLine(item.AnchorText)
+	}
+	return message.CompactionAnchorLine(item.Excerpt, compactAnchorsOriginalConstraintChars)
 }
 
 func boundAnchorConstraints(constraints []string) []string {

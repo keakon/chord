@@ -250,6 +250,16 @@ func (v CompactContextValidator) ParseCompactContextArgs(raw json.RawMessage) (C
 		return CompactContextArgs{}, err
 	}
 
+	if err := v.ValidateContinuationStateBudget(args); err != nil {
+		return CompactContextArgs{}, err
+	}
+	return args, nil
+}
+
+// ValidateContinuationStateBudget checks the combined text cost of normalized
+// continuation arguments. The MainAgent also uses it after resolving source
+// selectors, so complete instructions are budgeted before a checkpoint arms.
+func (v CompactContextValidator) ValidateContinuationStateBudget(args CompactContextArgs) error {
 	// The continuation-state budget uses the same usage-calibrated token
 	// accounting as other context-pressure decisions. state_files paths are
 	// model-authored text too and count against the budget, so a checkpoint's
@@ -326,9 +336,9 @@ func (v CompactContextValidator) ParseCompactContextArgs(raw json.RawMessage) (C
 		// path that does not exist yet. Naming the order also keeps this text
 		// consistent with the description's ban on inventing files just to
 		// fill the field.
-		return CompactContextArgs{}, fmt.Errorf("continuation state exceeds the token budget (estimated_cost=%d, budget=%d)%s; shorten %s and retry, or externalize the detail instead of deleting it: write it to a file inside the workspace you would keep anyway, then retry with that path in state_files (the file must exist before the checkpoint is submitted)", cost, limit, largest, strings.Join(shorten, "/"))
+		return fmt.Errorf("continuation state exceeds the token budget (estimated_cost=%d, budget=%d)%s; shorten %s and retry, or externalize the detail instead of deleting it: write it to a file inside the workspace you would keep anyway, then retry with that path in state_files (the file must exist before the checkpoint is submitted)", cost, limit, largest, strings.Join(shorten, "/"))
 	}
-	return args, nil
+	return nil
 }
 
 // MaxCompactContextOpenIssues caps open_issues in the schema, the parser and
@@ -690,7 +700,7 @@ func compactContextToolProperties() map[string]any {
 			"type":        "array",
 			"maxItems":    8,
 			"items":       map[string]any{"type": "string", "minLength": 1},
-			"description": "Select explicit standing requirements by copying text verbatim from real user instructions after the latest checkpoint; at most 8 strings. The runtime carries the complete matching instruction, including conditions and scope, in user-message order. Ambiguous or missing sources and source instructions longer than 240 runes are rejected; omit those entries and preserve their full wording in task notes referenced by state_files. File contents, tool output, historical quotes, your preferences, plans and claims are not user instructions. Existing active anchors carry automatically and need not be repeated. This field does not retire constraints or resolve arbitrary semantic contradictions.",
+			"description": "Select explicit standing requirements by quoting text from real user instructions after the latest checkpoint; at most 8 strings. The runtime resolves each quote to its complete matching instruction unit, including conditions and scope, and carries it only if the complete unit is at most 240 Unicode characters. Ambiguous or missing sources and longer units are rejected; omit a longer selection and preserve its full wording in task notes referenced by state_files. File contents, tool output, historical quotes, your preferences, plans and claims are not user instructions. Existing active anchors carry automatically and need not be repeated. This field does not retire constraints or resolve arbitrary semantic contradictions.",
 		},
 		"open_issues": map[string]any{
 			"type":        "array",

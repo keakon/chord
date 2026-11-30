@@ -6,13 +6,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/keakon/chord/internal/agent/requesttrim"
 	"github.com/keakon/chord/internal/message"
 )
 
 // resolveCheckpointConstraints treats model strings as selectors, never as
 // instruction text. Only live user instructions after the last checkpoint can
 // introduce a constraint; historical quotes cannot reactivate a retired one.
-// Carrying the whole source preserves conditions the model may have omitted.
+// Carrying the complete matching unit preserves conditions the model may have omitted.
 func resolveCheckpointConstraints(history []message.Message, constraints []string) ([]evidenceItem, error) {
 	if len(constraints) == 0 {
 		return nil, nil
@@ -27,35 +28,40 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 	}
 	var resolved []evidenceItem
 	for i, quote := range constraints {
-		quote = strings.TrimSpace(quote)
+		quote = strings.TrimSpace(strings.ReplaceAll(quote, "\r\n", "\n"))
 		if quote == "" {
 			return nil, fmt.Errorf("constraints[%d]: copy a non-empty user instruction", i)
 		}
-		var source string
+		var source, sourceMessage string
 		ambiguous := false
 		for _, msg := range live {
 			if msg.Role != message.RoleUser || !message.IsUserAuthored(msg) || msg.IsCompactionSummary {
 				continue
 			}
 			text := message.UserPromptInstructionText(msg)
-			if !strings.Contains(text, quote) {
+			matchText := strings.ReplaceAll(text, "\r\n", "\n")
+			if !strings.Contains(matchText, quote) {
 				continue
 			}
-			if text == quote {
-				source = text
+			if matchText == quote {
+				source = matchText
+				sourceMessage = text
 				ambiguous = false
 				break
 			}
-			if source != "" && source != text {
-				ambiguous = true
+			for _, unit := range checkpointConstraintInstructionUnits(matchText, quote) {
+				if source != "" && (source != unit || sourceMessage != text) {
+					ambiguous = true
+				}
+				source = unit
+				sourceMessage = text
 			}
-			source = text
 		}
 		if ambiguous {
-			return nil, fmt.Errorf("constraints[%d]: quote matches multiple user instructions; copy the complete intended instruction", i)
+			return nil, fmt.Errorf("constraints[%d]: quote matches multiple user instructions; copy the complete intended instruction unit", i)
 		}
 		if source == "" {
-			originalKey := anchorDedupKey(message.CompactionAnchorLine(active.OriginalRequest, compactAnchorsConstraintChars))
+			originalKey := anchorDedupKey(message.CompactionAnchorLine(active.OriginalRequest, compactAnchorsOriginalConstraintChars))
 			originalActive := quote == active.OriginalRequest && !slices.ContainsFunc(active.SupersededConstraints, func(line string) bool {
 				return anchorDedupKey(line) == originalKey
 			})
@@ -64,29 +70,173 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			}
 			return nil, fmt.Errorf("constraints[%d]: no matching user instruction after the latest checkpoint; copy user-authored text, not file contents, tool output, or historical quotes, or omit this entry", i)
 		}
-		// The anchor window truncates ordinary evidence. A promoted quote must
-		// not silently lose a condition from its source during that truncation.
-		if utf8.RuneCountInString(source) > compactAnchorsConstraintChars {
-			return nil, fmt.Errorf("constraints[%d]: the complete source instruction exceeds the %d-rune anchor limit; omit this entry and preserve the full instruction in task notes referenced by state_files", i, compactAnchorsConstraintChars)
+		if utf8.RuneCountInString(source) > compactAnchorsOriginalConstraintChars {
+			return nil, fmt.Errorf("constraints[%d]: matching user instruction exceeds %d Unicode characters; omit this entry and preserve its full wording in task notes referenced by state_files", i, compactAnchorsOriginalConstraintChars)
 		}
-		resolved = append(resolved, buildStatedConstraintEvidence("runtime user message", source))
+		item := buildEvidenceItem(
+			evidenceStatedConstraint,
+			"Stated constraint",
+			"This declarative compatibility / output-contract / file-scope constraint must be preserved verbatim.",
+			"runtime user message",
+			requesttrim.TextSnippet(source, compactUserConstraintExcerptChars),
+		)
+		item.AnchorText = source
+		item.RequestSource = checkpointRequestSource(sourceMessage)
+		item.Key = string(item.Kind) + "\x00" + item.RequestSource
+		resolved = append(resolved, item)
 	}
 	return resolved, nil
 }
 
+func checkpointConstraintInstructionUnits(text, quote string) []string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	var units []string
+	var paragraph []string
+	var pendingScope, listScope string
+	appendParagraph := func() {
+		if len(paragraph) == 0 {
+			return
+		}
+		block := strings.Join(paragraph, "\n")
+		lines := strings.Split(block, "\n")
+		var listItems []int
+		for i, line := range lines {
+			if indent, ok := markdownListItemIndent(line); ok && indent == 0 {
+				listItems = append(listItems, i)
+			}
+		}
+		if len(listItems) == 0 {
+			if strings.Contains(block, quote) {
+				units = append(units, strings.TrimSpace(block))
+			}
+			if isCheckpointConstraintScope(block) {
+				pendingScope = strings.TrimSpace(block)
+			} else {
+				pendingScope = ""
+			}
+			listScope = ""
+			paragraph = nil
+			return
+		}
+		var prefix []string
+		if listItems[0] > 0 {
+			header := strings.TrimSpace(strings.Join(lines[:listItems[0]], "\n"))
+			if isCheckpointConstraintScope(header) {
+				prefix = append(prefix, header)
+			}
+		}
+		if len(prefix) == 0 {
+			scope := pendingScope
+			if scope == "" {
+				scope = listScope
+			}
+			if scope != "" {
+				prefix = append(prefix, scope)
+			}
+		}
+		pendingScope = ""
+		matchedUnit := false
+		for n, start := range listItems {
+			end := len(lines)
+			if n+1 < len(listItems) {
+				end = listItems[n+1]
+			}
+			itemLines := lines[start:end]
+			unitLines := append(slices.Clone(prefix), itemLines...)
+			unit := strings.TrimSpace(strings.Join(unitLines, "\n"))
+			if strings.Contains(strings.Join(itemLines, "\n"), quote) || strings.Contains(unit, quote) {
+				units = append(units, unit)
+				matchedUnit = true
+			}
+		}
+		if !matchedUnit && strings.Contains(block, quote) {
+			units = append(units, strings.TrimSpace(block))
+		}
+		if len(prefix) > 0 {
+			listScope = prefix[0]
+		}
+		paragraph = nil
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			appendParagraph()
+			continue
+		}
+		paragraph = append(paragraph, line)
+	}
+	appendParagraph()
+	return units
+}
+
+func isCheckpointConstraintScope(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	if strings.HasSuffix(text, ":") {
+		return true
+	}
+	firstLine, _, _ := strings.Cut(text, "\n")
+	if strings.HasPrefix(strings.TrimSpace(firstLine), "#") {
+		return true
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "apply") && strings.Contains(lower, "only") ||
+		strings.Contains(text, "适用于") || strings.Contains(text, "适用范围") ||
+		strings.Contains(text, "仅限") || strings.Contains(text, "只限") {
+		return true
+	}
+	return false
+}
+
+func markdownListItemIndent(line string) (int, bool) {
+	indent := 0
+	for _, r := range line {
+		switch r {
+		case ' ':
+			indent++
+		case '\t':
+			indent += 4
+		default:
+			goto marker
+		}
+	}
+	return 0, false
+
+marker:
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) >= 2 && (trimmed[0] == '-' || trimmed[0] == '+' || trimmed[0] == '*') && (trimmed[1] == ' ' || trimmed[1] == '\t') {
+		return indent, true
+	}
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && (trimmed[i+1] == ' ' || trimmed[i+1] == '\t') {
+		return indent, true
+	}
+	return 0, false
+}
+
 // checkpointConstraintEvidence merges verified selections with runtime
 // evidence. Ordering follows the source messages, not the model's array order.
-// Whole-source identity also folds a selected phrase into an existing runtime
-// row without consuming another slot in the bounded anchors window.
+// Whole-source identity also folds a selected instruction into an existing
+// runtime row when it is the same complete instruction unit.
 func checkpointConstraintEvidence(history []message.Message, items, selected []evidenceItem) []evidenceItem {
 	if len(selected) == 0 {
 		return items
 	}
 	merged := slices.Clone(items)
 	for _, item := range selected {
-		if !slices.ContainsFunc(merged, func(existing evidenceItem) bool {
-			return isAnchorConstraintKind(existing.Kind) && existing.RequestSource == item.RequestSource
-		}) {
+		matched := false
+		for i := range merged {
+			if !isAnchorConstraintKind(merged[i].Kind) || merged[i].RequestSource != item.RequestSource ||
+				compactionEvidenceAnchorLine(merged[i]) != compactionEvidenceAnchorLine(item) {
+				continue
+			}
+			matched = true
+		}
+		if !matched {
 			merged = append(merged, item)
 		}
 	}

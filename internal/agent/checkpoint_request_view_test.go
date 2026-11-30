@@ -194,7 +194,7 @@ func requestDedupFixture(request, original, constraint, retained string) message
 	evidence := renderEvidenceArtifactContent([]evidenceItem{item, buildEvidenceItem(evidenceToolError, "Latest failing tool result", "Preserve the failure", "message 2 (tool)", "sample tool error output")})
 	body := message.CompactionAnchorsOpenTag +
 		message.CompactionAnchorsRequestLabel + "\n- " + message.CompactionAnchorLine(original, compactAnchorsRequestChars) + "\n" +
-		message.CompactionAnchorsConstraintsLabel + "\n- " + message.CompactionAnchorLine(constraintExcerpt, compactAnchorsConstraintChars) + "\n" +
+		message.CompactionAnchorsConstraintsLabel + "\n- " + message.CompactionAnchorLine(constraintExcerpt, compactAnchorsOriginalConstraintChars) + "\n" +
 		message.CompactionAnchorsSupersededLabel + "\n- Old direction no longer in force.\n" +
 		message.CompactionAnchorsCloseTag +
 		"\n\n## Current User Request\n" + modelDrivenCurrentUserRequestSection(fallbackAnchor{Kind: "user_request", Label: latestUserRequestLabel, Text: request}) +

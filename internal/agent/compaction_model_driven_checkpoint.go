@@ -25,10 +25,11 @@ import (
 // snapshot, one directory listing plus one meta read per archive) to a single
 // pass instead of paying them twice per checkpoint.
 type modelDrivenCheckpointBuilder struct {
-	bundle        modelDrivenBarrierSnapshot
-	req           *modelDrivenCheckpointRequest
-	summaryText   string
-	evidenceItems []evidenceItem
+	bundle              modelDrivenBarrierSnapshot
+	req                 *modelDrivenCheckpointRequest
+	summaryText         string
+	evidenceItems       []evidenceItem
+	expandedConstraints []string
 	// requestSources identifies full instruction sources across renderings.
 	requestSources map[string]string
 	// refMetadata indexes the classification and validity the runtime resolved
@@ -56,17 +57,22 @@ func (a *MainAgent) newModelDrivenCheckpointBuilder(ctx context.Context, bundle 
 	}
 	headSnapshot := snapshot[:headSplit]
 	selected, _ := resolveCheckpointConstraints(snapshot, req.Args.Constraints)
+	expandedConstraints := make([]string, len(selected))
+	for i := range selected {
+		expandedConstraints[i] = selected[i].AnchorText
+	}
 	constraintItems := checkpointConstraintEvidence(snapshot, bundle.evidenceItems, selected)
 	summaryText := applyCheckpointMachineState(a.buildModelDrivenCheckpointSummary(bundle, snapshot, headSplit, req), headSnapshot, buildCheckpointRepositoryState(ctx, bundle.workDir), func(text string) int {
 		return bundle.estimateTokens([]message.Message{{Role: message.RoleUser, Content: text}})
 	})
 	return &modelDrivenCheckpointBuilder{
-		bundle:         bundle,
-		req:            req,
-		summaryText:    summaryText,
-		requestSources: buildCheckpointRequestSources(summaryText, headSnapshot, bundle.originalRequest, constraintItems),
-		evidenceItems:  filterCompactionEvidenceForArchival(bundle.evidenceItems),
-		refMetadata:    checkpointEvidenceRefMetadata(bundle, headSnapshot),
+		bundle:              bundle,
+		req:                 req,
+		summaryText:         summaryText,
+		expandedConstraints: expandedConstraints,
+		requestSources:      buildCheckpointRequestSources(summaryText, headSnapshot, bundle.originalRequest, constraintItems),
+		evidenceItems:       filterCompactionEvidenceForArchival(bundle.evidenceItems),
+		refMetadata:         checkpointEvidenceRefMetadata(bundle, headSnapshot),
 		// The newest real user messages of the archived head (and any dangling
 		// interrupted reply) stay verbatim inside the checkpoint within the
 		// retention budget, deterministic like the rest of this path — no model
@@ -130,7 +136,7 @@ func (b *modelDrivenCheckpointBuilder) render(exportedArchive string) (string, m
 		CheckpointBytes:    len(checkpointContent),
 		AnchorBytes:        anchorBytes,
 		HistoryMapBytes:    historyMapBytes,
-		ContinuationTokens: b.bundle.estimateTokens([]message.Message{{Role: message.RoleUser, Content: req.Args.ActiveObjective + "\n" + req.Args.NextStep + "\n" + strings.Join(req.Args.Completed, "\n") + "\n" + strings.Join(req.Args.Decisions, "\n") + "\n" + strings.Join(req.Args.Constraints, "\n") + "\n" + strings.Join(req.Args.OpenIssues, "\n") + "\n" + strings.Join(req.Args.StateFiles, "\n")}}),
+		ContinuationTokens: b.bundle.estimateTokens([]message.Message{{Role: message.RoleUser, Content: req.Args.ActiveObjective + "\n" + req.Args.NextStep + "\n" + strings.Join(req.Args.Completed, "\n") + "\n" + strings.Join(req.Args.Decisions, "\n") + "\n" + strings.Join(b.expandedConstraints, "\n") + "\n" + strings.Join(req.Args.OpenIssues, "\n") + "\n" + strings.Join(req.Args.StateFiles, "\n")}}),
 	}
 }
 

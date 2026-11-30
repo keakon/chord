@@ -47,32 +47,175 @@ func TestCheckpointConstraintsRequireLiveUserSource(t *testing.T) {
 }
 
 func TestCheckpointConstraintsPreserveCompleteConditions(t *testing.T) {
-	const source = "For this parser only, use the standard library unless a dependency is approved."
+	source := "For this parser only, use the standard library unless a dependency is approved."
 	selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: source}}, []string{"use the standard library"})
-	if err != nil || len(selected) != 1 || selected[0].Excerpt != source || selected[0].RequestSource != checkpointRequestSource(source) {
+	source = strings.TrimSpace(source)
+	if err != nil || len(selected) != 1 || selected[0].AnchorText != source || selected[0].RequestSource != checkpointRequestSource(source) {
 		t.Fatalf("complete source not preserved: selected=%+v err=%v", selected, err)
 	}
-	// The limit counts runes, not bytes, and a conditional instruction that
-	// exceeds it must be rejected rather than promoted after truncation.
+	anchors := buildCompactionAnchors(compactionAnchors{}, "Inspect the parser.", checkpointConstraintEvidence(
+		[]message.Message{{Role: message.RoleUser, Content: source}}, nil, selected,
+	))
+	want := compactionConstraintAnchorLine(source)
+	if !slices.Equal(anchors.Constraints, []string{want}) {
+		t.Fatalf("long complete source not preserved as an anchor: %+v", anchors)
+	}
+	roundTrip := latestCompactionAnchors([]message.Message{checkpointWithAnchors(t, anchors)})
+	if !slices.Equal(roundTrip.Constraints, anchors.Constraints) {
+		t.Fatalf("long anchor did not round-trip: got %d runes, want %d", len([]rune(roundTrip.Constraints[0])), len([]rune(want)))
+	}
+}
+
+func TestCheckpointConstraintsSelectCompleteMarkdownInstructionUnit(t *testing.T) {
+	const source = "For this parser only:\n" +
+		"- Use the standard library unless a dependency is approved.\n" +
+		"- Preserve the output format."
+	const want = "For this parser only:\n- Use the standard library unless a dependency is approved."
+	selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: source}}, []string{"Use the standard library"})
+	if err != nil || len(selected) != 1 || selected[0].AnchorText != want {
+		t.Fatalf("selected instruction unit = %+v, err=%v; want %q", selected, err, want)
+	}
+}
+
+func TestCheckpointConstraintsKeepScopeAcrossBlankLines(t *testing.T) {
+	const source = "For this parser only:\n\n" +
+		"- Use the standard library unless a dependency is approved.\n\n" +
+		"- Preserve the output format."
+	history := []message.Message{{Role: message.RoleUser, Content: source}}
+	selected, err := resolveCheckpointConstraints(history, []string{"Use the standard library", "Preserve the output format"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"For this parser only:\n- Use the standard library unless a dependency is approved.",
+		"For this parser only:\n- Preserve the output format.",
+	}
+	if len(selected) != len(want) {
+		t.Fatalf("selected %d units, want %d: %+v", len(selected), len(want), selected)
+	}
+	for i := range want {
+		if selected[i].AnchorText != want[i] {
+			t.Fatalf("selected unit %d = %q, want %q", i, selected[i].AnchorText, want[i])
+		}
+	}
+	anchors := buildCompactionAnchors(compactionAnchors{}, "Inspect the parser.", checkpointConstraintEvidence(history, nil, selected))
+	wantAnchors := []string{
+		compactionConstraintAnchorLine(want[0]),
+		compactionConstraintAnchorLine(want[1]),
+	}
+	if !slices.Equal(anchors.Constraints, wantAnchors) {
+		t.Fatalf("durable anchors lost separated scope: got %q want %q", anchors.Constraints, wantAnchors)
+	}
+}
+
+func TestCheckpointConstraintsKeepNaturalLanguageScopeAcrossBlankLines(t *testing.T) {
+	const source = "These requirements apply only to the parser.\n\n" +
+		"- Use the standard library unless a dependency is approved."
+	const want = "These requirements apply only to the parser.\n- Use the standard library unless a dependency is approved."
+	selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: source}}, []string{"Use the standard library"})
+	if err != nil || len(selected) != 1 || selected[0].AnchorText != want {
+		t.Fatalf("selected instruction unit = %+v, err=%v; want %q", selected, err, want)
+	}
+}
+
+func TestCheckpointConstraintsMatchMultilineInstructionQuote(t *testing.T) {
+	const source = "For this parser only:\r\n" +
+		"- Keep the API unchanged,\r\n" +
+		"  unless the caller explicitly opts in.\r\n" +
+		"- Preserve the output format."
+	const quote = "Keep the API unchanged,\n  unless the caller explicitly opts in."
+	const want = "For this parser only:\n- Keep the API unchanged,\n  unless the caller explicitly opts in."
+	selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: source}}, []string{quote})
+	if err != nil || len(selected) != 1 || selected[0].AnchorText != want {
+		t.Fatalf("multiline instruction unit = %+v, err=%v; want %q", selected, err, want)
+	}
+}
+
+func TestCheckpointConstraintsPreserveMultipleUnitsFromSameMessage(t *testing.T) {
+	const source = "For this parser only:\n" +
+		"- Use the standard library.\n" +
+		"- Preserve the output format."
+	history := []message.Message{{Role: message.RoleUser, Content: source}}
+	selected, err := resolveCheckpointConstraints(history, []string{"Use the standard library", "Preserve the output format"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchors := buildCompactionAnchors(compactionAnchors{}, "Inspect the parser.", checkpointConstraintEvidence(history, nil, selected))
+	want := []string{
+		compactionConstraintAnchorLine("For this parser only:\n- Use the standard library."),
+		compactionConstraintAnchorLine("For this parser only:\n- Preserve the output format."),
+	}
+	if !slices.Equal(anchors.Constraints, want) {
+		t.Fatalf("selected units from one source collapsed or reordered: got %q want %q", anchors.Constraints, want)
+	}
+}
+
+func TestCheckpointConstraintsRejectAmbiguousInstructionUnits(t *testing.T) {
+	history := []message.Message{{Role: message.RoleUser, Content: "- Keep the parser stable.\n- Keep the parser stable unless approved."}}
+	if selected, err := resolveCheckpointConstraints(history, []string{"Keep the parser stable"}); err == nil || len(selected) != 0 {
+		t.Fatalf("ambiguous units accepted: selected=%+v err=%v", selected, err)
+	}
+}
+
+func TestCheckpointConstraintSelectionKeepsLargeUserMessageBoundedToSelectedUnit(t *testing.T) {
+	selectedInstruction := "Do not change the parser API; only change internal parsing behavior."
+	source := "A long user message with unrelated context.\n" +
+		"- " + selectedInstruction + "\n" +
+		"- " + strings.Repeat("Unrelated detail. ", 100)
+	selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: source}}, []string{"Do not change the parser API"})
+	if err != nil || len(selected) != 1 || selected[0].AnchorText != "- "+selectedInstruction {
+		t.Fatalf("selected instruction = %+v, err=%v", selected, err)
+	}
+}
+
+func TestCheckpointConstraintsRejectSourcesOverAnchorLength(t *testing.T) {
+	prefix := "Preserve the parser. "
+	atLimit := prefix + strings.Repeat("x", compactAnchorsOriginalConstraintChars-len([]rune(prefix)))
+	cjkPrefix := "保持解析器行为。"
+	cjkAtLimit := cjkPrefix + strings.Repeat("约", compactAnchorsOriginalConstraintChars-len([]rune(cjkPrefix)))
 	for _, tc := range []struct {
-		name, quote, source string
+		name, source, quote string
 		wantErr             bool
 	}{
-		{"ascii_at_limit", "xxx", strings.Repeat("x", compactAnchorsConstraintChars), false},
-		{"ascii_over_limit", "xxx", strings.Repeat("x", compactAnchorsConstraintChars+1), true},
-		{"cjk_at_limit", "保持", strings.Repeat("保持", compactAnchorsConstraintChars/2), false},
-		{"cjk_over_limit", "保持", strings.Repeat("保持", compactAnchorsConstraintChars/2+1), true},
-		{"conditional_over_limit", "Only for the parser", "Only for the parser, " + strings.Repeat("unless a dependency is approved; ", 12), true},
+		{"ascii_at_limit", atLimit, "Preserve the parser", false},
+		{"ascii_over_limit", atLimit + "x", "Preserve the parser", true},
+		{"cjk_at_limit", cjkAtLimit, "保持解析器", false},
+		{"cjk_over_limit", cjkAtLimit + "约", "保持解析器", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: tc.source}}, []string{tc.quote})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("source length %d runes: err=%v", len([]rune(tc.source)), err)
 			}
-			if !tc.wantErr && (len(selected) != 1 || selected[0].Excerpt != tc.source) {
-				t.Fatalf("complete source not preserved: %+v", selected)
+			if !tc.wantErr && (len(selected) != 1 || selected[0].AnchorText != strings.TrimSpace(tc.source)) {
+				t.Fatalf("source length %d runes: selected=%+v err=%v", len([]rune(tc.source)), selected, err)
+			}
+			if tc.wantErr && len(selected) != 0 {
+				t.Fatalf("over-limit source partially accepted: %+v", selected)
 			}
 		})
+	}
+}
+
+func TestCheckpointConstraintsSupplementRuntimeEvidenceWithoutReplacingSiblingRules(t *testing.T) {
+	const original = "Inspect the parser."
+	const sibling = "Preserve the existing output format."
+	const source = "For this parser only:\n- Do not change the public API.\n- " + sibling
+	history := []message.Message{
+		{Role: message.RoleUser, Content: original},
+		{Role: message.RoleUser, Content: source},
+	}
+	selected, err := resolveCheckpointConstraints(history, []string{"Do not change the public API"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeItem := buildUserCorrectionEvidence("runtime user message", source)
+	runtimeItem.Sequence = 1
+	items := checkpointConstraintEvidence(history, []evidenceItem{runtimeItem}, selected)
+	anchors := buildCompactionAnchors(compactionAnchors{}, original, items)
+	rendered := renderCompactionAnchors(anchors)
+	if !strings.Contains(rendered, sibling) || !strings.Contains(rendered, "Do not change the public API") {
+		t.Fatalf("selection replaced a runtime constraint or was not added: %s", rendered)
 	}
 }
 
@@ -245,7 +388,7 @@ func TestCheckpointConstraintsOriginalRestatementWithoutLiveSource(t *testing.T)
 		if selected, err := resolveCheckpointConstraints(history, []string{original}); err != nil || len(selected) != 0 {
 			t.Fatalf("active original restatement should be a no-op: selected=%+v err=%v", selected, err)
 		}
-		anchors.SupersededConstraints = []string{message.CompactionAnchorLine(original, compactAnchorsConstraintChars)}
+		anchors.SupersededConstraints = []string{message.CompactionAnchorLine(original, compactAnchorsOriginalConstraintChars)}
 		history[0].Content = withCompactionAnchors("", anchors)
 		if _, err := resolveCheckpointConstraints(history, []string{original}); err == nil {
 			t.Fatal("retired original accepted without a new user source")
@@ -334,5 +477,34 @@ func TestTryArmCheckpointRejectsUnverifiedConstraint(t *testing.T) {
 	}
 	if _, err := a.tryArmModelDrivenCheckpoint(callID, string(raw)); err == nil || !strings.Contains(err.Error(), "constraints[0]") || a.pendingModelDriven != nil {
 		t.Fatalf("unverified checkpoint armed: err=%v pending=%+v", err, a.pendingModelDriven)
+	}
+}
+
+func TestCheckpointConstraintExpansionCountsAgainstContinuationBudget(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.newTurn("")
+	var selectors []string
+	for i := range 8 {
+		selector := fmt.Sprintf("module%02d", i)
+		source := selector + "：" + strings.Repeat("保持约束", 57)
+		selectors = append(selectors, selector)
+		a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: source})
+	}
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{testToolCall("checkpoint", tools.NameCompactContext)}})
+	args := tools.CompactContextArgs{
+		ActiveObjective: strings.Repeat("x", 7500),
+		NextStep:        "Continue the inspection.",
+		Constraints:     selectors,
+	}
+	raw, err := jsonx.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.parseCompactContextArgs(raw); err != nil {
+		t.Fatalf("short selectors should fit before source resolution: %v", err)
+	}
+	if _, _, err := a.validateCompactContextResult("checkpoint", string(raw)); err == nil ||
+		!strings.Contains(err.Error(), "continuation state exceeds the token budget") {
+		t.Fatalf("expanded constraint text was not included in the continuation budget: %v", err)
 	}
 }

@@ -87,7 +87,7 @@ func buildCheckpointRequestSources(body string, history []message.Message, origi
 		var source string
 		ambiguous := false
 		for _, item := range items {
-			if !isAnchorConstraintKind(item.Kind) || message.CompactionAnchorLine(item.Excerpt, compactAnchorsConstraintChars) != line {
+			if !isAnchorConstraintKind(item.Kind) || compactionEvidenceAnchorLine(item) != line {
 				continue
 			}
 			if item.RequestSource == "" || source != "" && source != item.RequestSource {

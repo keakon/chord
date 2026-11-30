@@ -168,9 +168,12 @@ func deduplicateAnchoredRequest(body, request, source string, sources map[string
 		anchors.OriginalRequest = ""
 		changed = true
 	}
-	line := message.CompactionAnchorLine(requesttrim.TextSnippet(request, compactUserConstraintExcerptChars), compactAnchorsConstraintChars)
+	lines := []string{
+		compactionConstraintAnchorLine(request),
+		message.CompactionAnchorLine(requesttrim.TextSnippet(request, compactUserConstraintExcerptChars), compactAnchorsOriginalConstraintChars),
+	}
 	anchors.Constraints = slices.DeleteFunc(anchors.Constraints, func(constraint string) bool {
-		if constraint != line || sources[checkpointConstraintSourceKey(constraint)] != source {
+		if !slices.Contains(lines, constraint) || sources[checkpointConstraintSourceKey(constraint)] != source {
 			return false
 		}
 		changed = true

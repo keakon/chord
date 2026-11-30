@@ -253,6 +253,9 @@ type evidenceItem struct {
 	Revisions map[string]string
 	// RequestSource fingerprints the full user text before excerpt truncation.
 	RequestSource string
+	// AnchorText carries a verified complete instruction selected for a
+	// model-driven checkpoint; ordinary evidence continues to use Excerpt.
+	AnchorText string
 }
 
 func evidenceItemID(item evidenceItem) string {

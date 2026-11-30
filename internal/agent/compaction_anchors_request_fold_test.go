@@ -44,7 +44,7 @@ func TestCompactionAnchorsFoldInheritedDerivedRequestConstraint(t *testing.T) {
 	previous := compactionAnchors{
 		OriginalRequest: message.CompactionAnchorLine(request, compactAnchorsRequestChars),
 		Constraints: []string{
-			message.CompactionAnchorLine(request, compactAnchorsConstraintChars),
+			message.CompactionAnchorLine(request, compactAnchorsOriginalConstraintChars),
 			"只能用标准库",
 		},
 	}

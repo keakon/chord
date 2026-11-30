@@ -131,7 +131,16 @@ func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) 
 	if err != nil {
 		return "", tools.CompactContextArgs{}, err
 	}
-	if _, err := resolveCheckpointConstraints(a.ctxMgr.Snapshot(), args.Constraints); err != nil {
+	selected, err := resolveCheckpointConstraints(a.ctxMgr.Snapshot(), args.Constraints)
+	if err != nil {
+		return "", tools.CompactContextArgs{}, err
+	}
+	expandedArgs := args
+	expandedArgs.Constraints = make([]string, len(selected))
+	for i := range selected {
+		expandedArgs.Constraints[i] = selected[i].AnchorText
+	}
+	if err := a.compactContextValidator().ValidateContinuationStateBudget(expandedArgs); err != nil {
 		return "", tools.CompactContextArgs{}, err
 	}
 	return requestAcceptedToolResult, args, nil
@@ -145,12 +154,15 @@ func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) 
 // barrier is about to snapshot instead of trusting the pipeline's result text.
 // Only an estimator-less validator (unit tests) falls back to bytes/3.
 func (a *MainAgent) parseCompactContextArgs(raw json.RawMessage) (tools.CompactContextArgs, error) {
-	validator := tools.CompactContextValidator{
+	return a.compactContextValidator().ParseCompactContextArgs(raw)
+}
+
+func (a *MainAgent) compactContextValidator() tools.CompactContextValidator {
+	return tools.CompactContextValidator{
 		ContinuationStateMaxTokens: CompactContinuationStateMaxTokens,
 		WorkDir:                    a.workDir,
 		EstimateTokens:             a.EstimateTokensForText,
 	}
-	return validator.ParseCompactContextArgs(raw)
 }
 
 // compactContextSoleToolCall reports whether the declaring assistant message
