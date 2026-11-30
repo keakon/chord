@@ -266,6 +266,9 @@ const KindQuestionResult = "question_result"
 // KindSubAgentMailbox identifies a durable SubAgent mailbox message.
 const KindSubAgentMailbox = "subagent_mailbox"
 
+// KindSubAgentCancellation identifies a durable, metadata-only SubAgent cancellation fact.
+const KindSubAgentCancellation = "subagent_cancellation"
+
 // KindLoopNotice identifies a synthetic loop-control message.
 const KindLoopNotice = "loop_notice"
 
@@ -413,9 +416,10 @@ type Message struct {
 	// KindContextNotice row. One cycle writes at most one row, and a restore
 	// continues the cycle counter past the IDs already on disk instead of
 	// opening a duplicate cycle for pressure the transcript already records.
-	PressureCycleID uint64           `json:"pressure_cycle_id,omitzero"`
-	Mailbox         *MailboxMetadata `json:"mailbox,omitzero"`
-	MailboxAckID    string           `json:"-"` // transient runtime-only mailbox ack marker; never persisted
+	PressureCycleID      uint64                        `json:"pressure_cycle_id,omitzero"`
+	Mailbox              *MailboxMetadata              `json:"mailbox,omitzero"`
+	SubAgentCancellation *SubAgentCancellationMetadata `json:"subagent_cancellation,omitzero"`
+	MailboxAckID         string                        `json:"-"` // transient runtime-only mailbox ack marker; never persisted
 	// MCPTools carries a request-only provider mount. It never enters ctxmgr or
 	// session JSONL; MainAgent reconstructs it at a fixed conversation anchor.
 	MCPTools []ToolDefinition `json:"-"`
@@ -444,6 +448,18 @@ type MailboxMetadata struct {
 	InReplyTo     string `json:"in_reply_to,omitempty"`
 }
 
+// SubAgentCancellationMetadata identifies the cancelled task attempt and its
+// actor. This local runtime fact is stored for the transcript card, not sent
+// to a model as a user request.
+type SubAgentCancellationMetadata struct {
+	AgentID       string `json:"agent_id,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	Attempt       uint64 `json:"attempt,omitzero"`
+	Actor         string `json:"actor,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	DroppedInputs int    `json:"dropped_inputs,omitzero"`
+}
+
 // IsUserAuthored reports whether msg represents input authored by the user
 // rather than a synthetic user-role control or mailbox message.
 //
@@ -457,7 +473,7 @@ func IsUserAuthored(msg Message) bool {
 		return false
 	}
 	switch msg.Kind {
-	case KindDirectoryInstructions, KindDirectoryInstructionProjection, KindSkillDiscovery, KindQuestionState, KindQuestionResult, KindSubAgentMailbox, KindLoopNotice, KindBackgroundResult, KindHookFeedback, KindStreamContinue, KindContextNotice, KindProgressNotice, KindLSPFollowup, KindLSPReview:
+	case KindDirectoryInstructions, KindDirectoryInstructionProjection, KindSkillDiscovery, KindQuestionState, KindQuestionResult, KindSubAgentMailbox, KindSubAgentCancellation, KindLoopNotice, KindBackgroundResult, KindHookFeedback, KindStreamContinue, KindContextNotice, KindProgressNotice, KindLSPFollowup, KindLSPReview:
 		return false
 	case KindTurnOverlay:
 		// Request-scoped runtime hints ride the request tail as user-role

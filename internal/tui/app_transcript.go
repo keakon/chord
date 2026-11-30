@@ -765,6 +765,37 @@ func messagesToBlocks(msgs []message.Message, nextID *int) []*Block {
 	return messagesToBlocksWithThinkingTranslations(msgs, nextID, nil)
 }
 
+const subAgentCancellationCardTitle = "AGENT CANCELLED"
+
+func newSubAgentCancellationBlock(id, messageIndex int, msg message.Message) *Block {
+	metadata := msg.SubAgentCancellation
+	if metadata == nil {
+		return nil
+	}
+	taskID := strings.TrimSpace(metadata.TaskID)
+	if taskID == "" {
+		taskID = "unknown task"
+	}
+	content := fmt.Sprintf("Task %s attempt %d was cancelled.", taskID, metadata.Attempt)
+	if actor := strings.TrimSpace(metadata.Actor); actor != "" {
+		content += "\nActor: " + actor
+	}
+	if reason := strings.TrimSpace(metadata.Reason); reason != "" {
+		content += "\nReason: " + reason
+	}
+	if metadata.DroppedInputs > 0 {
+		content += fmt.Sprintf("\nQueued inputs discarded: %d", metadata.DroppedInputs)
+	}
+	return &Block{
+		ID:          id,
+		Type:        BlockStatus,
+		StatusTitle: subAgentCancellationCardTitle,
+		Content:     content,
+		MsgIndex:    messageIndex,
+		AgentID:     metadata.AgentID,
+	}
+}
+
 func messagesToBlocksWithThinkingTranslations(msgs []message.Message, nextID *int, translations map[string]ThinkingTranslationView) []*Block {
 	blocks := make([]*Block, 0, len(msgs))
 	toolIDToBlock := make(map[string]*Block)
@@ -819,6 +850,13 @@ func messagesToBlocksWithThinkingTranslations(msgs []message.Message, nextID *in
 				block.MsgIndex = msgIdx
 				*nextID++
 				blocks = append(blocks, block)
+				continue
+			}
+			if msg.Kind == message.KindSubAgentCancellation {
+				if block := newSubAgentCancellationBlock(*nextID, msgIdx, msg); block != nil {
+					*nextID++
+					blocks = append(blocks, block)
+				}
 				continue
 			}
 			if msg.Kind == message.KindLoopNotice {

@@ -863,6 +863,17 @@ type ContextNoticeEvent struct {
 
 func (ContextNoticeEvent) agentEvent() {}
 
+// SubAgentCancellationAppendedEvent tells the TUI that a durable cancellation
+// fact was appended to the SubAgent transcript. The same message builds the
+// live and restored card.
+type SubAgentCancellationAppendedEvent struct {
+	Message      message.Message
+	MessageIndex int
+	AgentID      string
+}
+
+func (SubAgentCancellationAppendedEvent) agentEvent() {}
+
 // AgentTranscriptRebuiltEvent tells the TUI that an agent's durable transcript
 // was rewritten in place (a SubAgent context compaction) and every block's
 // MessageIndex in a view of that transcript may have shifted. The TUI rebuilds

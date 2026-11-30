@@ -416,6 +416,7 @@ func (c *Client) completeStreamWithRetry(
 					t.tuning.Anthropic.CacheLatestBoundary = AnthropicCacheBoundary{}
 				}
 			}
+			messages = filterModelInvisibleMessages(messages)
 			targetResult, updatedLastInputTokens, targetErr := c.completeStreamTarget(streamTargetAttempt{
 				ctx:              ctx,
 				target:           t,

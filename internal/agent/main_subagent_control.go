@@ -1102,6 +1102,7 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 
 	state := sub.State()
 	if state == SubAgentStateCancelled {
+		a.appendSubAgentCancellationNotice(sub.instanceID, sub.taskID, 0)
 		return tools.TaskHandle{
 			Status:  "cancelled",
 			TaskID:  sub.taskID,

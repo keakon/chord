@@ -20,6 +20,12 @@ func TestCompleteStreamBeforeRetryRoundRunsBeforeNextRound(t *testing.T) {
 
 	initial := []message.Message{{Role: "user", Content: "first"}}
 	queued := message.Message{Role: "user", Content: "queued during cooldown"}
+	cancellation := message.Message{
+		Role: message.RoleUser, Kind: message.KindSubAgentCancellation,
+		SubAgentCancellation: &message.SubAgentCancellationMetadata{
+			TaskID: "task-1", Attempt: 1, Actor: "main agent", Reason: "stop requested",
+		},
+	}
 	calls := 0
 	resp, err := c.CompleteStreamWithOptions(context.Background(), initial, nil, nil, CompleteStreamOptions{
 		BeforeRetryRound: func(_ context.Context, messages []message.Message) (*RequestSnapshot, error) {
@@ -27,7 +33,7 @@ func TestCompleteStreamBeforeRetryRoundRunsBeforeNextRound(t *testing.T) {
 			if len(messages) != 1 || messages[0].Content != "first" {
 				t.Errorf("retry boundary messages = %#v, want the original request", messages)
 			}
-			return &RequestSnapshot{Messages: append(messages, queued)}, nil
+			return &RequestSnapshot{Messages: append(messages, queued, cancellation)}, nil
 		},
 	})
 	if err != nil {
@@ -43,7 +49,8 @@ func TestCompleteStreamBeforeRetryRoundRunsBeforeNextRound(t *testing.T) {
 		t.Fatalf("provider messages recorded = %d, want 1", len(impl.messages))
 	}
 	got := impl.messages[0]
-	if len(got) != 2 || got[0].Content != "first" || got[1].Content != queued.Content {
+	if len(got) != 2 || got[0].Content != "first" || got[1].Content != queued.Content ||
+		got[0].Kind == message.KindSubAgentCancellation || got[1].Kind == message.KindSubAgentCancellation {
 		t.Fatalf("request did not carry the retry-round input: %#v", got)
 	}
 }

@@ -1032,6 +1032,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.refreshSubAgentInboxSummary()
 
 	agentCount := a.restoreLoadedSubAgents(loaded.SubAgentStates)
+	a.restoreMissingSubAgentCancellationNotices()
 	return sessionRestoreResult{
 		SessionPath:  loaded.SessionPath,
 		MessageCount: len(restoredMessages),

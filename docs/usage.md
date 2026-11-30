@@ -122,6 +122,8 @@ Each child task shows its current state through the status icon: `○` running, 
 
 Click any task row to open that agent's conversation. When a task awaits its owner (`?`), the coordination request also appears as an `AGENT MESSAGE` card in the owner's conversation.
 
+Cancelled child tasks add an expanded `AGENT CANCELLED` card to their own conversation. The card survives session restore and shows the recorded actor and reason; external workers also show how many queued inputs were dropped. Chord keeps this runtime metadata out of model requests. Cancellation does not restart a task automatically.
+
 ### `USAGE` block
 
 - `Context` shows the input-side token burden of the most recent model request, as reported by the provider. A `≈` prefix marks the single estimate used when that response omitted usage; a session that has not had a measured response yet shows `0`. If context history is available before a token budget is known, the row still appears with a zero reading.

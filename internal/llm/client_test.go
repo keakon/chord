@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"testing"
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/message"
@@ -403,4 +404,97 @@ func testFastProviderConfig(name, model string) *ProviderConfig {
 
 func disableRetryDelayForTest(provider *ProviderConfig) {
 	provider.retryDelayBase = -1
+}
+
+func TestCompleteStreamFiltersSubAgentCancellationMessages(t *testing.T) {
+	provider := &recordingProvider{
+		calls: []scriptedCall{{resp: &message.Response{Content: "continued"}}},
+	}
+	client := NewClient(testProviderConfig("sample", "model"), provider, "model", 512, "system")
+	messages := []message.Message{
+		{Role: message.RoleUser, Content: "Continue the work."},
+		{
+			Role: message.RoleUser,
+			Kind: message.KindSubAgentCancellation,
+			SubAgentCancellation: &message.SubAgentCancellationMetadata{
+				TaskID: "task-1", Attempt: 1, Actor: "main agent", Reason: "stop requested",
+			},
+		},
+		{Role: message.RoleAssistant, Content: "Earlier progress."},
+	}
+	if _, err := client.CompleteStreamWithOptions(context.Background(), messages, nil, nil, CompleteStreamOptions{}); err != nil {
+		t.Fatalf("CompleteStreamWithOptions: %v", err)
+	}
+
+	provider.mu.Lock()
+	got := cloneMessagesForTest(provider.messages[0])
+	provider.mu.Unlock()
+	if len(got) != 2 || got[0].Content != "Continue the work." || got[1].Content != "Earlier progress." {
+		t.Fatalf("provider messages = %#v, want only model-visible history", got)
+	}
+	if len(messages) != 3 || messages[1].Kind != message.KindSubAgentCancellation {
+		t.Fatalf("client mutated transcript messages: %#v", messages)
+	}
+}
+
+func TestCompleteStreamFiltersSubAgentCancellationFromFallbackSnapshot(t *testing.T) {
+	primaryCfg := testProviderConfig("primary", "primary-model")
+	disableRetryDelayForTest(primaryCfg)
+	fallbackCfg := testProviderConfig("fallback", "fallback-model")
+	primaryImpl := &recordingProvider{
+		calls: []scriptedCall{{err: &APIError{StatusCode: 503, Message: "upstream unavailable"}}},
+	}
+	fallbackImpl := &recordingProvider{
+		calls: []scriptedCall{{resp: &message.Response{Content: "fallback response"}}},
+	}
+	client := NewClient(primaryCfg, primaryImpl, "primary-model", 512, "")
+	client.SetModelPool([]FallbackModel{
+		{
+			ProviderConfig: primaryCfg,
+			ProviderImpl:   primaryImpl,
+			ModelID:        "primary-model",
+			MaxTokens:      512,
+			ContextLimit:   128000,
+			InputLimit:     96000,
+		},
+		{
+			ProviderConfig: fallbackCfg,
+			ProviderImpl:   fallbackImpl,
+			ModelID:        "fallback-model",
+			MaxTokens:      512,
+			ContextLimit:   128000,
+			InputLimit:     96000,
+		},
+	}, 0)
+
+	if _, err := client.CompleteStreamWithOptions(
+		context.Background(),
+		[]message.Message{{Role: message.RoleUser, Content: "Continue the task."}},
+		nil,
+		nil,
+		CompleteStreamOptions{
+			BeforeFallback: func(_ context.Context, _ []message.Message, _ FallbackModel) (*RequestSnapshot, error) {
+				return &RequestSnapshot{Messages: []message.Message{
+					{Role: message.RoleUser, Content: "Continue the task."},
+					{
+						Role: message.RoleUser,
+						Kind: message.KindSubAgentCancellation,
+						SubAgentCancellation: &message.SubAgentCancellationMetadata{
+							TaskID: "task-1", Attempt: 1, Actor: "main agent", Reason: "stop requested",
+						},
+					},
+					{Role: message.RoleAssistant, Content: "Earlier progress."},
+				}}, nil
+			},
+		},
+	); err != nil {
+		t.Fatalf("CompleteStreamWithOptions: %v", err)
+	}
+
+	fallbackImpl.mu.Lock()
+	got := cloneMessagesForTest(fallbackImpl.messages[0])
+	fallbackImpl.mu.Unlock()
+	if len(got) != 2 || got[0].Content != "Continue the task." || got[1].Content != "Earlier progress." {
+		t.Fatalf("fallback provider messages = %#v, want only model-visible history", got)
+	}
 }

@@ -82,6 +82,10 @@ func (m Message) Clone() Message {
 		mailbox := *m.Mailbox
 		cloned.Mailbox = &mailbox
 	}
+	if m.SubAgentCancellation != nil {
+		cancellation := *m.SubAgentCancellation
+		cloned.SubAgentCancellation = &cancellation
+	}
 	if len(m.MCPTools) > 0 {
 		cloned.MCPTools = cloneToolDefinitions(m.MCPTools)
 	}

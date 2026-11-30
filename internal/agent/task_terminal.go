@@ -48,7 +48,16 @@ func (a *MainAgent) commitTerminalTask(sub *SubAgent, state SubAgentState, summa
 	return a.commitTerminalTaskFrom(sub, "", state, summary, closedReason, completion)
 }
 
-// commitTerminalTaskFrom is commitTerminalTask with an optional runtime-state
+func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentState, summary, closedReason string, completion *CompletionEnvelope) (*TaskSettlement, bool, error) {
+	settlement, durable, err := a.commitTerminalTaskFromCommit(sub, from, state, summary, closedReason, completion)
+	if sub != nil && (state == SubAgentStateCancelled ||
+		(settlement != nil && settlement.Outcome == string(SubAgentStateCancelled) && durable)) {
+		a.appendSubAgentCancellationNotice(sub.instanceID, sub.taskID, 0)
+	}
+	return settlement, durable, err
+}
+
+// commitTerminalTaskFromCommit is commitTerminalTask with an optional runtime-state
 // precondition: when from is non-empty the runtime must still be in that state
 // for the commit to land. A guarded terminal commit — the live WaitingMain
 // expiry — must not cancel a worker that a concurrent manual reactivation
@@ -56,7 +65,7 @@ func (a *MainAgent) commitTerminalTask(sub *SubAgent, state SubAgentState, summa
 // resumed attempt and report an expiry that never happened. The
 // compare-and-transition runs under the runtime's own state lock, so it cannot
 // be interleaved with the reactivation's own state write.
-func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentState, summary, closedReason string, completion *CompletionEnvelope) (*TaskSettlement, bool, error) {
+func (a *MainAgent) commitTerminalTaskFromCommit(sub *SubAgent, from, state SubAgentState, summary, closedReason string, completion *CompletionEnvelope) (*TaskSettlement, bool, error) {
 	if a == nil || sub == nil {
 		return nil, false, fmt.Errorf("missing task runtime")
 	}
@@ -273,13 +282,23 @@ func (a *MainAgent) settleDetachedTerminalTask(taskID string, state SubAgentStat
 	return a.settleDetachedTerminalTaskGuarded(taskID, state, summary, closedReason, nil)
 }
 
+func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) SubAgentState {
+	outcome := a.settleDetachedTerminalTaskGuardedCommit(taskID, state, summary, closedReason, guard)
+	if outcome == SubAgentStateCancelled {
+		if record := a.taskRecordByTaskID(taskID); record != nil {
+			a.appendSubAgentCancellationNotice(record.LatestInstanceID, taskID, record.CancellationDroppedInputs)
+		}
+	}
+	return outcome
+}
+
 // settleDetachedTerminalTaskGuarded is settleDetachedTerminalTask with an
 // optional precondition. The guard re-runs against the current record under
 // settlementJournalMu — once after the record is read and again inside the
 // final registry commit — so a caller that decided to settle from a stale
 // scan (the WaitingMain expiry sweep) backs off when the task was revived
 // in between instead of minting a cancel for a live attempt.
-func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) SubAgentState {
+func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) SubAgentState {
 	taskID = strings.TrimSpace(taskID)
 	if a == nil || taskID == "" || !isTerminalSubAgentState(state) {
 		return ""
@@ -411,6 +430,14 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 }
 
 func (a *MainAgent) retryTaskSettlementDurability(key taskAttemptKey) (*DurableTaskRecord, error) {
+	record, err := a.retryTaskSettlementDurabilityCommit(key)
+	if err == nil && record != nil && record.State == string(SubAgentStateCancelled) && record.SettlementDurable {
+		a.appendSubAgentCancellationNotice(record.LatestInstanceID, record.TaskID, record.CancellationDroppedInputs)
+	}
+	return record, err
+}
+
+func (a *MainAgent) retryTaskSettlementDurabilityCommit(key taskAttemptKey) (*DurableTaskRecord, error) {
 	taskID := key.TaskID
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()

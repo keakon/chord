@@ -13,6 +13,7 @@ import (
 
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/filelock"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
@@ -474,6 +475,7 @@ func TestHandleAgentDoneDoesNotAppendPseudoUserMessage(t *testing.T) {
 	sub := &SubAgent{
 		instanceID: "agent-1",
 		taskID:     "adhoc-1",
+		ctxMgr:     ctxmgr.NewManager(8192, 0),
 		parentCtx:  ctx,
 		cancel:     cancel,
 	}

@@ -237,6 +237,27 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.appendViewportBlock(block)
 		m.markBlockSettled(block)
 		return true, effects
+	case agent.SubAgentCancellationAppendedEvent:
+		if evt.AgentID != m.focusedAgentID {
+			return true, effects
+		}
+		block := newSubAgentCancellationBlock(m.nextBlockID, evt.MessageIndex, evt.Message)
+		if block == nil {
+			return true, effects
+		}
+		if m.viewport != nil {
+			for _, current := range m.viewport.blocks {
+				if current != nil && current.Type == BlockStatus &&
+					current.StatusTitle == subAgentCancellationCardTitle &&
+					current.AgentID == block.AgentID && current.Content == block.Content {
+					return true, effects
+				}
+			}
+		}
+		m.nextBlockID++
+		m.appendViewportBlock(block)
+		m.markBlockSettled(block)
+		return true, effects
 	case agent.AgentTranscriptRebuiltEvent:
 		// A SubAgent compaction rewrote its durable transcript in place: every
 		// block's MsgIndex in a view of that transcript shifted with the

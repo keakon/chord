@@ -1226,7 +1226,7 @@ func (c *Client) CompleteStreamWithOptions(
 	if startInputLimit <= 0 {
 		startInputLimit = startLimit
 	}
-	wireMessages := messages
+	wireMessages := filterModelInvisibleMessages(messages)
 	routingGeneration := c.routingGeneration.Load()
 	routingChangedCh := c.routingChangedCh
 	streamRetryRounds := c.streamRetryRounds
@@ -1303,6 +1303,31 @@ func (c *Client) CompleteStreamWithOptions(
 	c.lastCallStatus = status
 	c.mu.Unlock()
 	return resp, err
+}
+
+func filterModelInvisibleMessages(messages []message.Message) []message.Message {
+	firstHidden := -1
+	hiddenCount := 0
+	for i, msg := range messages {
+		if msg.Kind != message.KindSubAgentCancellation {
+			continue
+		}
+		if firstHidden < 0 {
+			firstHidden = i
+		}
+		hiddenCount++
+	}
+	if firstHidden < 0 {
+		return messages
+	}
+	filtered := make([]message.Message, 0, len(messages)-hiddenCount)
+	filtered = append(filtered, messages[:firstHidden]...)
+	for _, msg := range messages[firstHidden:] {
+		if msg.Kind != message.KindSubAgentCancellation {
+			filtered = append(filtered, msg)
+		}
+	}
+	return filtered
 }
 
 // drainPendingKeyReportsForPool lets every provider in the pool replay key

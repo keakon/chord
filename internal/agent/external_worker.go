@@ -953,6 +953,7 @@ func (a *MainAgent) closeExternalWorker(worker *externalWorker, finalState SubAg
 	droppedInputs := 0
 	if finalState == SubAgentStateCancelled {
 		droppedInputs = discardQueuedExternalInputs(record)
+		record.CancellationDroppedInputs = droppedInputs
 	}
 	a.subs.mu.Lock()
 	a.subs.taskRecords[worker.taskID] = record

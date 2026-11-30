@@ -137,19 +137,20 @@ type DurableTaskRecord struct {
 	PendingCompletion   *CompletionEnvelope `json:"pending_completion,omitzero"`
 	// ExternalSession addresses a task executed by an external coding-agent
 	// backend. Chord owns the session id; the external CLI owns the transcript.
-	ExternalSession      *ExternalTaskSession `json:"external_session,omitzero"`
-	SuspectedStallReason string               `json:"suspected_stall_reason,omitempty"`
-	Persistence          PersistenceHealth    `json:"persistence"`
-	RuntimeParked        bool                 `json:"runtime_parked,omitzero"`
-	CreatedTurn          uint64               `json:"created_turn,omitzero"`
-	LastUpdatedTurn      uint64               `json:"last_updated_turn,omitzero"`
-	CreatedAt            time.Time            `json:"created_at"`
-	UpdatedAt            time.Time            `json:"updated_at"`
-	ClosedReason         string               `json:"closed_reason,omitempty"`
-	Attempt              uint64               `json:"attempt,omitzero"`
-	LifecycleRevision    uint64               `json:"lifecycle_revision,omitzero"`
-	LatestSettlement     *TaskSettlement      `json:"latest_settlement,omitzero"`
-	SettlementDurable    bool                 `json:"settlement_durable,omitzero"`
+	ExternalSession           *ExternalTaskSession `json:"external_session,omitzero"`
+	CancellationDroppedInputs int                  `json:"cancellation_dropped_inputs,omitzero"`
+	SuspectedStallReason      string               `json:"suspected_stall_reason,omitempty"`
+	Persistence               PersistenceHealth    `json:"persistence"`
+	RuntimeParked             bool                 `json:"runtime_parked,omitzero"`
+	CreatedTurn               uint64               `json:"created_turn,omitzero"`
+	LastUpdatedTurn           uint64               `json:"last_updated_turn,omitzero"`
+	CreatedAt                 time.Time            `json:"created_at"`
+	UpdatedAt                 time.Time            `json:"updated_at"`
+	ClosedReason              string               `json:"closed_reason,omitempty"`
+	Attempt                   uint64               `json:"attempt,omitzero"`
+	LifecycleRevision         uint64               `json:"lifecycle_revision,omitzero"`
+	LatestSettlement          *TaskSettlement      `json:"latest_settlement,omitzero"`
+	SettlementDurable         bool                 `json:"settlement_durable,omitzero"`
 }
 
 func durableTaskRegistryPath(sessionDir string) string {
