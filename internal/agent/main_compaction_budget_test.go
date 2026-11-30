@@ -21,11 +21,13 @@ func TestRunningModelUsesFixedCompactionBudgetForTriggerAndDisplay(t *testing.T)
 	t.Cleanup(client.Close)
 	instance := newReadyTestMainAgent(t)
 	instance.ctxMgr = ctxmgr.NewManager(400000, 0.5)
+	instance.SetProviderModelRef("sample/model")
 	instance.swapLLMClientWithRef(client, "model", 400000, "sample/model")
 	for _, outputCap := range []int{0, 8192, 128000} {
 		client.SetOutputTokenMax(outputCap)
 		instance.applyRunningModelRefIfCurrent(client, "sample/model", 0, 0)
 		instance.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 136000})
+		instance.setUsageObservationModelRef("sample/model")
 		decision := instance.ctxMgr.AutoCompactDecision()
 		current, limit := instance.GetContextStats()
 		if !decision.ShouldCompact || decision.ThresholdTokens != 136000 || limit != 272000 || current != 136000 {
@@ -46,7 +48,7 @@ func TestPressureNoticeAgreesWithExactFixedCompactionThreshold(t *testing.T) {
 	instance.ctxMgr.SetThreshold(0.28)
 	for _, tokens := range []int{258159, 258160} {
 		instance.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: tokens})
-		pressure, compaction := instance.pressureNoticeValidity("provider/model", 922000)
+		pressure, compaction := instance.pressureNoticeValidity("provider/model", 922000, tokens)
 		if !pressure || compaction != (tokens == 258160) || compaction != instance.ctxMgr.ShouldAutoCompact() {
 			t.Fatalf("tokens %d: pressure/compaction = %v/%v, decision = %+v", tokens, pressure, compaction, instance.ctxMgr.AutoCompactDecision())
 		}

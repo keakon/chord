@@ -481,15 +481,8 @@ func (a *MainAgent) beginMainLLMAfterPreparation(turnCtx context.Context, turnID
 	// mistake the now-progressing turn for the original stall.
 	a.compactionContinuationStalled = false
 	a.applyPendingModelPoolSwitchesAtRequestBoundary()
-	// Apply the per-model compaction threshold for the current model
-	// reference. This runs after pending model-pool switches are applied so a
-	// fallback or explicit switch re-derives the threshold immediately; a
-	// model change also clears the grace period (the new model re-evaluates
-	// usage against its own threshold) and re-evaluates the armed usage-driven
-	// request against the new line. A switch onto a model whose line the
-	// current context already crosses therefore reads as a usage-driven
-	// trigger below, which starts that compaction in parallel with this round
-	// and injects the pressure warning; the round itself is never deferred.
+	// Apply the new threshold after the switch. Only a reading from the model
+	// that will run (for example, a fallback that already answered) can arm it.
 	a.applyModelCompactionConfig()
 	a.noteModelDrivenDenyDiagnosticOnce()
 	// Continuation barrier: apply any ready compaction draft first. When the

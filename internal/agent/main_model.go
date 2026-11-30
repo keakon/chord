@@ -196,6 +196,10 @@ func (a *MainAgent) applyRunningModelRefIfCurrent(llmClient *llm.Client, ref str
 		a.ctxMgr.SetTokenBudgets(contextLimit, inputLimit, compactionBudget, a.effectiveCompactionReservedInput())
 	}
 	prev := a.runningModelRef
+	if prev != "" && prev != ref {
+		a.ctxMgr.InvalidateSizeObservation()
+		a.usageObservationModelRef = ""
+	}
 	a.runningModelRef = ref
 	provRef := a.providerModelRef
 	a.llmMu.Unlock()
@@ -392,6 +396,10 @@ func (a *MainAgent) swapLLMClientWithRefLocked(newClient *llm.Client, modelName 
 		a.ctxMgr.SetTokenBudgets(contextLimit, newClient.InputLimitForModelRef(providerModelRef), newClient.CompactionBudgetForModelRef(providerModelRef), a.effectiveCompactionReservedInput())
 	} else {
 		a.ctxMgr.SetMaxTokens(contextLimit)
+	}
+	if oldRunningRef != "" && oldRunningRef != a.runningModelRef {
+		a.ctxMgr.InvalidateSizeObservation()
+		a.usageObservationModelRef = ""
 	}
 	a.llmMu.Unlock()
 	if oldClient != nil && oldClient != newClient {

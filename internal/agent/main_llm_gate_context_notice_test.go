@@ -24,7 +24,6 @@ func TestGateKeepsStickyReminderWhenTheWarningClaimIsSpent(t *testing.T) {
 	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{Threshold: 0.8}}}
 	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(100000, 100000, 100000, 0, 0.8)
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "continue the task"})
-	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 90000}) // 0.9: above the reminder line and the threshold
 	enableTestCompactContext(a)
 	// The window's grace is already spent, so this crossing starts the
 	// compaction instead of deferring it with the countdown notice.
@@ -39,7 +38,9 @@ func TestGateKeepsStickyReminderWhenTheWarningClaimIsSpent(t *testing.T) {
 			"current-model": {Limit: config.ModelLimit{Context: 100000, Input: 100000, Output: 4096}},
 		},
 	}, []string{"test-key"})
-	a.llmClient = llm.NewClient(providerCfg, provider, "current-model", 4096, "sys")
+	a.swapLLMClientWithRef(llm.NewClient(providerCfg, provider, "current-model", 4096, "sys"), "current-model", 100000, "provider/current-model")
+	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 90000}) // 0.9: above the reminder line and the threshold
+	a.setUsageObservationModelRef(a.runningModelRef)
 	a.newTurn("")
 	a.started.Store(true)
 	t.Cleanup(func() {

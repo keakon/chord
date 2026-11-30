@@ -36,7 +36,7 @@ func (a *MainAgent) snapshotStageBoundaryRequest() stageBoundaryRequest {
 // The projection includes mailbox rows only after the ordinary formatter and
 // deduplication path appends them. Undeliverable inbox entries are not billed.
 func (a *MainAgent) appendStageBoundaryReminder(input llmRequestInput, prepared, overlays []message.Message, modelRef string) []message.Message {
-	if !input.stageBoundary.eligible {
+	if !input.stageBoundary.eligible || a.contextTokensForModel(modelRef) == 0 {
 		return overlays
 	}
 	decision := a.ctxMgr.AutoCompactDecision()
@@ -83,9 +83,10 @@ func (a *MainAgent) appendStageBoundaryReminder(input llmRequestInput, prepared,
 		return overlays
 	}
 	overlays = append(overlays, message.Message{
-		Role:    message.RoleUser,
-		Kind:    message.KindTurnOverlay,
-		Content: message.SystemReminderOverlayText(stageBoundaryPressureReminder()),
+		Role:        message.RoleUser,
+		Kind:        message.KindTurnOverlay,
+		NoticeLevel: contextNoticeStageBoundary,
+		Content:     message.SystemReminderOverlayText(stageBoundaryPressureReminder()),
 	})
 	a.recordContextDiagnosticEvent(compactionPolicyAnalyticsPurpose+"/boundary_notice", map[string]string{
 		"source":           source,

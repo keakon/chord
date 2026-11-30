@@ -51,8 +51,8 @@ func fallbackModelDisplayRef(fallback llm.FallbackModel) string {
 // the sidebar identity, the budgets the compaction line is evaluated against,
 // and the RunningModelChanged event together, or the displayed model keeps the
 // previous window until some later request happens to move it. Under usage-only
-// triggering the stale size observation is invalidated (only the calibration
-// ratio survives), so nothing arms until fresh usage on the new window crosses
+// triggering the stale size observation is invalidated, so nothing arms
+// until fresh usage on the new window crosses
 // its own line; the fallback request itself is never held back, and only a hard
 // context-length rejection suspends a round.
 func (a *MainAgent) applyFallbackModelDownshift(payload *llmFallbackBoundaryPayload) {

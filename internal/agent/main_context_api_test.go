@@ -3,7 +3,46 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"github.com/keakon/chord/internal/ctxmgr"
+	"github.com/keakon/chord/internal/message"
 )
+
+func TestMainContextStatsRequireMatchingModelObservation(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
+	a.SetProviderModelRef("sample/model-a")
+	a.llmMu.Lock()
+	a.runningModelRef = "sample/model-a"
+	a.llmMu.Unlock()
+	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 700})
+	a.setUsageObservationModelRef("sample/model-a")
+
+	if got, limit := a.GetContextStats(); got != 700 || a.GetContextUsageState() != ctxmgr.ContextUsageObserved {
+		t.Fatalf("matching model context = %d (%v), want 700 (observed), limit=%d", got, a.GetContextUsageState(), limit)
+	}
+
+	a.llmMu.Lock()
+	a.runningModelRef = "sample/model-b"
+	a.llmMu.Unlock()
+	if got, _ := a.GetContextStats(); got != 700 {
+		t.Fatalf("context stats after model switch = %d, want stale display 700", got)
+	}
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
+		t.Fatalf("context state after model switch = %v, want stale", got)
+	}
+
+	a.ctxMgr.RestoreContextReading(650)
+	a.llmMu.Lock()
+	a.usageObservationModelRef = ""
+	a.llmMu.Unlock()
+	if got, _ := a.GetContextStats(); got != 650 {
+		t.Fatalf("restored context = %d, want stale display value 650", got)
+	}
+	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
+		t.Fatalf("restored context state = %v, want stale", got)
+	}
+}
 
 func TestGetResidentMemoryBreakdownIgnoresParkedTaskHistory(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())

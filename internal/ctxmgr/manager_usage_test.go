@@ -35,11 +35,7 @@ func TestObservedBaselineDoesNotGrowWithAppends(t *testing.T) {
 	}
 }
 
-// A model/window change retires the observation for the trigger frame but must
-// not blank the gauge: the reading describes conversation content that did not
-// change, so the display keeps it (marked stale) until the new window reports
-// usage — a switch, or a failing request after it, leaves the gauge intact.
-func TestInvalidateSizeObservationKeepsStaleReadingForGauge(t *testing.T) {
+func TestModelSwitchRetiresObservationAndCalibration(t *testing.T) {
 	m := NewManagerWithTokenBudgets(1000000, 1000000, 1000000, 0, 0.65)
 	m.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: strings.Repeat("a", 100)}})
 	m.UpdateFromUsage(message.TokenUsage{InputTokens: 900000})
@@ -53,7 +49,14 @@ func TestInvalidateSizeObservationKeepsStaleReadingForGauge(t *testing.T) {
 		t.Fatalf("ContextUsageState() = %v, want stale", got)
 	}
 	if got := m.EffectiveContextTokens(); got != 900000 {
-		t.Fatalf("EffectiveContextTokens() = %d, want the retired reading 900000 kept for the gauge", got)
+		t.Fatalf("EffectiveContextTokens() = %d, want stale display 900000", got)
+	}
+	if decision := m.AutoCompactDecision(); decision.UsageState != ContextUsageUnknown || decision.EffectiveInputTokens != 0 || decision.ShouldCompact {
+		t.Fatalf("stale switch reading influenced compaction: %+v", decision)
+	}
+	m.NoteMissingUsage()
+	if m.EffectiveContextTokens() != 0 || m.LastTotalContextTokens() != 0 || m.LastInputTokens() != 0 || m.ContextUsageState() != ContextUsageUnknown {
+		t.Fatal("missing usage on the new model reused the old model's sample")
 	}
 	decision := m.AutoCompactDecision()
 	if got := decision.UsageState; got != ContextUsageUnknown {
@@ -66,8 +69,6 @@ func TestInvalidateSizeObservationKeepsStaleReadingForGauge(t *testing.T) {
 		t.Fatal("a stale reading must not arm compaction against the new window's line")
 	}
 
-	// Fresh usage from the new window supersedes the stale reading in both
-	// frames.
 	m.UpdateFromUsage(message.TokenUsage{InputTokens: 800000})
 	if got := m.ContextUsageState(); got != ContextUsageObserved {
 		t.Fatalf("ContextUsageState() after fresh usage = %v, want observed", got)
@@ -80,9 +81,7 @@ func TestInvalidateSizeObservationKeepsStaleReadingForGauge(t *testing.T) {
 	}
 }
 
-// The frozen estimate is retired the same way: a model change keeps it on the
-// gauge as a stale reading while the trigger waits for the new window's usage.
-func TestInvalidateSizeObservationKeepsFrozenEstimateAsStale(t *testing.T) {
+func TestModelSwitchRetiresFrozenEstimate(t *testing.T) {
 	m := NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
 	m.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: strings.Repeat("a", 100)}})
 	m.UpdateFromUsage(message.TokenUsage{InputTokens: 400})
@@ -98,10 +97,92 @@ func TestInvalidateSizeObservationKeepsFrozenEstimateAsStale(t *testing.T) {
 		t.Fatalf("ContextUsageState() = %v, want stale", got)
 	}
 	if got := m.EffectiveContextTokens(); got != 1000 {
-		t.Fatalf("EffectiveContextTokens() = %d, want the frozen estimate 1000 kept for the gauge", got)
+		t.Fatalf("EffectiveContextTokens() = %d, want stale display 1000", got)
 	}
 	if decision := m.AutoCompactDecision(); decision.ShouldCompact || decision.EffectiveInputTokens != 0 {
 		t.Fatalf("stale frozen estimate must not trigger, got %+v", decision)
+	}
+}
+
+func TestModelSwitchKeepsPlanningCalibrationButNotFrozenCalibration(t *testing.T) {
+	m := NewManagerWithTokenBudgets(100000, 100000, 100000, 0, 0.8)
+	msg := message.Message{Role: message.RoleUser, Content: strings.Repeat("a", 3000)}
+	m.RestoreMessages([]message.Message{msg})
+	m.UpdateFromUsage(message.TokenUsage{InputTokens: 600})
+	if got := m.EstimateMessagesTokensCalibrated([]message.Message{msg}); got != 600 {
+		t.Fatalf("planning estimate before switch = %d, want 600", got)
+	}
+
+	m.InvalidateSizeObservation()
+	if got := m.EstimateMessagesTokensCalibrated([]message.Message{msg}); got != 600 {
+		t.Fatalf("planning estimate after switch = %d, want retained cross-model estimate 600", got)
+	}
+	m.NoteMissingUsage()
+	if got := m.EffectiveContextTokens(); got != 0 {
+		t.Fatalf("missing usage after switch = %d, want unknown", got)
+	}
+	if got := m.ContextUsageState(); got != ContextUsageUnknown {
+		t.Fatalf("usage state after missing usage = %v, want unknown", got)
+	}
+}
+
+func TestRestoreMessagesClearsModelLocalCalibrationButKeepsPlanningCalibration(t *testing.T) {
+	m := NewManagerWithTokenBudgets(100000, 100000, 100000, 0, 0.8)
+	msg := message.Message{Role: message.RoleUser, Content: strings.Repeat("a", 3000)}
+	m.RestoreMessages([]message.Message{msg})
+	m.UpdateFromUsage(message.TokenUsage{InputTokens: 600})
+
+	m.RestoreMessages([]message.Message{msg})
+	if got := m.EstimateMessagesTokensCalibrated([]message.Message{msg}); got != 600 {
+		t.Fatalf("planning estimate after restore = %d, want 600", got)
+	}
+	m.NoteMissingUsage()
+	if got := m.EffectiveContextTokens(); got != 0 {
+		t.Fatalf("missing-usage estimate after restore = %d, want unknown", got)
+	}
+}
+
+func TestMixedMissingUsageDoesNotUseCrossModelPlanningCalibration(t *testing.T) {
+	m := NewManagerWithTokenBudgets(100000, 100000, 100000, 0, 0.8)
+	text := strings.Repeat("a", 3000)
+	msg := message.Message{Role: message.RoleUser, Content: text}
+	m.RestoreMessages([]message.Message{msg})
+	m.UpdateFromUsage(message.TokenUsage{InputTokens: 600})
+	m.InvalidateSizeObservation()
+
+	mixed := message.Message{Role: message.RoleUser, Parts: []message.ContentPart{
+		{Type: message.ContentPartText, Text: text},
+		{Type: message.ContentPartImage, Data: make([]byte, 5000)},
+	}}
+	m.RestoreMessages([]message.Message{mixed})
+	if got := m.CalibratedRatio(); got != 0.2 {
+		t.Fatalf("planning ratio after model switch = %v, want retained cross-model ratio 0.2", got)
+	}
+	m.UpdateFromUsage(message.TokenUsage{InputTokens: 1000})
+	m.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("b", 3000)})
+	m.NoteMissingUsage()
+
+	if got := m.EffectiveContextTokens(); got != 2000 {
+		t.Fatalf("mixed frozen estimate = %d, want 2000 using the uncalibrated growth fallback", got)
+	}
+}
+
+func TestMixedMissingUsageKeepsSameModelCalibration(t *testing.T) {
+	m := NewManagerWithTokenBudgets(100000, 100000, 100000, 0, 0.8)
+	text := strings.Repeat("a", 3000)
+	m.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: text}})
+	m.UpdateFromUsage(message.TokenUsage{InputTokens: 600})
+
+	m.Append(message.Message{Role: message.RoleUser, Parts: []message.ContentPart{
+		{Type: message.ContentPartImage, Data: make([]byte, 5000)},
+	}})
+	m.UpdateFromUsage(message.TokenUsage{InputTokens: 1000})
+	m.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("b", 3000)})
+	m.NoteMissingUsage()
+
+	want := 1000 + 600
+	if got := m.EffectiveContextTokens(); got != want {
+		t.Fatalf("mixed frozen estimate = %d, want %d using the same-model ratio", got, want)
 	}
 }
 
@@ -111,8 +192,7 @@ func TestInvalidateSizeObservationKeepsFrozenEstimateAsStale(t *testing.T) {
 func TestClearLastTokenUsageDropsStaleReading(t *testing.T) {
 	m := NewManagerWithTokenBudgets(1000000, 1000000, 1000000, 0, 0.65)
 	m.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: strings.Repeat("a", 100)}})
-	m.UpdateFromUsage(message.TokenUsage{InputTokens: 900000})
-	m.InvalidateSizeObservation()
+	m.RestoreContextReading(900000)
 
 	m.ClearLastTokenUsage()
 

@@ -49,11 +49,7 @@ type Manager struct {
 	observedValid        bool
 	frozenValid          bool
 	projection           usageProjection
-	// observationStale marks that the current reading was measured against a
-	// different model window (a model/window change retired its trigger frame).
-	// The gauge keeps showing the reading — the conversation content it measured
-	// is unchanged — but trigger decisions read unknown until a response reports
-	// usage against the new window.
+	// A restored reading is for display only; it cannot trigger compaction.
 	observationStale        bool
 	calibrationInputTokens  int
 	calibrationContextBytes int
@@ -64,9 +60,7 @@ type Manager struct {
 	// estimator prompt bytes) samples from completed LLM calls; the median
 	// tokens/bytes ratio is the usage-calibrated estimator. Both sides exclude
 	// image parts, whose provider cost is per image rather than per byte. The
-	// window deliberately survives session switches and context rewrites — the
-	// ratio stays valid while the stale size fields above are cleared — so a
-	// model switch keeps the last valid calibration instead of cold-starting.
+	// window survives same-model history rewrites and model switches for planning.
 	usageCalibration []calibrationSample
 	// calibratedRatioCache caches the median clamped tokens/bytes ratio of the
 	// calibration window. It is recomputed under the write lock whenever
@@ -74,10 +68,14 @@ type Manager struct {
 	// a float instead of re-sorting the window per message. 0 means no usable
 	// sample has been recorded yet.
 	calibratedRatioCache float64
-	maxTokens            int
-	inputBudget          int
-	compactionBudget     int
-	inputBudgetReserved  int
+	// observationCalibration tracks the current model's samples for freezing a
+	// missing-usage reading; the planning window may span model switches.
+	observationCalibration []calibrationSample
+	observationRatioCache  float64
+	maxTokens              int
+	inputBudget            int
+	compactionBudget       int
+	inputBudgetReserved    int
 	// tokenBudgetsEpoch counts token-budget value changes (see SetTokenBudgets);
 	// it identifies a usage-baseline window together with the session epoch.
 	tokenBudgetsEpoch uint64
@@ -401,6 +399,8 @@ func (m *Manager) RestoreMessages(msgs []message.Message) {
 	m.calibrationInputTokens = 0
 	m.calibrationContextBytes = 0
 	m.calibrationImageTokens = 0
+	m.observationCalibration = nil
+	m.observationRatioCache = 0
 	if len(repaired) == 0 {
 		m.lastInputTokens = 0
 		m.lastTotalContextTokens = 0
@@ -527,7 +527,8 @@ type calibrationSample struct {
 
 // ContextUsageState is the observation state behind the context gauge. observed
 // = latest main response carried usage; estimated = latest missed usage but a
-// frozen calibration estimate exists; stale = a previous window or restored
+// frozen calibration estimate exists; stale = a retired model reading or
+// restored
 // session reading kept for display only; unknown = no usable
 // sample: 0. The auto-compaction trigger reads stale as unknown and never
 // triggers on it (see AutoCompactDecision).
@@ -542,7 +543,7 @@ const (
 
 // computeFrozenEstimateLocked computes the single frozen estimate allowed when a
 // response misses usage: one absolute size for the just-finished request, using
-// the request-equivalent byte snapshot at this moment and historical samples.
+// the request-equivalent byte snapshot at this moment and current-model samples.
 // It never grows with later appends; callers store the result once. Must hold
 // the write lock. Returns 0 when no applicable sample exists (unknown).
 //
@@ -568,8 +569,8 @@ func (m *Manager) computeFrozenEstimateLocked() int {
 		}
 		return int((int64(sampleTokens)*int64(contextBytes))/int64(m.calibrationContextBytes)) + m.imageEstimateTokens
 	}
-	if m.calibratedRatioCache > 0 && contextBytes > 0 {
-		return max(int(float64(contextBytes)*m.calibratedRatioCache), 1) + m.imageEstimateTokens
+	if m.observationRatioCache > 0 && contextBytes > 0 {
+		return max(int(float64(contextBytes)*m.observationRatioCache), 1) + m.imageEstimateTokens
 	}
 	return 0
 }
@@ -578,8 +579,7 @@ func (m *Manager) computeFrozenEstimateLocked() int {
 // With provider usage it records the observed baseline (full normalized prompt
 // plus generated output) and refreshes calibration; without usage it freezes a
 // single estimate for the just-finished request when samples exist, otherwise
-// it records unknown. Either branch supersedes a stale reading kept from a
-// previous model window: the frame now describes the model that answered.
+// it records unknown. Either branch supersedes a restored display reading.
 // The frozen value never grows with later appends: only the next response or
 // an explicit invalidation changes it.
 func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
@@ -599,8 +599,6 @@ func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 		m.lastInputTokens = 0
 		m.lastTotalContextTokens = 0
 		m.observedValid = false
-		// The frozen frame describes the model that just answered, so it
-		// supersedes any stale reading kept from a previous window.
 		m.observationStale = false
 		if frozen > 0 {
 			m.frozenEstimateTokens = frozen
@@ -635,6 +633,11 @@ func (m *Manager) UpdateFromUsage(usage message.TokenUsage) {
 					m.usageCalibration = m.usageCalibration[len(m.usageCalibration)-calibrationWindowSize:]
 				}
 				m.calibratedRatioCache = m.computeCalibratedRatioLocked()
+				m.observationCalibration = append(m.observationCalibration, calibrationSample{tokens: fullPrompt, bytes: contextBytes})
+				if len(m.observationCalibration) > calibrationWindowSize {
+					m.observationCalibration = m.observationCalibration[len(m.observationCalibration)-calibrationWindowSize:]
+				}
+				m.observationRatioCache = computeCalibrationRatio(m.observationCalibration)
 			}
 		}
 	}
@@ -682,7 +685,7 @@ func (m *Manager) LastTotalContextTokens() int {
 }
 
 // ContextUsageState reports the display state behind the gauge: observed,
-// estimated (frozen), stale (a retired or restored reading kept until a new
+// estimated (frozen), stale (a restored reading kept until a new
 // response replaces it), or unknown. AutoCompactDecision's UsageState is the
 // trigger-side view, where stale reads as unknown.
 func (m *Manager) ContextUsageState() ContextUsageState {
@@ -727,6 +730,8 @@ func (m *Manager) RestoreContextReading(tokens int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.clearLastTokenUsageLocked()
+	m.observationCalibration = nil
+	m.observationRatioCache = 0
 	m.lastTotalContextTokens = max(tokens, 0)
 	m.observedValid = tokens > 0
 	m.observationStale = tokens > 0
@@ -756,19 +761,15 @@ func (m *Manager) clearLastTokenUsageLocked() {
 	m.calibrationImageTokens = 0
 }
 
-// InvalidateSizeObservation retires the size observation for a model/window
-// change (window and tokenization may differ) while keeping the cross-model
-// calibration ratio window. The reading is kept for the gauge — the
-// conversation content it measured did not change — but marked stale: trigger
-// decisions read unknown until a new response replaces it,
-// so the previous window's crossing can neither arm nor force-compact the new
-// one.
+// InvalidateSizeObservation retires the reading on a model switch. It stays
+// available for display as stale, but cannot trigger compaction. Cross-model
+// calibration remains available to planning estimators only.
 func (m *Manager) InvalidateSizeObservation() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.observationStale = true
-	// The single-sample fields describe the retired window; only the ratio
-	// window survives for the next frozen estimate.
+	m.observationStale = m.observedValid || m.frozenValid
+	m.observationCalibration = nil
+	m.observationRatioCache = 0
 	m.calibrationInputTokens = 0
 	m.calibrationContextBytes = 0
 	m.calibrationImageTokens = 0
@@ -877,8 +878,8 @@ func (m *Manager) lastReadingLocked() int {
 }
 
 // observedEffectiveLocked returns the trigger-frame reading: the last known
-// reading, except that a stale one (kept for the gauge after a model/window
-// change) reads 0 (unknown) so the previous window's crossing cannot drive the
+// reading, except that a stale one (restored for the gauge)
+// reads 0 (unknown) so the previous window's crossing cannot drive the
 // new window's trigger. Must hold at least an RLock.
 func (m *Manager) observedEffectiveLocked() int {
 	if m.observationStale {
@@ -905,12 +906,8 @@ func (m *Manager) usageStateLocked() ContextUsageState {
 
 // EffectiveContextTokens returns the context-usage level for the gauge: the
 // observed post-response baseline, or the single frozen estimate when the
-// latest response missed usage, or 0 when unknown. A model/window change keeps
-// the last reading here (marked stale by ContextUsageState) until a new response
-// arrives, so a switch or a failing request does not blank the gauge; the
-// auto-compaction trigger reads the same reading except that stale counts as
-// unknown (AutoCompactDecision). Post-response growth never moves it; planning
-// budgets use the calibrated estimators instead.
+// latest response missed usage, or 0 when unknown. A restored session reading
+// is display-only; a model switch clears both display and trigger readings.
 func (m *Manager) EffectiveContextTokens() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -982,8 +979,8 @@ func (m *Manager) estimatedInputTokensFromPayloadBytesLocked() int {
 func (m *Manager) estimateMixedSampleGrowthLocked(contextBytes int) int {
 	growthBytes := max(contextBytes-m.calibrationContextBytes, 0)
 	growthTokens := growthBytes / 3
-	if m.calibratedRatioCache > 0 {
-		growthTokens = int(float64(growthBytes) * m.calibratedRatioCache)
+	if m.observationRatioCache > 0 {
+		growthTokens = int(float64(growthBytes) * m.observationRatioCache)
 	}
 	return m.calibrationInputTokens + growthTokens + max(m.imageEstimateTokens-m.calibrationImageTokens, 0)
 }
@@ -1002,11 +999,15 @@ func (m *Manager) estimateMixedSampleGrowthLocked(contextBytes int) int {
 // bytes/3, which is ~6.7x the lower bound and would over-contract every budget
 // derived from it.
 func (m *Manager) computeCalibratedRatioLocked() float64 {
-	if len(m.usageCalibration) == 0 {
+	return computeCalibrationRatio(m.usageCalibration)
+}
+
+func computeCalibrationRatio(samples []calibrationSample) float64 {
+	if len(samples) == 0 {
 		return 0
 	}
-	ratios := make([]float64, 0, len(m.usageCalibration))
-	for _, sample := range m.usageCalibration {
+	ratios := make([]float64, 0, len(samples))
+	for _, sample := range samples {
 		if sample.bytes <= 0 || sample.tokens <= 0 {
 			continue
 		}

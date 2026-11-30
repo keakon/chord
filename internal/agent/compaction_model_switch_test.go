@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -11,15 +12,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-// TestModelSwitchOntoCrossedLineRunsRequestInParallelWithCompaction pins the
-// usage-only switch contract: a running-model change retires the size
-// observation for the trigger frame (window and tokenization may differ) — the
-// gauge keeps the retired reading as stale until fresh usage arrives, and only
-// the calibration ratio feeds the next frozen estimate. The round must still go
-// out immediately — a switch never holds the round back — but nothing arms or
-// starts a compaction until fresh usage on the new window crosses its own line;
-// only a hard context-length rejection suspends a round.
-func TestModelSwitchOntoCrossedLineRunsRequestInParallelWithCompaction(t *testing.T) {
+func TestModelSwitchDoesNotStartCompactionFromPreviousUsage(t *testing.T) {
 	t.Parallel()
 	a := newReadyTestMainAgent(t)
 	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{Threshold: 0.8}}}
@@ -110,84 +103,90 @@ func TestPendingUpperThresholdNoticeSuppressesReminder(t *testing.T) {
 	})
 }
 
-// A model switch can estimate notices from the previous usage without arming
-// automatic compaction from that retired observation.
-func TestModelSwitchEstimatesPressureNoticesFromPreviousUsage(t *testing.T) {
+func TestModelSwitchWaitsForUsageBeforeWarning(t *testing.T) {
 	t.Parallel()
 	a := newReadyTestMainAgent(t)
 	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{Threshold: 0.8}}}
 	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(100000, 100000, 100000, 0, 0.8)
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "continue the task"})
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 90000}) // 0.9: above both the reminder line and the threshold
-	// The running model just changed: the applied threshold still belongs to the
-	// previous model, so this gate re-derives it and reads the crossing.
 	a.appliedCompactionModelRef = "provider/previous-model"
+	a.setUsageObservationModelRef(a.appliedCompactionModelRef)
 	enableTestCompactContext(a)
-	provider := &blockingStreamProvider{calls: []scriptedStreamCall{{
-		resp: &message.Response{Content: "still running", StopReason: "stop"},
-	}}}
+	provider := &blockingStreamProvider{
+		streamedCh: make(chan struct{}),
+		releaseCh:  make(chan struct{}),
+		calls: []scriptedStreamCall{
+			{resp: &message.Response{Content: "still running", StopReason: "stop", Usage: &message.TokenUsage{InputTokens: 85000}}, holdAfterStreams: true},
+			{resp: &message.Response{Content: "done", StopReason: "stop"}},
+		},
+	}
 	providerCfg := llm.NewProviderConfig("provider", config.ProviderConfig{
 		Type: config.ProviderTypeChatCompletions,
 		Models: map[string]config.ModelConfig{
 			"current-model": {Limit: config.ModelLimit{Context: 100000, Input: 100000, Output: 4096}},
 		},
 	}, []string{"test-key"})
-	a.llmClient = llm.NewClient(providerCfg, provider, "current-model", 4096, "sys")
+	a.swapLLMClientWithRef(llm.NewClient(providerCfg, provider, "current-model", 4096, "sys"), "current-model", 100000, "provider/current-model")
 	a.newTurn("")
 	a.started.Store(true)
-	t.Cleanup(func() {
-		if a.IsCompactionRunning() {
-			a.handleCompactionCancel()
-		}
-		a.compactionWg.Wait()
-	})
-
-	a.beginMainLLMAfterPreparation(a.turn.Ctx, a.turn.ID, "")
+	ctx, cancel := context.WithTimeout(a.turn.Ctx, 5*time.Second)
+	defer cancel()
+	a.beginMainLLMAfterPreparation(ctx, a.turn.ID, "")
 
 	waitForBlockingStreamProviderCalls(t, provider, 1)
+	current, _ := a.GetContextStats()
+	if current != 90000 || a.GetContextUsageState() != ctxmgr.ContextUsageStale {
+		t.Fatalf("in-flight context = %d (%v), want stale display value 90000", current, a.GetContextUsageState())
+	}
 	requests, _ := provider.snapshot()
-	notices := 0
 	for _, msg := range requests[0] {
-		if strings.Contains(msg.Content, contextCheckpointPreparation) {
+		if msg.NoticeLevel == contextNoticePressure || msg.NoticeLevel == contextNoticeImminent ||
+			msg.NoticeLevel == contextNoticeWarning {
+			t.Fatal("the first request carried a notice from the previous model")
+		}
+	}
+	if a.autoCompactRequested.Load() || a.IsCompactionRunning() {
+		t.Fatal("previous-model usage must not arm or start compaction before the new response")
+	}
+	close(provider.releaseCh)
+	waitForModelSwitchRoundSettled(t, a)
+	if !a.autoCompactRequested.Load() || !a.ctxMgr.AutoCompactDecision().ShouldCompact {
+		t.Fatal("the new model's first usage response should arm compaction when it crosses the target threshold")
+	}
+	a.queueCompactionWarning()
+	if _, err := a.callLLMForRequest(ctx, snapshotLLMRequest(a.ctxMgr), 0); err != nil {
+		t.Fatal(err)
+	}
+	requests, _ = provider.snapshot()
+	notices := 0
+	for _, msg := range requests[1] {
+		if msg.NoticeLevel == contextNoticeWarning || strings.Contains(msg.Content, compactionThresholdNoticeText) {
 			notices++
 		}
 	}
-	// Both lines are crossed, but the ladder stages only the higher one: the
-	// warning carries its own stronger action plus the shared preparation
-	// contract on the same request.
 	if notices != 1 {
-		t.Fatalf("notice count = %d, want only the upper threshold", notices)
+		t.Fatalf("second request carried %d warnings, want one", notices)
 	}
-	if a.autoCompactRequested.Load() || a.IsCompactionRunning() {
-		t.Fatal("notice estimates must not trigger compaction")
-	}
-
 }
 
-// waitForFailedRoundSettled drains the TUI output channel until the request
-// goroutine posts its segment end: tests drive the request path without the
-// event loop, and the segment end is the last thing that goroutine emits, so an
-// assertion after this observes a finished failed round instead of racing it.
-func waitForFailedRoundSettled(t *testing.T, a *MainAgent) {
+// The segment end is the request goroutine's last event.
+func waitForModelSwitchRoundSettled(t *testing.T, a *MainAgent) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.After(2 * time.Second)
+	for {
 		select {
 		case evt := <-a.outputCh:
 			if _, ok := evt.(StreamSegmentEndedEvent); ok {
 				return
 			}
-		case <-time.After(time.Millisecond):
+		case <-deadline:
+			t.Fatal("timed out waiting for the request's segment end")
 		}
 	}
-	t.Fatal("timed out waiting for the failed round to post its segment end")
 }
 
-// TestModelSwitchFailedRoundKeepsRetiredGaugeReading pins the display half of
-// the switch contract: a round that fails after the switch carries no usage, so
-// the gauge must stay on the reading the switch retired (marked stale) instead
-// of blanking to 0 until the new window reports usage of its own.
-func TestModelSwitchFailedRoundKeepsRetiredGaugeReading(t *testing.T) {
+func TestModelSwitchFailedRoundKeepsUsageUnknown(t *testing.T) {
 	t.Parallel()
 	a := newReadyTestMainAgent(t)
 	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{Threshold: 0.8}}}
@@ -224,11 +223,11 @@ func TestModelSwitchFailedRoundKeepsRetiredGaugeReading(t *testing.T) {
 
 	a.beginMainLLMAfterPreparation(a.turn.Ctx, a.turn.ID, "")
 	waitForBlockingStreamProviderCalls(t, provider, 1)
-	waitForFailedRoundSettled(t, a)
+	waitForModelSwitchRoundSettled(t, a)
 
 	current, limit := a.GetContextStats()
 	if current != 90000 || limit != 100000 {
-		t.Fatalf("GetContextStats() after the failed round = (%d, %d), want the retired reading (90000, 100000)", current, limit)
+		t.Fatalf("GetContextStats() after the failed round = (%d, %d), want stale display (90000, 100000)", current, limit)
 	}
 	if got := a.GetContextUsageState(); got != ctxmgr.ContextUsageStale {
 		t.Fatalf("GetContextUsageState() = %v, want stale", got)

@@ -91,7 +91,7 @@ func TestEstimateMessagesTokensCalibratedUsesMedian(t *testing.T) {
 }
 
 // TestEstimateMessagesTokensCalibratedSurvivesClear verifies the calibration
-// window survives ClearLastTokenUsage (model switch / context rewrite): the
+// window survives ClearLastTokenUsage (same-model context rewrite): the
 // ratio stays valid even though the stale size fields for compaction
 // triggering are reset.
 func TestEstimateMessagesTokensCalibratedSurvivesClear(t *testing.T) {

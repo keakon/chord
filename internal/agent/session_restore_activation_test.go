@@ -21,7 +21,9 @@ import (
 func TestGetContextStatsIncludesCacheWriteTokens(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
+	a.SetProviderModelRef("test/test-model")
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 1, CacheWriteTokens: 62156})
+	a.setUsageObservationModelRef("test/test-model")
 
 	current, limit := a.GetContextStats()
 	if current != 62157 {
@@ -289,7 +291,7 @@ func TestSessionSnapshotRestoresContextReadingWithoutPressure(t *testing.T) {
 			case ctxmgr.ContextUsageEstimated:
 				a.ctxMgr.NoteMissingUsage()
 			case ctxmgr.ContextUsageStale:
-				a.ctxMgr.InvalidateSizeObservation()
+				a.ctxMgr.RestoreContextReading(900000)
 			case ctxmgr.ContextUsageUnknown:
 				a.ctxMgr.ClearLastTokenUsage()
 			}
@@ -321,8 +323,12 @@ func TestSessionSnapshotRestoresContextReadingWithoutPressure(t *testing.T) {
 				t.Fatalf("restored trigger=%+v", d)
 			}
 			a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 100})
+			a.setUsageObservationModelRef(a.runningModelRef)
 			if a.GetContextUsageState() != ctxmgr.ContextUsageObserved {
 				t.Fatal("new response did not replace stale state")
+			}
+			if a.ctxMgr.AutoCompactDecision().ShouldCompact {
+				t.Fatal("restored display reading was used to estimate missing usage")
 			}
 		})
 	}

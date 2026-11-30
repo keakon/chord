@@ -121,12 +121,16 @@ threshold. The request-side reminder and warning overlays, by contrast, are
 only injected while `model_driven` is enabled (see below).
 
 The context size behind these threshold decisions comes from provider-reported usage: the latest
-response's usage when it carries one; otherwise the single frozen estimate
-calibrated from the most recent usage sample (a model switch or a restored
-session reuses that reading as an estimate against the new budget). A session
-with no usable sample at all — a first request that has not answered yet, or
-one that failed before reporting usage — reads 0, crosses no line, and
-triggers neither a reminder nor an automatic compaction, no matter how large
+response's usage when it carries one; otherwise a frozen estimate calibrated
+from a trusted usage sample previously reported by the active model. After a
+switch or fallback to a different model, Chord does not use the previous
+model's reading as an estimate for the new model. Until the new model reports
+actual usage, its context usage is unknown; if its first response omits usage,
+it remains unknown. Later responses without usage can use the existing frozen
+estimate after that same model has reported a trusted sample. A restored
+session follows the separate handling described below. With no usable sample
+for the active model, context pressure is unknown and crosses no line, so
+Chord sends neither a reminder nor automatic compaction, no matter how large
 the pasted or assembled request is. The one exception is a real
 context-length error from the provider, which forces compaction regardless of
 any local measurement.
@@ -181,13 +185,13 @@ While model-driven compaction is enabled (`compact_context` visible), the first 
 
 Pressure notifications have two thresholds: the reminder line and the automatic-compaction line. Each threshold adds one persistent notice, retained in the conversation and displayed as a card. Grace and compaction startup share the upper-threshold notice; later requests reuse the history without adding reminders or countdowns. One request never stacks two pressure notices: the highest applicable level is injected (manual `/compact` instruction, then the threshold warning, then the grace countdown, then the reminder), while notices already delivered keep replaying from the conversation until their own invalidation.
 
-Request reduction only permits reconsidering a notice when it changes the prefix before that notice. Chord then re-derives the notice levels from the current usage reading; changes after a notice leave it in place. On a model switch, Chord reuses the previous reading as an estimate against the new model's budget and thresholds; with no usable reading the size reads 0, so no notice is justified. Applicable notices stay in place, invalid ones are withdrawn, and newly reached thresholds can be notified. These estimates select notifications only; they do not trigger automatic compaction.
+Request reduction only permits reconsidering a notice when it changes the prefix before that notice. Chord then re-derives the notice levels from the current usage reading; changes after a notice leave it in place. When switching or falling back to a different model, Chord withdraws notices based on the previous model's reading and does not issue a reminder or `COMPACT WARNING` from that reading. Pressure remains unknown until the new model reports actual usage; Chord then evaluates notices against that usage and the new model's thresholds. A missing usage field in the new model's first response leaves pressure unknown. A restored session follows its separate display-only handling below. Estimates select notifications only; they do not trigger automatic compaction.
 
 The grace is skipped or cut short once usage reaches 95% of the usable input budget (a single batch that pulled in large tool output cannot ride the grace into a provider oversize rejection) and ends as soon as a model-driven request settles without applying (skip / failure / cancel) after the crossing: the model already took its shot, so the safety net takes over on the next gate. A request that settled while usage was still below the threshold does not spend the grace. The grace is spent once per window; any durable apply, session switch, restore, or model change starts a fresh window.
 
 The request-side reminder and warning overlays only fire while model-driven compaction is enabled; with it off, automatic compaction is fully runtime-owned, and the session keeps running until the compaction applies at the barrier. The reminder only applies while the session keeps issuing main requests; if the turn ends right at the crossing, the usage-driven compaction runs through the normal end-of-turn path instead.
 
-Switching models applies the new thresholds and resets the grace window. Usage observed under the previous model cannot arm automatic compaction: that requires a valid observation for the new window. Requests continue normally; a provider rejection for length forces compaction before retrying.
+Switching or falling back to a different model applies the new thresholds and resets the grace window. Usage observed under the previous model cannot arm automatic compaction; Chord waits for actual usage from the new model. If its first response omits usage, pressure remains unknown. Later missing-usage responses can use the existing estimate only after that same model has reported trusted usage. Requests continue normally; a provider rejection for length forces compaction before retrying.
 
 ### Model-driven context checkpoint
 
@@ -368,7 +372,7 @@ There is one fallback for missing usage: after Chord receives a trusted non-zero
 
 If a later response omits usage or reports zero, Chord scales that sample by the byte ratio, freezes the result as that request's estimate, and can trigger automatic compaction when it reaches `threshold`. The frozen value does not grow with messages appended afterwards: only the next response or an applied compaction replaces it. The sidebar shows it as `≈` to mark it as an estimate, while a session with no trusted sample yet stays at `0` and never triggers from it. This byte-calibrated estimate is only an early compaction signal; it is not used for billing or as an exact context-window measurement.
 
-Switching models retires the reading for the trigger: a reading measured against the previous window never drives the new one. A new response supplies either reported usage or, when usage is missing, a frozen calibrated estimate for the new threshold decision. The sidebar keeps showing the last reading, marked `≈`, until a response replaces it: one that reports usage sets the observed value, and one that misses usage sets a fresh byte-calibrated estimate, or `0` when no calibration sample exists. A switch, or a failing request after it, leaves the gauge at its last reading instead of resetting it to `0`. Restoring a session also keeps its saved reading for display only, marked `≈`; it cannot trigger automatic compaction until a new response replaces it. Notification validity may use it as an estimate when restoring or switching models.
+Switching models retires the previous reading for context-pressure decisions: it is not used as an estimate against the new model's budget or thresholds. The sidebar may keep showing that reading, marked `≈`, as a historical value until a new response replaces it; it cannot trigger pressure notices or automatic compaction for the new model. A response with actual usage supplies the new reading. If the new model's first response omits usage, its pressure state remains unknown; a later response without usage can use a frozen byte-calibrated estimate only after that model has reported a trusted sample. A failing request after the switch does not supply a new reading. Restoring a session also keeps its saved reading for display only, marked `≈`; it cannot trigger pressure notices or automatic compaction until a new response replaces it.
 
 **Additional fixed headroom example (only when needed)**:
 

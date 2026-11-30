@@ -217,6 +217,9 @@ func TestApplyModelCompactionConfigModelChangeMarksNoticesStale(t *testing.T) {
 	a.appliedCompactionModelRef = "openai/gpt-5.6-sol"
 	// No durable notice row: the switch has nothing to withdraw, so no audit
 	// is armed.
+	a.llmMu.Lock()
+	a.runningModelRef = "openai/gpt-5.6-luna"
+	a.llmMu.Unlock()
 	a.applyModelCompactionConfig()
 	if a.contextNoticesStale.Load() {
 		t.Fatal("a model change must not arm the audit when no durable notice exists")
@@ -225,6 +228,9 @@ func TestApplyModelCompactionConfigModelChangeMarksNoticesStale(t *testing.T) {
 	a.ctxMgr.SetThreshold(0.65)
 	a.appliedCompactionModelRef = "openai/gpt-5.6-sol"
 	a.contextNoticesPersisted.Store(true)
+	a.llmMu.Lock()
+	a.runningModelRef = "openai/gpt-5.6-luna"
+	a.llmMu.Unlock()
 	a.applyModelCompactionConfig()
 	if a.contextNoticesStale.Load() {
 		t.Fatal("request preparation, not merely moving the threshold must decide notice validity")
@@ -295,6 +301,7 @@ func TestApplyModelCompactionConfigModelChangeKeepsArmedWhenStillOverNewThreshol
 	a.appliedCompactionModelRef = "openai/gpt-5.6-sol"
 	a.armUsageDrivenAutoCompactRequest()
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 500000}) // 0.5 of budget
+	a.setUsageObservationModelRef("openai/gpt-5.6-sol")
 	a.applyModelCompactionConfig()
 	if a.autoCompactRequested.Load() {
 		t.Fatal("model switch must clear the armed request: old observation is invalidated, not re-evaluated")
@@ -337,10 +344,8 @@ func TestApplyModelCompactionConfigKeepsNewModelOwnedObservation(t *testing.T) {
 	}
 }
 
-// The counterpart: an observation the previous model produced is retired for
-// the new window's trigger (the switch must not judge it against the new line)
-// while the gauge keeps showing it as a stale reading until the new window
-// reports usage — the conversation content it measured did not change.
+// The counterpart: a previous model's reading is unavailable to both the
+// trigger and gauge until the new model reports usage.
 func TestApplyModelCompactionConfigInvalidatesOtherModelObservation(t *testing.T) {
 	perModel := 0.8
 	a := modelCompTestAgent(
@@ -357,7 +362,7 @@ func TestApplyModelCompactionConfigInvalidatesOtherModelObservation(t *testing.T
 		t.Fatalf("display state = %v, want stale after retiring another model's sample", got)
 	}
 	if got := a.ctxMgr.EffectiveContextTokens(); got != 900 {
-		t.Fatalf("display tokens = %d, want the retired sample 900 kept for the gauge", got)
+		t.Fatalf("display tokens = %d, want stale value 900", got)
 	}
 	decision := a.ctxMgr.AutoCompactDecision()
 	if got := decision.UsageState; got != ctxmgr.ContextUsageUnknown {

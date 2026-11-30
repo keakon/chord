@@ -1015,19 +1015,22 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 		log.Infof("switched back to selected model model=%v", selectedRef)
 	}
 
-	// Record token usage for context compression decisions: usage-only trigger.
-	// Observed responses refresh the baseline; missing usage freezes one estimate
-	// when samples exist, else records unknown (display 0, never trigger).
+	// Publish the size observation with its model owner under the same locks
+	// used by model switches and model-specific readers.
+	a.modelUpdateMu.Lock()
+	a.llmMu.Lock()
+	currentClient := a.llmClient == llmClient
 	if resp.Usage != nil {
-		a.ctxMgr.UpdateFromUsage(*resp.Usage)
-	} else {
+		if currentClient {
+			a.ctxMgr.UpdateFromUsage(*resp.Usage)
+			a.usageObservationModelRef = callStatus.RunningModelRef
+		}
+	} else if currentClient {
 		a.ctxMgr.NoteMissingUsage()
+		a.usageObservationModelRef = callStatus.RunningModelRef
 	}
-	// The sample belongs to the model that answered this request. The next
-	// config application may still be carrying the previous model's threshold,
-	// and this ownership is what keeps it from discarding a sample the new
-	// window produced (see applyModelCompactionConfig).
-	a.setUsageObservationModelRef(callStatus.RunningModelRef)
+	a.llmMu.Unlock()
+	a.modelUpdateMu.Unlock()
 	decision := a.ctxMgr.AutoCompactDecision()
 	decisionFields := fmt.Sprintf("last_input_tokens=%v estimated_input_tokens=%v effective_input_tokens=%v usage_state=%v threshold_tokens=%v input_budget=%v reserved_input=%v usable_input_budget=%v compaction_budget=%v usable_compaction_budget=%v threshold=%v selected_model=%v running_model=%v turn_id=%v", decision.LastInputTokens, decision.EstimatedInputTokens, decision.EffectiveInputTokens, decision.UsageState, decision.ThresholdTokens, decision.InputBudget, decision.ReservedInput, decision.UsableInputBudget, decision.CompactionBudget, decision.UsableCompactionBudget, decision.Threshold, selectedRef, callStatus.RunningModelRef, turnID)
 	// Suspicious-but-successful response: normalized input exceeds the local

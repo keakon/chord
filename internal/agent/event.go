@@ -907,6 +907,9 @@ const (
 	contextNoticeManual   = "manual"
 )
 
+// Request-only notice based on growth since this model's usage reading.
+const contextNoticeStageBoundary = "stage_boundary"
+
 // AgentDoneEvent signals that a SubAgent has completed its task.
 // Emitted to control-plane consumers and TUI so they can update state.
 type AgentDoneEvent struct {

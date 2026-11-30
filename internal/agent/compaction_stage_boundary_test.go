@@ -20,6 +20,7 @@ func stageBoundaryTestAgent(t *testing.T) *MainAgent {
 	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(1000, 1000, 1000, 0, 0.8)
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("a", 600)})
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 200})
+	a.setUsageObservationModelRef("sample/test-model")
 	a.stageCompletionCandidatePending = true
 	return a
 }
@@ -116,6 +117,7 @@ func TestStageBoundaryPressureConditions(t *testing.T) {
 		{"no_growth", func(a *MainAgent) { a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 200}) }},
 		{"no_boundary", func(a *MainAgent) { a.stageCompletionCandidatePending = false }},
 		{"unknown", func(a *MainAgent) { a.ctxMgr.ClearLastTokenUsage() }},
+		{"different_model", func(a *MainAgent) { a.setUsageObservationModelRef("sample/other-model") }},
 		{"stale", func(a *MainAgent) { a.ctxMgr.InvalidateSizeObservation() }},
 		{"invisible", func(a *MainAgent) { a.modelDrivenCompactionEnabled.Store(false) }},
 		{"manual", func(a *MainAgent) { a.armManualCompactionIntent(1, "") }},
@@ -195,6 +197,7 @@ func TestStageBoundaryPressureReachesProviderRequest(t *testing.T) {
 	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(10000, 10000, 10000, 0, 0.8)
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: strings.Repeat("a", 6000)})
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 2000})
+	a.setUsageObservationModelRef("sample/test-model")
 	a.pendingSubAgentMailboxes = []*SubAgentMailboxMessage{{
 		MessageID: "completion-1", Kind: SubAgentMailboxKindCompleted, Summary: "Completed sample work\n" + strings.Repeat("b", 24000),
 	}}

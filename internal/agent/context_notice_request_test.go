@@ -18,59 +18,58 @@ func noticeRequestAgent(t *testing.T) *MainAgent {
 	return a
 }
 
-func TestPressureNoticeModelSwitchUsesPreviousUsage(t *testing.T) {
+func TestPressureNoticeRequiresTargetModelUsage(t *testing.T) {
 	t.Parallel()
 	a := noticeRequestAgent(t)
+	const source, target = "provider/source", "provider/target"
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 70000})
-	a.ctxMgr.InvalidateSizeObservation()
-	// A tiny request surface must not replace the last model's usage estimate.
-	budget := 100000 + a.effectiveCompactionReservedInput()
-	pressure, upper := a.pressureNoticeValidity("provider/target", budget)
-	if !pressure || upper {
-		t.Fatalf("slots = (%v, %v), want lower only", pressure, upper)
+	a.setUsageObservationModelRef(source)
+	budget := 50000 + a.effectiveCompactionReservedInput()
+	messages := []message.Message{{Role: message.RoleUser, Content: "continue"}}
+	if got := a.reconcileFallbackPressureNotices(messages, target, budget); len(got) != 1 {
+		t.Fatalf("target without usage got unexpected request: %+v", got)
 	}
-	pressure, upper = a.pressureNoticeValidity("provider/target", budget*3)
-	if pressure || upper {
-		t.Fatalf("larger model should need no notices: %v %v", pressure, upper)
-	}
-	pressure, upper = a.pressureNoticeValidity("provider/target", 50000+a.effectiveCompactionReservedInput())
-	if !pressure || !upper {
-		t.Fatalf("smaller model should cross both lines: %v %v", pressure, upper)
-	}
-	if a.ctxMgr.AutoCompactDecision().ShouldCompact {
-		t.Fatal("notification estimates must not arm compaction")
+	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 46000})
+	a.setUsageObservationModelRef(target)
+	got := a.reconcileFallbackPressureNotices(messages, target, budget)
+	if len(got) != 2 || got[1].NoticeLevel != contextNoticeWarning {
+		t.Fatalf("target's own crossing should stage the upper notice: %+v", got)
 	}
 }
 
 // The context size behind a pressure notice comes only from usage readings:
 // the observed baseline, the frozen estimate when the latest response missed
-// usage, or a retained reading reused as an estimate. A byte-based
+// usage after calibration on the same model. A byte-based
 // request-surface estimate never stands in for a missing sample — without a
 // usable reading the size reads 0 and crosses no line.
 func TestPressureNoticeNeverFallsBackToByteEstimate(t *testing.T) {
 	t.Parallel()
 	a := noticeRequestAgent(t)
 	budget := 100000 + a.effectiveCompactionReservedInput()
+	valid := func() (bool, bool) {
+		return a.pressureNoticeValidity("provider/model", budget, a.contextTokensForModel("provider/model"))
+	}
 	// No usage sample at all: even a huge request surface (the shape of a
 	// pasted first message) reads as context size 0 and justifies no notice.
-	if pressure, upper := a.pressureNoticeValidity("provider/model", budget); pressure || upper {
+	if pressure, upper := valid(); pressure || upper {
 		t.Fatal("without a usage sample the byte estimate must not justify a notice")
 	}
 	// A response that missed usage without any calibration sample keeps the
 	// size unknown (frozen estimate 0): still no notice.
 	a.ctxMgr.NoteMissingUsage()
-	if pressure, upper := a.pressureNoticeValidity("provider/model", budget); pressure || upper {
+	if pressure, upper := valid(); pressure || upper {
 		t.Fatal("an unknown usage state must not justify a notice")
 	}
 	// The reading, not the request surface, decides: a crossing usage sample
 	// fires on a tiny surface, and a below-line reading stays quiet on a huge
 	// one.
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 99000})
-	if pressure, upper := a.pressureNoticeValidity("provider/model", budget); !pressure || !upper {
+	a.setUsageObservationModelRef("provider/model")
+	if pressure, upper := valid(); !pressure || !upper {
 		t.Fatal("a crossing usage reading must justify notices on a tiny surface")
 	}
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 1000})
-	if pressure, upper := a.pressureNoticeValidity("provider/model", budget); pressure || upper {
+	if pressure, upper := valid(); pressure || upper {
 		t.Fatal("a below-line usage reading must not justify notices on a huge surface")
 	}
 }
@@ -94,6 +93,7 @@ func TestPressureNoticeRetentionFollowsUsageReadingNotPrefixEdits(t *testing.T) 
 			a.ctxMgr.RestoreMessages(messages)
 			a.installContextNoticePresence(messages)
 			a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 99000})
+			a.setUsageObservationModelRef("provider/model")
 			budget := 100000 + a.effectiveCompactionReservedInput()
 			a.reconcilePressureNoticesForModel(messages, messages, "provider/model", budget)
 			a.rememberPressureNoticeRequest(messages, "provider/model")
@@ -118,22 +118,27 @@ func TestPressureNoticeRetentionFollowsUsageReadingNotPrefixEdits(t *testing.T) 
 	}
 }
 
-func TestFallbackFiltersInvalidNoticesUsingPreviousUsage(t *testing.T) {
+func TestFallbackFiltersPreviousModelNotices(t *testing.T) {
 	t.Parallel()
 	a := noticeRequestAgent(t)
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 70000})
+	a.setUsageObservationModelRef("provider/source")
 	a.overlayClaims.noticeModel = "provider/source"
 	lower := message.Message{Role: message.RoleUser, Kind: message.KindContextNotice, NoticeLevel: contextNoticePressure, Content: "lower"}
 	upper := message.Message{Role: message.RoleUser, Kind: message.KindContextNotice, NoticeLevel: contextNoticeWarning, Content: "upper"}
 	a.ctxMgr.RestoreMessages([]message.Message{lower, upper})
 	a.contextNoticesPersisted.Store(true)
-	messages := []message.Message{lower, upper, {Role: message.RoleUser, Kind: message.KindTurnOverlay, NoticeLevel: contextNoticeWarning, Content: "<system-reminder>\n" + compactionThresholdNoticeText + "\n</system-reminder>"}, {Role: message.RoleUser, Kind: message.KindTurnOverlay, Content: "continue"}}
+	messages := []message.Message{lower, upper,
+		{Role: message.RoleUser, Kind: message.KindTurnOverlay, NoticeLevel: contextNoticeWarning, Content: compactionThresholdNoticeText},
+		{Role: message.RoleUser, Kind: message.KindTurnOverlay, NoticeLevel: contextNoticeStageBoundary, Content: stageBoundaryPressureReminder()},
+		{Role: message.RoleUser, Kind: message.KindTurnOverlay, Content: "continue"},
+	}
 	got := a.reconcileFallbackPressureNotices(messages, "provider/target", 100000+a.effectiveCompactionReservedInput())
-	if len(got) != 2 || got[0].NoticeLevel != contextNoticePressure || got[1].Content != "continue" {
+	if len(got) != 1 || got[0].Content != "continue" {
 		t.Fatalf("filtered request=%+v", got)
 	}
-	if trailingTurnOverlayCount(messages)-trailingTurnOverlayCount(got) != 1 {
-		t.Fatal("tail accounting must exclude only the removed overlay")
+	if trailingTurnOverlayCount(messages)-trailingTurnOverlayCount(got) != 2 {
+		t.Fatal("tail accounting must exclude only the removed pressure overlays")
 	}
 	if len(a.ctxMgr.Snapshot()) != 2 {
 		t.Fatal("fallback must not rewrite compaction's durable source")
@@ -182,6 +187,7 @@ func TestFallbackAddsOnlyMissingThresholdAndReusesDurableRows(t *testing.T) {
 	t.Parallel()
 	a := noticeRequestAgent(t)
 	a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 99000})
+	a.setUsageObservationModelRef("provider/target")
 	messages := []message.Message{{Role: message.RoleUser, Content: "continue"}}
 	// Both lines are crossed at once: the ladder appends only the higher
 	// notice, whose row the dispatch persists.
@@ -189,10 +195,9 @@ func TestFallbackAddsOnlyMissingThresholdAndReusesDurableRows(t *testing.T) {
 	if len(got) != 2 || a.ctxMgr.MessageCount() != 1 {
 		t.Fatalf("request=%d durable=%d, want only the upper threshold", len(got), a.ctxMgr.MessageCount())
 	}
-	// An intervening large-budget model removed the notice from its request;
-	// the next smaller model reuses the durable row without appending cards,
-	// and the retained warning row keeps the lower reminder suppressed.
-	got = a.reconcileFallbackPressureNotices(messages, "provider/other", 100000)
+	// Returning to the model that produced the reading reuses its durable
+	// warning without appending another card.
+	got = a.reconcileFallbackPressureNotices(messages, "provider/target", 100000)
 	if len(got) != 2 || a.ctxMgr.MessageCount() != 1 {
 		t.Fatalf("reused request=%d durable=%d", len(got), a.ctxMgr.MessageCount())
 	}

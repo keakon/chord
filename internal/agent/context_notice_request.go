@@ -43,7 +43,7 @@ func (a *MainAgent) hasDurablePressureNotice(level string) bool {
 // Validity itself is reading-based (pressureNoticeValidity): the prefix only
 // decides which slots are re-derived here.
 func (a *MainAgent) reconcilePressureNoticesForModel(messages, prepared []message.Message, modelRef string, compactionBudget int) []message.Message {
-	if a == nil || a.ctxMgr == nil || modelRef == "" || compactionBudget <= 0 {
+	if a == nil || a.ctxMgr == nil || modelRef == "" {
 		return a.omitStaleContextNoticesFromRequest(messages)
 	}
 	a.overlayClaims.mu.Lock()
@@ -56,7 +56,9 @@ func (a *MainAgent) reconcilePressureNoticesForModel(messages, prepared []messag
 	// switch re-derives every level from its own reading, so scanning prefixes
 	// there would do work the branch never reads.
 	changedSlots := [pressureNoticeSlotCount]bool{}
-	if previous == modelRef && prefixKnown {
+	tokens := a.contextTokensForModel(modelRef)
+	keepPrefix := previous == modelRef && tokens > 0
+	if keepPrefix && prefixKnown {
 		for _, msg := range prepared {
 			slot := pressureNoticeSlot(msg.NoticeLevel)
 			if msg.Kind == message.KindContextNotice && slot >= 0 && pressureNoticePrefixChanged(previousPrefix, prepared, slot) {
@@ -64,20 +66,17 @@ func (a *MainAgent) reconcilePressureNoticesForModel(messages, prepared []messag
 			}
 		}
 	}
-	if previous == modelRef && !anyChangedSlot(changedSlots) {
+	if keepPrefix && !anyChangedSlot(changedSlots) {
 		return a.omitStaleContextNoticesFromRequest(messages)
-	}
-	if previous == "" && !containsContextNotice(messages) && a.ctxMgr.LastTotalContextTokens() == 0 {
-		return messages
 	}
 	// The reading justifies the levels the usage crosses; a slot whose own
 	// prefix changed is not force-kept by this pass, while an unchanged
 	// prefix keeps its row justified without touching the cacheable prefix.
-	pressure, compaction := a.pressureNoticeValidity(modelRef, compactionBudget)
+	pressure, compaction := a.pressureNoticeValidity(modelRef, compactionBudget, tokens)
 	// The manual dimension is armed-driven, not usage-driven: the notice stays
 	// justified while the intent is armed and is withdrawn once it is not.
 	manual := a.manualNoticeActive()
-	if previous == modelRef {
+	if keepPrefix {
 		// A slot whose prefix changed is re-derived from the reading above;
 		// an unchanged prefix keeps its row justified without disturbing the
 		// cacheable prefix the next request rebuilds on.
@@ -125,24 +124,22 @@ func (a *MainAgent) reconcilePressureNoticesForModel(messages, prepared []messag
 	return messages
 }
 
-// pressureNoticeValidity reports which notice levels the current context size
-// justifies against the target model's budget. The size is usage-only: the
-// observed baseline of the latest response, the single frozen estimate when
-// that response missed usage, or a retained reading reused as an estimate
-// after a model switch or restore. A byte-based request-surface estimate
-// never stands in for a missing sample: with no usable reading the context
-// size reads 0, which crosses no line, so no notice is justified. Forced
-// compaction after a real provider context-length error is a separate,
-// error-driven path (length recovery / oversize suspend).
-func (a *MainAgent) pressureNoticeValidity(modelRef string, compactionBudget int) (pressure, compaction bool) {
+// The fallback target can differ from the running model until its first token.
+// Its budget must never be paired with the running model's reading.
+func (a *MainAgent) contextTokensForModel(modelRef string) int {
+	a.llmMu.RLock()
+	defer a.llmMu.RUnlock()
+	if modelRef == "" || modelRef != a.usageObservationModelRef {
+		return 0
+	}
+	return a.ctxMgr.EffectiveContextTokens()
+}
+
+func (a *MainAgent) pressureNoticeValidity(modelRef string, compactionBudget, tokens int) (pressure, compaction bool) {
 	threshold := a.effectiveCompactionThreshold(modelRef)
 	reminder := a.effectiveReminderPctForModelRef(modelRef, threshold)
 	usable := max(compactionBudget-a.effectiveCompactionReservedInput(), 0)
-	if !a.compactContextVisible() || threshold <= 0 || usable <= 0 {
-		return false, false
-	}
-	tokens := a.ctxMgr.EffectiveContextTokens()
-	if tokens <= 0 {
+	if tokens <= 0 || !a.compactContextVisible() || threshold <= 0 || usable <= 0 {
 		return false, false
 	}
 	usage := float64(tokens) / float64(usable)
@@ -166,10 +163,11 @@ func anyChangedSlot(slots [pressureNoticeSlotCount]bool) bool {
 // dispatch path as the primary request. The size judgment is usage-only: a
 // fallback boundary with no observed or frozen reading justifies no notice.
 func (a *MainAgent) reconcileFallbackPressureNotices(messages []message.Message, modelRef string, compactionBudget int) []message.Message {
-	if a == nil || a.ctxMgr == nil || compactionBudget <= 0 {
+	if a == nil || a.ctxMgr == nil {
 		return messages
 	}
-	pressure, compaction := a.pressureNoticeValidity(modelRef, compactionBudget)
+	tokens := a.contextTokensForModel(modelRef)
+	pressure, compaction := a.pressureNoticeValidity(modelRef, compactionBudget, tokens)
 	manual := a.manualNoticeActive()
 	a.setPressureNoticeValidity(pressure, compaction, manual)
 	var out []message.Message
@@ -179,7 +177,8 @@ func (a *MainAgent) reconcileFallbackPressureNotices(messages []message.Message,
 		if msg.Kind == message.KindContextNotice || msg.Kind == message.KindTurnOverlay {
 			slot = pressureNoticeSlot(msg.NoticeLevel)
 		}
-		if slot == 0 && !pressure || slot == 1 && !compaction || slot == 2 && !manual {
+		if slot == 0 && !pressure || slot == 1 && !compaction || slot == 2 && !manual ||
+			msg.Kind == message.KindTurnOverlay && msg.NoticeLevel == contextNoticeStageBoundary && tokens <= 0 {
 			if out == nil {
 				out = make([]message.Message, 0, len(messages))
 				out = append(out, messages[:i]...)

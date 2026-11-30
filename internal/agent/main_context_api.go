@@ -122,19 +122,8 @@ func (a *MainAgent) usageStatsForTask(rec *DurableTaskRecord, liveInstanceID str
 }
 
 // GetContextStats returns the context-usage level shown for the focused agent
-// and its usable fixed compaction budget. current is the usage-only reading the
-// automatic-compaction decision compares against its threshold: the last
-// observed post-response baseline (full prompt including cache tokens plus
-// generated output), or the single frozen estimate when the latest response
-// missed usage, or 0 when unknown (no usable sample: a session that has not
-// called the model yet shows a plain 0 and never triggers). Post-response
-// growth never moves it. A model/window change retires the reading for the
-// trigger frame but keeps it for the gauge, marked stale by
-// GetContextUsageState, until a new response replaces it —
-// a switch, or a failing request after it, does not blank the display.
-// Focused SubAgents report the same frame from their own context manager;
-// parked, settled, and external targets have no context manager Chord observes
-// and report zero.
+// and its usable fixed compaction budget. Retired readings stay visible as
+// stale; notice and compaction consumers must validate their model owner.
 func (a *MainAgent) GetContextStats() (current, limit int) {
 	target := a.focusedAgentSnapshot()
 	if externalBackendForTarget(target) != "" {
@@ -150,10 +139,8 @@ func (a *MainAgent) GetContextStats() (current, limit int) {
 }
 
 // GetContextUsageState reports the observation state behind GetContextStats for
-// the focused agent: observed, estimated (frozen), stale (kept from a previous
-// model window or restored session until a new response replaces it), or unknown. The TUI marks
-// the frozen estimate and the stale reading as approximate; unknown renders as
-// a plain zero.
+// the focused agent. A retired reading remains stale for approximate display;
+// decision consumers validate model ownership separately.
 func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 	target := a.focusedAgentSnapshot()
 	if externalBackendForTarget(target) != "" {
@@ -165,7 +152,24 @@ func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 	if target.parked || target.settled {
 		return ctxmgr.ContextUsageUnknown
 	}
-	return a.ctxMgr.ContextUsageState()
+	state := a.ctxMgr.ContextUsageState()
+	if state == ctxmgr.ContextUsageUnknown {
+		return state
+	}
+	a.llmMu.RLock()
+	observationModelRef := a.usageObservationModelRef
+	runningModelRef := a.runningModelRef
+	if runningModelRef == "" {
+		runningModelRef = a.providerModelRef
+	}
+	a.llmMu.RUnlock()
+	if observationModelRef != "" && runningModelRef != "" && observationModelRef != runningModelRef {
+		return ctxmgr.ContextUsageStale
+	}
+	if observationModelRef == "" && runningModelRef != "" && state != ctxmgr.ContextUsageStale {
+		return ctxmgr.ContextUsageStale
+	}
+	return state
 }
 
 // ContextPressureLinesForModelRef returns the reminder and auto-compaction
