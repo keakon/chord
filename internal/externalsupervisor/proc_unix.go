@@ -97,17 +97,29 @@ func probeGroup(pid, pgid int, startToken string) (GroupState, error) {
 		}
 		return GroupAlive, nil
 	case processIdentityGone(err):
-		// Reaping the leader does not end the group: descendants may still
-		// hold it. Only ESRCH from the group probe proves it empty.
-		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
-			return GroupGone, nil
-		} else if err != nil {
-			return GroupUnknown, fmt.Errorf("%w: probe process group %d: %w", ErrIdentityMismatch, pgid, err)
-		}
-		return GroupAlive, nil
+		// Descendants may keep the group alive after the leader is reaped.
+		return resolveGroupProbe(pgid, syscall.Kill(-pgid, 0), probeGroupWithoutSignal)
 	default:
 		return GroupUnknown, fmt.Errorf("%w: read pid %d: %w", ErrIdentityMismatch, pid, err)
 	}
+}
+
+func resolveGroupProbe(pgid int, signalErr error, withoutSignal func(int) (GroupState, error)) (GroupState, error) {
+	switch {
+	case signalErr == nil:
+		return GroupAlive, nil
+	case errors.Is(signalErr, syscall.ESRCH):
+		return GroupGone, nil
+	case errors.Is(signalErr, syscall.EPERM):
+		state, err := withoutSignal(pgid)
+		if err != nil {
+			return GroupUnknown, fmt.Errorf("%w: probe process group %d: %w; query process group: %w", ErrIdentityMismatch, pgid, signalErr, err)
+		}
+		if state != GroupUnknown {
+			return state, nil
+		}
+	}
+	return GroupUnknown, fmt.Errorf("%w: probe process group %d: %w", ErrIdentityMismatch, pgid, signalErr)
 }
 
 // TerminateGroup tears the bound process group down: SIGTERM first, SIGKILL
