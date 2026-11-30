@@ -633,10 +633,16 @@ func (s *SubAgent) GetContextStats() (current, limit int) {
 // needs no further adjustment. Bare-literal SubAgents in tests carry no context
 // manager and report zero.
 func (s *SubAgent) UsageSnapshot() AgentUsage {
+	usage, _ := s.usageAndContextSnapshot()
+	return usage
+}
+
+func (s *SubAgent) usageAndContextSnapshot() (AgentUsage, int) {
 	if s == nil || s.ctxMgr == nil {
-		return AgentUsage{}
+		return AgentUsage{}, 0
 	}
-	return AgentUsage{Tokens: s.ctxMgr.GetStats()}
+	tokens, contextReading := s.ctxMgr.GetStatsAndContextReading()
+	return AgentUsage{Tokens: tokens}, contextReading
 }
 
 // GetContextUsageState reports the observation state behind GetContextStats.

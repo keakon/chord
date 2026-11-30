@@ -12,10 +12,43 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
+
+func TestRehydrateRestoresPersistedContextReading(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 2)
+	sub := newControllableTestSubAgent(t, a, "adhoc-context-reading")
+	sub.ctxMgr.RestoreContextReading(4321)
+	sub.setState(SubAgentStateCompleted, "done")
+	a.syncTaskRecordFromSub(sub, "")
+
+	if !a.parkSubAgent(sub.instanceID) {
+		t.Fatal("parkSubAgent() = false")
+	}
+	records, err := loadDurableTaskRecords(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadDurableTaskRecords: %v", err)
+	}
+	record := records[sub.taskID]
+	if record == nil || record.ContextReading != 4321 {
+		t.Fatalf("persisted ContextReading = %#v, want 4321", record)
+	}
+
+	restored, _, err := a.rehydrateTask(record)
+	if err != nil {
+		t.Fatalf("rehydrateTask: %v", err)
+	}
+	if current, _ := restored.GetContextStats(); current != 4321 {
+		t.Fatalf("rehydrated context reading = %d, want 4321", current)
+	}
+	if state := restored.GetContextUsageState(); state != ctxmgr.ContextUsageStale {
+		t.Fatalf("rehydrated context usage state = %q, want stale display-only reading", state)
+	}
+}
 
 func TestRehydratePersistenceFailureDoesNotRegisterRuntime(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())

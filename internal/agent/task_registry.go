@@ -126,6 +126,8 @@ type DurableTaskRecord struct {
 	// Usage is the task's cumulative reported usage. A live runtime seeds it
 	// back on rehydration, so the count spans attempts.
 	Usage *AgentUsage `json:"usage,omitzero"`
+	// ContextReading is the display-only context size retained across rehydration.
+	ContextReading int `json:"context_reading,omitzero"`
 	// EscalationCount and EscalationMailboxID track needs_repair escalations the
 	// owner has not answered. They live on the durable task rather than a turn so
 	// the budget spans attempts: the loop they converge is exactly the one that
@@ -719,7 +721,9 @@ func buildTaskRecordFromSub(sub *SubAgent, previous *DurableTaskRecord, closedRe
 	rec.Persistence = sub.PersistenceHealth()
 	// The live runtime is the usage truth for this task; a revived runtime was
 	// seeded from the previous record, so replacing never loses earlier counts.
-	if usage := sub.UsageSnapshot(); !usage.Zero() {
+	usage, contextReading := sub.usageAndContextSnapshot()
+	rec.ContextReading = contextReading
+	if !usage.Zero() {
 		rec.Usage = &usage
 	} else {
 		rec.Usage = nil

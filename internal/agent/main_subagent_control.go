@@ -879,6 +879,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		// persisted before this attempt reports more.
 		sub.ctxMgr.RestoreStats(record.Usage.Tokens)
 	}
+	sub.ctxMgr.RestoreContextReading(record.ContextReading)
 	// Durable pressure-notice rows after the newest checkpoint already told
 	// the model what the runtime now would re-tell: rebuild the delivery
 	// marks from the transcript so a restored worker does not re-notice.

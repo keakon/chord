@@ -658,6 +658,14 @@ func (m *Manager) GetStats() message.TokenUsage {
 	return m.stats
 }
 
+// GetStatsAndContextReading returns cumulative usage and the display reading
+// from one snapshot, avoiding a second manager lock when callers persist both.
+func (m *Manager) GetStatsAndContextReading() (message.TokenUsage, int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.stats, m.lastReadingLocked()
+}
+
 // LastInputTokens returns the observed input token count from the most recent
 // API call (0 when the latest response missed usage or no observation exists).
 func (m *Manager) LastInputTokens() int {
