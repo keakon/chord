@@ -60,6 +60,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - MCP tool failures now distinguish requests never sent, server-reported errors, and calls with unknown outcomes. A disconnect, timeout, gateway error, incomplete or mismatched response, or stdio EOF without a trustworthy receipt marks the result unknown and tells the model to verify external state before retrying. Cancelling or replacing a turn preserves completed results and settles admitted calls without one as outcome unknown, never as not started.
 - MCP responses with an unparseable JSON envelope now settle the matching call immediately with the parse error instead of waiting until the request deadline.
 - Confirmation dialogs now list the permission rules that triggered the prompt in a read-only `Rules requiring approval (N)` section, showing each rule's tool name, quoted pattern, and action — for example `shell: "rm *" → ask`. A patch blocked by a `delete` rule shows `delete` rather than the current tool. Some tools and decision paths do not report matched rules, so a missing or empty section does not mean no rule matched; the rule picker still lists rules to save, not the cause of this prompt.
+- Slash completion now suggests `/mcp` subcommands: `status`, `enable`, `disable`, `login`, `reauth`, `logout`, `reconnect`, `cancel`, plus `all` after `enable`/`disable`. Typing just `/mcp` highlights the selector row so Enter opens the MCP server selector; server names and `--agent <definition>` are not completed.
 
 ### Fixes
 

@@ -630,3 +630,119 @@ func TestSlashCompletionHelpWrapsChipsOnNarrowWidth(t *testing.T) {
 		}
 	}
 }
+
+type mcpCompletionAgent struct {
+	sessionControlAgent
+}
+
+func (a *mcpCompletionAgent) MCPServerList() []agent.MCPServerDisplay {
+	return []agent.MCPServerDisplay{{Name: "sample"}}
+}
+
+func TestSlashCompletionMCPArgRowsMatchRealSyntax(t *testing.T) {
+	m := NewModel(&mcpCompletionAgent{})
+	m.SetCustomCommands([]CustomCommand{{Cmd: "/mcp-pinned", Desc: "custom pin"}})
+
+	got := make([]string, 0, 12)
+	for _, c := range m.getSlashCompletions("/mcp") {
+		got = append(got, c.Cmd)
+	}
+	want := strings.Join([]string{
+		"/mcp",
+		"/mcp status",
+		"/mcp enable",
+		"/mcp enable all",
+		"/mcp disable",
+		"/mcp disable all",
+		"/mcp login",
+		"/mcp reauth",
+		"/mcp logout",
+		"/mcp reconnect",
+		"/mcp cancel",
+		"/mcp-pinned",
+	}, "\n")
+	if strings.Join(got, "\n") != want {
+		t.Fatalf("matches = %v, want %s", got, want)
+	}
+}
+
+func TestSlashCompletionMCPBareRowStaysHighlightedAndEnterOpensSelector(t *testing.T) {
+	backend := &mcpCompletionAgent{}
+	m := NewModelWithSize(backend, 100, 30)
+	m.mode = ModeInsert
+	m.input.SetValue("/mcp")
+
+	matches := m.getSlashCompletions("/mcp")
+	if len(matches) == 0 || matches[0].Cmd != "/mcp" {
+		t.Fatalf("first match = %#v, want the bare /mcp command row", matches)
+	}
+	if m.slashCompleteSelected != 0 {
+		t.Fatalf("selected = %d, want the default first-row highlight", m.slashCompleteSelected)
+	}
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "/mcp" {
+		t.Fatalf("sentMessages = %#v, want [/mcp] without any subcommand", backend.sentMessages)
+	}
+	if got := m.input.Value(); got != "" {
+		t.Fatalf("input value after Enter = %q, want empty", got)
+	}
+
+	_ = m.handleAgentEvent(agentEventMsg{event: agent.MCPSelectEvent{}})
+	if m.mode != ModeMCPSelect {
+		t.Fatalf("mode = %v, want the MCP selector to open", m.mode)
+	}
+}
+
+func TestSlashCompletionMCPTabCompletesWithoutSubmitting(t *testing.T) {
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeInsert
+	m.input.SetValue("/mcp en")
+
+	cmd := m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+	if cmd != nil {
+		t.Fatal("Tab should not submit while slash completion is visible")
+	}
+	if got := m.input.Value(); got != "/mcp enable " {
+		t.Fatalf("input value after Tab = %q, want /mcp enable<space>", got)
+	}
+	if len(backend.sentMessages) != 0 {
+		t.Fatalf("SendUserMessage() calls = %d, want 0", len(backend.sentMessages))
+	}
+}
+
+func TestSlashCompletionMCPArgRowsFilterAcrossTokens(t *testing.T) {
+	m := NewModel(&sessionControlAgent{})
+
+	if matches := m.getSlashCompletions("/mcp enable a"); len(matches) != 1 || matches[0].Cmd != "/mcp enable all" {
+		t.Fatalf("matches = %#v, want only /mcp enable all", matches)
+	}
+	if matches := m.getSlashCompletions("/mcp enable zzz"); len(matches) != 0 {
+		t.Fatalf("matches = %#v, want no parameter rows for an unmatched argument", matches)
+	}
+	if matches := m.getSlashCompletions("/mcp s"); len(matches) != 1 || matches[0].Cmd != "/mcp status" {
+		t.Fatalf("matches = %#v, want only /mcp status", matches)
+	}
+
+	matches := m.getSlashCompletions("/mcp ")
+	if len(matches) != len(mcpArgRows) || matches[0].Cmd != "/mcp status" {
+		t.Fatalf("matches = %#v, want all %d parameter rows", matches, len(mcpArgRows))
+	}
+	for _, c := range matches {
+		if c.Cmd == "/mcp" {
+			t.Fatalf("matches = %#v, the bare /mcp row should drop once the argument token starts", matches)
+		}
+	}
+}
+
+func TestSlashCompletionMCPArgumentCJKPrefixMatchesNothing(t *testing.T) {
+	m := NewModel(&sessionControlAgent{})
+
+	if matches := m.getSlashCompletions("/mcp 登录"); len(matches) != 0 {
+		t.Fatalf("matches = %#v, want no rows for a CJK argument", matches)
+	}
+	if drop := m.renderSlashCompletionDropdown("/mcp 登录"); drop != "" {
+		t.Fatalf("dropdown = %q, want empty", drop)
+	}
+}

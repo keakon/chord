@@ -175,6 +175,8 @@ const statusCommand = "/status"
 
 const workflowCommand = "/workflow"
 
+const mcpCommand = "/mcp"
+
 type slashCommand struct {
 	Cmd      string // e.g. "/resume"
 	Desc     string // short description for the dropdown
@@ -197,6 +199,7 @@ var slashCommands = []slashCommand{
 	{Cmd: "/compact", Desc: "compact old context"},
 	{Cmd: "/export", Desc: "export session (Markdown/JSON)"},
 	{Cmd: "/help", Desc: "show keyboard help"},
+	{Cmd: mcpCommand, Desc: "manage MCP servers"},
 	{Cmd: "/models", Desc: "switch current view pool"},
 	{Cmd: "/new", Desc: "start a fresh session"},
 	{Cmd: "/resume", Desc: "resume previous session"},
@@ -219,6 +222,42 @@ func slashCompletionLine(c slashCommand) string {
 		return fmt.Sprintf("%s  %s", c.Cmd, c.Desc)
 	}
 	return fmt.Sprintf("%s  [%s] %s", c.Cmd, c.Scope, c.Desc)
+}
+
+// mcpArgRows are the parameter-level completion rows for /mcp. They mirror the
+// subcommands the agent's /mcp handler accepts: status, enable/disable with
+// their "all" argument, and the auth actions. Server names and --agent
+// definitions are free text and are never listed.
+var mcpArgRows = []slashCommand{
+	{Cmd: mcpCommand + " status", Desc: "print server status"},
+	{Cmd: mcpCommand + " enable", Desc: "enable a server by name"},
+	{Cmd: mcpCommand + " enable all", Desc: "enable every server"},
+	{Cmd: mcpCommand + " disable", Desc: "disable a server by name"},
+	{Cmd: mcpCommand + " disable all", Desc: "disable every server"},
+	{Cmd: mcpCommand + " login", Desc: "start OAuth login for a server"},
+	{Cmd: mcpCommand + " reauth", Desc: "reauthorize a server"},
+	{Cmd: mcpCommand + " logout", Desc: "log out of a server"},
+	{Cmd: mcpCommand + " reconnect", Desc: "reconnect a server"},
+	{Cmd: mcpCommand + " cancel", Desc: "cancel a running auth operation"},
+}
+
+// appendMCPArgRows appends the /mcp parameter rows once the input commits to
+// the /mcp command space ("/mcp" exactly or "/mcp ..."). Rows go through the
+// regular prefix filter, so a typed argument prefix narrows them and an
+// unmatched argument drops them all. Callers append them after the built-in
+// command rows and before the custom rows, so the bare "/mcp" row stays the
+// first match and the default highlight: Enter on it opens the MCP selector
+// instead of running a subcommand.
+func appendMCPArgRows(out []slashCommand, prefix string) []slashCommand {
+	if prefix != mcpCommand && !strings.HasPrefix(prefix, mcpCommand+" ") {
+		return out
+	}
+	for _, row := range mcpArgRows {
+		if strings.HasPrefix(row.Cmd, prefix) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 // getSlashCompletions returns slash commands that match the current input.
@@ -268,6 +307,7 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 			out = append(out, c)
 		}
 	}
+	out = appendMCPArgRows(out, prefix)
 	for _, c := range m.customCommands {
 		if c.Cmd == historyCommand || strings.HasPrefix(c.Cmd, historyCommand+" ") {
 			continue

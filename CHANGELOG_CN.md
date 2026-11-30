@@ -60,6 +60,7 @@
 - MCP 工具失败现在区分请求未发送、服务端报告错误和调用结果未知。发送后断连、超时、网关错误、响应不完整或不匹配、stdio EOF 等情况若没有可信回执，会标为结果未知，并提示模型重试前核对外部状态。取消或替换当前回合时，已完成的调用保留原结果；已开始但没有结果的调用按结果未知收口，不会误报为未开始。
 - MCP 响应的 JSON 信封无法解析时，Chord 会立即按请求 ID 结束对应调用并报告解析错误，不再等待请求超时。
 - 确认框新增只读的 `Rules requiring approval (N)` 段落，列出触发本次询问的权限规则，每条显示工具名、匹配模式和操作，例如 `shell: "rm *" → ask`。被 `delete` 规则拦下的 `apply_patch` 显示 `delete`，不会伪装成当前工具。部分工具和判定路径不会上报命中规则，段落缺失或为空都不代表没有命中规则；规则选择器列出的仍是准备保存的规则，不是本次询问的原因。
+- Slash 补全会给出 `/mcp` 的子命令候选：`status`、`enable`、`disable`、`login`、`reauth`、`logout`、`reconnect`、`cancel`，`enable`/`disable` 后还提供 `all`。只输入 `/mcp` 时默认高亮选择器行，回车直接打开 MCP server 选择器；server 名与 `--agent <definition>` 不做补全。
 
 ### 修复
 
