@@ -23,6 +23,7 @@ func ServerConfigsFromConfig(mc config.MCPConfig) []ServerConfig {
 			Manual:       sc.Manual,
 			Deferred:     sc.Deferred,
 			TimeoutMs:    sc.TimeoutMs,
+			Startup:      sc.Startup,
 		}))
 	}
 	return configs

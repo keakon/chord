@@ -41,6 +41,8 @@ type doctorMCPTarget struct {
 	ProxyEnvironmentDetected bool                       `json:"proxy_environment_detected,omitzero"`
 	Ref                      mcp.ServerRef              `json:"ref"`
 	ToolCallTimeout          string                     `json:"tool_call_timeout"`
+	Startup                  string                     `json:"startup,omitempty"`
+	StartupNote              string                     `json:"startup_note,omitempty"`
 	Auth                     mcp.AuthState              `json:"auth"`
 	Operations               []mcp.OperationView        `json:"operations"`
 	Connection               mcp.ConnectionState        `json:"connection"`
@@ -50,6 +52,16 @@ type doctorMCPTarget struct {
 	RedactedError            string                     `json:"redacted_error,omitempty"`
 	SuggestedAction          string                     `json:"suggested_action,omitempty"`
 	OK                       bool                       `json:"ok"`
+}
+
+// mcpStartupNote explains a startup: deferred setting that cannot apply. Only
+// stdio servers can start dormant on a cached catalog; remote servers ignore
+// the setting and always start eagerly.
+func mcpStartupNote(cfg mcp.ServerConfig) string {
+	if cfg.Startup == config.MCPStartupDeferred && cfg.Command == "" {
+		return "startup: deferred applies only to stdio servers; this remote server always starts eagerly"
+	}
+	return ""
 }
 
 func newDoctorMCPCmd() *cobra.Command {
@@ -81,6 +93,8 @@ func newDoctorMCPCmd() *cobra.Command {
 			checkStarted := time.Now()
 			entry := doctorMCPTarget{Ref: target.Ref, Operations: []mcp.OperationView{}, Connection: mcp.ConnectionIdle, Catalog: mcp.CatalogUnknown, ScopeRequirements: []mcp.ScopeRequirementView{}, OK: true}
 			entry.ToolCallTimeout = mcpToolCallTimeoutLabel(target.Config)
+			entry.Startup = mcp.EffectiveStartup(target.Config)
+			entry.StartupNote = mcpStartupNote(target.Config)
 			for _, stage := range []string{mcp.StageConfig, mcp.StageCredential, mcp.StageTransport, mcp.StageDiscovery, mcp.StageRefresh, mcp.StageInitialize, mcp.StageToolsList} {
 				entry.Stages = append(entry.Stages, mcp.ProbeStage{Stage: stage, State: mcp.ProbeSkipped})
 			}
@@ -175,7 +189,10 @@ func newDoctorMCPCmd() *cobra.Command {
 				if !entry.OK {
 					status = "failed"
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s/%s: %s; auth=%s; connection=%s; catalog=%s; timeout=%s\n", entry.Ref.Owner, entry.Ref.ServerName, status, entry.Auth, entry.Connection, entry.Catalog, entry.ToolCallTimeout)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s/%s: %s; auth=%s; connection=%s; catalog=%s; timeout=%s; startup=%s\n", entry.Ref.Owner, entry.Ref.ServerName, status, entry.Auth, entry.Connection, entry.Catalog, entry.ToolCallTimeout, entry.Startup)
+				if entry.StartupNote != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", entry.StartupNote)
+				}
 				if entry.RedactedError != "" {
 					fmt.Fprintf(cmd.OutOrStdout(), "  %s", entry.RedactedError)
 					if entry.SuggestedAction != "" {

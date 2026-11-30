@@ -269,7 +269,10 @@ func restoreRuntimeMCP(ac *AppContext, ctrl *runtimeResourceController) func(con
 		defer ac.releaseMCPRuntime()
 		readyGeneration := ac.MainAgent.ResetMCPReady()
 		ac.MainAgent.NotifyEnvStatusUpdated()
-		ac.MCPMgr.ConnectAll(ctx, runtimeMCPReconnectConfigs(ac.MCPTargets, ctrl.MCPLoadedNames()))
+		// Idle-unload restore: deferred-startup stdio servers resume dormant on
+		// their cached catalog instead of spawning; everything else reconnects
+		// exactly as before.
+		ac.MCPMgr.ConnectAllDeferred(ctx, runtimeMCPReconnectConfigs(ac.MCPTargets, ctrl.MCPLoadedNames()))
 		if err := restoreMCPIntent(ctx, ac); err != nil {
 			log.Warnf("MCP intent restore failed error=%v", err)
 		}

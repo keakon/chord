@@ -161,12 +161,17 @@ type ExecutionHandle struct {
 // Call invokes the remote tool through the current connection, enforcing
 // desired-enabled state, the configured allowlist, and connectedness. A
 // disabled or disconnected server returns a tool error without touching the
-// remote transport.
+// remote transport. A dormant server is woken first: the first tool call
+// reconnects it, and a failed wake is classified as not-sent because the
+// business call never reached the transport.
 func (h *ExecutionHandle) Call(ctx context.Context, args json.RawMessage) (string, []message.ContentPart, error) {
 	if h == nil {
 		return "", nil, newCallFailure(callNotSent, fmt.Errorf("MCP tool: execution handle unavailable"))
 	}
 	if h.mgr != nil {
+		if err := h.mgr.ensureAwake(ctx, h.identity.ServerName); err != nil {
+			return "", nil, newCallFailure(callNotSent, newTransportFailure(err.Error(), SendNotSent, err))
+		}
 		lease, err := h.mgr.AcquireTool(h.identity, h.remoteName, h.schemaHash)
 		if err != nil {
 			return "", nil, newCallFailure(callNotSent, newTransportFailure(err.Error(), SendNotSent, err))

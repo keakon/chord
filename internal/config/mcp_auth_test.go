@@ -24,6 +24,10 @@ func TestValidateMCPAuthCombinations(t *testing.T) {
 		{"none block", MCPServerConfig{URL: "https://example.invalid/mcp", Auth: MCPAuthNone, OAuth: &MCPOAuthConfig{}}, false},
 		{"static managed", MCPServerConfig{URL: "https://example.invalid/mcp", Auth: MCPAuthOAuth, Headers: map[string]string{"aUtHoRiZaTiOn": "sample"}}, false},
 		{"static auto block", MCPServerConfig{URL: "https://example.invalid/mcp", OAuth: &MCPOAuthConfig{}, Headers: map[string]string{"Authorization": "sample"}}, false},
+		{"startup eager", MCPServerConfig{Command: "sample", Startup: MCPStartupEager}, true},
+		{"startup deferred stdio", MCPServerConfig{Command: "sample", Startup: MCPStartupDeferred}, true},
+		{"startup deferred url", MCPServerConfig{URL: "https://example.invalid/mcp", Startup: MCPStartupDeferred}, true},
+		{"unknown startup", MCPServerConfig{Command: "sample", Startup: "invalid"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -32,6 +36,24 @@ func TestValidateMCPAuthCombinations(t *testing.T) {
 				t.Fatalf("validation = %v, valid = %v", err, tt.valid)
 			}
 		})
+	}
+}
+
+func TestValidateMCPStartupYAMLValues(t *testing.T) {
+	for _, fields := range []string{"startup: eager", "startup: deferred"} {
+		data := []byte("mcp:\n  sample:\n    command: sample\n    " + fields + "\n")
+		cfg, err := loadConfigData("sample.yaml", data, false, nil)
+		if err != nil {
+			t.Fatalf("valid startup rejected for %s: %v", fields, err)
+		}
+		want := fields[len("startup: "):]
+		if cfg.MCP["sample"].Startup != want {
+			t.Fatalf("startup = %q, want %q", cfg.MCP["sample"].Startup, want)
+		}
+	}
+	data := []byte("mcp:\n  sample:\n    command: sample\n    startup: invalid\n")
+	if _, err := loadConfigData("sample.yaml", data, false, nil); err == nil {
+		t.Fatal("invalid startup accepted by loader")
 	}
 }
 

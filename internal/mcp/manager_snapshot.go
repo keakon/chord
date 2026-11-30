@@ -87,7 +87,9 @@ func (m *Manager) toolSurfacesLocked() []serverToolSurface {
 	var result []serverToolSurface
 	for _, name := range m.serverNamesLocked() {
 		e := m.entries[name]
-		if e.client == nil || e.retired || e.report.Catalog != CatalogReady {
+		publishable := !e.retired && e.report.Catalog == CatalogReady && e.client != nil ||
+			e.dormant && !e.retired && e.report.Catalog == CatalogCached
+		if !publishable {
 			continue
 		}
 		result = append(result, serverToolSurface{name: name, identity: HandleIdentity{ServerName: name, TargetID: e.target.TargetID, ProfileID: e.target.ProfileID, ExpectedIdentity: e.identity}, definitions: e.definitions, hashes: e.hashes})
@@ -99,7 +101,12 @@ func (m *Manager) toolAvailable(identity HandleIdentity, name, hash string) bool
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	e := m.entries[identity.ServerName]
-	if m.closed || e == nil || e.retired || e.client == nil || e.report.Catalog != CatalogReady || !m.desiredLocked(identity.ServerName) {
+	if m.closed || e == nil || e.retired || !m.desiredLocked(identity.ServerName) {
+		return false
+	}
+	connected := e.client != nil && e.report.Catalog == CatalogReady
+	dormant := e.dormant && e.report.Catalog == CatalogCached
+	if !connected && !dormant {
 		return false
 	}
 	if e.identity != identity.ExpectedIdentity || e.target.TargetID != identity.TargetID || e.target.ProfileID != identity.ProfileID || e.hashes[name] != hash || hash == "" {

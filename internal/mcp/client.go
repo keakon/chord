@@ -265,6 +265,14 @@ type ServerConfig struct {
 	Manual       bool              // when true, do not auto-connect on startup
 	Deferred     bool              // load individual schemas through tool_search
 	TimeoutMs    int               // per-server tool-call deadline in milliseconds; 0 keeps the transport preset
+	Startup      string            // eager (default) or deferred: restore paths may keep a stdio server dormant on the in-process cached catalog until its first tool call
+}
+
+// WakeOnCall reports whether restore paths may leave this server dormant on its
+// cached catalog until the first tool call. startup: deferred only changes stdio
+// startup; remote (url) servers always start eagerly.
+func (cfg ServerConfig) WakeOnCall() bool {
+	return cfg.Startup == config.MCPStartupDeferred && cfg.Command != ""
 }
 
 // ---------------------------------------------------------------------------

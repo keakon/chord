@@ -68,8 +68,11 @@ const (
 	CatalogUnknown CatalogState = "unknown"
 	CatalogLoading CatalogState = "loading"
 	CatalogReady   CatalogState = "ready"
-	CatalogStale   CatalogState = "stale"
-	CatalogError   CatalogState = "error"
+	// CatalogCached marks a dormant entry that publishes the catalog captured
+	// by its last successful connection; the first tool call reconnects.
+	CatalogCached CatalogState = "cached"
+	CatalogStale  CatalogState = "stale"
+	CatalogError  CatalogState = "error"
 )
 
 type OperationKind string

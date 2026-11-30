@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/keakon/chord/internal/jsonx"
 )
@@ -31,6 +32,12 @@ type connectionEntry struct {
 	retired     bool
 	pending     bool
 	attempt     int
+	// dormant entries publish the cached catalog without a live client until
+	// the first tool call wakes the connection. cacheKey/cachedAt describe the
+	// moment the catalog below was captured and gate dormant reuse.
+	dormant  bool
+	cacheKey string
+	cachedAt time.Time
 }
 
 type RetireReason string
@@ -62,6 +69,8 @@ type Manager struct {
 	version            uint64
 	onChange           func(RuntimeSnapshot)
 	unsubscribeRefresh func()
+	wakeMu             sync.Mutex
+	wakeInFlight       map[string]*wakeAttempt
 }
 
 func NewPendingManagerWithClientInfo(targets []Target, info ClientInfo, auth *AuthService) *Manager {
@@ -129,7 +138,7 @@ func (m *Manager) retireLocked(name string, reason RetireReason) *Client {
 		return nil
 	}
 	old.retired = true
-	next := &connectionEntry{target: old.target, generation: old.generation + 1, identity: old.identity, definitions: old.definitions, hashes: old.hashes, allowed: old.allowed, report: old.report}
+	next := &connectionEntry{target: old.target, generation: old.generation + 1, identity: old.identity, definitions: old.definitions, hashes: old.hashes, allowed: old.allowed, report: old.report, cacheKey: old.cacheKey, cachedAt: old.cachedAt}
 	next.report.OK = false
 	next.report.Connection = ConnectionDisconnected
 	if len(old.definitions) > 0 || old.report.Catalog == CatalogReady {
@@ -208,11 +217,16 @@ func (m *Manager) InstallCandidate(ticket ConnectionTicket, result CandidateResu
 		entry.report = result.Report
 		entry.pending = errors.Is(result.Err, context.Canceled)
 		entry.attempt = result.Attempts
+		entry.dormant = false
 		entry.definitions = nil
 		entry.hashes = nil
+		entry.cacheKey = ""
+		entry.cachedAt = time.Time{}
 		if result.Report.Catalog == CatalogReady {
 			entry.definitions = definitions
 			entry.hashes = hashes
+			entry.cacheKey = catalogCacheKey(target.Config)
+			entry.cachedAt = time.Now()
 		}
 		m.version++
 		installed = true
@@ -247,7 +261,16 @@ func (m *Manager) InstallCandidate(ticket ConnectionTicket, result CandidateResu
 	return nil
 }
 
+// ConnectOne connects target immediately. It is the eager entry point: manual
+// enable actions, first connections and cold starts always use it.
 func (m *Manager) ConnectOne(ctx context.Context, target Target) error {
+	return m.connectTarget(ctx, target, false)
+}
+
+// connectTarget runs the shared connection sequence. With allowDormant, a
+// restore call may instead re-establish a dormant entry from the entry's valid
+// cached catalog and skip the spawn entirely (see ConnectOneDeferred).
+func (m *Manager) connectTarget(ctx context.Context, target Target, allowDormant bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -278,6 +301,22 @@ func (m *Manager) ConnectOne(ctx context.Context, target Target) error {
 		m.publish()
 		return fmt.Errorf("MCP server %q is disabled", name)
 	}
+	if allowDormant && target.Config.WakeOnCall() && e.dormantCatalogReadyLocked(target.Config) {
+		e.pending = false
+		e.dormant = true
+		e.report.OK = false
+		e.report.Connection = ConnectionIdle
+		e.report.Catalog = CatalogCached
+		e.report.Auth = AuthNone
+		e.report.ScopeRequirements = nil
+		e.report.Diagnostic = Diagnostic{}
+		e.attempt = 0
+		m.version++
+		m.mu.Unlock()
+		closeMCPClient(client)
+		m.publish()
+		return nil
+	}
 	e.pending = true
 	e.report.Connection = ConnectionConnecting
 	e.report.Catalog = CatalogLoading
@@ -299,6 +338,10 @@ func (m *Manager) ConnectOne(ctx context.Context, target Target) error {
 }
 
 func (m *Manager) ConnectAll(ctx context.Context, targets []Target) {
+	m.connectAll(ctx, targets, false)
+}
+
+func (m *Manager) connectAll(ctx context.Context, targets []Target, allowDormant bool) {
 	if m == nil {
 		return
 	}
@@ -314,7 +357,7 @@ func (m *Manager) ConnectAll(ctx context.Context, targets []Target) {
 				continue
 			}
 		}
-		_ = m.ConnectOne(ctx, target)
+		_ = m.connectTarget(ctx, target, allowDormant)
 	}
 }
 

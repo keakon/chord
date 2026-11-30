@@ -499,7 +499,10 @@ func restoreMCPIntentForSession(ctx context.Context, ac *AppContext, sessionDir 
 		if ac.MCPMgr.Client(name) != nil {
 			continue
 		}
-		if err := ac.MCPMgr.ConnectOne(ctx, manualBy[name]); err != nil {
+		// Restored intent reconnects through the deferred entry point so a
+		// startup: deferred stdio server resumes dormant on its cached catalog;
+		// the explicit /mcp enable action still connects immediately.
+		if err := ac.MCPMgr.ConnectOneDeferred(ctx, manualBy[name]); err != nil {
 			log.Warnf("MCP enabled server %q connect failed error=%v", name, err)
 			// Keep desired intent; the endpoint stays pending/unavailable for retry.
 		}
@@ -547,12 +550,15 @@ func runMCPRestoreFlow(ac *AppContext, sessionDir string, readyGeneration agent.
 		return
 	}
 	if connectAll {
-		ac.MCPMgr.ConnectAll(restoreCtx, ac.MCPTargets)
+		// Restore connection pass. Deferred-startup stdio servers resume dormant
+		// on their cached catalog; a fresh process has no cache, so a cold start
+		// still connects everything eagerly here.
+		ac.MCPMgr.ConnectAllDeferred(restoreCtx, ac.MCPTargets)
 	}
 	if !connectAll {
 		for _, target := range ac.MCPTargets {
 			if !target.Config.Manual && ac.MCPMgr.Client(target.Config.Name) == nil {
-				_ = ac.MCPMgr.ConnectOne(restoreCtx, target)
+				_ = ac.MCPMgr.ConnectOneDeferred(restoreCtx, target)
 			}
 		}
 	}

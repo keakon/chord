@@ -1467,6 +1467,23 @@ mcp:
 
 自动启动的 MCP server 仍会在 TUI 启动后异步连接，但 **第一次 LLM 请求会等待**：每个自动启动的 server 要么连接成功，要么明确失败后才会继续发起请求，以避免工具描述不一致。
 
+### stdio server 懒启动
+
+在 stdio MCP server 上设置 `startup: deferred` 后，Chord 恢复该 server 时可以不立即拉起进程，而是凭进程内缓存的工具目录保持工具可用，等第一次工具调用再唤醒连接：
+
+```yaml
+mcp:
+  heavy:
+    command: /usr/local/bin/heavy-mcp
+    startup: deferred
+```
+
+`startup: deferred` 只在恢复路径生效——idle unload 之后的恢复、会话切换恢复——且要求进程内缓存的工具目录仍然有效：缓存必须是最近 30 分钟内、针对完全相同的 `command`、`args`、`env` 和 `allowed_tools` 捕获的。server 处于休眠状态时，缓存目录里的工具保持注册且可调用；第一次工具调用会连接该 server（沿用常规连接限时）然后执行，并发的首次调用共享同一次连接。如果休眠期间 server 的真实目录发生了变化，唤醒后工具表面会刷新，旧 schema 的调用收到 catalog-changed 错误，模型可以据此自行恢复。缓存缺失、过期、或对应配置已变化时，回退为立即连接。
+
+冷启动与首次连接始终立即连接：新进程没有任何缓存目录，`startup: deferred` 不会推迟 server 的第一次连接。该字段只对 stdio server 有意义；`url` server 配置了它也按立即连接处理，`chord doctor mcp` 会显示每个 server 的生效启动模式。
+
+此字段与 `deferred: true` 互相独立：后者照常连接，只是把 schema 暴露推迟到 `tool_search`。
+
 ### 按需加载 MCP 工具定义
 
 在 MCP server 上设置 `deferred: true`，服务器照常连接，具体工具定义等模型调用

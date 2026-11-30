@@ -1831,6 +1831,23 @@ Calls a model issues in one response are scheduled concurrently when their decla
 
 Auto-start MCP servers still connect asynchronously after the TUI starts, but **the first LLM request waits** until each auto-start server has either connected successfully or reached a terminal failure state. This avoids tool-surface inconsistency between the agent and the model.
 
+### Lazy startup for stdio servers
+
+Set `startup: deferred` on a stdio MCP server so Chord may skip spawning it when it restores the server, keeping its tools available from the in-process cached catalog until the first tool call wakes the connection:
+
+```yaml
+mcp:
+  heavy:
+    command: /usr/local/bin/heavy-mcp
+    startup: deferred
+```
+
+`startup: deferred` only takes effect on restore paths — after an idle unload or on a session switch — and only when the in-process cached tool catalog is still valid: it must have been captured within the last 30 minutes for exactly the same `command`, `args`, `env`, and `allowed_tools`. While the server is dormant, its cached tools stay registered and callable; the first tool call connects the server (with the usual connect budget) and then runs, and concurrent first calls share one connection. If the server's real catalog changed while it was dormant, the surfaced schemas are refreshed after the wake and stale calls fail with a catalog-changed error the model can recover from. A cache that is missing, expired, or captured for different configuration falls back to an immediate connection.
+
+Cold starts and first connections always connect immediately: a fresh process has no cached catalog, so `startup: deferred` never delays the very first connection of a server. `startup: deferred` applies only to stdio servers; a `url` server configured with it starts eagerly, and `chord doctor mcp` reports each server's effective startup mode.
+
+This field is independent of `deferred: true`, which connects normally and only delays schema exposure until `tool_search`.
+
 ### Load MCP definitions on demand
 
 Set `deferred: true` on an MCP server to connect normally but expose its individual

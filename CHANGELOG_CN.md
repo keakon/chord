@@ -36,6 +36,7 @@
 - Anthropic Messages 目标新增消息级动态 MCP 工具挂载。开启 `compat.anthropic.mcp_inline_tools` 后，Chord 会把运行时手动启用的 MCP 工具声明作为对话中段 `role: system` 消息发送，并携带 `tool_addition` 定义（使用 `inline-tools` beta 及 `anthropic-beta: inline-tools-2026-09-15` 请求头）。会话中途启用 MCP 服务时，顶层 `tools` 数组与提示词缓存前缀保持稳定。所选目标不支持这种挂载格式时，Chord 会将声明并入该请求顶层的 `tools` 数组。该开关默认关闭，包括采用官方模型目录条目的自定义端点；仅对官方 API 或已验证能透传对话中段系统消息的网关开启。
 - 全局配置新增可选的启动期清理 `maintenance.cleanup`。`sessions` 删除最近活动时间早于 `retain_days`（默认 30）的会话目录；`llm_dumps` 删除各会话 `dumps/llm/` 目录中超过保留期的调试 dump 文件（默认保留 1 天）。两项策略默认关闭。清理在启动后于后台运行，跳过其他进程打开的会话，只能由全局配置开启。配置项无效（未知键或类型错误）时，Chord 会禁用受影响的策略并告警，避免用默认保留期误删数据。`chord cleanup dumps` 可手动预览和删除匹配的 dump 文件。
 - 新增 Linux 与 macOS 安装脚本：`curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash` 会下载最新发布版二进制、按发布页的 SHA256SUMS 校验，并安装到 `/usr/local/bin`；校验和不一致即中止安装。脚本仅在需要写入安装目录时请求 `sudo`，且不会改动你的 shell 配置文件；`--version` 可固定版本，`--install-dir` 可指定安装目录。
+- stdio MCP server 可在恢复时懒连接：设置 `startup: deferred`（默认 `eager`）后，空闲回收或会话切换恢复时 Chord 不再立即拉起进程，而是让其带着进程内缓存的工具目录休眠——缓存工具保持注册可用，首次实际调用才连接 server（并发首调共用一次连接）后执行。缓存有效期 30 分钟，且仅在 `command`、`args`、`env`、`allowed_tools` 完全一致时有效；缓存缺失、过期或不一致、冷启动、手动启用以及非 stdio server 始终立即连接。唤醒失败时该工具调用按「请求未发送」收口。休眠期间真实目录发生变化时，唤醒后会刷新 schema，基于过期 schema 的调用会以可恢复的目录变更错误失败。`chord doctor mcp` 显示每个 server 的实际 startup 模式。
 
 ### 改进
 

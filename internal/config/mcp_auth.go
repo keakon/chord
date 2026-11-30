@@ -18,6 +18,8 @@ const (
 	MCPAuthAuto                         = "auto"
 	MCPAuthOAuth                        = "oauth"
 	MCPAuthNone                         = "none"
+	MCPStartupEager                     = "eager"
+	MCPStartupDeferred                  = "deferred"
 	MCPOAuthAuthMethodNone              = "none"
 	MCPOAuthAuthMethodClientSecretBasic = "client_secret_basic"
 	MCPOAuthAuthMethodClientSecretPost  = "client_secret_post"
@@ -58,6 +60,9 @@ func validateMCPServerAuth(s MCPServerConfig) error {
 	}
 	if mode != MCPAuthAuto && mode != MCPAuthOAuth && mode != MCPAuthNone {
 		return fmt.Errorf("auth must be auto, oauth, or none")
+	}
+	if s.Startup != "" && s.Startup != MCPStartupEager && s.Startup != MCPStartupDeferred {
+		return fmt.Errorf("startup must be eager or deferred")
 	}
 	if s.Command != "" && (mode == MCPAuthOAuth || s.OAuth != nil) {
 		return fmt.Errorf("stdio does not support managed OAuth")
