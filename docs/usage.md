@@ -420,7 +420,7 @@ These commands are handled by the local runtime and are not sent to the model as
 - `/rename <title>`: set the current session's display title; bare `/rename` clears it without changing the session ID
 - `/models`: view pool status or switch the current view's model pool (`main` view = current main role; `SubAgent` view = that agent)
 - `/models --agent <name> <pool>`: directly set a named agent's pool
-- `/role`: open a role-picker dialog and switch the active main agent (builder, planner, and custom main-mode roles), the dialog form of `Alt+R`; `/role <name>` switches directly without the dialog, and `/role status` prints the current role and the available roles
+- `/role`: open a role-picker dialog and switch the active main agent (builder, planner, and custom main-mode roles), the dialog form of the TUI role-switch shortcut; `/role <name>` switches directly without the dialog, and `/role status` prints the current role and the available roles
 - `/mcp`: open the MCP server selector; `/mcp status` prints status; `/mcp enable|disable <server>` toggles manual servers. Runtime changes take effect for the next LLM request, not the currently in-flight request. Completion lists `status`, `enable`, `disable`, `login`, `reauth`, `logout`, `reconnect`, and `cancel`. After `/mcp disable a`, `Enter` targets the server named `a`; `Tab` followed by `Enter` targets `all`. The same rule applies to `enable`. Server names and `--agent <definition>` are not completed.
 - `/skill <name> [args]`: load a skill explicitly, including one kept out of the model's catalog by `disable-model-invocation`; bare `/skill` opens the skill selector. See [Skills: Explicit loads](./customization.md#explicit-loads).
 - `/compact`: manually trigger context compaction to summarize the current conversation as a structured archive; while the agent is busy with `context.compaction.model_driven` enabled, the model is also asked to checkpoint immediately and its checkpoint can replace the runtime result. An optional focus guidance argument (`/compact <guidance>`) steers what the summary emphasizes; input longer than 500 characters is rejected rather than truncated, and whitespace-only counts as no guidance. The guidance never changes the checkpoint's required structure; see [Context management: Compaction](./context-management.md#context-compaction)
@@ -631,7 +631,7 @@ You can also define **custom** slash commands (per project or globally). See [Cu
 Chord supports cooperation between MainAgent and SubAgents.
 
 - `Shift+Tab`: cycle the focused view between the main agent and subagents in both Insert and Normal modes
-- `Alt+R`: cycle the main agent role while viewing main; the status bar shows the active role
+- `Tab`: cycle the main agent role while viewing main; the status bar shows the active role
 
 In a SubAgent view, you can inspect that agent's context and output and submit new input. Completed, failed, and cancelled states describe the previous turn; they do not make the view read-only.
 

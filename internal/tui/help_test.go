@@ -119,10 +119,10 @@ func TestInsertModeHelpListsAgentViewBinding(t *testing.T) {
 		t.Fatalf("default keymap should list agent view binding, got %v", keys)
 	}
 
-	km := KeyMapFromConfig(map[string][]string{"switch_role": {"tab"}})
+	km := KeyMapFromConfig(map[string][]string{"switch_role": {"ctrl+alt+r"}})
 	keys := insertAgentKeys(km)
 	if len(keys) != 1 || keys[0] != "shift+tab" {
-		t.Fatalf("rebound switch_role should surface shift+tab as the Insert-mode agent key, got %v", keys)
+		t.Fatalf("rebinding switch_role should not change the Insert-mode agent key, got %v", keys)
 	}
 }
 

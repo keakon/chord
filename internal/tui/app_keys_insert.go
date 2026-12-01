@@ -662,11 +662,7 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		if keyMatches(key, m.keyMap.SwitchAgent) {
 			return m.handleSwitchAgent()
 		}
-		// Tab reaches here only when it completes nothing above. It is
-		// deliberately inert in Insert mode: binding it to a role change made
-		// the terminal's completion key mutate permissions, the prompt surface
-		// and the selected model mid-typing. Leaving it free also keeps it
-		// available for path completion later.
+		// Do not pass an unhandled Tab through to the composer.
 		if key == "tab" {
 			return nil
 		}

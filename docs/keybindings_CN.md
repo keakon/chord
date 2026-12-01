@@ -31,7 +31,7 @@ TUI 有两种模式：
 | `Alt+←` | 打开最近的压缩前快照，保留输入草稿和光标位置 |
 | `PgUp` / `PgDown`  | 不离开 Insert 模式直接向上 / 向下翻页会话记录                                                       |
 | `Shift+Tab` | 在主 Agent 与子 Agent 之间切换查看对象，保持角色不变。 |
-| `Tab`              | 补全当前显示的 slash 命令或 `@` mention 候选；没有候选时无动作                                       |
+| `Tab`              | 补全 slash 命令候选或操作打开的 `@` mention 选择器；否则在主 Agent 视图切换角色 |
 
 撤销历史最多保留 64 次编辑，总预算 8 MiB（包括附件字节）。连续输入在 750 ms 内合并；移动光标、粘贴、补全或删除会分开事务。单份快照超过预算时清除撤销历史；携带较大附件时，普通文字编辑也可能无法撤销。因超限无法恢复时，按撤销键会显示容量限制提示。发送消息、切换会话或 Agent、浏览输入历史后不能撤销之前的编辑。选择区在恢复时清除。通过 `insert_undo` 可修改快捷键。
 
@@ -46,7 +46,7 @@ TUI 有两种模式：
 | `Esc`              | （agent 运行中）取消当前轮次                      |
 | `Shift+Tab` | 在主 Agent 与子 Agent 之间切换查看对象，保持角色不变。 |
 
-`Shift+Tab` 在输入模式与普通模式中都切换查看对象。`Alt+R` 在主 Agent 视图切换角色，`Ctrl+X` 停止当前轮次及运行中的子任务，退出循环模式并保留输入草稿。
+`Shift+Tab` 在输入模式与普通模式中都切换查看对象。`Tab` 在主 Agent 视图切换角色。Insert 模式下，slash 命令补全和打开的 `@` mention 选择器优先处理 Tab；mention 选择器没有候选时，Tab 会关闭它。`Ctrl+X` 停止当前轮次及运行中的子任务，退出循环模式并保留输入草稿。
 
 ### Normal 模式：滚动
 
@@ -105,7 +105,7 @@ TUI 有两种模式：
 
 | 按键          | 动作                                                                                                            |
 | ------------- | --------------------------------------------------------------------------------------------------------------- |
-| `Alt+R` | 在主 Agent 视图循环切换角色；子 Agent 视图提示先返回主视图 |
+| `Tab` | 在主 Agent 视图循环切换角色；子 Agent 视图提示先返回主视图 |
 | `Ctrl+X` | 停止当前轮次及运行中的子任务，同时退出循环模式，保留草稿与会话 |
 | `Ctrl+P`      | 在 Insert 和 Normal 两种模式下都打开模型池选择器                                                   |
 | `Ctrl+R`      | Normal 模式：在当前 provider/model 支持的 tier 中循环切换后续模型请求的 service tier；`/tier` slash 补全会预测相同的下一个 tier，没有实际可切换目标时隐藏 |
@@ -267,7 +267,7 @@ action 名就是 `config.yaml` 里可设置的 lower snake_case 标识符，下�
 | `search_next`              | `["n"]`                           |
 | `search_prev`              | `["N"]`                           |
 | `switch_agent` | `["shift+tab"]` |
-| `switch_role` | `["alt+r"]` |
+| `switch_role` | `["tab"]` |
 | `stop` | `["ctrl+x"]` |
 | `background_jobs` | `["ctrl+j"]` |
 | `switch_model`             | `["ctrl+p"]`                      |

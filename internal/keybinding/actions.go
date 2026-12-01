@@ -111,7 +111,7 @@ var actions = []Action{
 	{ActionSearchNext, BindingSingle, []string{"n"}},
 	{ActionSearchPrev, BindingSingle, []string{"N"}},
 	{ActionSwitchAgent, BindingSingle, []string{"shift+tab"}},
-	{ActionSwitchRole, BindingSingle, []string{"alt+r"}},
+	{ActionSwitchRole, BindingSingle, []string{"tab"}},
 	{ActionStop, BindingSingle, []string{"ctrl+x"}},
 	{ActionSwitchModel, BindingSingle, []string{"ctrl+p"}},
 	{ActionServiceTier, BindingSingle, []string{"ctrl+r"}},

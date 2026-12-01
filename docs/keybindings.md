@@ -31,7 +31,7 @@ Press `Esc` to leave Insert mode for Normal mode; press `i` (or any unbound prin
 | `Alt+←` | Open the newest pre-compaction snapshot, preserving the draft and cursor |
 | `PgUp` / `PgDown`  | Page the transcript up / down without leaving Insert mode                                      |
 | `Shift+Tab` | Cycle the focused agent view without changing the role. |
-| `Tab`              | Complete the visible slash-command or `@`-mention suggestion; otherwise does nothing            |
+| `Tab`              | Complete a visible slash-command suggestion or handle the open `@`-mention picker; otherwise cycle the role in the main agent view |
 
 Undo keeps at most 64 edits within an 8 MiB budget, including attachment bytes. Consecutive typing within 750 ms is merged; cursor movement, paste, completion, and deletion split transactions. An oversized snapshot clears undo history; large attachments can therefore also prevent undoing ordinary text edits. Pressing Undo when that limit prevents restoration shows a size-limit notice. Sending, switching session or agent, and history navigation end the undo history. Restoring clears the selection. Remap the shortcut with `insert_undo`.
 
@@ -46,7 +46,7 @@ Undo keeps at most 64 edits within an 8 MiB budget, including attachment bytes. 
 | `Esc`              | (when agent is running) Cancel the current turn |
 | `Shift+Tab` | Cycle the focused agent view without changing the role. |
 
-`Shift+Tab` cycles agent views in both Insert and Normal modes. `Alt+R` changes the role in the main agent view. `Ctrl+X` stops the active turn and running subagents, leaves loop mode, and keeps the unsent draft.
+`Shift+Tab` cycles agent views in both Insert and Normal modes. `Tab` changes the role in the main agent view. In Insert mode, slash-command completion and an open `@`-mention picker take precedence; when the mention picker has no candidates, Tab closes it. `Ctrl+X` stops the active turn and running subagents, leaves loop mode, and keeps the unsent draft.
 
 ### Normal mode: scrolling
 
@@ -105,7 +105,7 @@ Search also covers older regions of lazily loaded large sessions. Chord loads a 
 
 | Key          | Action                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
-| `Alt+R` | Cycle roles in the main agent view; a worker view prompts you to return to main |
+| `Tab` | Cycle roles in the main agent view; a worker view prompts you to return to main |
 | `Ctrl+X` | Stop the current operation; also leave loop mode, keeping the draft and session |
 | `Ctrl+P`     | Open the model-pool selector in both Insert and Normal modes.                                          |
 | `Ctrl+R`     | Normal mode: cycle service tier for subsequent model requests, limited to tiers supported by the current provider/model; `/tier` slash completion predicts the same next tier and is hidden when there is no actual switch target |
@@ -267,7 +267,7 @@ Action names here are the names used in `config.yaml` (for `keymap:`).
 | `search_next`              | `["n"]`                          |
 | `search_prev`              | `["N"]`                          |
 | `switch_agent` | `["shift+tab"]` |
-| `switch_role` | `["alt+r"]` |
+| `switch_role` | `["tab"]` |
 | `stop` | `["ctrl+x"]` |
 | `background_jobs` | `["ctrl+j"]` |
 | `switch_model`             | `["ctrl+p"]`                     |

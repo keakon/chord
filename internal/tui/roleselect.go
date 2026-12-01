@@ -29,7 +29,7 @@ type roleSelectState struct {
 // openRoleSelect opens the main-role selector overlay. It lists the ordered
 // main-mode roles (builder first, planner second when configured, then custom
 // roles alphabetically) with the current one preselected — the dialog form of
-// TUI Alt+R, opened by /role.
+// TUI role-switch shortcut, opened by /role.
 func (m *Model) openRoleSelect() {
 	if m.agent == nil {
 		return

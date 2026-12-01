@@ -416,7 +416,7 @@ worktree 命令要求 `PATH` 里有 `git`。找不到 git 时，创建或进入 
 - `/rename <标题>`：设置当前会话的显示标题；单独执行 `/rename` 会清空标题，但不会改变 session ID
 - `/models`：查看模型池状态或切换当前视图对象的模型池（main 视图 = 当前主角色；SubAgent 视图 = 该 agent）
 - `/models --agent <name> <pool>`：直接设置指定 agent 的模型池
-- `/role`：弹出角色对话框并切换当前主角色（builder、planner 与自定义主模式角色），即 `Alt+R` 的对话框形式；`/role <name>` 直接切换不弹对话框；`/role status` 打印当前角色与可选角色列表
+- `/role`：弹出角色对话框并切换当前主角色（builder、planner 与自定义主模式角色），即 TUI 角色切换快捷键的对话框形式；`/role <name>` 直接切换不弹对话框；`/role status` 打印当前角色与可选角色列表
 - `/mcp`：打开 MCP server 选择器；`/mcp status` 输出状态；`/mcp enable|disable <server>` 可切换手动 server。运行时切换会在下一次 LLM 请求生效，不影响当前正在进行的请求。补全列表会给出 `status`、`enable`、`disable`、`login`、`reauth`、`logout`、`reconnect`、`cancel`。输入 `/mcp disable a` 后，直接按 `Enter` 只停用名为 `a` 的 server；先按 `Tab` 补全为 `all`，再按 `Enter` 才会批量停用。`enable` 同理。server 名与 `--agent <definition>` 不做补全。
 - `/skill <name> [args]`：显式加载技能，包括被 `disable-model-invocation` 挡在模型目录外的技能；只敲 `/skill` 打开技能选择器。详见 [Skills：自己加载 skill](./customization_CN.md#自己加载-skill)。
 - `/compact`：手动触发上下文压缩，将当前对话摘要为结构化归档；agent 正忙且启用 `context.compaction.model_driven` 时，还会要求模型立即 checkpoint，其 checkpoint 可替代运行时结果。可以附加可选的焦点指引参数（`/compact <指引>`），让摘要侧重你指定的内容；超过 500 字符会被拒绝而不是截断，纯空白视为未提供指引。指引不会改变 checkpoint 的必需结构；详见 [上下文管理：上下文压缩](./context-management_CN.md#上下文压缩compaction)
@@ -627,7 +627,7 @@ Loop 模式还会检测连续重复的相同工具调用。发现卡住后，Cho
 Chord 支持 MainAgent 与 SubAgent 协作。
 
 - `Shift+Tab`：输入模式与普通模式中都在主 Agent 与各子 Agent 之间切换查看对象
-- `Alt+R`：在主 Agent 视图循环切换角色，状态栏显示当前角色
+- `Tab`：在主 Agent 视图循环切换角色，状态栏显示当前角色
 
 在 SubAgent 视图中可查看该 agent 的上下文与输出，也可提交新输入。completed、failed、cancelled 只描述上一次执行结果，不会让该视图变成只读。
 

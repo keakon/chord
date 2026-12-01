@@ -16,7 +16,10 @@ import (
 )
 
 func TestSlashCompletionTabCompletesWithoutSubmitting(t *testing.T) {
-	backend := &sessionControlAgent{}
+	backend := &sessionControlAgent{
+		currentRole:    "builder",
+		availableRoles: []string{"builder", "planner"},
+	}
 	m := NewModel(backend)
 	m.mode = ModeInsert
 	m.input.SetValue("/exp")
@@ -30,6 +33,9 @@ func TestSlashCompletionTabCompletesWithoutSubmitting(t *testing.T) {
 	}
 	if got := len(backend.sentMessages); got != 0 {
 		t.Fatalf("SendUserMessage() calls = %d, want 0", got)
+	}
+	if got := backend.currentRole; got != "builder" {
+		t.Fatalf("Tab changed role while completing a slash command, currentRole = %q", got)
 	}
 }
 

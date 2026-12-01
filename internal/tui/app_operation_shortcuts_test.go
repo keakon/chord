@@ -29,7 +29,7 @@ func TestRoleShortcutOnWorkerDoesNotChangeMainRole(t *testing.T) {
 	backend := &sessionControlAgent{currentRole: "builder", availableRoles: []string{"builder", "planner"}}
 	m := NewModelWithSize(backend, 80, 24)
 	m.focusedAgentID = "worker-1"
-	m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModAlt}))
+	m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	if backend.currentRole != "builder" || m.focusedAgentID != "worker-1" || m.activeToast == nil {
 		t.Fatal("role shortcut must explain main-view requirement")
 	}

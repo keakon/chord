@@ -753,12 +753,12 @@ func TestAgentNotifyDoesNotCreateUnpersistedCard(t *testing.T) {
 	}
 }
 
-func TestRoleShortcutWorksInInsertAndNormalModes(t *testing.T) {
+func TestTabSwitchesRoleInInsertAndNormalModes(t *testing.T) {
 	for _, mode := range []Mode{ModeInsert, ModeNormal} {
 		backend := &sessionControlAgent{currentRole: "builder", availableRoles: []string{"builder", "planner"}}
 		m := NewModelWithSize(backend, 100, 24)
 		m.mode = mode
-		m.handleModeKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModAlt}))
+		m.handleModeKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 		if backend.currentRole != "planner" {
 			t.Fatalf("role in mode %v = %s", mode, backend.currentRole)
 		}
@@ -783,9 +783,7 @@ func TestShiftTabOnSubAgentViewDoesNotSwitchRole(t *testing.T) {
 	}
 }
 
-// A keymap that rebinds switch_role back to tab must still work: the inert-tab
-// guard is checked after the configured binding, not before it.
-func TestInsertTabStillSwitchesRoleWhenRebound(t *testing.T) {
+func TestInsertTabSwitchesRoleByDefault(t *testing.T) {
 	backend := &sessionControlAgent{
 		events:         make(chan agent.AgentEvent, 1),
 		currentRole:    "builder",
@@ -793,11 +791,10 @@ func TestInsertTabStillSwitchesRoleWhenRebound(t *testing.T) {
 	}
 	m := NewModelWithSize(backend, 100, 24)
 	m.mode = ModeInsert
-	m.keyMap.SwitchRole = []string{"tab"}
 
 	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	if got := backend.currentRole; got != "planner" {
-		t.Fatalf("rebound tab should switch role, currentRole = %q", got)
+		t.Fatalf("default Tab should switch role, currentRole = %q", got)
 	}
 }
 
