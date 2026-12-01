@@ -51,6 +51,30 @@ func TestPendingDraftConsumedResetsProgressBaselineForNewRequest(t *testing.T) {
 	}
 }
 
+func TestPendingDraftConsumedResetsElapsedBeforeActivityStarts(t *testing.T) {
+	m := NewModelWithSize(nil, 180, 24)
+	m.mode = ModeNormal
+	m.activities["main"] = agent.AgentActivityEvent{Type: agent.ActivityIdle, AgentID: "main"}
+	staleStart := time.Now().Add(-time.Hour)
+	m.activityStartTime["main"] = staleStart
+
+	_ = m.handleAgentEvent(agentEventMsg{event: agent.PendingDraftConsumedEvent{
+		DraftID: "draft-1",
+		Parts:   []message.ContentPart{{Type: "text", Text: "continue"}},
+		AgentID: "main",
+	}})
+
+	start := m.activityStartTime["main"]
+	if !start.After(staleStart) {
+		t.Fatalf("pending draft elapsed start = %v, want newer than stale start %v", start, staleStart)
+	}
+	inputs := m.statusBarInputs(start.Add(5 * time.Second))
+	lane, _ := m.renderStatusBarActivityLane(inputs, 120, 0)
+	if got := terminaltext.StripANSI(lane); !strings.Contains(got, "5s") {
+		t.Fatalf("busy fallback lane = %q, want elapsed from pending draft start", got)
+	}
+}
+
 func TestRequestProgressStartsFromZeroOnFirstStreamTextAssistantCard(t *testing.T) {
 	m := NewModelWithSize(nil, 180, 24)
 	m.mode = ModeNormal

@@ -3,6 +3,7 @@ package tui
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
@@ -159,6 +160,11 @@ func (m *Model) handleTurnAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 			d.Parts = append([]message.ContentPart(nil), msgs[msgIndex].Parts...)
 		}
 		m.inflightDraft = &d
+		agentID := statusBarTimingAnchor(evt.AgentID)
+		activity := m.activities[agentID]
+		if activity.Type == "" || activity.Type == agent.ActivityIdle {
+			m.activityStartTime[agentID] = time.Now()
+		}
 		m.markRequestProgressBaseline(evt.AgentID)
 		m.syncVisibleMainUserBlockMsgIndexes()
 		m.recalcViewportSize()
