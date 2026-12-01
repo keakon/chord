@@ -72,7 +72,10 @@ func (a *workflowTestAgent) StartSavedWorkflow(ref string) (string, error) {
 }
 
 func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
-	a := &workflowTestAgent{}
+	a := &workflowTestAgent{
+		currentRole:    "builder",
+		availableRoles: []string{"builder", "planner"},
+	}
 	m := NewModel(a)
 	m.mode = ModeInsert
 	m.input.SetValue("/workflow")
@@ -88,6 +91,13 @@ func TestWorkflowCompletionSelectThenSubmit(t *testing.T) {
 	key(tea.KeyTab)
 	if got := m.input.Value(); got != "/workflow project:review " || len(a.started) != 0 {
 		t.Fatalf("tab: %q starts=%v", got, a.started)
+	}
+	if drop, _ := m.slashCompletionOverlay(); drop != "" {
+		t.Fatalf("workflow completion remains open after accepting choice:\n%s", drop)
+	}
+	key(tea.KeyTab)
+	if got := a.currentRole; got != "planner" {
+		t.Fatalf("Tab after accepting workflow should switch role, currentRole = %q", got)
 	}
 	cmd := key(tea.KeyEnter)
 	if cmd == nil {

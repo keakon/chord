@@ -348,6 +348,9 @@ func (m *Model) renderSlashCompletionDropdown(value string) string {
 	if len(matches) == 0 {
 		return ""
 	}
+	if _, accepted := acceptedWorkflowChoice(value, matches); accepted {
+		return ""
+	}
 	maxVisible := min(8, len(matches))
 
 	sel := clampSlashCompleteSelected(m.slashCompleteSelected, len(matches))

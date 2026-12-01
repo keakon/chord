@@ -136,6 +136,9 @@ func (m *Model) workflowChoices(prefix string) []slashCommand {
 	// The command prefix distinguishes a real empty query from an invalid cache.
 	key := workflowCommand + query
 	if state.query == key {
+		if choice, ok := acceptedWorkflowChoice(prefix, state.matches); ok {
+			return []slashCommand{choice}
+		}
 		return state.matches
 	}
 	var matches []slashCommand
@@ -152,7 +155,24 @@ func (m *Model) workflowChoices(prefix string) []slashCommand {
 		matches = append(matches, choice)
 	}
 	state.query, state.matches = key, matches
+	if choice, ok := acceptedWorkflowChoice(prefix, matches); ok {
+		return []slashCommand{choice}
+	}
 	return matches
+}
+
+func acceptedWorkflowChoice(prefix string, matches []slashCommand) (slashCommand, bool) {
+	if !strings.HasSuffix(prefix, " ") {
+		return slashCommand{}, false
+	}
+	completed := strings.TrimSpace(prefix)
+	i := slices.IndexFunc(matches, func(choice slashCommand) bool {
+		return strings.EqualFold(choice.Cmd, completed)
+	})
+	if i < 0 {
+		return slashCommand{}, false
+	}
+	return matches[i], true
 }
 
 func (m *Model) selectedSlashCompletion(matches []slashCommand) slashCommand {

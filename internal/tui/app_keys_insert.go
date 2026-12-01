@@ -622,7 +622,8 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 		matches := m.getSlashCompletions(value)
 		if key == "tab" {
 			selected := m.selectedSlashCompletion(matches)
-			if selected.Cmd != "" {
+			_, acceptedWorkflow := acceptedWorkflowChoice(value, matches)
+			if selected.Cmd != "" && !acceptedWorkflow {
 				m.applySlashCompletion(selected)
 				if selected.Workflow && selected.Cmd == workflowCommand {
 					return m.refreshWorkflowNames()
