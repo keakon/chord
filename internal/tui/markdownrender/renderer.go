@@ -43,10 +43,11 @@ func (r *Renderer) Render(content string, width int) (lines []string) {
 	}
 	content = terminaltext.Sanitize(content)
 	content = markdownutil.RepairForDisplay(content)
+	fallback := content
+	content = preserveLatexSource(content)
 	// The adjacent-strong marker is glamour vocabulary: every non-glamour
 	// fallback below must render the pre-normalization text, or the marker
 	// would surface verbatim in the output.
-	fallback := content
 	content = markdownutil.NormalizeAdjacentStrong(content)
 	defer func() {
 		if recover() != nil {

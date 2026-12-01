@@ -24,6 +24,39 @@ func TestRenderMarkdownContentSupportsAdjacentStrong(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdownContentLeavesLatexAsText(t *testing.T) {
+	r := New(uitheme.Default())
+	lines := r.Render(`Formulas: \[SMA_{50,t} > SMA_{50,t-21}\], \(\sigma_{63}\), \(\sigma_{63} \), $P_{t-21}$`, 120)
+	plain := terminaltext.StripANSI(strings.Join(lines, "\n"))
+	for _, formula := range []string{
+		`\[SMA_{50,t} > SMA_{50,t-21}\]`,
+		`\(\sigma_{63}\)`,
+		`\(\sigma_{63} \)`,
+		`$P_{t-21}$`,
+	} {
+		if !strings.Contains(plain, formula) {
+			t.Errorf("rendered formula %q does not preserve LaTeX text %q", plain, formula)
+		}
+	}
+}
+
+func TestRenderMarkdownContentLeavesLatexAfterUnmatchedBacktickAsText(t *testing.T) {
+	r := New(uitheme.Default())
+	const formula = `\(\sigma_{63}\)`
+	lines := r.Render("Unmatched ` code, then "+formula, 120)
+	plain := terminaltext.StripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, formula) {
+		t.Fatalf("rendered output %q does not preserve formula %q", plain, formula)
+	}
+}
+
+func TestPreserveLatexSourceSkipsCode(t *testing.T) {
+	markdown := "`\\(x_1\\)`\n\n```latex\n\\[x_1\\]\n```\n"
+	if got := preserveLatexSource(markdown); got != markdown {
+		t.Fatalf("preserveLatexSource changed code content: %q", got)
+	}
+}
+
 func TestRenderMarkdownContentRepairsUnterminatedFence(t *testing.T) {
 	r := New(uitheme.Default())
 	lines := r.Render("## Sample\n\n```md\nbody\n", 40)
@@ -47,9 +80,10 @@ func TestRenderMarkdownContentRecoversFromRendererPanic(t *testing.T) {
 		r.reset()
 	})
 
-	lines := r.Render("## Summary\n\nbody", 40)
+	const formula = `\(\sigma_{63}\)`
+	lines := r.Render("## Summary\n\nbody\n\n"+formula, 40)
 	joined := terminaltext.StripANSI(strings.Join(lines, "\n"))
-	if !strings.Contains(joined, "Summary") || !strings.Contains(joined, "body") {
+	if !strings.Contains(joined, "Summary") || !strings.Contains(joined, "body") || !strings.Contains(joined, formula) {
 		t.Fatalf("expected plain markdown fallback content, got %q", joined)
 	}
 
@@ -80,9 +114,10 @@ func TestRenderMarkdownContentFallsBackOnRendererError(t *testing.T) {
 		r.reset()
 	})
 
-	lines := r.Render("## Summary\n\nbody", 40)
+	const formula = `\(\sigma_{63}\)`
+	lines := r.Render("## Summary\n\nbody\n\n"+formula, 40)
 	joined := terminaltext.StripANSI(strings.Join(lines, "\n"))
-	if !strings.Contains(joined, "Summary") || !strings.Contains(joined, "body") {
+	if !strings.Contains(joined, "Summary") || !strings.Contains(joined, "body") || !strings.Contains(joined, formula) {
 		t.Fatalf("expected plain markdown fallback content, got %q", joined)
 	}
 }
