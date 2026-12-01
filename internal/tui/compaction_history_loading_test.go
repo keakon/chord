@@ -25,8 +25,9 @@ func TestCompactionHistoryLoadsFileNumberAsListPosition(t *testing.T) {
 	if !strings.Contains(title, "1/1") || !strings.Contains(title, "snapshot #3") {
 		t.Fatalf("title = %q, want list position and file number", title)
 	}
-	if cmd := m.stepCompactionHistorySnapshot(-1); cmd != nil {
-		t.Fatal("the only snapshot must not have an earlier neighbour")
+	if cmd := m.stepCompactionHistorySnapshot(-1); cmd == nil || m.compactionHistory.current != 0 ||
+		m.compactionHistory.notice != compactionHistoryEarliestNotice {
+		t.Fatal("the only snapshot must show the earliest-snapshot notice without changing position")
 	}
 }
 

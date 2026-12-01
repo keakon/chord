@@ -3,6 +3,7 @@ package tui
 import (
 	"image"
 	"strings"
+	"time"
 
 	"github.com/keakon/bubbles/v2/textinput"
 	tea "github.com/keakon/bubbletea/v2"
@@ -156,9 +157,13 @@ func (m *Model) stepCompactionHistorySnapshot(delta int) tea.Cmd {
 	}
 	next := position + delta
 	if next < 0 {
-		h.notice = "Already at the earliest snapshot"
+		h.notice = compactionHistoryEarliestNotice
+		h.noticeGeneration++
+		generation := h.noticeGeneration
 		m.invalidateDrawCaches()
-		return nil
+		return tickCmd(compactionHistoryNoticeDuration, func(time.Time) tea.Msg {
+			return compactionHistoryNoticeExpiredMsg{generation: generation}
+		})
 	}
 	if next >= len(h.snapshots) {
 		return m.closeCompactionHistory()

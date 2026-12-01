@@ -8,6 +8,7 @@ import (
 	uv "github.com/keakon/ultraviolet"
 
 	"github.com/keakon/chord/internal/keybinding"
+	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
@@ -27,6 +28,32 @@ func TestCompactionHistoryShortcutRoundTrip(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestCompactionHistoryEarliestNoticeExpires(t *testing.T) {
+	m, _ := newCompactionHistoryIsolationModel(t)
+	t.Cleanup(func() { _ = m.Close() })
+	m.openCompactionHistory()
+	h := &m.compactionHistory
+	h.snapshots = []recovery.CompactionHistorySnapshot{{Index: 3}}
+	h.current = 0
+	h.loading = false
+
+	if cmd := m.stepCompactionHistorySnapshot(-1); cmd == nil || h.notice != compactionHistoryEarliestNotice {
+		t.Fatal("reaching the earliest snapshot did not show a transient notice")
+	}
+	stale := compactionHistoryNoticeExpiredMsg{generation: h.noticeGeneration}
+	m.stepCompactionHistorySnapshot(-1)
+	if _, handled := m.handleCompactionHistoryMessage(stale); !handled || h.notice != compactionHistoryEarliestNotice {
+		t.Fatal("an older timeout cleared a renewed earliest-snapshot notice")
+	}
+
+	if _, handled := m.handleCompactionHistoryMessage(compactionHistoryNoticeExpiredMsg{generation: h.noticeGeneration}); !handled {
+		t.Fatal("the notice timeout was not handled")
+	}
+	if h.notice != "" {
+		t.Fatal("the earliest-snapshot notice did not expire")
 	}
 }
 
@@ -83,7 +110,8 @@ func testCompactionHistoryShortcutRoundTrip(t *testing.T, mode Mode, earlier, la
 	if m.compactionHistory.current != 0 {
 		t.Fatal("Alt+Left did not reach the earlier snapshot")
 	}
-	if cmd := updateKey(earlier); cmd != nil || m.compactionHistory.current != 0 || !m.compactionHistory.active {
+	if cmd := updateKey(earlier); cmd == nil || m.compactionHistory.current != 0 || !m.compactionHistory.active ||
+		m.compactionHistory.notice != compactionHistoryEarliestNotice {
 		t.Fatal("stepping past the earliest snapshot must keep it open")
 	}
 	driveCompactionHistoryCmd(t, &m, updateKey(later))

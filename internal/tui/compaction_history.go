@@ -40,6 +40,9 @@ const compactionHistoryInstallChunk = 16
 // around a third of the frame budget.
 const compactionHistorySearchChunk = 24
 
+const compactionHistoryNoticeDuration = 2 * time.Second
+const compactionHistoryEarliestNotice = "Already at the earliest snapshot"
+
 // compactionHistoryState owns the read-only compaction history browsing layer.
 //
 // The layer is independent of the live mode on purpose: opening it must not
@@ -58,11 +61,12 @@ type compactionHistoryState struct {
 	snapshots []recovery.CompactionHistorySnapshot
 	// issues records directory entries that look like snapshots but whose
 	// status record could not be read. They are surfaced, not swallowed.
-	issues   []recovery.CompactionHistoryScanIssue
-	current  int
-	loading  bool
-	notice   string
-	progress string
+	issues           []recovery.CompactionHistoryScanIssue
+	current          int
+	loading          bool
+	notice           string
+	noticeGeneration uint64
+	progress         string
 
 	// generation guards every asynchronous result: a result whose generation is
 	// stale belongs to a superseded request and is dropped without touching the
@@ -189,6 +193,10 @@ type compactionHistorySearchStepMsg struct {
 	generation uint64
 }
 
+type compactionHistoryNoticeExpiredMsg struct {
+	generation uint64
+}
+
 // compactionHistoryActive reports whether the read-only history layer is on
 // screen. While it is, the layer owns keyboard, mouse and paste input, and
 // the live session must not present dialogs or take focus.
@@ -208,6 +216,8 @@ func (m *Model) handleCompactionHistoryMessage(msg tea.Msg) (tea.Cmd, bool) {
 		return m.handleCompactionHistoryInstall(msg), true
 	case compactionHistorySearchStepMsg:
 		return m.handleCompactionHistorySearchStep(msg), true
+	case compactionHistoryNoticeExpiredMsg:
+		return m.handleCompactionHistoryNoticeExpired(msg), true
 	}
 	return nil, false
 }
@@ -356,6 +366,7 @@ func (m *Model) disposeCompactionHistory() error {
 		generation:        h.generation,
 		installGeneration: h.installGeneration,
 		searchGeneration:  h.searchGeneration,
+		noticeGeneration:  h.noticeGeneration,
 		loadGeneration:    h.loadGeneration,
 		cancel:            h.cancel,
 		scanGeneration:    h.scanGeneration,
@@ -363,6 +374,16 @@ func (m *Model) disposeCompactionHistory() error {
 		pendingIndex:      -1,
 	}
 	return err
+}
+
+func (m *Model) handleCompactionHistoryNoticeExpired(msg compactionHistoryNoticeExpiredMsg) tea.Cmd {
+	h := &m.compactionHistory
+	if !h.active || msg.generation != h.noticeGeneration || h.notice != compactionHistoryEarliestNotice {
+		return nil
+	}
+	h.notice = ""
+	m.invalidateDrawCaches()
+	return nil
 }
 
 func (m *Model) tryReplayCompactionHistoryIntent() tea.Cmd {
