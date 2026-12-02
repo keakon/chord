@@ -32,6 +32,10 @@ var forceExternalProcessCleanup = func(session *externalclaude.Session) bool {
 }
 
 func (w *externalWorker) runExternalWorker() {
+	if w.backend.Kind == config.BackendKindAntigravity {
+		w.runAntigravityWorker()
+		return
+	}
 	defer w.doneOnce.Do(func() { close(w.done) })
 	w.promptMu.Lock()
 	var input externalTaskInput
@@ -504,25 +508,33 @@ func (w *externalWorker) beginExternalStreamSegment() {
 // startExternalStreamSegment opens a fresh live segment without dropping the
 // last complete assistant message: the closing result may still repeat it.
 func (w *externalWorker) startExternalStreamSegment() {
+	w.streamMu.Lock()
+	defer w.streamMu.Unlock()
+	w.startExternalStreamSegmentLocked()
+}
+
+func (w *externalWorker) startExternalStreamSegmentLocked() {
 	w.streamRequestSeq++
 	w.streamActive = false
 }
 
-func (w *externalWorker) streamIdentity() (uint64, uint64) {
+func (w *externalWorker) streamIdentityLocked() (uint64, uint64) {
 	return 0, w.streamRequestSeq
 }
 
 func (w *externalWorker) handleExternalStreamEvent(event externalclaude.Event) bool {
+	w.streamMu.Lock()
+	defer w.streamMu.Unlock()
 	stream := event.StreamEvent
 	if stream == nil {
-		w.finishExternalStream()
+		w.finishExternalStreamLocked()
 		w.setResultError(fmt.Errorf("external stream event is missing its event body"))
 		return true
 	}
 	switch stream.Type {
 	case "content_block_delta":
 		if stream.Delta == nil {
-			w.finishExternalStream()
+			w.finishExternalStreamLocked()
 			w.setResultError(fmt.Errorf("external stream event %q is missing its delta", stream.Type))
 			return true
 		}
@@ -535,7 +547,7 @@ func (w *externalWorker) handleExternalStreamEvent(event externalclaude.Event) b
 				w.emitExternalActivity(ActivityStreaming, "")
 			}
 			w.streamActive = true
-			turnID, requestSeq := w.streamIdentity()
+			turnID, requestSeq := w.streamIdentityLocked()
 			w.parent.emitToTUI(StreamTextEvent{
 				Text: stream.Delta.Text, AgentID: w.instanceID,
 				TurnID: turnID, RequestSeq: requestSeq,
@@ -545,7 +557,7 @@ func (w *externalWorker) handleExternalStreamEvent(event externalclaude.Event) b
 			// visible answer text. A citation is normal output metadata; killing
 			// the task for it would discard a result the CLI can still complete.
 		default:
-			w.finishExternalStream()
+			w.finishExternalStreamLocked()
 			w.setResultError(fmt.Errorf("unsupported external stream delta type %q", stream.Delta.Type))
 			return true
 		}
@@ -553,7 +565,7 @@ func (w *externalWorker) handleExternalStreamEvent(event externalclaude.Event) b
 		// These events carry framing or metadata; complete assistant/result
 		// events remain the source of persisted content and settlement.
 	default:
-		w.finishExternalStream()
+		w.finishExternalStreamLocked()
 		w.setResultError(fmt.Errorf("unsupported external stream event type %q", stream.Type))
 		return true
 	}
@@ -561,6 +573,12 @@ func (w *externalWorker) handleExternalStreamEvent(event externalclaude.Event) b
 }
 
 func (w *externalWorker) commitExternalStream(text string) {
+	w.streamMu.Lock()
+	defer w.streamMu.Unlock()
+	w.commitExternalStreamLocked(text)
+}
+
+func (w *externalWorker) commitExternalStreamLocked(text string) {
 	if text == "" {
 		return
 	}
@@ -571,7 +589,7 @@ func (w *externalWorker) commitExternalStream(text string) {
 		w.emitExternalActivity(ActivityStreaming, "")
 	}
 	w.streamActive = true
-	turnID, requestSeq := w.streamIdentity()
+	turnID, requestSeq := w.streamIdentityLocked()
 	w.parent.emitToTUI(StreamTextCommitEvent{
 		Text: text, AgentID: w.instanceID,
 		TurnID: turnID, RequestSeq: requestSeq,
@@ -579,14 +597,26 @@ func (w *externalWorker) commitExternalStream(text string) {
 }
 
 func (w *externalWorker) finishExternalStream() {
+	w.streamMu.Lock()
+	defer w.streamMu.Unlock()
+	w.finishExternalStreamLocked()
+}
+
+func (w *externalWorker) finishExternalStreamLocked() {
 	if !w.streamActive {
 		return
 	}
 	w.streamActive = false
-	turnID, requestSeq := w.streamIdentity()
+	turnID, requestSeq := w.streamIdentityLocked()
 	w.parent.emitToTUI(StreamSegmentEndedEvent{
 		AgentID: w.instanceID, TurnID: turnID, RequestSeq: requestSeq,
 	})
+}
+
+func (w *externalWorker) externalStreamActive() bool {
+	w.streamMu.Lock()
+	defer w.streamMu.Unlock()
+	return w.streamActive
 }
 
 func (w *externalWorker) handleExternalResult(event externalclaude.Event) (stop bool, next externalTaskInput) {
@@ -618,7 +648,7 @@ func (w *externalWorker) handleExternalResult(event externalclaude.Event) (stop 
 	// A complete assistant message was already committed when it arrived. Only
 	// uncommitted deltas or a distinct closing text need a commit here; repeating
 	// the last message would open a duplicate card.
-	if text != "" && (w.streamActive || text != lastAssistant) {
+	if text != "" && (w.externalStreamActive() || text != lastAssistant) {
 		w.commitExternalStream(text)
 	}
 	w.finishExternalStream()
@@ -656,7 +686,7 @@ func (w *externalWorker) handleExternalResult(event externalclaude.Event) (stop 
 		return true, externalTaskInput{}
 	}
 	w.externalToolStateMu.Lock()
-	unresolved := w.settleUnresolvedExternalTools()
+	unresolved := w.settleUnresolvedExternalToolsLocked()
 	w.externalToolStateMu.Unlock()
 	if unresolved != nil {
 		w.setResultError(unresolved)

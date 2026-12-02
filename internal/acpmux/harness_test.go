@@ -405,6 +405,10 @@ func (a *stubAgent) CloseSession(_ context.Context, req acp.CloseSessionRequest)
 	return acp.CloseSessionResponse{}, nil
 }
 
+func (a *stubAgent) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
+}
+
 func (a *stubAgent) Authenticate(_ context.Context, _ acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
 	return acp.AuthenticateResponse{}, acp.NewMethodNotFound(acp.AgentMethodAuthenticate)
 }
@@ -493,12 +497,28 @@ func (a *stubAgent) setOnPrompt(fn func(context.Context, acp.PromptRequest) (acp
 // recordingClient is the ACP client Zed stands in for: it records what the
 // frontend forwards and answers the child's permission requests.
 type recordingClient struct {
-	mu      sync.Mutex
-	updates []acp.SessionNotification
-	perms   []acp.RequestPermissionRequest
+	mu                  sync.Mutex
+	updates             []acp.SessionNotification
+	perms               []acp.RequestPermissionRequest
+	elicitationRequests []acp.CreateElicitationRequest
+	elicitations        []acp.CompleteElicitationNotification
 }
 
 var _ acp.Client = (*recordingClient)(nil)
+
+func (c *recordingClient) CreateElicitation(_ context.Context, params acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	c.mu.Lock()
+	c.elicitationRequests = append(c.elicitationRequests, params)
+	c.mu.Unlock()
+	return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{Action: "cancel"}}, nil
+}
+
+func (c *recordingClient) CompleteElicitation(_ context.Context, params acp.CompleteElicitationNotification) error {
+	c.mu.Lock()
+	c.elicitations = append(c.elicitations, params)
+	c.mu.Unlock()
+	return nil
+}
 
 func (c *recordingClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
 	c.mu.Lock()

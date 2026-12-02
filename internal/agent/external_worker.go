@@ -15,6 +15,7 @@ import (
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/ctxmgr"
+	"github.com/keakon/chord/internal/externalacp"
 	"github.com/keakon/chord/internal/externalclaude"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
@@ -100,8 +101,11 @@ type externalWorker struct {
 
 	sessionMu          sync.Mutex
 	session            *externalclaude.Session
+	acpSession         *externalacp.Session
 	sessionID          string
 	sessionEstablished bool
+	acpResumeSupported bool
+	acpCloseSupported  bool
 	resumeNext         bool
 
 	started      atomic.Bool
@@ -130,6 +134,7 @@ type externalWorker struct {
 	resultText         string
 	resultError        error
 	resultMu           sync.Mutex
+	streamMu           sync.Mutex
 	streamRequestSeq   uint64
 	streamActive       bool
 
@@ -165,7 +170,12 @@ type externalWorker struct {
 	lastAssistantMu sync.Mutex
 	lastAssistant   string
 
-	usage *externalUsageTracker
+	usage        *externalUsageTracker
+	acpClient    *externalACPClient
+	acpMessageMu sync.Mutex
+	acpMessageID string
+	acpMessage   strings.Builder
+	acpToolCalls map[string]acpToolCall
 	// stderrTail keeps the current run's redacted stderr for launch-failure
 	// classification; it resets before every spawn.
 	stderrTail externalStderrTail
@@ -240,10 +250,17 @@ func (a *MainAgent) newExternalWorker(cfg externalWorkerConfig) (*externalWorker
 		usage:                    newExternalUsageTracker(),
 		permissionRequests:       make(map[string]externalPermissionRequest),
 		permissionOutcomes:       make(map[string]*externalPermissionOutcome),
+		acpToolCalls:             make(map[string]acpToolCall),
 	}
 	worker.sessionEpoch = a.recoverySessionEpoch()
-	if err := worker.ensureSessionID(); err != nil {
-		return nil, err
+	switch worker.backend.Kind {
+	case config.BackendKindClaudeCode:
+		if err := worker.ensureSessionID(); err != nil {
+			return nil, err
+		}
+	case config.BackendKindAntigravity:
+	default:
+		return nil, fmt.Errorf("unsupported external backend kind %q", worker.backend.Kind)
 	}
 	if cfg.baseline != nil {
 		// A resumed attempt keeps the baseline its task started from, so the
@@ -343,9 +360,18 @@ func (w *externalWorker) injectInitialInput(description string) bool {
 		return false
 	}
 	description = strings.TrimSpace(description)
+	instructionsIncluded := false
+	if w.backend.Kind == config.BackendKindAntigravity {
+		prompt := w.acpUserPrompt(description, true)
+		instructionsIncluded = prompt != description
+		description = prompt
+	}
 	w.promptMu.Lock()
 	w.initialPrompt = description
-	w.inputs = []externalTaskInput{{ID: w.instanceID + ":1", Content: description, State: message.ToolRecoveryStateNotStarted}}
+	w.inputs = []externalTaskInput{{
+		ID: w.instanceID + ":1", Content: description, State: message.ToolRecoveryStateNotStarted,
+		InstructionsIncluded: instructionsIncluded,
+	}}
 	w.inputSeq = 1
 	w.processEnded = true
 	w.promptMu.Unlock()
@@ -455,12 +481,12 @@ func (w *externalWorker) buildTaskRecord(previous *DurableTaskRecord, closedReas
 	w.promptMu.Lock()
 	envKeys := slices.Sorted(maps.Keys(w.backend.Env))
 	rec.ExternalSession = &ExternalTaskSession{
-		Backend:   config.BackendKindClaudeCode,
+		Backend:   w.backend.Kind,
 		SessionID: w.currentSessionID(), SessionEstablished: w.currentSessionEstablished(),
 		WorkDir: w.workDir, WorkDirState: w.workDirState, Prompt: strings.TrimSpace(w.agentDef.SystemPrompt + "\n\n" + w.agentDef.PromptAppend),
 		Command: w.backend.EffectiveCommand(), LaunchArgs: slices.Clone(w.backend.LaunchArgs),
 		EnvKeys: envKeys, ProcessEnded: w.processEnded, RunID: w.runID, Inputs: slices.Clone(w.inputs),
-		Baseline: w.baseline,
+		Baseline: w.baseline, ResumeSupported: w.currentACPResumeSupported(),
 	}
 	w.promptMu.Unlock()
 	rec.RuntimeParked = false
@@ -484,6 +510,12 @@ func (w *externalWorker) currentSessionEstablished() bool {
 	return w.sessionEstablished
 }
 
+func (w *externalWorker) currentACPResumeSupported() bool {
+	w.sessionMu.Lock()
+	defer w.sessionMu.Unlock()
+	return w.acpResumeSupported
+}
+
 // markSessionEstablished records that the CLI completed initialize. Only then
 // does the generated session id name a transcript that --resume can load.
 func (w *externalWorker) markSessionEstablished(sessionID string) {
@@ -492,6 +524,15 @@ func (w *externalWorker) markSessionEstablished(sessionID string) {
 		w.sessionID = sessionID
 	}
 	w.sessionEstablished = true
+	w.sessionMu.Unlock()
+	w.persistExternalLifecycleState()
+}
+
+func (w *externalWorker) markACPSessionEstablished(sessionID string, resumeSupported bool) {
+	w.sessionMu.Lock()
+	w.sessionID = sessionID
+	w.sessionEstablished = sessionID != ""
+	w.acpResumeSupported = resumeSupported
 	w.sessionMu.Unlock()
 	w.persistExternalLifecycleState()
 }
@@ -622,9 +663,13 @@ func (w *externalWorker) teardown() {
 	}
 	w.sessionMu.Lock()
 	session := w.session
+	acpSession := w.acpSession
 	w.sessionMu.Unlock()
 	if session != nil {
 		session.Stop(externalSessionStopGrace)
+	}
+	if acpSession != nil {
+		_ = acpSession.Stop()
 	}
 }
 
@@ -759,7 +804,27 @@ func (w *externalWorker) tryCleanupProcess(escalate bool) bool {
 	}
 	session := w.currentSession()
 	if session == nil {
-		return false
+		acpSession := w.currentACPSession()
+		if acpSession == nil {
+			return false
+		}
+		if !acpSession.TerminationProven() {
+			if !escalate {
+				return false
+			}
+			_ = forceExternalACPProcessCleanup(acpSession)
+			if !acpSession.TerminationProven() {
+				return false
+			}
+		}
+		w.promptMu.Lock()
+		w.processEnded = acpSession.ProcessEnded()
+		err := w.persistExternalSessionLocked()
+		w.promptMu.Unlock()
+		if err != nil {
+			w.persistence.markDegraded(err)
+		}
+		return true
 	}
 	if !session.TerminationProven() && (!escalate || !forceExternalProcessCleanup(session)) {
 		return false
@@ -1012,7 +1077,7 @@ func (a *MainAgent) emitExternalFailureMailbox(worker *externalWorker, reason st
 		Summary:      "External subagent failed: " + reason,
 		Payload: fmt.Sprintf(
 			"External subagent task terminated without completion.\n- task_id: %s\n- agent_id: %s\n- backend: %s\n- error: %s\n- required_action: inspect the failure and retry, reassign, or report the blocker; do not treat the task as completed.",
-			worker.taskID, worker.instanceID, config.BackendKindClaudeCode, reason,
+			worker.taskID, worker.instanceID, worker.backend.Kind, reason,
 		),
 		RequiresAck: false,
 	}
@@ -1046,9 +1111,18 @@ func (w *externalWorker) enqueueExternalInput(text string, metadata *message.Mai
 		w.promptMu.Unlock()
 		return false, fmt.Errorf("external worker is shutting down")
 	}
+	deferred := w.inputClosed || w.finished.Load()
+	if deferred && w.backend.Kind == config.BackendKindAntigravity {
+		w.sessionMu.Lock()
+		resumeUnsupported := w.sessionEstablished && !w.acpResumeSupported
+		w.sessionMu.Unlock()
+		if resumeUnsupported {
+			w.promptMu.Unlock()
+			return false, errExternalACPNoResumeFollowup
+		}
+	}
 	w.inputSeq++
 	input := externalTaskInput{ID: fmt.Sprintf("%s:%d", w.instanceID, w.inputSeq), Content: text, State: message.ToolRecoveryStateNotStarted, Mailbox: metadata}
-	deferred := w.inputClosed || w.finished.Load()
 	if deferred {
 		input.State = externalInputQueued
 	}
@@ -1072,4 +1146,10 @@ func (w *externalWorker) currentSession() *externalclaude.Session {
 	w.sessionMu.Lock()
 	defer w.sessionMu.Unlock()
 	return w.session
+}
+
+func (w *externalWorker) currentACPSession() *externalacp.Session {
+	w.sessionMu.Lock()
+	defer w.sessionMu.Unlock()
+	return w.acpSession
 }

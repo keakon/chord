@@ -34,7 +34,7 @@ The [Quickstart](./quickstart.md) takes you through installation, model setup, a
 ## Customization and integration
 
 - [Customization](./customization.md): Configure roles, skills, code diagnostics, and external tools
-- [External coding-agent subagents](./external-agents.md): Delegate subtasks to Claude Code running in an external process
+- [External coding-agent subagents](./external-agents.md): Delegate subtasks to Claude Code or Google Antigravity CLI
 - [Hooks](./hooks.md): Automate notifications, checks, and tool-result processing
 - [Project Memory](./project-memory.md): Store durable, reviewable cross-session project memory
 - [Headless](./headless.md): Control Chord from scripts or another interface

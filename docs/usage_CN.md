@@ -116,7 +116,7 @@ Chord 在后台运行时，当前聚焦的 Agent 从 busy 变为 idle 后，终�
 
 ### `AGENTS` 区
 
-子 Agent 也可以使用[外部 Claude Code 进程](external-agents_CN.md)；主 Agent 始终使用 Chord 内部运行时。
+子 Agent 也可以使用受支持的[外部 coding agent 后端](external-agents_CN.md)，包括 Claude Code 和 Google Antigravity CLI；主 Agent 始终使用 Chord 内部运行时。
 
 每个子任务用状态图标表示当前状态：`○` 运行中、`?` 等待所属协调 agent、`⇣` 等待自己的子任务、`✓` 已交付、`✗` 失败、`⊘` 已取消、`…` 空闲、`◇` 状态未知。标题只显示子任务总数，不计主 agent；每一行的图标已经表达各自状态。已交付仅表示本次尝试交回了结果，不代表整体任务已验收通过。
 

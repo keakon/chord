@@ -24,6 +24,38 @@ func (w *externalWorker) persistExternalMessage(msg message.Message) error {
 	return nil
 }
 
+func (w *externalWorker) replaceExternalUserMessage(inputID, content string) error {
+	manager := w.parent.recoveryManagerForEpoch(w.sessionEpoch)
+	if manager == nil {
+		return fmt.Errorf("external worker requires durable session storage")
+	}
+	w.historyMu.Lock()
+	defer w.historyMu.Unlock()
+	history, err := manager.LoadMessages(w.instanceID)
+	if err != nil {
+		return fmt.Errorf("load external worker history: %w", err)
+	}
+	found := false
+	for i := range history {
+		if history[i].Role != message.RoleUser || history[i].InputID != inputID {
+			continue
+		}
+		if found {
+			return fmt.Errorf("external worker history has duplicate input %q", inputID)
+		}
+		history[i].Content = content
+		found = true
+	}
+	if !found {
+		return fmt.Errorf("external worker history is missing input %q", inputID)
+	}
+	if err := manager.RewriteLog(w.instanceID, history); err != nil {
+		return fmt.Errorf("persist external worker history: %w", err)
+	}
+	w.ctxMgr.RestoreMessages(history)
+	return nil
+}
+
 func (w *externalWorker) messageSnapshot() []message.Message {
 	if w.ctxMgr == nil {
 		return nil
@@ -49,13 +81,20 @@ func (w *externalWorker) persistExternalToolStarted(id, name string, audit *mess
 }
 
 func (w *externalWorker) settleUnresolvedExternalTools() error {
+	w.externalToolStateMu.Lock()
+	defer w.externalToolStateMu.Unlock()
+	return w.settleUnresolvedExternalToolsLocked()
+}
+
+func (w *externalWorker) settleUnresolvedExternalToolsLocked() error {
 	w.toolMu.Lock()
 	names := make(map[string]string, len(w.toolNames))
 	maps.Copy(names, w.toolNames)
 	w.toolMu.Unlock()
 	for id, name := range names {
 		state := message.ToolRecoveryStateNotStarted
-		if binding := w.toolBindings[id]; binding != nil && binding.started {
+		_, acpCall := w.acpToolCalls[id]
+		if binding := w.toolBindings[id]; acpCall || binding != nil && binding.started {
 			state = message.ToolRecoveryStateOutcomeUnknown
 		}
 		w.settleExternalTool(id, name, "External execution did not produce a recorded result; do not replay automatically.", message.ToolStatusError, state)
@@ -80,16 +119,53 @@ func (w *externalWorker) settleExternalTool(id, name, text, status, recoveryStat
 		w.setResultError(err)
 		status = message.ToolStatusError
 		text = "External tool result could not be persisted; execution outcome is unknown."
+		recoveryState = message.ToolRecoveryStateOutcomeUnknown
 	}
 	w.parent.emitToTUI(ToolResultEvent{
 		CallID: id, Name: name, Result: text, Payload: text,
-		Status: message.ToolResultStatus(status), AgentID: w.instanceID,
+		Status: message.ToolResultStatus(status), AgentID: w.instanceID, RecoveryState: recoveryState,
 		Diff: diff.Text, DiffAdded: diff.Added, DiffRemoved: diff.Removed,
 	})
 	if binding := w.toolBindings[id]; binding != nil {
 		binding.settled = true
 	}
 	w.forgetToolName(id)
+}
+
+// An external execution report can supersede an earlier Chord denial. Keep
+// the original call and replace its receipt so restore sees the same outcome.
+func (w *externalWorker) markExternalToolOutcomeUnknown(id, name, text string) error {
+	manager := w.parent.recoveryManagerForEpoch(w.sessionEpoch)
+	if manager == nil {
+		return fmt.Errorf("external tool receipt requires durable session storage")
+	}
+	w.historyMu.Lock()
+	defer w.historyMu.Unlock()
+	history, err := manager.LoadMessages(w.instanceID)
+	if err != nil {
+		return fmt.Errorf("load external tool receipt: %w", err)
+	}
+	for i := range history {
+		msg := &history[i]
+		if msg.Role != message.RoleTool || msg.ToolCallID != id {
+			continue
+		}
+		if msg.ToolRecoveryState != message.ToolRecoveryStateNotStarted {
+			return nil
+		}
+		msg.Content = text
+		msg.ToolRecoveryState = message.ToolRecoveryStateOutcomeUnknown
+		if err := manager.RewriteLog(w.instanceID, history); err != nil {
+			return fmt.Errorf("persist external tool receipt: %w", err)
+		}
+		w.ctxMgr.RestoreMessages(history)
+		w.parent.emitToTUI(ToolResultEvent{
+			CallID: id, Name: name, Result: text, Payload: text, AgentID: w.instanceID,
+			Status: message.ToolStatusError, RecoveryState: message.ToolRecoveryStateOutcomeUnknown,
+		})
+		return nil
+	}
+	return fmt.Errorf("external tool receipt %q is missing", id)
 }
 
 func (w *externalWorker) setResultError(err error) {

@@ -144,17 +144,28 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 		return nil, roleErr
 	}
 	binding := record.ExternalSession
-	if binding == nil || binding.Backend != config.BackendKindClaudeCode {
+	if binding == nil {
 		return nil, fmt.Errorf("external task has no valid session binding")
 	}
-	sessionID := strings.TrimSpace(binding.SessionID)
-	if sessionID != "" && !externalclaude.ValidSessionID(sessionID) {
-		return nil, fmt.Errorf("external task has an invalid session binding")
+	sessionID := binding.SessionID
+	resume := false
+	switch binding.Backend {
+	case config.BackendKindClaudeCode:
+		if sessionID != "" && !externalclaude.ValidSessionID(sessionID) {
+			return nil, fmt.Errorf("external task has an invalid session binding")
+		}
+		resume = binding.SessionEstablished && sessionID != ""
+	case config.BackendKindAntigravity:
+		if binding.SessionEstablished && sessionID == "" {
+			return nil, fmt.Errorf("external ACP task has no persisted session id")
+		}
+		if binding.SessionEstablished && !binding.ResumeSupported {
+			return nil, errExternalACPNoResumeFollowup
+		}
+		resume = binding.SessionEstablished && binding.ResumeSupported
+	default:
+		return nil, fmt.Errorf("external task has no valid session binding")
 	}
-	// A task that failed before Initialize acknowledged the session has no
-	// transcript to resume. Its follow-up must start a fresh CLI session
-	// instead of passing --resume with a generated but unestablished id.
-	resume := binding.SessionEstablished && sessionID != ""
 	if !resume {
 		sessionID = ""
 	}
@@ -211,6 +222,7 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 	}()
 	w.sessionID, w.resumeNext, w.processEnded, w.runID = sessionID, resume, true, binding.RunID
 	w.sessionEstablished = resume
+	w.acpResumeSupported = binding.ResumeSupported
 	if record.Usage != nil {
 		w.usage.seed(*record.Usage)
 	}

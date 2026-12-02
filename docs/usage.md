@@ -116,7 +116,7 @@ Enter `/context` to inspect the focused task’s latest request: input compositi
 
 ### `AGENTS` block
 
-Subagents can also use an [external Claude Code process](external-agents.md). The main agent always uses Chord's internal runtime.
+Subagents can also use a supported [external coding-agent backend](external-agents.md), including Claude Code and Google Antigravity CLI. The main agent always uses Chord's internal runtime.
 
 Each child task shows its current state through the status icon: `○` running, `?` awaiting its owner (the coordinating agent), `⇣` awaiting its own child tasks, `✓` delivered, `✗` failed, `⊘` cancelled, `…` idle, or `◇` unknown. The header shows one plain count of child tasks and excludes the main agent; each row already carries its own icon. `✓` means that attempt has handed back its result; it does not mean the overall task has passed review.
 

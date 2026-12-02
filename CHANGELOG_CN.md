@@ -27,6 +27,7 @@
 
 ### 新功能
 
+- 子 Agent 可通过官方 ACP 接口运行 Google Antigravity CLI。Chord 按 worker 角色规则评估受支持的 ACP 权限请求；Antigravity 按自身 CLI 策略批准的调用可能不会经过 Chord 确认。
 - 新增 `on_task_start` 和 `on_task_complete` hook，在委派任务开始一次新尝试或结果落盘时执行后台命令，适用于通知或允许偶尔漏发的后续自动化。
 - 每个 MCP server 可用 `timeout_ms`（毫秒）限制单次工具调用的等待时长。不设置时，HTTP server 沿用 120 秒的传输默认值，stdio server 则无限等待；超时的调用按「结果未知」收口，结果会提示模型先核实外部状态再重试。`chord doctor mcp` 会显示每个 server 的生效超时及其来源。
 - `/stats` 的 Models 表新增主对话的每模型输出速度（`tok/s`）、首可见输出平均延迟（`TTFT`）和吞吐量样本数（`Samples`）。信息面板的 MODEL 区显示当前焦点代理在所显示提供商、模型和变体上的指标，子代理按任务跨尝试和恢复累计。已收到可见输出的失败请求计入 TTFT。`tok/s` 用提供商回报的输出 token 总数除以首个输出到响应完成的时长总和；缺少有效生成区间的请求和本地估算 token 不计入。侧栏隐藏无样本的指标及不足 `1ms` 的 TTFT。

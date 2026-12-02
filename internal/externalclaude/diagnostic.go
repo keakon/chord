@@ -10,14 +10,27 @@ import (
 func RedactDiagnostic(line string, overrides map[string]string) string {
 	for _, entry := range os.Environ() {
 		key, value, _ := strings.Cut(entry, "=")
-		if sensitiveEnvironmentKey(key) && value != "" {
-			line = strings.ReplaceAll(line, value, "[redacted]")
-		}
+		line = redactDiagnosticValue(line, key, value)
 	}
 	for key, value := range overrides {
-		if sensitiveEnvironmentKey(key) && value != "" {
-			line = strings.ReplaceAll(line, value, "[redacted]")
+		line = redactDiagnosticValue(line, key, value)
+	}
+	return line
+}
+
+func RedactDiagnosticEnvironment(line string, environment []string) string {
+	for _, entry := range environment {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			line = redactDiagnosticValue(line, key, value)
 		}
+	}
+	return line
+}
+
+func redactDiagnosticValue(line, key, value string) string {
+	if sensitiveEnvironmentKey(key) && value != "" {
+		return strings.ReplaceAll(line, value, "[redacted]")
 	}
 	return line
 }

@@ -77,22 +77,22 @@ func TestBuildArgsDerivedAndUserOverride(t *testing.T) {
 	}
 }
 
-// An inline value must not smuggle another option into the argv: BuildArgs
-// appends the value right after its flag, so a leading dash would sit in the
-// argv where the CLI may read it as a flag of its own.
-func TestBuildArgsRejectsInlineOptionValues(t *testing.T) {
-	for _, launchArgs := range [][]string{
-		{"--model=--dangerously-skip-permissions"},
-		{"--effort=--safe-mode"},
-		{"--max-turns=--add-dir"},
-		{"--disallowedTools=-X"},
+func TestBuildArgsPassesThroughUserLaunchArgs(t *testing.T) {
+	args, err := BuildArgs(LaunchOptions{LaunchArgs: []string{"--model=sample/test-model", "--max-turns=3", "--custom-flag", "val"}})
+	if err != nil {
+		t.Fatalf("BuildArgs failed: %v", err)
+	}
+	for _, want := range [][]string{
+		{"--model=sample/test-model"},
+		{"--max-turns=3"},
+		{"--custom-flag", "val"},
 	} {
-		if _, err := BuildArgs(LaunchOptions{LaunchArgs: launchArgs}); err == nil {
-			t.Fatalf("BuildArgs(%v) accepted a value that starts with a dash", launchArgs)
+		if !containsSequence(args, want) {
+			t.Fatalf("args %v missing %v", args, want)
 		}
 	}
-	if _, err := BuildArgs(LaunchOptions{LaunchArgs: []string{"--model=sample/test-model", "--max-turns=3"}}); err != nil {
-		t.Fatalf("valid inline values rejected: %v", err)
+	if _, err := BuildArgs(LaunchOptions{LaunchArgs: []string{""}}); err == nil {
+		t.Fatal("BuildArgs accepted an empty launch argument")
 	}
 }
 
@@ -587,9 +587,25 @@ func containsSequence(haystack, needle []string) bool {
 }
 
 func TestProcessEnvironmentAppendsManagedToggles(t *testing.T) {
-	env := processEnvironment([]string{"PATH=/usr/bin", "CLAUDE_CODE_EFFORT_LEVEL=high"}, nil)
+	env := processEnvironment([]string{
+		"PATH=/usr/bin",
+		"HOME=/Users/example",
+		"TMPDIR=/tmp",
+		"LANG=en_US.UTF-8",
+		"LC_ALL=en_US.UTF-8",
+		"ANTHROPIC_API_KEY=parent-key",
+		"OPENAI_API_KEY=unrelated-key",
+		"GITHUB_TOKEN=unrelated-token",
+		"CLAUDE_CODE_EFFORT_LEVEL=high",
+	}, map[string]string{"ANTHROPIC_API_KEY": "configured-key"})
 	joined := strings.Join(env, "\n")
 	for _, want := range []string{
+		"PATH=/usr/bin",
+		"HOME=/Users/example",
+		"TMPDIR=/tmp",
+		"LANG=en_US.UTF-8",
+		"LC_ALL=en_US.UTF-8",
+		"ANTHROPIC_API_KEY=configured-key",
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 	} {
@@ -599,5 +615,13 @@ func TestProcessEnvironmentAppendsManagedToggles(t *testing.T) {
 	}
 	if strings.Contains(joined, "CLAUDE_CODE_EFFORT_LEVEL") {
 		t.Fatalf("environment kept a non-allowlisted CLAUDE_ override: %v", env)
+	}
+	for _, secret := range []string{"OPENAI_API_KEY", "GITHUB_TOKEN"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("environment kept unrelated credential %s: %v", secret, env)
+		}
+	}
+	if strings.Contains(joined, "ANTHROPIC_API_KEY=parent-key") {
+		t.Fatalf("environment kept inherited ANTHROPIC_API_KEY: %v", env)
 	}
 }

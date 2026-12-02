@@ -56,6 +56,7 @@ func (w *externalWorker) persistExternalSessionLocked() error {
 	record.Persistence = w.PersistenceHealth()
 	record.ExternalSession.SessionID = w.currentSessionID()
 	record.ExternalSession.SessionEstablished = w.currentSessionEstablished()
+	record.ExternalSession.ResumeSupported = w.currentACPResumeSupported()
 	record.ExternalSession.WorkDir = w.workDir
 	record.ExternalSession.Inputs = slices.Clone(w.inputs)
 	record.ExternalSession.ProcessEnded = w.processEnded

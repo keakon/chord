@@ -101,6 +101,9 @@ func TestInitializeIsForwardedWithClientCapabilities(t *testing.T) {
 	if resp.AgentCapabilities.SessionCapabilities.Close == nil {
 		t.Error("the frontend must advertise session/close: it forwards close to a child that implements it")
 	}
+	if resp.AgentCapabilities.SessionCapabilities.Delete != nil {
+		t.Error("the frontend must not advertise session/delete")
+	}
 	if _, err := h.conn.NewSession(ctx, newSessionRequest(t.TempDir())); err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -118,6 +121,19 @@ func TestInitializeIsForwardedWithClientCapabilities(t *testing.T) {
 	}
 	if got.ClientInfo == nil || got.ClientInfo.Name != "zed" {
 		t.Errorf("child client info %+v", got.ClientInfo)
+	}
+}
+
+func TestDeleteSessionIsUnsupported(t *testing.T) {
+	ctx := newTestContext(t)
+	h := newHarness(t, Options{Version: "test"})
+	if _, err := h.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	_, err := h.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: "unknown"})
+	reqErr := requestError(t, err)
+	if reqErr.Code != -32601 {
+		t.Fatalf("session/delete error code = %d, want method not found", reqErr.Code)
 	}
 }
 
@@ -714,6 +730,86 @@ func TestPermissionRequestIsForwardedToClient(t *testing.T) {
 	}
 	if err := <-answer; err != nil {
 		t.Errorf("the child did not get the client's answer: %v", err)
+	}
+}
+
+func TestCompleteElicitationIsForwardedToClient(t *testing.T) {
+	ctx := newTestContext(t)
+	h := newHarness(t, Options{Version: "test"})
+	notification := acp.CompleteElicitationNotification{ElicitationId: "elicitation-1"}
+	h.setChildInit(func(agent *stubAgent) {
+		agent.setOnPrompt(func(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
+			if err := agent.conn.CompleteElicitation(ctx, notification); err != nil {
+				return acp.PromptResponse{}, err
+			}
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		})
+	})
+	if _, err := h.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	session, err := h.conn.NewSession(ctx, newSessionRequest(t.TempDir()))
+	if err != nil {
+		t.Fatalf("session/new: %v", err)
+	}
+	if _, err := h.conn.Prompt(ctx, textPrompt(session.SessionId, "complete the elicitation")); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	h.client.mu.Lock()
+	defer h.client.mu.Unlock()
+	if len(h.client.elicitations) != 1 || h.client.elicitations[0].ElicitationId != notification.ElicitationId {
+		t.Fatalf("client got elicitation completions %+v, want id %q", h.client.elicitations, notification.ElicitationId)
+	}
+}
+
+func TestCreateElicitationIsForwardedWithFrontendSessionID(t *testing.T) {
+	ctx := newTestContext(t)
+	h := newHarness(t, Options{Version: "test"})
+	toolCallID := acp.ToolCallId("tool-call-1")
+	h.setChildInit(func(agent *stubAgent) {
+		agent.setOnPrompt(func(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
+			_, err := agent.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{
+				Url: &acp.CreateElicitationUrl{
+					ElicitationId: "elicitation-1",
+					Message:       "Continue?",
+					Mode:          "url",
+					Url:           "https://example.invalid/continue",
+					Session: &acp.ElicitationSessionScope{
+						SessionId:  req.SessionId,
+						ToolCallId: &toolCallID,
+					},
+				},
+			})
+			if err != nil {
+				return acp.PromptResponse{}, err
+			}
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		})
+	})
+	if _, err := h.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	session, err := h.conn.NewSession(ctx, newSessionRequest(t.TempDir()))
+	if err != nil {
+		t.Fatalf("session/new: %v", err)
+	}
+	if _, err := h.conn.Prompt(ctx, textPrompt(session.SessionId, "start elicitation")); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	h.client.mu.Lock()
+	defer h.client.mu.Unlock()
+	if len(h.client.elicitationRequests) != 1 {
+		t.Fatalf("client saw %d elicitation requests, want 1", len(h.client.elicitationRequests))
+	}
+	got := h.client.elicitationRequests[0].Url
+	if got == nil || got.Session == nil {
+		t.Fatalf("client saw elicitation request %+v without URL session scope", h.client.elicitationRequests[0])
+	}
+	if got.Session.SessionId != session.SessionId {
+		t.Errorf("elicitation session id = %q, want frontend id %q", got.Session.SessionId, session.SessionId)
+	}
+	if got.Session.ToolCallId == nil || *got.Session.ToolCallId != toolCallID {
+		t.Errorf("elicitation tool call id = %v, want %q", got.Session.ToolCallId, toolCallID)
 	}
 }
 

@@ -21,6 +21,53 @@ type childClient struct {
 
 var _ acp.Client = (*childClient)(nil)
 
+// CompleteElicitation forwards the child's completion notification to the
+// frontend client.
+func (c *childClient) CompleteElicitation(ctx context.Context, params acp.CompleteElicitationNotification) error {
+	conn, err := c.proxy.clientConn()
+	if err != nil {
+		return err
+	}
+	return conn.CompleteElicitation(ctx, params)
+}
+
+// CreateElicitation forwards the child's request to the frontend client,
+// rewriting a session-scoped request to the frontend's session id.
+func (c *childClient) CreateElicitation(ctx context.Context, params acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	conn, err := c.proxy.clientConn()
+	if err != nil {
+		return acp.CreateElicitationResponse{}, err
+	}
+	switch {
+	case params.Form != nil:
+		form := *params.Form
+		form.Session = rewriteElicitationSession(form.Session, c.session.clientID)
+		params.Form = &form
+	case params.Url != nil:
+		url := *params.Url
+		url.Session = rewriteElicitationSession(url.Session, c.session.clientID)
+		params.Url = &url
+	case params.Other != nil:
+		other := *params.Other
+		other.Session = rewriteElicitationSession(other.Session, c.session.clientID)
+		params.Other = &other
+	default:
+		return acp.CreateElicitationResponse{}, acp.NewInvalidParams(map[string]any{
+			"error": "child sent an empty elicitation request",
+		})
+	}
+	return conn.CreateElicitation(ctx, params)
+}
+
+func rewriteElicitationSession(scope *acp.ElicitationSessionScope, sessionID acp.SessionId) *acp.ElicitationSessionScope {
+	if scope == nil {
+		return nil
+	}
+	rewritten := *scope
+	rewritten.SessionId = sessionID
+	return &rewritten
+}
+
 // ReadTextFile forwards a child's filesystem read to the client.
 func (c *childClient) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	conn, err := c.proxy.clientConn()

@@ -22,9 +22,9 @@ func (w *externalWorker) hasResultContract() bool {
 }
 
 // externalResultContractPromptBlock tells the external process what its final
-// answer must look like. It rides the same initialization channel as the role
-// prompt, so the contract reaches the process before any task input is
-// submitted, and a resumed turn re-declares it unchanged.
+// answer must look like. Claude receives it with the initialization prompt;
+// ACP receives it in the Agent instructions prefix for each new session, but
+// not again when an existing session resumes.
 func (w *externalWorker) externalResultContractPromptBlock() string {
 	if !w.hasResultContract() || len(w.resultSchemaJSON) == 0 {
 		return ""

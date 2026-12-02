@@ -202,6 +202,11 @@ func (p *Proxy) CloseSession(ctx context.Context, req acp.CloseSessionRequest) (
 	return resp, nil
 }
 
+// DeleteSession is optional and not advertised as a capability.
+func (p *Proxy) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
+}
+
 // ListSessions is optional and not advertised as a capability.
 func (p *Proxy) ListSessions(_ context.Context, _ acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	return acp.ListSessionsResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionList)

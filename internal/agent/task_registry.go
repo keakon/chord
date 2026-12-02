@@ -33,8 +33,7 @@ const (
 )
 
 // ExternalTaskSession addresses a task executed by an external coding-agent
-// backend. Backend is the adapter name ("claude-code"); SessionID is the
-// external session Chord pinned.
+// backend. Backend identifies the adapter; SessionID is the session Chord pinned.
 type ExternalTaskSession struct {
 	Backend      string       `json:"backend,omitempty"`
 	SessionID    string       `json:"session_id,omitempty"`
@@ -49,6 +48,7 @@ type ExternalTaskSession struct {
 	// this session. A generated session id alone does not prove a transcript
 	// exists; resume must not use --resume until this is true.
 	SessionEstablished bool `json:"session_established,omitzero"`
+	ResumeSupported    bool `json:"resume_supported,omitzero"`
 	// RunID identifies the last supervisor run launched for this task. It is
 	// persisted before the launch, so a receipt of exactly this run proves
 	// whether its process group was torn down.
@@ -58,10 +58,11 @@ type ExternalTaskSession struct {
 }
 
 type externalTaskInput struct {
-	ID      string                   `json:"id"`
-	Content string                   `json:"content"`
-	State   string                   `json:"state"`
-	Mailbox *message.MailboxMetadata `json:"mailbox,omitzero"`
+	ID                   string                   `json:"id"`
+	Content              string                   `json:"content"`
+	State                string                   `json:"state"`
+	Mailbox              *message.MailboxMetadata `json:"mailbox,omitzero"`
+	InstructionsIncluded bool                     `json:"instructions_included,omitzero"`
 }
 
 const (
@@ -88,7 +89,6 @@ func cloneExternalTaskSession(session *ExternalTaskSession) *ExternalTaskSession
 		out.Baseline = &baseline
 	}
 	out.Backend = strings.TrimSpace(out.Backend)
-	out.SessionID = strings.TrimSpace(out.SessionID)
 	if out.Backend == "" && out.SessionID == "" {
 		return nil
 	}

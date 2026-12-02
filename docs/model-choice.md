@@ -68,7 +68,7 @@ Keep the ordinary coder and explorer; reserve intensive models for the difficult
 
 ## Team roles and model pools
 
-Chord ships `builder` and `planner`. The roles below come from the optional [team example](./examples/examples-team.md); create only those you need. The same model can serve multiple independent sessions. The pools below apply to native agents; Claude Code subagents use their own backend configuration.
+Chord ships `builder` and `planner`. The roles below come from the optional [team example](./examples/examples-team.md); create only those you need. The same model can serve multiple independent sessions. The pools below apply to native agents; external subagents use their backend configuration.
 
 | Role | Default pool | Responsibility |
 | --- | --- | --- |

@@ -417,6 +417,11 @@ func (s *Server) CloseSession(_ context.Context, req acp.CloseSessionRequest) (a
 	return acp.CloseSessionResponse{}, nil
 }
 
+// DeleteSession is optional and not advertised as a capability.
+func (s *Server) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
+}
+
 // ListSessions is optional and not advertised as a capability.
 func (s *Server) ListSessions(_ context.Context, _ acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	return acp.ListSessionsResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionList)

@@ -22,10 +22,26 @@ func backendAgentConfig() *AgentConfig {
 	}
 }
 
-func TestBackendConfigDefaults(t *testing.T) {
+func TestBackendConfigUnsetKindHasNoDefaultCommand(t *testing.T) {
 	var backend BackendConfig
-	if got := backend.EffectiveCommand(); got != DefaultClaudeCodeCommand {
-		t.Fatalf("EffectiveCommand() = %q, want %q", got, DefaultClaudeCodeCommand)
+	if got := backend.EffectiveCommand(); got != "" {
+		t.Fatalf("EffectiveCommand() = %q, want empty command", got)
+	}
+}
+
+func TestBackendConfigEffectiveCommandByKind(t *testing.T) {
+	for _, tc := range []struct {
+		kind, want string
+	}{
+		{BackendKindClaudeCode, DefaultClaudeCodeCommand},
+		{BackendKindAntigravity, DefaultAntigravityCommand},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			backend := &BackendConfig{Kind: tc.kind}
+			if got := backend.EffectiveCommand(); got != tc.want {
+				t.Fatalf("EffectiveCommand() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -34,6 +50,72 @@ func TestValidateAgentBackendAcceptsClaudeCode(t *testing.T) {
 	cfg.Backend.Env = map[string]string{"ANTHROPIC_API_KEY": "${SAMPLE_TOKEN}"}
 	cfg.Backend.LaunchArgs = append(cfg.Backend.LaunchArgs, "--disallowedTools", "Edit,Write")
 	if err := validateAgentBackend("claude-reviewer.md", cfg); err != nil {
+		t.Fatalf("validateAgentBackend() error = %v, want nil", err)
+	}
+}
+
+func TestValidateAgentBackendAcceptsAntigravityACP(t *testing.T) {
+	cfg := backendAgentConfig()
+	cfg.Name = "agy-reviewer"
+	cfg.Backend.Kind = BackendKindAntigravity
+	cfg.Backend.Command = ""
+	cfg.Backend.LaunchArgs = []string{"--sandbox", "--disable-telemetry", "--agent", "coder"}
+	cfg.Backend.Env = map[string]string{
+		"GEMINI_API_KEY": "${SAMPLE_TOKEN}",
+	}
+	if err := validateAgentBackend("agy-reviewer.md", cfg); err != nil {
+		t.Fatalf("validateAgentBackend() error = %v, want nil", err)
+	}
+	if got := cfg.Backend.EffectiveCommand(); got != DefaultAntigravityCommand {
+		t.Fatalf("EffectiveCommand() = %q, want %q", got, DefaultAntigravityCommand)
+	}
+}
+
+func TestValidateAgentBackendAcceptsAntigravityAgentPlatformEnv(t *testing.T) {
+	cfg := backendAgentConfig()
+	cfg.Backend.Kind = BackendKindAntigravity
+	cfg.Backend.Command = ""
+	cfg.Backend.LaunchArgs = nil
+	cfg.Backend.Env = map[string]string{
+		"GOOGLE_CLOUD_PROJECT":       "sample-project",
+		"GOOGLE_CLOUD_LOCATION":      "us-central1",
+		"GOOGLE_CLOUD_QUOTA_PROJECT": "sample-quota-project",
+	}
+	if err := validateAgentBackend("agy-reviewer.md", cfg); err != nil {
+		t.Fatalf("validateAgentBackend() error = %v, want nil", err)
+	}
+}
+
+func TestValidateAgentBackendAcceptsArbitraryAntigravityEnvAndArgs(t *testing.T) {
+	cfg := backendAgentConfig()
+	cfg.Backend.Kind = BackendKindAntigravity
+	cfg.Backend.Command = ""
+	cfg.Backend.LaunchArgs = []string{"--custom-flag", "value", "--dangerously-skip-permissions"}
+	cfg.Backend.Env = map[string]string{
+		"AGY_LLM_GATEWAY_URL":     "https://example.invalid",
+		"AGY_LLM_GATEWAY_API_KEY": "sample-key",
+	}
+	if err := validateAgentBackend("agy-reviewer.md", cfg); err != nil {
+		t.Fatalf("validateAgentBackend() error = %v, want nil", err)
+	}
+}
+
+func TestValidateAgentBackendRejectsAntigravityArbitraryCommand(t *testing.T) {
+	cfg := backendAgentConfig()
+	cfg.Backend.Kind = BackendKindAntigravity
+	cfg.Backend.Command = "other-acp-server"
+	cfg.Backend.LaunchArgs = nil
+	if err := validateAgentBackend("agy-reviewer.md", cfg); err == nil || !strings.Contains(err.Error(), "must name the agy executable") {
+		t.Fatalf("validateAgentBackend() error = %v, want unsupported ACP command", err)
+	}
+}
+
+func TestValidateAgentBackendAcceptsAntigravityAbsoluteCommand(t *testing.T) {
+	cfg := backendAgentConfig()
+	cfg.Backend.Kind = BackendKindAntigravity
+	cfg.Backend.Command = filepath.Join(t.TempDir(), DefaultAntigravityCommand)
+	cfg.Backend.LaunchArgs = nil
+	if err := validateAgentBackend("agy-reviewer.md", cfg); err != nil {
 		t.Fatalf("validateAgentBackend() error = %v, want nil", err)
 	}
 }
@@ -52,6 +134,11 @@ func TestValidateAgentBackendRejectsNoOpAndConflicts(t *testing.T) {
 		{
 			name:    "unknown kind",
 			mutate:  func(c *AgentConfig) { c.Backend.Kind = "codex" },
+			wantErr: "unknown backend.kind",
+		},
+		{
+			name:    "kind with surrounding whitespace",
+			mutate:  func(c *AgentConfig) { c.Backend.Kind = " antigravity " },
 			wantErr: "unknown backend.kind",
 		},
 		{
@@ -100,46 +187,9 @@ func TestValidateAgentBackendRejectsNoOpAndConflicts(t *testing.T) {
 			wantErr: "must not contain '='",
 		},
 		{
-			name:    "reserved print flag",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"-p"} },
-			wantErr: "not supported",
-		},
-		{
-			name:    "reserved output format",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"--output-format=json"} },
-			wantErr: "not supported",
-		},
-		{
-			name: "reserved session id",
-			mutate: func(c *AgentConfig) {
-				c.Backend.LaunchArgs = []string{"--session-id", "00000000-0000-4000-8000-000000000000"}
-			},
-			wantErr: "not supported",
-		},
-		{
-			name:    "reserved permission prompt tool",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"--permission-prompt-tool", "stdio"} },
-			wantErr: "not supported",
-		},
-		{
-			name:    "permission mode bypass without opt-in",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"--permission-mode", "acceptEdits"} },
-			wantErr: "not supported",
-		},
-		{
-			name:    "permission mode equals bypass without opt-in",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"--permission-mode=bypassPermissions"} },
-			wantErr: "not supported",
-		},
-		{
-			name:    "dangerously skip permissions without opt-in",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"--dangerously-skip-permissions"} },
-			wantErr: "not supported",
-		},
-		{
-			name:    "allowed tools without opt-in",
-			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{"--allowedTools=Read"} },
-			wantErr: "not supported",
+			name:    "empty launch arg",
+			mutate:  func(c *AgentConfig) { c.Backend.LaunchArgs = []string{""} },
+			wantErr: "is empty",
 		},
 	}
 	for _, tc := range tests {

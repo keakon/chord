@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/texttruncate"
 )
 
@@ -51,9 +52,13 @@ func (t *externalStderrTail) reset() {
 // carries no CLI output because the CLI never ran.
 type externalCommandMissingError struct {
 	command string
+	backend string
 }
 
 func (e *externalCommandMissingError) Error() string {
+	if e.backend == config.BackendKindAntigravity {
+		return fmt.Sprintf("external agent command %q not found in PATH; install the Google Antigravity CLI", e.command)
+	}
 	return fmt.Sprintf("external agent command %q not found in PATH; install the Claude Code CLI and sign in (https://code.claude.com/docs/en/setup)", e.command)
 }
 
@@ -104,7 +109,7 @@ func authFailureFromStderr(tail []string) bool {
 func (w *externalWorker) preflightExternalCommand() error {
 	command := w.backend.EffectiveCommand()
 	if _, err := exec.LookPath(command); err != nil {
-		return &externalCommandMissingError{command: command}
+		return &externalCommandMissingError{command: command, backend: w.backend.Kind}
 	}
 	return nil
 }

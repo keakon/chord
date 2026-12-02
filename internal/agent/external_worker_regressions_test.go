@@ -203,6 +203,50 @@ func TestExternalStreamIgnoresCitationDelta(t *testing.T) {
 	}
 }
 
+func TestExternalStreamSegmentStateSupportsConcurrentUpdates(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	w := &externalWorker{instanceID: "external-1", parent: a}
+	event := externalclaude.Event{StreamEvent: &externalclaude.StreamEvent{
+		Type: "content_block_delta", Delta: &externalclaude.StreamDelta{Type: "text_delta", Text: "token"},
+	}}
+
+	for range 16 {
+		start := make(chan struct{})
+		done := make(chan bool, 3)
+		go func() {
+			<-start
+			w.beginExternalStreamSegment()
+			done <- false
+		}()
+		go func() {
+			<-start
+			done <- w.handleExternalStreamEvent(event)
+		}()
+		go func() {
+			<-start
+			w.finishExternalStream()
+			done <- false
+		}()
+		close(start)
+		timer := time.NewTimer(5 * time.Second)
+		for range 3 {
+			select {
+			case failed := <-done:
+				if failed {
+					timer.Stop()
+					t.Fatal("text delta unexpectedly terminated the stream")
+				}
+			case <-timer.C:
+				t.Fatal("concurrent stream updates did not finish")
+			}
+		}
+		timer.Stop()
+	}
+	if err := w.getResultError(); err != nil {
+		t.Fatalf("concurrent stream updates set a result error: %v", err)
+	}
+}
+
 func TestExternalPermissionReplayRequiresSameToolCall(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	configureExternalTestRuntime(t, a, "claude", `"*": allow`)

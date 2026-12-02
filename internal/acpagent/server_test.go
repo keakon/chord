@@ -379,6 +379,10 @@ func TestOptionalMethodsReportMethodNotFound(t *testing.T) {
 	}{
 		{"authenticate", func() error { _, err := server.Authenticate(ctx, acp.AuthenticateRequest{}); return err }},
 		{"logout", func() error { _, err := server.Logout(ctx, acp.LogoutRequest{}); return err }},
+		{"delete", func() error {
+			_, err := server.DeleteSession(ctx, acp.DeleteSessionRequest{})
+			return err
+		}},
 		{"list", func() error { _, err := server.ListSessions(ctx, acp.ListSessionsRequest{}); return err }},
 		{"resume", func() error { _, err := server.ResumeSession(ctx, acp.ResumeSessionRequest{}); return err }},
 		{"set_mode", func() error { _, err := server.SetSessionMode(ctx, acp.SetSessionModeRequest{}); return err }},

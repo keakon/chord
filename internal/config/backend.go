@@ -2,19 +2,23 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/keakon/chord/internal/externalacp"
 	"github.com/keakon/chord/internal/externalclaude"
 )
 
 // External backend selection for subagent definitions.
 const (
-	BackendKindClaudeCode = "claude-code"
+	BackendKindClaudeCode  = "claude-code"
+	BackendKindAntigravity = "antigravity"
 
-	DefaultClaudeCodeCommand = "claude"
+	DefaultClaudeCodeCommand  = "claude"
+	DefaultAntigravityCommand = "agy"
 )
 
 // BackendConfig makes a subagent definition execute on an external coding-agent
@@ -102,7 +106,14 @@ func (b *BackendConfig) EffectiveCommand() string {
 	if command := strings.TrimSpace(b.Command); command != "" {
 		return command
 	}
-	return DefaultClaudeCodeCommand
+	switch strings.TrimSpace(b.Kind) {
+	case BackendKindClaudeCode:
+		return DefaultClaudeCodeCommand
+	case BackendKindAntigravity:
+		return DefaultAntigravityCommand
+	default:
+		return ""
+	}
 }
 
 // validateAgentBackend rejects backend declarations that would silently do
@@ -113,12 +124,12 @@ func validateAgentBackend(path string, cfg *AgentConfig) error {
 		return nil
 	}
 	backend := cfg.Backend
-	kind := strings.TrimSpace(backend.Kind)
-	if kind == "" {
+	kind := backend.Kind
+	if strings.TrimSpace(kind) == "" {
 		return fmt.Errorf("agent config %s: backend.kind is required", path)
 	}
-	if kind != BackendKindClaudeCode {
-		return fmt.Errorf("agent config %s: unknown backend.kind %q; expected %s", path, backend.Kind, BackendKindClaudeCode)
+	if kind != BackendKindClaudeCode && kind != BackendKindAntigravity {
+		return fmt.Errorf("agent config %s: unknown backend.kind %q; expected %s or %s", path, backend.Kind, BackendKindClaudeCode, BackendKindAntigravity)
 	}
 	if !cfg.IsSubAgent() {
 		return fmt.Errorf("agent config %s: backend is only supported for subagent definitions; set mode: %s", path, AgentModeSubAgent)
@@ -133,6 +144,12 @@ func validateAgentBackend(path string, cfg *AgentConfig) error {
 	if command := strings.TrimSpace(backend.Command); strings.ContainsRune(command, 0) {
 		return fmt.Errorf("agent config %s: backend.command must not contain NUL", path)
 	}
+	if kind == BackendKindAntigravity {
+		command := strings.TrimSpace(backend.Command)
+		if command != "" && filepath.Base(command) != DefaultAntigravityCommand {
+			return fmt.Errorf("agent config %s: backend.command must name the %s executable", path, DefaultAntigravityCommand)
+		}
+	}
 
 	for key := range backend.Env {
 		if strings.TrimSpace(key) == "" {
@@ -143,11 +160,20 @@ func validateAgentBackend(path string, cfg *AgentConfig) error {
 		}
 	}
 
-	if err := externalclaude.ValidateLaunchArgs(backend.LaunchArgs); err != nil {
-		return fmt.Errorf("agent config %s: backend.launch_args: %w", path, err)
-	}
-	if err := externalclaude.ValidateEnvironment(backend.Env); err != nil {
-		return fmt.Errorf("agent config %s: backend.env: %w", path, err)
+	if kind == BackendKindClaudeCode {
+		if err := externalclaude.ValidateLaunchArgs(backend.LaunchArgs); err != nil {
+			return fmt.Errorf("agent config %s: backend.launch_args: %w", path, err)
+		}
+		if err := externalclaude.ValidateEnvironment(backend.Env); err != nil {
+			return fmt.Errorf("agent config %s: backend.env: %w", path, err)
+		}
+	} else {
+		if err := externalacp.ValidateLaunchArgs(backend.LaunchArgs); err != nil {
+			return fmt.Errorf("agent config %s: backend.launch_args: %w", path, err)
+		}
+		if err := externalacp.ValidateEnvironment(backend.Env); err != nil {
+			return fmt.Errorf("agent config %s: backend.env: %w", path, err)
+		}
 	}
 	return nil
 }

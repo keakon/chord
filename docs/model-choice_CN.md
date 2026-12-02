@@ -8,7 +8,7 @@
 
 ## 账号与 API 支持
 
-Chord 原生主／子 Agent 通过 API key 或 Codex OAuth（`chord auth codex`）接入模型。[Claude Code](./external-agents_CN.md) 也可以作为外部子 Agent，沿用 CLI 自己的认证。主 Agent 仍需 API 或 Codex 接入。
+Chord 原生主／子 Agent 通过 API key 或 Codex OAuth（`chord auth codex`）接入模型。Claude Code 和 Google Antigravity CLI 也可以作为外部子 Agent，使用各自后端支持的认证方式。主 Agent 仍需 API 或 Codex 接入。
 
 | 你已经有 | 能给 Chord 用吗？ |
 | --- | --- |
@@ -68,7 +68,7 @@ coder 可以决定局部实现细节；行为、公共接口或安全边界仍�
 
 ## 团队角色与模型池
 
-Chord 自带 `builder` 和 `planner`。下面的角色来自可选的[团队方案](./examples/examples-team_CN.md)，需要时再创建；同一模型可以用于多个独立会话。下面的模型池适用于原生 Agent，Claude Code 子 Agent 使用独立的后端配置。
+Chord 自带 `builder` 和 `planner`。下面的角色来自可选的[团队方案](./examples/examples-team_CN.md)，需要时再创建；同一模型可以用于多个独立会话。下面的模型池适用于原生 Agent，外部子 Agent 使用各自的后端配置。
 
 | 角色 | 默认池 | 职责 |
 | --- | --- | --- |
