@@ -130,10 +130,9 @@ const SessionUsageSummaryFileName = "usage-summary.json"
 // usageSummaryWriteInterval debounces the usage-summary.json rewrite: steady-
 // state appends mutate the in-memory summary and only hit the disk once per
 // interval. A pending summary stays in memory until the next append past the
-// interval, Sync, Seal, or Close; readers of the on-disk file (the session
-// picker and project reports) see it lag until then, and a crash leaves a
-// stale summary that the next open rebuilds from usage.jsonl. Rebuilds and
-// explicit reconciliations always write immediately.
+// interval, Sync, Seal, or Close. The session picker sees the cached summary
+// until then; reports replay stale summaries without writing. The owning
+// ledger writes immediately when rebuilding or explicitly reconciling.
 const usageSummaryWriteInterval = time.Second
 
 // UsageLedger manages append-only usage.jsonl and usage-summary.json.
@@ -202,10 +201,19 @@ func (l *UsageLedger) PrimeSummaryCursor(eventID string) {
 	l.primedLastEventID = eventID
 }
 
-// LoadSessionUsageSummary loads the fresh summary for a session, rebuilding it
-// from usage.jsonl when the cached summary is stale or missing.
+// LoadSessionUsageSummary reads a fresh summary without modifying the session.
+// Only the owning ledger may replace the cache on disk.
 func LoadSessionUsageSummary(sessionDir string) (*SessionUsageSummary, error) {
-	return NewUsageLedger(sessionDir, "").Summary()
+	l := NewUsageLedger(sessionDir, "")
+	summary, fresh, err := l.readCachedSummaryLocked()
+	if err != nil {
+		return nil, err
+	}
+	if fresh {
+		l.adoptSummaryLocked(summary)
+		return summary, nil
+	}
+	return l.replaySummaryLocked(summary)
 }
 
 // CachedSessionUsageMetadata is the summary subset needed by high-fanout
@@ -837,6 +845,24 @@ func (l *UsageLedger) ensureSummaryLocked() (*SessionUsageSummary, error) {
 		return l.summary, nil
 	}
 
+	summary, fresh, err := l.readCachedSummaryLocked()
+	if err != nil {
+		return nil, err
+	}
+	if fresh {
+		l.adoptSummaryLocked(summary)
+		return l.summary, nil
+	}
+	rebuilt, err := l.rebuildSummaryLocked(summary)
+	if err != nil {
+		return nil, err
+	}
+	l.summary = rebuilt
+	l.summaryLoaded = true
+	return rebuilt, nil
+}
+
+func (l *UsageLedger) readCachedSummaryLocked() (*SessionUsageSummary, bool, error) {
 	summary, summaryErr := readUsageSummaryFile(l.summaryPath())
 	var lastEventID string
 	var hasLastEvent bool
@@ -853,34 +879,28 @@ func (l *UsageLedger) ensureSummaryLocked() (*SessionUsageSummary, error) {
 	} else {
 		lastEvent, ok, err := readLastCompleteUsageEvent(l.usagePath())
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		lastEventID, hasLastEvent = lastEvent.EventID, ok
 	}
 	if summaryErr != nil && !os.IsNotExist(summaryErr) && !hasLastEvent {
-		return nil, fmt.Errorf("read usage summary: %w", summaryErr)
+		return nil, false, fmt.Errorf("read usage summary: %w", summaryErr)
 	}
-	summaryFresh := summary != nil
-
-	switch {
-	case hasLastEvent && summaryFresh && summary.LastEventID == lastEventID:
-		l.adoptSummaryLocked(summary)
-		return l.summary, nil
-	case !hasLastEvent && summaryFresh:
-		l.adoptSummaryLocked(summary)
-		return l.summary, nil
-	default:
-		rebuilt, err := l.rebuildSummaryLocked(summary)
-		if err != nil {
-			return nil, err
-		}
-		l.summary = rebuilt
-		l.summaryLoaded = true
-		return l.summary, nil
-	}
+	return summary, summary != nil && (!hasLastEvent || summary.LastEventID == lastEventID), nil
 }
 
-// rebuildSummaryLocked recomputes the summary by replaying usage.jsonl. The
+func (l *UsageLedger) rebuildSummaryLocked(previous *SessionUsageSummary) (*SessionUsageSummary, error) {
+	summary, err := l.replaySummaryLocked(previous)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.writeSummaryLocked(summary); err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
+// replaySummaryLocked recomputes the summary by replaying usage.jsonl. The
 // ledger records token/cost aggregates only — no first-user metadata — so that
 // metadata is carried over from the state this rebuild replaces instead of
 // being re-derived; see carryFirstUserMetadataLocked for why re-deriving it
@@ -888,7 +908,7 @@ func (l *UsageLedger) ensureSummaryLocked() (*SessionUsageSummary, error) {
 //
 // previous is the summary the rebuild replaces (the one ensureSummaryLocked
 // read, or nil when there was none).
-func (l *UsageLedger) rebuildSummaryLocked(previous *SessionUsageSummary) (*SessionUsageSummary, error) {
+func (l *UsageLedger) replaySummaryLocked(previous *SessionUsageSummary) (*SessionUsageSummary, error) {
 	summary := l.newEmptySummaryLocked()
 	err := scanUsageEvents(l.usagePath(), func(evt UsageEvent) {
 		applyUsageEvent(summary, evt)
@@ -906,9 +926,6 @@ func (l *UsageLedger) rebuildSummaryLocked(previous *SessionUsageSummary) (*Sess
 		}
 	}
 	l.carryFirstUserMetadataLocked(summary, previous)
-	if err := l.writeSummaryLocked(summary); err != nil {
-		return nil, err
-	}
 	return summary, nil
 }
 
@@ -1034,7 +1051,7 @@ func (l *UsageLedger) adoptSummaryLocked(summary *SessionUsageSummary) {
 }
 
 // newEmptySummaryLocked returns a summary with the aggregate maps initialized
-// and no first-user metadata: rebuildSummaryLocked is its only caller, and that
+// and no first-user metadata: replaySummaryLocked is its only caller, and that
 // metadata is carried over separately by carryFirstUserMetadataLocked instead
 // of being re-derived here.
 func (l *UsageLedger) newEmptySummaryLocked() *SessionUsageSummary {

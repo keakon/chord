@@ -157,7 +157,7 @@ func TestUsageModelsAt80ColumnTerminal(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 	m.width, m.height = 80, 24
 	m.usageStats.view = statsViewModels
-	m.usageStats.projectReport = &analytics.ProjectUsageReport{
+	m.usageStats.projectReport = &analytics.UsageReport{
 		ByModelRef: map[string]*analytics.UsageAggregate{
 			"provider/model-1": {
 				LLMCalls: 1, InputTokens: 100, OutputTokens: 50,
@@ -166,8 +166,11 @@ func TestUsageModelsAt80ColumnTerminal(t *testing.T) {
 			},
 		},
 	}
-	for _, scope := range []statsScope{statsScopeSession, statsScopeProject} {
+	for _, scope := range []statsScope{statsScopeSession, statsScopeProject, statsScopeGlobal} {
 		m.usageStats.scope = scope
+		if scope == statsScopeGlobal {
+			m.usageStats.globalReport = m.usageStats.projectReport
+		}
 		m.usageStats.renderVersion++
 		lines := m.usageStatsLines(m.usageStatsInnerWidth())
 		text := ansi.Strip(strings.Join(lines, "\n"))

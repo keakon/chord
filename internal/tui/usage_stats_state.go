@@ -10,6 +10,7 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/analytics"
+	"github.com/keakon/chord/internal/config"
 )
 
 type statsScope int
@@ -17,12 +18,15 @@ type statsScope int
 const (
 	statsScopeSession statsScope = iota
 	statsScopeProject
+	statsScopeGlobal
 )
 
 func (s statsScope) label() string {
 	switch s {
 	case statsScopeProject:
 		return "Project"
+	case statsScopeGlobal:
+		return "Global"
 	default:
 		return "Session"
 	}
@@ -61,7 +65,12 @@ type usageStatsState struct {
 	rangeFilter    analytics.StatsRange
 	projectLoading bool
 	projectLoadErr string
-	projectReport  *analytics.ProjectUsageReport
+	projectReport  *analytics.UsageReport
+	projectLoadSeq uint64
+	globalLoading  bool
+	globalLoadErr  string
+	globalReport   *analytics.UsageReport
+	globalLoadSeq  uint64
 
 	taskReport        *agent.TaskUsageReport
 	taskReportSession string
@@ -85,16 +94,32 @@ type usageStatsState struct {
 }
 
 type projectUsageLoadedMsg struct {
+	seq         uint64
+	projectRoot string
 	rangeFilter analytics.StatsRange
-	report      *analytics.ProjectUsageReport
+	report      *analytics.UsageReport
 	err         error
 }
 
-func loadProjectUsageReportCmd(projectRoot string, rangeFilter analytics.StatsRange) tea.Cmd {
+type globalUsageLoadedMsg struct {
+	seq         uint64
+	rangeFilter analytics.StatsRange
+	report      *analytics.UsageReport
+	err         error
+}
+
+func loadProjectUsageReportCmd(locator *config.PathLocator, projectRoot string, rangeFilter analytics.StatsRange, seq uint64) tea.Cmd {
 	projectRoot = strings.TrimSpace(projectRoot)
 	return func() tea.Msg {
-		report, err := analytics.BuildProjectUsageReport(projectRoot, rangeFilter)
-		return projectUsageLoadedMsg{rangeFilter: rangeFilter, report: report, err: err}
+		report, err := analytics.BuildProjectUsageReport(locator, projectRoot, rangeFilter)
+		return projectUsageLoadedMsg{seq: seq, projectRoot: projectRoot, rangeFilter: rangeFilter, report: report, err: err}
+	}
+}
+
+func loadGlobalUsageReportCmd(locator *config.PathLocator, rangeFilter analytics.StatsRange, seq uint64) tea.Cmd {
+	return func() tea.Msg {
+		report, err := analytics.BuildGlobalUsageReport(locator, rangeFilter)
+		return globalUsageLoadedMsg{seq: seq, rangeFilter: rangeFilter, report: report, err: err}
 	}
 }
 
@@ -125,11 +150,13 @@ func (m *Model) openUsageStats() {
 	}
 	m.clearChordState()
 	m.usageStats = usageStatsState{
-		prevMode:    prevMode,
-		scope:       statsScopeSession,
-		view:        statsViewOverview,
-		rangeFilter: analytics.StatsRangeAllTime,
-		taskSeq:     m.usageStats.taskSeq,
+		prevMode:       prevMode,
+		scope:          statsScopeSession,
+		view:           statsViewOverview,
+		rangeFilter:    analytics.StatsRangeAllTime,
+		taskSeq:        m.usageStats.taskSeq,
+		projectLoadSeq: m.usageStats.projectLoadSeq,
+		globalLoadSeq:  m.usageStats.globalLoadSeq,
 	}
 	m.invalidateUsageStatsCache()
 	m.mode = ModeUsageStats
@@ -142,8 +169,14 @@ func (m *Model) closeUsageStats() tea.Cmd {
 	}
 	prevMode := m.usageStats.prevMode
 	m.cancelTasksUsageLoad()
+	m.usageStats.projectLoadSeq++
+	m.usageStats.globalLoadSeq++
 	// Completed commands may still be queued when the panel is reopened.
-	m.usageStats = usageStatsState{taskSeq: m.usageStats.taskSeq}
+	m.usageStats = usageStatsState{
+		taskSeq:        m.usageStats.taskSeq,
+		projectLoadSeq: m.usageStats.projectLoadSeq,
+		globalLoadSeq:  m.usageStats.globalLoadSeq,
+	}
 	cmd := m.restoreModeWithIME(prevMode)
 	m.recalcViewportSize()
 	if prevMode == ModeInsert {
@@ -188,41 +221,70 @@ func (m *Model) handleUsageStatsKey(msg tea.KeyMsg) tea.Cmd {
 func (m *Model) toggleUsageStatsScope() tea.Cmd {
 	m.cancelTasksUsageLoad()
 	switch m.usageStats.scope {
-	case statsScopeProject:
-		m.usageStats.scope = statsScopeSession
-	default:
+	case statsScopeSession:
 		m.usageStats.scope = statsScopeProject
+	case statsScopeProject:
+		m.usageStats.scope = statsScopeGlobal
+	default:
+		m.usageStats.scope = statsScopeSession
 	}
 	m.usageStats.scrollOffset = 0
 	m.invalidateUsageStatsCache()
 	if !m.currentUsageStatsScopeSupports(m.usageStats.view) {
 		m.usageStats.view = statsViewOverview
 	}
-	if m.usageStats.scope == statsScopeProject {
+	switch m.usageStats.scope {
+	case statsScopeProject:
 		return m.ensureProjectUsageReport()
+	case statsScopeGlobal:
+		return m.ensureGlobalUsageReport()
 	}
 	return nil
 }
 
 func (m *Model) handleUsageStatsRangeKey() tea.Cmd {
-	if m.usageStats.scope != statsScopeProject {
+	if m.usageStats.scope == statsScopeSession {
 		return nil
 	}
-	if m.usageStats.projectLoadErr != "" && m.usageStats.projectReport == nil {
-		return m.reloadProjectUsageReport()
+	if (m.usageStats.scope == statsScopeProject && m.usageStats.projectLoadErr != "" && m.usageStats.projectReport == nil) ||
+		(m.usageStats.scope == statsScopeGlobal && m.usageStats.globalLoadErr != "" && m.usageStats.globalReport == nil) {
+		return m.reloadUsageStatsReport()
 	}
 	m.usageStats.rangeFilter = nextStatsRange(m.usageStats.rangeFilter)
 	m.usageStats.scrollOffset = 0
 	m.invalidateUsageStatsCache()
-	return m.reloadProjectUsageReport()
+	return m.reloadUsageStatsReport()
+}
+
+func (m *Model) reloadUsageStatsReport() tea.Cmd {
+	switch m.usageStats.scope {
+	case statsScopeProject:
+		return m.reloadProjectUsageReport()
+	case statsScopeGlobal:
+		return m.reloadGlobalUsageReport()
+	default:
+		return nil
+	}
 }
 
 func (m *Model) reloadProjectUsageReport() tea.Cmd {
+	m.usageStats.projectLoadSeq++
+	seq := m.usageStats.projectLoadSeq
 	m.usageStats.projectReport = nil
 	m.usageStats.projectLoadErr = ""
 	m.usageStats.projectLoading = true
 	m.invalidateUsageStatsCache()
-	return loadProjectUsageReportCmd(m.usageStatsContentRoot(), m.usageStats.rangeFilter)
+	return loadProjectUsageReportCmd(m.usageStatsPathLocator, m.usageStatsContentRoot(), m.usageStats.rangeFilter, seq)
+}
+
+func (m *Model) reloadGlobalUsageReport() tea.Cmd {
+	m.usageStats.globalLoadSeq++
+	seq := m.usageStats.globalLoadSeq
+	m.usageStats.globalReport = nil
+	m.usageStats.globalLoadErr = ""
+	m.usageStats.globalLoading = true
+	m.invalidateUsageStatsCache()
+	return loadGlobalUsageReportCmd(m.usageStatsPathLocator, m.usageStats.rangeFilter, seq)
 }
 
 func (m *Model) ensureProjectUsageReport() tea.Cmd {
@@ -232,10 +294,28 @@ func (m *Model) ensureProjectUsageReport() tea.Cmd {
 	if m.usageStats.projectLoading {
 		return nil
 	}
-	if m.usageStats.projectReport != nil && m.usageStats.projectLoadErr == "" {
+	if m.usageStats.projectReport != nil &&
+		m.usageStats.projectReport.ProjectPath == m.usageStatsContentRoot() &&
+		m.usageStats.projectReport.Range == m.usageStats.rangeFilter &&
+		m.usageStats.projectLoadErr == "" {
 		return nil
 	}
 	return m.reloadProjectUsageReport()
+}
+
+func (m *Model) ensureGlobalUsageReport() tea.Cmd {
+	if m.usageStats.scope != statsScopeGlobal {
+		return nil
+	}
+	if m.usageStats.globalLoading {
+		return nil
+	}
+	if m.usageStats.globalReport != nil &&
+		m.usageStats.globalReport.Range == m.usageStats.rangeFilter &&
+		m.usageStats.globalLoadErr == "" {
+		return nil
+	}
+	return m.reloadGlobalUsageReport()
 }
 
 func nextStatsRange(current analytics.StatsRange) analytics.StatsRange {
@@ -276,7 +356,7 @@ func (m *Model) cycleUsageStatsView(delta int) tea.Cmd {
 }
 
 func (m *Model) currentUsageStatsViews() []statsView {
-	if m.usageStats.scope == statsScopeProject {
+	if m.usageStats.scope != statsScopeSession {
 		return []statsView{statsViewOverview, statsViewModels, statsViewAgents, statsViewDates}
 	}
 	return []statsView{statsViewOverview, statsViewModels, statsViewAgents, statsViewTasks}
@@ -297,6 +377,10 @@ func (m *Model) usageStatsContentRoot() string {
 		}
 	}
 	return root
+}
+
+func (m *Model) SetUsageStatsPathLocator(locator config.PathLocator) {
+	m.usageStatsPathLocator = &locator
 }
 
 func (m *Model) usageStatsOverlayConfig() OverlayConfig {

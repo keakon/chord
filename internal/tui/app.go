@@ -13,6 +13,7 @@ import (
 	uv "github.com/keakon/ultraviolet"
 
 	"github.com/keakon/chord/internal/agent"
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/desktop"
 	"github.com/keakon/chord/internal/inputhistory"
 	"github.com/keakon/chord/internal/tools"
@@ -211,6 +212,7 @@ type Model struct {
 	inputHistoryIssueCount                           uint64
 
 	agent                       agent.AgentForTUI
+	usageStatsPathLocator       *config.PathLocator
 	viewport                    *Viewport
 	input                       composer.Input
 	mode                        Mode
@@ -1414,6 +1416,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 
 	case projectUsageLoadedMsg:
 		return m, m.handleProjectUsageLoaded(msg)
+
+	case globalUsageLoadedMsg:
+		return m, m.handleGlobalUsageLoaded(msg)
 
 	case taskUsageLoadedMsg:
 		return m, m.handleTasksUsageLoaded(msg)

@@ -3,6 +3,7 @@ package analytics
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -51,17 +52,20 @@ func (r StatsRange) cutoffKey(now time.Time) (string, bool) {
 	}
 }
 
-type ProjectUsageReport struct {
-	ProjectPath  string
-	Range        StatsRange
-	SessionCount int
-	ActiveDays   int
-	FirstEventAt time.Time
-	LastEventAt  time.Time
-	UsageTotal   UsageAggregate
-	ByModelRef   map[string]*UsageAggregate
-	ByAgent      map[string]*UsageAggregate
-	ByDate       map[string]*UsageAggregate
+type UsageReport struct {
+	ProjectPath         string
+	SourceDir           string
+	Range               StatsRange
+	SessionCount        int
+	SkippedSessionCount int
+	SkippedProjectCount int
+	ActiveDays          int
+	FirstEventAt        time.Time
+	LastEventAt         time.Time
+	UsageTotal          UsageAggregate
+	ByModelRef          map[string]*UsageAggregate
+	ByAgent             map[string]*UsageAggregate
+	ByDate              map[string]*UsageAggregate
 }
 
 type filteredUsageSummary struct {
@@ -71,48 +75,94 @@ type filteredUsageSummary struct {
 	ByDate     map[string]*UsageAggregate
 }
 
-func BuildProjectUsageReport(projectRoot string, r StatsRange) (*ProjectUsageReport, error) {
-	report := &ProjectUsageReport{
-		ProjectPath: strings.TrimSpace(projectRoot),
+func BuildProjectUsageReport(locator *config.PathLocator, projectRoot string, r StatsRange) (*UsageReport, error) {
+	report := newUsageReport(strings.TrimSpace(projectRoot), r)
+	if report.ProjectPath == "" {
+		return report, nil
+	}
+	if locator == nil {
+		return nil, fmt.Errorf("path locator is required")
+	}
+	pl, err := locator.LocateProject(report.ProjectPath)
+	if err != nil {
+		return nil, err
+	}
+	report.SourceDir = pl.ProjectSessionsDir
+	cutoffKey, hasCutoff := report.Range.cutoffKey(time.Now())
+	activeDates := make(map[string]struct{})
+	if err := aggregateUsageSessions(report, pl.ProjectSessionsDir, cutoffKey, hasCutoff, activeDates, false); err != nil {
+		return nil, err
+	}
+	report.ActiveDays = len(activeDates)
+	return report, nil
+}
+
+func BuildGlobalUsageReport(locator *config.PathLocator, r StatsRange) (*UsageReport, error) {
+	report := newUsageReport("", r)
+	if locator == nil {
+		return nil, fmt.Errorf("path locator is required")
+	}
+	report.SourceDir = locator.SessionsRoot
+	projects, err := os.ReadDir(locator.SessionsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return report, nil
+		}
+		return nil, fmt.Errorf("read sessions root: %w", err)
+	}
+	sort.Slice(projects, func(i, j int) bool {
+		return projects[i].Name() > projects[j].Name()
+	})
+
+	cutoffKey, hasCutoff := report.Range.cutoffKey(time.Now())
+	activeDates := make(map[string]struct{})
+	for _, project := range projects {
+		if !project.IsDir() {
+			continue
+		}
+		sessionsDir := filepath.Join(locator.SessionsRoot, project.Name())
+		if err := aggregateUsageSessions(report, sessionsDir, cutoffKey, hasCutoff, activeDates, true); err != nil {
+			report.SkippedProjectCount++
+		}
+	}
+	report.ActiveDays = len(activeDates)
+	return report, nil
+}
+
+func newUsageReport(projectPath string, r StatsRange) *UsageReport {
+	return &UsageReport{
+		ProjectPath: projectPath,
 		Range:       r.normalize(),
 		ByModelRef:  make(map[string]*UsageAggregate),
 		ByAgent:     make(map[string]*UsageAggregate),
 		ByDate:      make(map[string]*UsageAggregate),
 	}
-	if report.ProjectPath == "" {
-		return report, nil
-	}
+}
 
-	locator, err := config.DefaultPathLocator()
-	if err != nil {
-		return nil, err
-	}
-	pl, err := locator.EnsureProject(report.ProjectPath)
-	if err != nil {
-		return nil, err
-	}
-	sessionsDir := pl.ProjectSessionsDir
+func aggregateUsageSessions(report *UsageReport, sessionsDir, cutoffKey string, hasCutoff bool, activeDates map[string]struct{}, skipUnreadable bool) error {
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return report, nil
+			return nil
 		}
-		return nil, fmt.Errorf("read sessions dir: %w", err)
+		return fmt.Errorf("read sessions dir: %w", err)
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].Name() > entries[j].Name()
 	})
 
-	cutoffKey, hasCutoff := report.Range.cutoffKey(time.Now())
-	activeDates := make(map[string]struct{})
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		sessionDir := sessionsDir + string(os.PathSeparator) + entry.Name()
+		sessionDir := filepath.Join(sessionsDir, entry.Name())
 		summary, err := LoadSessionUsageSummary(sessionDir)
 		if err != nil {
-			return nil, fmt.Errorf("load session usage summary %s: %w", entry.Name(), err)
+			if skipUnreadable {
+				report.SkippedSessionCount++
+				continue
+			}
+			return fmt.Errorf("load session usage summary %s: %w", entry.Name(), err)
 		}
 		filtered, firstDate, lastDate := sliceSummaryForRange(summary, report.Range, cutoffKey, hasCutoff)
 		if filtered == nil {
@@ -130,8 +180,7 @@ func BuildProjectUsageReport(projectRoot string, r StatsRange) (*ProjectUsageRep
 		reportFirst, reportLast := summaryTimeBounds(summary, report.Range, firstDate, lastDate)
 		updateReportBounds(report, reportFirst, reportLast)
 	}
-	report.ActiveDays = len(activeDates)
-	return report, nil
+	return nil
 }
 
 func sliceSummaryForRange(summary *SessionUsageSummary, r StatsRange, cutoffKey string, hasCutoff bool) (*filteredUsageSummary, string, string) {
@@ -237,7 +286,7 @@ func parseDateKey(dateKey string) time.Time {
 	return t
 }
 
-func updateReportBounds(report *ProjectUsageReport, first, last time.Time) {
+func updateReportBounds(report *UsageReport, first, last time.Time) {
 	if report == nil {
 		return
 	}

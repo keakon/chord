@@ -958,7 +958,7 @@ func TestLoadSessionUsageSummaryRebuildsWhenSummaryStale(t *testing.T) {
 // The freshness scan that decides whether a rebuild is needed skips those
 // events, so the rebuilt cursor must skip them too; otherwise a ledger whose
 // tail is a walltime segment rebuilds and rewrites the summary on every open.
-func TestLoadSessionUsageSummaryTailWalltimeEventKeepsSummaryFresh(t *testing.T) {
+func TestUsageLedgerSummaryTailWalltimeEventKeepsSummaryFresh(t *testing.T) {
 	dir := t.TempDir()
 	ledger := NewUsageLedger(dir, "/tmp/project")
 	raw := UsageSnapshot{InputTokens: 100, OutputTokens: 50}
@@ -983,9 +983,9 @@ func TestLoadSessionUsageSummaryTailWalltimeEventKeepsSummaryFresh(t *testing.T)
 	if err := os.Remove(filepath.Join(dir, "usage-summary.json")); err != nil {
 		t.Fatalf("Remove(usage-summary.json): %v", err)
 	}
-	rebuilt, err := LoadSessionUsageSummary(dir)
+	rebuilt, err := NewUsageLedger(dir, "").Summary()
 	if err != nil {
-		t.Fatalf("LoadSessionUsageSummary(rebuild): %v", err)
+		t.Fatalf("Summary(rebuild): %v", err)
 	}
 	if rebuilt.EventCount != 1 {
 		t.Fatalf("rebuilt EventCount = %d, want 1 (walltime events are not counted)", rebuilt.EventCount)
@@ -1005,9 +1005,9 @@ func TestLoadSessionUsageSummaryTailWalltimeEventKeepsSummaryFresh(t *testing.T)
 	}
 
 	// A second open must adopt the cached summary instead of rebuilding it.
-	again, err := LoadSessionUsageSummary(dir)
+	again, err := NewUsageLedger(dir, "").Summary()
 	if err != nil {
-		t.Fatalf("LoadSessionUsageSummary(second): %v", err)
+		t.Fatalf("Summary(second): %v", err)
 	}
 	if again.LastEventID != rebuilt.LastEventID || again.EventCount != rebuilt.EventCount {
 		t.Fatalf("second open = %+v, want same cursor as %+v", again, rebuilt)
@@ -1028,7 +1028,7 @@ func TestLoadSessionUsageSummaryTailWalltimeEventKeepsSummaryFresh(t *testing.T)
 	}
 }
 
-func TestLoadSessionUsageSummaryRebuildsWhenSummarySchemaIsInvalid(t *testing.T) {
+func TestUsageLedgerSummaryRebuildsWhenSummarySchemaIsInvalid(t *testing.T) {
 	dir := t.TempDir()
 	ledger := NewUsageLedger(dir, "/tmp/project")
 	raw := UsageSnapshot{InputTokens: 100, OutputTokens: 50}
@@ -1045,9 +1045,9 @@ func TestLoadSessionUsageSummaryRebuildsWhenSummarySchemaIsInvalid(t *testing.T)
 		t.Fatalf("WriteFile(usage-summary.json): %v", err)
 	}
 
-	rebuilt, err := LoadSessionUsageSummary(dir)
+	rebuilt, err := NewUsageLedger(dir, "").Summary()
 	if err != nil {
-		t.Fatalf("LoadSessionUsageSummary: %v", err)
+		t.Fatalf("Summary: %v", err)
 	}
 	if rebuilt.EventCount != 1 || rebuilt.UsageTotal.InputTokens != raw.InputTokens {
 		t.Fatalf("rebuilt summary = %+v, want one current-format event", rebuilt)

@@ -8,6 +8,7 @@ import (
 	tea "github.com/keakon/bubbletea/v2"
 
 	"github.com/keakon/chord/internal/analytics"
+	"github.com/keakon/chord/internal/config"
 )
 
 func TestHandleUsageStatsKeyTabResetsScroll(t *testing.T) {
@@ -40,16 +41,15 @@ func TestUsageStatsCloseKeysMatchOverlayHelp(t *testing.T) {
 	}
 }
 
-func TestHandleUsageStatsKeyScopeStartsProjectLoad(t *testing.T) {
-	// The project load registers the working dir via EnsureProject; keep that
-	// write inside a temp state dir instead of the user's real sessions root.
-	chordRoot := t.TempDir()
-	t.Setenv("CHORD_CONFIG_HOME", filepath.Join(chordRoot, "config"))
-	t.Setenv("CHORD_STATE_DIR", filepath.Join(chordRoot, "state"))
-	t.Setenv("CHORD_CACHE_DIR", filepath.Join(chordRoot, "cache"))
-	t.Setenv("CHORD_SESSIONS_DIR", filepath.Join(chordRoot, "sessions"))
-
+func newUsageReportTestModel(t *testing.T) Model {
+	t.Helper()
 	m := NewModel(&sessionControlAgent{})
+	m.SetUsageStatsPathLocator(config.PathLocator{SessionsRoot: t.TempDir()})
+	return m
+}
+
+func TestHandleUsageStatsKeyScopeStartsProjectLoad(t *testing.T) {
+	m := newUsageReportTestModel(t)
 	m.workingDir = t.TempDir()
 	m.openUsageStats()
 	m.usageStats.scrollOffset = 7
@@ -84,6 +84,206 @@ func TestHandleUsageStatsKeyScopeStartsProjectLoad(t *testing.T) {
 	}
 	if m.usageStats.projectReport == nil {
 		t.Fatal("projectReport = nil, want loaded report")
+	}
+}
+
+func TestHandleUsageStatsKeyCyclesThroughGlobalScope(t *testing.T) {
+	m := newUsageReportTestModel(t)
+	m.workingDir = t.TempDir()
+	m.openUsageStats()
+	scopeKey := tea.KeyPressMsg(tea.Key{Text: "s"})
+
+	projectCmd := m.handleUsageStatsKey(scopeKey)
+	if projectCmd == nil {
+		t.Fatal("project load command = nil")
+	}
+	if _, cmd := m.Update(projectCmd()); cmd != nil {
+		t.Fatalf("project load update command = %v, want nil", cmd)
+	}
+	if m.usageStats.scope != statsScopeProject || m.usageStats.projectReport == nil {
+		t.Fatalf("project scope/report = %v/%v, want loaded project report", m.usageStats.scope, m.usageStats.projectReport)
+	}
+
+	globalCmd := m.handleUsageStatsKey(scopeKey)
+	if m.usageStats.scope != statsScopeGlobal || !m.usageStats.globalLoading {
+		t.Fatalf("global scope/loading = %v/%v, want Global/true", m.usageStats.scope, m.usageStats.globalLoading)
+	}
+	if globalCmd == nil {
+		t.Fatal("global load command = nil")
+	}
+	if _, cmd := m.Update(globalCmd()); cmd != nil {
+		t.Fatalf("global load update command = %v, want nil", cmd)
+	}
+	if m.usageStats.globalLoading || m.usageStats.globalReport == nil {
+		t.Fatalf("global loading/report = %v/%v, want loaded global report", m.usageStats.globalLoading, m.usageStats.globalReport)
+	}
+	if views := m.currentUsageStatsViews(); len(views) != 4 || views[len(views)-1] != statsViewDates {
+		t.Fatalf("global views = %v, want Overview, Models, Agents, Dates", views)
+	}
+
+	if cmd := m.handleUsageStatsKey(scopeKey); cmd != nil {
+		t.Fatalf("return to session command = %v, want nil", cmd)
+	}
+	if m.usageStats.scope != statsScopeSession {
+		t.Fatalf("scope = %v, want Session", m.usageStats.scope)
+	}
+}
+
+func TestStaleProjectStatsResultReloadsAfterGlobalRangeChange(t *testing.T) {
+	m := newUsageReportTestModel(t)
+	m.workingDir = t.TempDir()
+	m.openUsageStats()
+	scopeKey := tea.KeyPressMsg(tea.Key{Text: "s"})
+	oldProjectCmd := m.handleUsageStatsKey(scopeKey)
+	if oldProjectCmd == nil {
+		t.Fatal("initial project load command = nil")
+	}
+	_ = m.handleUsageStatsKey(scopeKey)
+	rangeCmd := m.handleUsageStatsKey(tea.KeyPressMsg(tea.Key{Text: "r"}))
+	if rangeCmd == nil {
+		t.Fatal("global range load command = nil")
+	}
+	if _, cmd := m.Update(rangeCmd()); cmd != nil {
+		t.Fatalf("global range update command = %v, want nil", cmd)
+	}
+	if m.usageStats.rangeFilter != analytics.StatsRangeLast30D {
+		t.Fatalf("range = %v, want %v", m.usageStats.rangeFilter, analytics.StatsRangeLast30D)
+	}
+
+	_ = m.handleUsageStatsKey(scopeKey)
+	_ = m.handleUsageStatsKey(scopeKey)
+	if m.usageStats.scope != statsScopeProject || !m.usageStats.projectLoading {
+		t.Fatalf("project scope/loading = %v/%v, want Project/true while original request is pending", m.usageStats.scope, m.usageStats.projectLoading)
+	}
+	if _, reloadCmd := m.Update(oldProjectCmd()); reloadCmd == nil {
+		t.Fatal("stale project result did not schedule a load for the current range")
+	} else {
+		if _, cmd := m.Update(reloadCmd()); cmd != nil {
+			t.Fatalf("current-range project update command = %v, want nil", cmd)
+		}
+	}
+	if m.usageStats.projectLoading || m.usageStats.projectReport == nil ||
+		m.usageStats.projectReport.Range != analytics.StatsRangeLast30D {
+		t.Fatalf("project load state = loading:%v report:%+v, want completed Last30D report", m.usageStats.projectLoading, m.usageStats.projectReport)
+	}
+}
+
+func TestStaleProjectStatsResultFromPreviousRootIsIgnoredAfterReopen(t *testing.T) {
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+	m := newUsageReportTestModel(t)
+	m.workingDir = projectA
+	m.openUsageStats()
+	oldProjectCmd := m.handleUsageStatsKey(tea.KeyPressMsg(tea.Key{Text: "s"}))
+	if oldProjectCmd == nil {
+		t.Fatal("initial project load command = nil")
+	}
+
+	m.closeUsageStats()
+	m.workingDir = projectB
+	m.openUsageStats()
+	if _, cmd := m.Update(oldProjectCmd()); cmd != nil {
+		t.Fatalf("stale project result update command = %v, want nil while Session scope is active", cmd)
+	}
+	if m.usageStats.projectReport != nil {
+		t.Fatalf("stale project report = %+v, want no cached report", m.usageStats.projectReport)
+	}
+
+	currentProjectCmd := m.handleUsageStatsKey(tea.KeyPressMsg(tea.Key{Text: "s"}))
+	if currentProjectCmd == nil {
+		t.Fatal("current project load command = nil")
+	}
+	if _, cmd := m.Update(currentProjectCmd()); cmd != nil {
+		t.Fatalf("current project update command = %v, want nil", cmd)
+	}
+	if m.usageStats.projectReport == nil {
+		t.Fatal("current project report = nil")
+	}
+	if m.usageStats.projectReport.ProjectPath != projectB {
+		t.Fatalf("project report path = %q, want current project %q", m.usageStats.projectReport.ProjectPath, projectB)
+	}
+}
+
+func TestStaleGlobalStatsResultIsIgnoredAfterReopen(t *testing.T) {
+	m := newUsageReportTestModel(t)
+	m.openUsageStats()
+	scopeKey := tea.KeyPressMsg(tea.Key{Text: "s"})
+	_ = m.handleUsageStatsKey(scopeKey)
+	oldGlobalCmd := m.handleUsageStatsKey(scopeKey)
+	if oldGlobalCmd == nil {
+		t.Fatal("initial global load command = nil")
+	}
+	oldResult := oldGlobalCmd()
+	oldSeq := m.usageStats.globalLoadSeq
+
+	m.closeUsageStats()
+	m.openUsageStats()
+	if m.usageStats.globalLoadSeq == oldSeq {
+		t.Fatalf("global load sequence = %d after reopen, want invalidated sequence", m.usageStats.globalLoadSeq)
+	}
+	if _, cmd := m.Update(oldResult); cmd != nil {
+		t.Fatalf("stale global result update command = %v, want nil", cmd)
+	}
+	if m.usageStats.globalReport != nil || m.usageStats.globalLoadErr != "" {
+		t.Fatalf("stale global report/error = %+v/%q, want no cached result", m.usageStats.globalReport, m.usageStats.globalLoadErr)
+	}
+}
+
+func TestUsageStatsLoadsAndDisplaysCapturedSource(t *testing.T) {
+	otherRoot := t.TempDir()
+	t.Setenv("CHORD_SESSIONS_DIR", otherRoot)
+	projectRoot := t.TempDir()
+	startup := config.PathLocator{SessionsRoot: t.TempDir()}
+	project, err := startup.LocateProject(projectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := analytics.NewUsageLedger(filepath.Join(project.ProjectSessionsDir, "session"), projectRoot)
+	if err := ledger.AppendEvent(analytics.UsageEvent{SelectedModelRef: "sample/test-model", UsageRaw: analytics.UsageSnapshot{InputTokens: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []statsScope{statsScopeProject, statsScopeGlobal} {
+		t.Run(scope.label(), func(t *testing.T) {
+			m := NewModel(&sessionControlAgent{contentRoot: projectRoot})
+			m.SetUsageStatsPathLocator(startup)
+			m.openUsageStats()
+			m.usageStats.scope = scope
+			cmd := m.reloadUsageStatsReport()
+			m.SetUsageStatsPathLocator(config.PathLocator{SessionsRoot: otherRoot})
+			m.Update(cmd())
+			want := startup.SessionsRoot
+			if scope == statsScopeProject {
+				want = project.ProjectSessionsDir
+			}
+			lines := strings.Join(m.aggregateUsageStatsLines(100), "\n")
+			if !strings.Contains(lines, "Calls: 1") || !strings.Contains(lines, "Source: "+want) || strings.Contains(lines, otherRoot) {
+				t.Fatalf("overview = %s, want one call from %q", lines, want)
+			}
+		})
+	}
+}
+
+func TestUsageStatsGlobalPanesShowPartialResults(t *testing.T) {
+	m := NewModel(&sessionControlAgent{})
+	m.openUsageStats()
+	m.usageStats.scope = statsScopeGlobal
+	report := &analytics.UsageReport{SkippedSessionCount: 2, SkippedProjectCount: 1}
+	m.usageStats.globalReport = report
+	for _, count := range []int{0, 1} {
+		report.SessionCount = count
+		for _, view := range m.currentUsageStatsViews() {
+			m.usageStats.view = view
+			lines := strings.Join(m.aggregateUsageStatsLines(100), "\n")
+			if !strings.Contains(lines, "Partial results. Skipped sessions: 2; skipped projects: 1.") {
+				t.Errorf("view %s, sessions %d: missing partial result warning in %s", view.label(), count, lines)
+			}
+			if view == statsViewOverview && count == 0 && strings.Contains(lines, "No global usage") {
+				t.Errorf("overview claims no global usage despite skipped sessions: %s", lines)
+			}
+		}
 	}
 }
 

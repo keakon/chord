@@ -263,10 +263,22 @@ func (m *Model) handleSessionSummaryDetailsLoaded(msg sessionSummaryDetailsLoade
 }
 
 func (m *Model) handleProjectUsageLoaded(msg projectUsageLoadedMsg) tea.Cmd {
-	if m.usageStats.rangeFilter != msg.rangeFilter {
+	if m.usageStats.projectLoadSeq != msg.seq {
 		return nil
 	}
 	m.usageStats.projectLoading = false
+	if msg.projectRoot != m.usageStatsContentRoot() {
+		if m.usageStats.scope == statsScopeProject {
+			return m.reloadProjectUsageReport()
+		}
+		return nil
+	}
+	if m.usageStats.rangeFilter != msg.rangeFilter {
+		if m.usageStats.scope == statsScopeProject {
+			return m.reloadProjectUsageReport()
+		}
+		return nil
+	}
 	if msg.err != nil {
 		m.usageStats.projectReport = nil
 		m.usageStats.projectLoadErr = msg.err.Error()
@@ -275,6 +287,29 @@ func (m *Model) handleProjectUsageLoaded(msg projectUsageLoadedMsg) tea.Cmd {
 	}
 	m.usageStats.projectReport = msg.report
 	m.usageStats.projectLoadErr = ""
+	m.invalidateUsageStatsCache()
+	return nil
+}
+
+func (m *Model) handleGlobalUsageLoaded(msg globalUsageLoadedMsg) tea.Cmd {
+	if m.usageStats.globalLoadSeq != msg.seq {
+		return nil
+	}
+	m.usageStats.globalLoading = false
+	if m.usageStats.rangeFilter != msg.rangeFilter {
+		if m.usageStats.scope == statsScopeGlobal {
+			return m.reloadGlobalUsageReport()
+		}
+		return nil
+	}
+	if msg.err != nil {
+		m.usageStats.globalReport = nil
+		m.usageStats.globalLoadErr = msg.err.Error()
+		m.invalidateUsageStatsCache()
+		return nil
+	}
+	m.usageStats.globalReport = msg.report
+	m.usageStats.globalLoadErr = ""
 	m.invalidateUsageStatsCache()
 	return nil
 }

@@ -44,8 +44,12 @@ func (m *Model) usageStatsHint() string {
 		return hintLine(hint("Tab", "view"), hint("s", "scope"), hint("j/k", "scroll"), hint("Esc", "close"))
 	}
 	chips := []hintChip{hint("Tab/Shift+Tab", "view"), hint("s", "scope")}
-	if m.usageStats.scope == statsScopeProject {
-		if m.usageStats.projectLoadErr != "" && m.usageStats.projectReport == nil {
+	if m.usageStats.scope != statsScopeSession {
+		loadErr, report := m.usageStats.projectLoadErr, m.usageStats.projectReport
+		if m.usageStats.scope == statsScopeGlobal {
+			loadErr, report = m.usageStats.globalLoadErr, m.usageStats.globalReport
+		}
+		if loadErr != "" && report == nil {
 			chips = append(chips, hint("r", "retry"))
 		} else {
 			chips = append(chips, hint("r", "range"))
@@ -59,7 +63,7 @@ func (m *Model) usageStatsHint() string {
 
 func (m *Model) renderUsageStatsScopeTabs() string {
 	parts := []string{currentStyles.StatsTabLabelStyle.Render("Scope")}
-	for _, scope := range []statsScope{statsScopeSession, statsScopeProject} {
+	for _, scope := range []statsScope{statsScopeSession, statsScopeProject, statsScopeGlobal} {
 		parts = append(parts, m.renderUsageStatsTab(scope.label(), scope == m.usageStats.scope))
 	}
 	return strings.Join(parts, " ")

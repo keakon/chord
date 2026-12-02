@@ -109,6 +109,9 @@ func (f tuiProgramFactory) build(ac *AppContext) (tuiProgramPlan, error) {
 	tuiModel.ApplyCadenceProfileFromEnv()
 	if ac != nil {
 		tuiModel.SetInstanceID(ac.InstanceID)
+		if ac.PathLocator != nil {
+			tuiModel.SetUsageStatsPathLocator(*ac.PathLocator)
+		}
 		tuiModel.SetTakeoverHandler(func(ctx context.Context, sid string, timeout *time.Duration) (recovery.SessionPauseStatus, error) {
 			loc, err := locateTakeover(ctx, ac.ContentRoot, sid)
 			if err != nil {

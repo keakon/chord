@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/analytics"
-	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/tui/overlaylist"
 )
 
@@ -21,7 +20,7 @@ func (m *Model) usageStatsLines(width int) []string {
 		m.renderUsageStatsScopeTabs(),
 		m.renderUsageStatsViewTabs(),
 	}
-	if m.usageStats.scope == statsScopeProject {
+	if m.usageStats.scope != statsScopeSession {
 		lines = append(lines, m.renderUsageStatsRangeTabs())
 	}
 	lines = append(lines, "")
@@ -35,8 +34,8 @@ func (m *Model) usageStatsLines(width int) []string {
 
 func (m *Model) usageStatsContentLines(width int) []string {
 	switch m.usageStats.scope {
-	case statsScopeProject:
-		return m.projectUsageStatsLines(width)
+	case statsScopeProject, statsScopeGlobal:
+		return m.aggregateUsageStatsLines(width)
 	default:
 		return m.sessionUsageStatsLines(width)
 	}
@@ -108,39 +107,52 @@ func formatCompactionLifecycleSummary(lifecycle map[string]int64) string {
 	return strings.Join(parts, ", ")
 }
 
-func (m *Model) projectUsageStatsLines(width int) []string {
-	titlePrefix := "Project "
+func (m *Model) aggregateUsageStatsLines(width int) []string {
+	title := currentStyles.DialogTitleStyle.Render(m.usageStats.scope.label() + " " + m.usageStats.view.label())
+	var loading bool
+	var loadErr string
+	var report *analytics.UsageReport
+	if m.usageStats.scope == statsScopeGlobal {
+		loading = m.usageStats.globalLoading
+		loadErr = m.usageStats.globalLoadErr
+		report = m.usageStats.globalReport
+	} else {
+		loading = m.usageStats.projectLoading
+		loadErr = m.usageStats.projectLoadErr
+		report = m.usageStats.projectReport
+	}
 	switch {
-	case m.usageStats.projectLoading:
+	case loading:
 		return []string{
-			currentStyles.DialogTitleStyle.Render(titlePrefix + m.usageStats.view.label()),
-			currentStyles.DimStyle.Render("Loading project statistics..."),
+			title,
+			currentStyles.DimStyle.Render(fmt.Sprintf("Loading %s statistics...", strings.ToLower(m.usageStats.scope.label()))),
 		}
-	case m.usageStats.projectLoadErr != "":
+	case loadErr != "":
 		return []string{
-			currentStyles.DialogTitleStyle.Render(titlePrefix + m.usageStats.view.label()),
-			currentStyles.ErrorStyle.Render(fmt.Sprintf("Failed to load project statistics: %s", m.usageStats.projectLoadErr)),
+			title,
+			currentStyles.ErrorStyle.Render(fmt.Sprintf("Failed to load %s statistics: %s", strings.ToLower(m.usageStats.scope.label()), loadErr)),
 			currentStyles.DimStyle.Render("Press r to retry."),
 		}
-	case m.usageStats.projectReport == nil:
+	case report == nil:
 		return []string{
-			currentStyles.DialogTitleStyle.Render(titlePrefix + m.usageStats.view.label()),
-			currentStyles.DimStyle.Render("Project statistics unavailable."),
+			title,
+			currentStyles.DimStyle.Render(fmt.Sprintf("%s statistics unavailable.", m.usageStats.scope.label())),
 		}
 	}
 
-	report := m.usageStats.projectReport
+	lines := []string{title}
+	partial := report.SkippedSessionCount > 0 || report.SkippedProjectCount > 0
+	if partial {
+		lines = append(lines, currentStyles.DimStyle.Render(fmt.Sprintf("Partial results. Skipped sessions: %d; skipped projects: %d.", report.SkippedSessionCount, report.SkippedProjectCount)))
+	}
 	switch m.usageStats.view {
 	case statsViewModels:
-		lines := []string{currentStyles.DialogTitleStyle.Render(titlePrefix + "Models")}
-		lines = append(lines, renderUsageModels(
+		return append(lines, renderUsageModels(
 			usageRefAggregateItemsByUsage(report.ByModelRef, func(key string) string { return key }, true),
 			width,
 		)...)
-		return lines
 	case statsViewAgents:
-		lines := []string{currentStyles.DialogTitleStyle.Render(titlePrefix + "Agents")}
-		lines = append(lines, renderUsageTable(
+		return append(lines, renderUsageTable(
 			[]overlaylist.Column{
 				{Title: "Agent", Width: 0, Align: 0},
 				{Title: "Calls", Width: 6, Align: 1},
@@ -156,10 +168,8 @@ func (m *Model) projectUsageStatsLines(width int) []string {
 			}, false),
 			width,
 		)...)
-		return lines
 	case statsViewDates:
-		lines := []string{currentStyles.DialogTitleStyle.Render(titlePrefix + "Dates")}
-		lines = append(lines, renderUsageTable(
+		return append(lines, renderUsageTable(
 			[]overlaylist.Column{
 				{Title: "Date", Width: 10, Align: 0},
 				{Title: "Calls", Width: 6, Align: 1},
@@ -170,42 +180,30 @@ func (m *Model) projectUsageStatsLines(width int) []string {
 			usageDateAggregateItems(report.ByDate, func(key string) string { return key }),
 			width,
 		)...)
-		return lines
 	default:
 		if report.SessionCount == 0 {
-			return []string{
-				currentStyles.DialogTitleStyle.Render(titlePrefix + "Overview"),
-				currentStyles.DimStyle.Render(fmt.Sprintf("No project usage found for %s.", report.Range.Label())),
+			message := fmt.Sprintf("No %s usage found for %s.", strings.ToLower(m.usageStats.scope.label()), report.Range.Label())
+			if partial {
+				message = fmt.Sprintf("No usage found in readable sessions for %s.", report.Range.Label())
 			}
+			lines = append(lines, currentStyles.DimStyle.Render(message))
+		} else {
+			lines = append(lines,
+				fmt.Sprintf("Range: %s", report.Range.Label()),
+				fmt.Sprintf("Sessions: %d    Active days: %d", report.SessionCount, report.ActiveDays),
+				fmt.Sprintf("Calls: %d", report.UsageTotal.LLMCalls),
+				fmt.Sprintf("Input: %s    Output: %s", formatUsageTokens(analytics.FullInputTokens(report.UsageTotal.InputTokens, report.UsageTotal.CacheReadTokens, report.UsageTotal.CacheWriteTokens)), formatUsageTokens(report.UsageTotal.OutputTokens)),
+				fmt.Sprintf("Cache R: %s    Cache W: %s", formatUsageTokens(report.UsageTotal.CacheReadTokens), formatUsageTokens(report.UsageTotal.CacheWriteTokens)),
+				fmt.Sprintf("Reasoning: %s    Cost: %s", formatUsageTokens(report.UsageTotal.ReasoningTokens), formatCost(report.UsageTotal.TotalCost)),
+				fmt.Sprintf("First active: %s", formatUsageTime(report.FirstEventAt)),
+				fmt.Sprintf("Last active: %s", formatUsageTime(report.LastEventAt)),
+			)
 		}
-		return []string{
-			currentStyles.DialogTitleStyle.Render(titlePrefix + "Overview"),
-			fmt.Sprintf("Range: %s", report.Range.Label()),
-			fmt.Sprintf("Sessions: %d    Active days: %d", report.SessionCount, report.ActiveDays),
-			fmt.Sprintf("Calls: %d", report.UsageTotal.LLMCalls),
-			fmt.Sprintf("Input: %s    Output: %s", formatUsageTokens(analytics.FullInputTokens(report.UsageTotal.InputTokens, report.UsageTotal.CacheReadTokens, report.UsageTotal.CacheWriteTokens)), formatUsageTokens(report.UsageTotal.OutputTokens)),
-			fmt.Sprintf("Cache R: %s    Cache W: %s", formatUsageTokens(report.UsageTotal.CacheReadTokens), formatUsageTokens(report.UsageTotal.CacheWriteTokens)),
-			fmt.Sprintf("Reasoning: %s    Cost: %s", formatUsageTokens(report.UsageTotal.ReasoningTokens), formatCost(report.UsageTotal.TotalCost)),
-			fmt.Sprintf("First active: %s", formatUsageTime(report.FirstEventAt)),
-			fmt.Sprintf("Last active: %s", formatUsageTime(report.LastEventAt)),
-			currentStyles.DimStyle.Render(fmt.Sprintf("Source: %s", usageStatsProjectSourceHint(m.usageStatsContentRoot()))),
+		if report.SourceDir != "" {
+			lines = append(lines, currentStyles.DimStyle.Render("Source: "+report.SourceDir))
 		}
+		return lines
 	}
-}
-
-func usageStatsProjectSourceHint(projectRoot string) string {
-	locator, err := config.DefaultPathLocator()
-	if err != nil {
-		return "sessions"
-	}
-	if strings.TrimSpace(projectRoot) == "" {
-		return locator.SessionsRoot
-	}
-	pl, err := locator.LocateProject(projectRoot)
-	if err != nil {
-		return locator.SessionsRoot
-	}
-	return pl.ProjectSessionsDir
 }
 
 func formatUsageTime(t time.Time) string {
