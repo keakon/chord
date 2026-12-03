@@ -660,6 +660,7 @@ Currently supported:
 Common actions:
 
 - `Ctrl+V` or `Alt+V` in the main composer: asynchronously read an image or PDF from the system clipboard. PNG/JPEG are accepted directly; WebP/GIF/BMP/TIFF are normalized to PNG or JPEG and scaled down to 2000px on the longest edge (animated WebP/GIF/TIFF use their first frame; HEIC/HEIF/AVIF/SVG are rejected with a conversion hint). Images get an inline placeholder such as `[image1.png]`; PDFs are added as file attachments. Pressing Enter while the read is pending asks you to wait, so an immediate submit cannot lose the attachment. Use `Alt+V` in Windows Terminal and WSL sessions hosted by it.
+- Chord numbers images in the order they appear in each message. A vision model receives `[image1]` immediately before the first image, `[image2]` before the second, and so on. In the transcript, each label appears where you placed the image and beside its preview, including after you reopen the session.
 - `Cmd+V`, right-click paste, menu paste, and other terminal paste events: paste text only and never inspect clipboard attachments.
 - `Cmd+V` in confirmation-dialog text fields: paste text only.
 - Inline image attachments are capped at 5 per composer message

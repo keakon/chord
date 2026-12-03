@@ -344,15 +344,18 @@ func TestPasteImageAfterPDFUsesNextInlineImageOrdinal(t *testing.T) {
 	if len(pastes) != 1 || pastes[0].RawContent != composer.ImagePlaceholder(1) {
 		t.Fatalf("inline image paste = %#v, want image1 placeholder", pastes)
 	}
-	parts := interleaveAttachments([]message.ContentPart{{Type: "text", Text: composer.ImagePlaceholder(1), DisplayText: "[image1.png]", InlineToken: composer.InlineImageTokenMarker}}, m.attachments)
-	if len(parts) != 2 {
-		t.Fatalf("interleaved parts len = %d, want 2", len(parts))
+	parts := interleaveAttachments([]message.ContentPart{{Type: "text", Text: composer.ImagePlaceholder(1), DisplayText: "[image1.png]", InlineToken: message.InlineImageTokenMarker}}, m.attachments)
+	if len(parts) != 3 {
+		t.Fatalf("interleaved parts len = %d, want 3", len(parts))
 	}
-	if parts[0].Type != "image" || parts[0].FileName != "image1.png" {
-		t.Fatalf("parts[0] = %#v, want inline image1.png", parts[0])
+	if parts[0].Type != message.ContentPartText || parts[0].Text != "[image1]" {
+		t.Fatalf("parts[0] = %#v, want inline image label [image1]", parts[0])
 	}
-	if parts[1].Type != "pdf" || parts[1].FileName != "report.pdf" {
-		t.Fatalf("parts[1] = %#v, want appended report.pdf", parts[1])
+	if parts[1].Type != message.ContentPartImage || parts[1].FileName != "image1.png" {
+		t.Fatalf("parts[1] = %#v, want inline image1.png", parts[1])
+	}
+	if parts[2].Type != message.ContentPartPDF || parts[2].FileName != "report.pdf" {
+		t.Fatalf("parts[2] = %#v, want appended report.pdf", parts[2])
 	}
 }
 
@@ -394,13 +397,16 @@ func TestInsertAttachClipboardBlocksSubmitUntilImageReady(t *testing.T) {
 		t.Fatalf("SubmitUserInput() calls after completion = %d, want 1", got)
 	}
 	parts := backend.submittedInputs[0].Parts
-	if len(parts) != 1 {
-		t.Fatalf("sent parts = %#v, want single image part", parts)
+	if len(parts) != 2 {
+		t.Fatalf("sent parts = %#v, want image label and image", parts)
 	}
-	if got := parts[0].Type; got != "image" {
+	if parts[0].Type != message.ContentPartText || parts[0].Text != "[image1]" {
+		t.Fatalf("sent label = %#v, want [image1]", parts[0])
+	}
+	if got := parts[1].Type; got != "image" {
 		t.Fatalf("sent part type = %q, want image", got)
 	}
-	if got := parts[0].MimeType; got != "image/png" {
+	if got := parts[1].MimeType; got != "image/png" {
 		t.Fatalf("sent image mime = %q, want image/png", got)
 	}
 	if got := len(m.attachments); got != 0 {
@@ -1085,58 +1091,48 @@ func TestHandleNormalKeyYyIgnoresMouseSelectionAndCopiesFocusedImageCard(t *test
 	ApplyTheme(uitheme.Default())
 	m := NewModelWithSize(nil, 80, 24)
 	m.mode = ModeNormal
-	block := &Block{
-		ID:      1,
-		Type:    BlockUser,
-		Content: "caption text",
-		ImageParts: []BlockImagePart{{
-			FileName:        "image1.jpg",
-			RenderStartLine: 4,
-			RenderEndLine:   6,
-		}},
+	const body = "Compare [image1] with the description.\nKeep this line too."
+	block := &Block{ID: 1, Type: BlockUser, Content: body, ImageCount: 1,
+		ImageParts: []BlockImagePart{{FileName: "image1.png"}},
 	}
 	m.viewport.AppendBlock(block)
 	m.focusedBlockID = 1
 	m.refreshBlockFocus()
-	m.mouseSelection = viewportSelection{
+	block.Render(m.viewport.width, "")
+	imageLine := block.ImageParts[0].RenderStartLine
+	selection := viewportSelection{
 		active: true,
-		rangeValue: SelectionRange{StartBlockID: 1, StartLine: 4,
-			EndBlockID: 1, EndLine: 4, EndCol: 10},
+		rangeValue: SelectionRange{StartBlockID: 1, StartLine: imageLine,
+			EndBlockID: 1, EndLine: imageLine, EndCol: 10},
 	}
-
-	if cmd := m.handleNormalKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'})); cmd == nil {
-		t.Fatal("first y of yy should start chord command")
-	}
-	if !m.chord.active() || m.chord.op != chordY {
-		t.Fatal("expected first y of yy to start chordY")
-	}
-	if !m.hasMouseSelection() {
-		t.Fatal("expected first y of yy to preserve mouse selection until second y")
-	}
-
-	cmd := m.handleNormalKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
-	if cmd == nil {
-		t.Fatal("second y of yy should return clipboard command")
-	}
-	msg := cmd()
-	v := reflect.ValueOf(msg)
-	if v.Kind() != reflect.Slice || v.Len() != 2 {
-		t.Fatalf("yy clipboard command msg = %T, want 2-command sequence", msg)
-	}
-	second := v.Index(1).Call(nil)[0].Interface().(clipboardWriteResultMsg)
-	if second.success != "Message card copied to clipboard" {
-		t.Fatalf("yy clipboard success = %q, want %q", second.success, "Message card copied to clipboard")
-	}
-
-	want := blockCopyBody(block)
-	if copied != want {
-		t.Fatalf("yy copied = %q, want %q", copied, want)
-	}
-	if strings.HasPrefix(copied, "User:") {
-		t.Fatalf("yy copied a role label the rendered card never shows: %q", copied)
-	}
-	if m.hasMouseSelection() {
-		t.Fatal("second y of yy must clear the pending mouse selection so a text selection cannot divert a later copy")
+	const preview = "[image: image1.png]"
+	y := tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'})
+	for _, fast := range []bool{true, false} {
+		m.mouseSelection = selection
+		first := m.handleNormalKey(y)
+		if first == nil || m.chord.op != chordY {
+			t.Fatal("first y must accept a second y after copying the selection")
+		}
+		batch := first().(tea.BatchMsg)
+		seq := reflect.ValueOf(batch[1]())
+		if fast && m.handleNormalKey(y) != nil {
+			t.Fatal("second y must wait for the pending selection write")
+		}
+		clipboardCopyResult(t, seq.Index(0).Interface().(tea.Cmd))
+		if copied != preview || m.hasMouseSelection() {
+			t.Fatalf("single y copied %q, want only the selected preview", copied)
+		}
+		card := applyTestCmd(t, &m, seq.Index(1).Interface().(tea.Cmd))
+		if !fast {
+			if card != nil {
+				t.Fatal("selection completion alone must not copy the card")
+			}
+			card = m.handleNormalKey(y)
+		}
+		clipboardCopyResult(t, card)
+		if want := body + "\n\n" + preview; copied != want {
+			t.Fatalf("yy copied %q, want %q (fast=%t)", copied, want, fast)
+		}
 	}
 }
 

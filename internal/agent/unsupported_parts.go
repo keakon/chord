@@ -87,18 +87,8 @@ func (g *toastGate) first(modelName, category, summary string) bool {
 	return true
 }
 
-// droppedSummary normalizes a list of dropped modality names ("image"/"pdf")
-// into the same summary form used by unsupportedPartCounts.summary, so all
-// call sites share one dedup key for the same fact.
-func droppedSummary(dropped []string) string {
-	counts := unsupportedPartCounts{}
-	for _, d := range dropped {
-		switch d {
-		case "image":
-			counts.Images++
-		case "pdf":
-			counts.PDFs++
-		}
-	}
-	return counts.summary()
+func filterUserInputParts(content string, parts []message.ContentPart, client inputCapability) (message.Message, unsupportedPartCounts) {
+	msg := message.Message{Role: message.RoleUser, Content: content, Parts: parts}
+	filtered, dropped := msg.WithoutUnsupportedParts(client.SupportsInput("image"), client.SupportsInput("pdf"))
+	return filtered, unsupportedPartCounts(dropped)
 }

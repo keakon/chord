@@ -76,13 +76,9 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) tea.Cmd {
 	if m.chord.op != chordNone {
 		count := m.chordCountOr(1)
 		switch m.chord.op {
-		case chordG:
-			if keyMatches(key, m.keyMap.ScrollToTopSeq) {
-				m.clearChordState()
-				return m.jumpToVisibleBlockOrdinal(count)
-			}
 		case chordY:
 			if key == "y" {
+				selection := m.chord.selectionYank
 				m.clearMouseSelection()
 				m.clearChordState()
 				if m.focusedBlockID < 0 {
@@ -91,7 +87,23 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) tea.Cmd {
 				if count > 1 {
 					return m.copyFocusedBlocks(count)
 				}
-				return m.copyFocusedBlock()
+				copyCard := m.copyFocusedBlock()
+				if selection != nil && !selection.finished {
+					selection.copyCard = copyCard
+					return nil
+				}
+				return copyCard
+			}
+			if m.chord.selectionYank != nil {
+				m.clearChordState()
+			} else {
+				m.clearChordState()
+				return nil
+			}
+		case chordG:
+			if keyMatches(key, m.keyMap.ScrollToTopSeq) {
+				m.clearChordState()
+				return m.jumpToVisibleBlockOrdinal(count)
 			}
 		case chordD:
 			if key == "d" {
@@ -237,7 +249,13 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) tea.Cmd {
 			text := m.viewport.ExtractSelectionText(m.mouseSelectionRange())
 			if text != "" {
 				m.clearMouseSelection()
-				return writeClipboardCmd(text, "Selection copied to clipboard")
+				timeout := m.startChordOp(chordY)
+				selection := &selectionYankFinishedMsg{}
+				m.chord.selectionYank = selection
+				return tea.Batch(timeout, tea.Sequence(
+					writeClipboardCmd(text, "Selection copied to clipboard"),
+					func() tea.Msg { return selection },
+				))
 			}
 		}
 		if m.focusedBlockID < 0 {

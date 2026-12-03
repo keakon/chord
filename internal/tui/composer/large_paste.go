@@ -10,8 +10,6 @@ import (
 
 const largePasteInlineMaxLines = 10
 
-const InlineImageTokenMarker = "image"
-
 type TokenKind string
 
 const (
@@ -95,7 +93,7 @@ func copyInlineLargePastes(src []Token) []Token {
 func inlineTokenMarker(kind TokenKind) string {
 	switch kind {
 	case TokenImage:
-		return InlineImageTokenMarker
+		return message.InlineImageTokenMarker
 	default:
 		return ""
 	}
@@ -103,10 +101,10 @@ func inlineTokenMarker(kind TokenKind) string {
 
 func inlineTokenKindFromContentPart(part message.ContentPart) TokenKind {
 	switch {
-	case part.InlineToken == InlineImageTokenMarker:
+	case part.InlineToken == message.InlineImageTokenMarker:
 		return TokenImage
 	case part.DisplayText == InlineImagePlaceholderDisplay:
-		if _, ok := InlineImagePlaceholderIndex(part.Text); ok {
+		if _, ok := message.InlineImagePlaceholderIndex(part.Text); ok {
 			return TokenImage
 		}
 	}
@@ -114,73 +112,90 @@ func inlineTokenKindFromContentPart(part message.ContentPart) TokenKind {
 }
 
 func DisplayTextFromParts(parts []message.ContentPart, fallback string) string {
-	if len(parts) == 0 {
-		return fallback
-	}
-	var b strings.Builder
-	for _, part := range parts {
-		if part.Type != message.ContentPartText || message.IsFileRefContent(part.Text) {
-			continue
-		}
-		if part.DisplayText != "" {
-			b.WriteString(part.DisplayText)
-			continue
-		}
-		b.WriteString(part.Text)
-	}
-	if b.Len() == 0 {
-		return fallback
-	}
-	return b.String()
+	text, _ := DisplayTextAndInlinePastes(parts, fallback)
+	return text
 }
 
-func inlineLargePastesFromParts(parts []message.ContentPart) []Token {
+// DisplayTextAndInlinePastes rebuilds composer display text and inline token
+// metadata from submitted message parts. A structural [imageN] label is
+// consumed together with the image part immediately after it, so the pair is
+// represented by exactly one composer image token; literal text that happens to
+// look like a reference label is left untouched.
+func DisplayTextAndInlinePastes(parts []message.ContentPart, fallback string) (string, []Token) {
 	if len(parts) == 0 {
-		return nil
+		return fallback, nil
 	}
 	var (
-		out        []Token
-		offset     int
-		nextSeq    = 1
-		imageIndex = 1
+		b            strings.Builder
+		out          []Token
+		offset       int
+		nextSeq      = 1
+		imageOrdinal int
+		pdfOrdinal   int
 	)
-	for _, part := range parts {
+	appendText := func(text string) {
+		b.WriteString(text)
+		offset += len([]rune(text))
+	}
+	appendImage := func(part message.ContentPart) {
+		imageOrdinal++
+		display := binaryPartReferenceText(part, imageOrdinal)
+		token := newInlineImagePlaceholder(imageOrdinal, display)
+		token.Start = offset
+		token.End = offset + len([]rune(display))
+		out = append(out, *token)
+		appendText(display)
+	}
+	for i := 0; i < len(parts); i++ {
+		part := parts[i]
+		if part.IsImageReferenceLabel() {
+			if i+1 < len(parts) && parts[i+1].Type == message.ContentPartImage {
+				appendImage(parts[i+1])
+				i++
+				continue
+			}
+			appendText(part.Text)
+			continue
+		}
 		switch {
 		case part.Type == message.ContentPartImage:
-			token := newInlineImagePlaceholder(imageIndex, binaryPartReferenceText(part, imageIndex))
-			displayRunes := []rune(token.DisplayText)
-			token.Start = offset
-			token.End = offset + len(displayRunes)
-			out = append(out, *token)
-			offset += len(displayRunes)
-			imageIndex++
+			appendImage(part)
+		case part.Type == message.ContentPartPDF:
+			pdfOrdinal++
+			appendText(binaryPartReferenceText(part, pdfOrdinal))
 		case part.Type != message.ContentPartText || message.IsFileRefContent(part.Text):
 			continue
 		case inlineTokenKindFromContentPart(part) == TokenImage:
-			displayText := part.DisplayText
-			if displayText == "" || displayText == InlineImagePlaceholderDisplay {
-				displayText = part.Text
+			display := part.DisplayText
+			if display == "" || display == InlineImagePlaceholderDisplay {
+				display = part.Text
 			}
-			token := newInlineImagePlaceholder(imageIndex, displayText)
-			displayRunes := []rune(token.DisplayText)
+			raw := part.Text
+			if _, ok := message.InlineImagePlaceholderIndex(raw); !ok {
+				raw = ImagePlaceholder(imageOrdinal + 1)
+			}
+			imageOrdinal++
+			token := Token{Kind: TokenImage, RawContent: raw, DisplayText: display}
 			token.Start = offset
-			token.End = offset + len(displayRunes)
-			out = append(out, *token)
-			offset += len(displayRunes)
-			imageIndex++
+			token.End = offset + len([]rune(display))
+			out = append(out, token)
+			appendText(display)
 		case part.DisplayText == "":
-			offset += len([]rune(part.Text))
+			appendText(part.Text)
 		default:
 			token := Token{Seq: nextSeq, Kind: TokenPaste, RawContent: part.Text, DisplayText: part.DisplayText}
-			displayRunes := []rune(token.DisplayText)
 			token.Start = offset
-			token.End = offset + len(displayRunes)
+			token.End = offset + len([]rune(token.DisplayText))
 			out = append(out, token)
-			offset += len(displayRunes)
+			appendText(token.DisplayText)
 			nextSeq++
 		}
 	}
-	return out
+	text := b.String()
+	if text == "" {
+		text = fallback
+	}
+	return text, out
 }
 
 func contentPartsWithInlinePastes(display string, pastes []Token) []message.ContentPart {
@@ -213,38 +228,4 @@ func contentPartsWithInlinePastes(display string, pastes []Token) []message.Cont
 		return nil
 	}
 	return parts
-}
-
-func DisplayTextAndInlinePastes(parts []message.ContentPart, fallback string) (string, []Token) {
-	if len(parts) == 0 {
-		return fallback, nil
-	}
-	var (
-		b             strings.Builder
-		binaryOrdinal = 1
-	)
-	for _, part := range parts {
-		switch {
-		case part.IsBinary():
-			b.WriteString(binaryPartReferenceText(part, binaryOrdinal))
-			binaryOrdinal++
-		case part.Type != message.ContentPartText || message.IsFileRefContent(part.Text):
-			continue
-		case inlineTokenKindFromContentPart(part) == TokenImage:
-			if part.DisplayText != "" {
-				b.WriteString(part.DisplayText)
-			} else {
-				b.WriteString(part.Text)
-			}
-		case part.DisplayText != "":
-			b.WriteString(part.DisplayText)
-		default:
-			b.WriteString(part.Text)
-		}
-	}
-	text := b.String()
-	if text == "" {
-		text = fallback
-	}
-	return text, inlineLargePastesFromParts(parts)
 }

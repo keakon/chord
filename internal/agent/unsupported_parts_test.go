@@ -50,21 +50,25 @@ func TestToastGateFallsBackToPlaceholderForEmptyModelName(t *testing.T) {
 	}
 }
 
-func TestDroppedSummaryNormalizes(t *testing.T) {
-	if got := droppedSummary(nil); got != "" {
-		t.Fatalf("droppedSummary(nil) = %q, want empty", got)
+func TestAgentsFilterUnsupportedLabeledImage(t *testing.T) {
+	a := newReadyTestMainAgent(t)
+	s := &SubAgent{parent: a, llmClient: a.llmClient, modelName: a.modelName}
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "[image1]", InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", FileName: "screen.png"},
 	}
-	if got := droppedSummary([]string{"image"}); got != "image" {
-		t.Fatalf("droppedSummary([image]) = %q, want image", got)
-	}
-	if got := droppedSummary([]string{"image", "pdf"}); got != "image/PDF" {
-		t.Fatalf("droppedSummary([image pdf]) = %q, want image/PDF", got)
-	}
-	if got := droppedSummary([]string{"image", "image", "pdf"}); got != "image/PDF" {
-		t.Fatalf("droppedSummary(duplicates) = %q, want image/PDF", got)
-	}
-	if got := droppedSummary([]string{"unknown"}); got != "" {
-		t.Fatalf("droppedSummary([unknown]) = %q, want empty", got)
+	for name, filter := range map[string]func(string, []message.ContentPart) (string, []message.ContentPart){
+		"main": a.filterUnsupportedParts,
+		"sub":  s.filterUnsupportedParts,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, content := range []string{"", "[image1]", "[screen.png]"} {
+				got, kept := filter(content, parts)
+				if got != "" || len(kept) != 0 {
+					t.Fatalf("filter(%q) = %q, %+v; want no text or image", content, got, kept)
+				}
+			}
+		})
 	}
 }
 

@@ -1405,6 +1405,10 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	case clipboardWriteResultMsg:
 		return m, m.handleClipboardWriteResult(msg)
 
+	case *selectionYankFinishedMsg:
+		msg.finished = true
+		return m, msg.copyCard
+
 	case memoryPanelResultMsg:
 		return m, m.handleMemoryPanelResult(msg)
 

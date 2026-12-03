@@ -6,9 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/keakon/bubbletea/v2"
+
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tui/composer"
+	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
 // restoredQueueStub reports a pending startup resume and serves the durable
@@ -215,6 +219,71 @@ func TestRestoredSessionShowsQueuedImageAttachment(t *testing.T) {
 	_, images := queuedDraftTextAndImageCount(visible[0])
 	if images != 1 {
 		t.Fatalf("restored queued image count = %d, want 1", images)
+	}
+}
+
+func TestAttachmentsFromPartsNumbersImagesIndependentlyOfPDFs(t *testing.T) {
+	parts := []message.ContentPart{
+		{Type: message.ContentPartPDF, MimeType: "application/pdf", Data: []byte("pdf")},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("png")},
+	}
+	attachments := attachmentsFromParts(parts)
+	if len(attachments) != 2 {
+		t.Fatalf("attachmentsFromParts() = %#v, want PDF and image", attachments)
+	}
+	if got := attachments[1].FileName; got != "image1.png" {
+		t.Fatalf("image file name after PDF = %q, want image1.png", got)
+	}
+}
+
+func TestQueuedDraftRestoresImageReferenceLabelsWithoutDuplicateDisplay(t *testing.T) {
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "queued image"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("image"), FileName: "queued-image.png"},
+	}
+	draft := queuedDraftFromParts(parts)
+	if got := draft.DisplayContent; got != "queued image[queued-image.png]" {
+		t.Fatalf("draft display = %q, want the image rendered once", got)
+	}
+	if strings.Contains(draft.DisplayContent, composer.ImagePlaceholder(1)) {
+		t.Fatalf("draft display = %q, want no structural image label", draft.DisplayContent)
+	}
+	if _, images := queuedDraftTextAndImageCount(draft); images != 1 {
+		t.Fatalf("draft image count = %d, want 1", images)
+	}
+
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeNormal
+	m.queuedDrafts = []queuedDraft{draft}
+	if rendered := terminaltext.StripANSI(m.renderQueuedDrafts(80, 3)); !strings.Contains(rendered, "queued image[queued-image.png]") || strings.Contains(rendered, composer.ImagePlaceholder(1)) {
+		t.Fatalf("draft row = %q, want one image display without the structural label", rendered)
+	}
+	_ = m.loadQueuedDraftIntoComposer(draft)
+	if got := m.input.Value(); got != "queued image[queued-image.png]" {
+		t.Fatalf("composer value = %q, want one image token", got)
+	}
+	if got := m.input.InlinePastes(); len(got) != 1 || got[0].RawContent != composer.ImagePlaceholder(1) {
+		t.Fatalf("composer inline tokens = %#v, want one image token", got)
+	}
+	if got := len(m.attachments); got != 1 || m.attachments[0].FileName != "queued-image.png" {
+		t.Fatalf("composer attachments = %#v, want the queued image", m.attachments)
+	}
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if got := len(backend.submittedInputs); got != 1 {
+		t.Fatalf("SubmitUserInput() calls = %d, want 1", got)
+	}
+	sent := backend.submittedInputs[0].Parts
+	if len(sent) != 3 {
+		t.Fatalf("sent parts = %#v, want text, image reference, image", sent)
+	}
+	if sent[1].Type != message.ContentPartText || sent[1].Text != composer.ImagePlaceholder(1) || sent[1].InlineToken != message.InlineImageTokenMarker {
+		t.Fatalf("sent image reference = %#v, want [image1] with the inline marker", sent[1])
+	}
+	if sent[2].Type != message.ContentPartImage || sent[2].FileName != "queued-image.png" {
+		t.Fatalf("sent image = %#v, want the queued image", sent[2])
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -502,7 +503,12 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 				parts = []message.ContentPart{{Type: message.ContentPartText, Text: value}}
 			}
 
-			if len(m.attachments) > 0 {
+			// Manual @ image references never enter the attachment bar, so the
+			// final parts can carry images the composer attachments do not.
+			hasImageParts := slices.ContainsFunc(parts, func(part message.ContentPart) bool {
+				return part.Type == message.ContentPartImage
+			})
+			if len(m.attachments) > 0 || hasImageParts {
 				loaded := make([]Attachment, len(m.attachments))
 				for i, a := range m.attachments {
 					loaded[i] = a

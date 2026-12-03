@@ -66,7 +66,7 @@ type ContentPart struct {
 	Type        ContentPartType `json:"type"`                   // "text", "image", or "pdf"
 	Text        string          `json:"text,omitempty"`         // for type="text"
 	DisplayText string          `json:"display_text,omitempty"` // optional TUI-only summary for large hidden text parts
-	InlineToken string          `json:"inline_token,omitempty"` // optional TUI-only marker for atomic inline composer tokens
+	InlineToken string          `json:"inline_token,omitempty"` // optional TUI-only marker for atomic inline composer tokens; InlineImageTokenMarker marks image references
 	MimeType    string          `json:"mime_type,omitempty"`    // for type="image"/"pdf", e.g. "image/png" or "application/pdf"
 	Data        []byte          `json:"data,omitempty"`         // for type="image"/"pdf", raw bytes (not persisted; loaded from ImagePath)
 	ImagePath   string          `json:"image_path,omitempty"`   // for type="image"/"pdf", path to persisted file on disk

@@ -21,9 +21,17 @@ const (
 )
 
 type chordState struct {
-	count   int
-	op      chordOp
-	startAt time.Time
+	count         int
+	op            chordOp
+	startAt       time.Time
+	selectionYank *selectionYankFinishedMsg
+}
+
+// Only the event loop reads or changes these fields. If the second y arrives
+// before the selection reaches the clipboard, its card write runs afterwards.
+type selectionYankFinishedMsg struct {
+	finished bool
+	copyCard tea.Cmd
 }
 
 type chordTimeoutMsg struct {

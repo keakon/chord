@@ -72,7 +72,7 @@ func TestPathImageForegroundUsesOnlyAcceptedMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			beforeCols, beforeRows, err := imageRenderSize(part, 40, m.imageCaps)
+			beforeCols, beforeRows, err := imageRenderSize(part, 40, m.imageCaps, imageReferenceDisplayLabel(part, 40))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,7 @@ func TestPathImageForegroundUsesOnlyAcceptedMetadata(t *testing.T) {
 			_, _ = m.inlineImageRequests()
 			_ = m.visibleKittyImageIDs()
 			key, err := imageInlineCacheKey(part)
-			cols, rows, sizeErr := imageRenderSize(part, 40, m.imageCaps)
+			cols, rows, sizeErr := imageRenderSize(part, 40, m.imageCaps, imageReferenceDisplayLabel(part, 40))
 			after, present := imagePathMetadataSnapshot(part)
 			if err != nil || sizeErr != nil || key != beforeKey || cols != beforeCols || rows != beforeRows || !present || after.key != accepted.key || after.err != nil {
 				t.Fatal("foreground inspected the changed source instead of accepted metadata")

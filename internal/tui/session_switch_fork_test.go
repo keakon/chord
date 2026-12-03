@@ -267,6 +267,7 @@ func TestForkSessionEventBackfillsTextInlinePastesAndImages(t *testing.T) {
 
 	parts := []message.ContentPart{
 		{Type: "text", Text: "[Pasted text #1 +59 lines]", DisplayText: "[Pasted text #1 +59 lines]"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
 		{Type: "image", MimeType: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}, FileName: "screenshot.png"},
 	}
 
@@ -299,6 +300,7 @@ func TestForkSessionRebuildPreservesRestoredImageAttachments(t *testing.T) {
 	m.mode = ModeNormal
 
 	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
 		{Type: message.ContentPartImage, MimeType: "image/jpeg", Data: []byte("a"), FileName: "image1.jpg"},
 	}
 
@@ -401,23 +403,33 @@ func TestForkSessionEventSubmitReloadsImagePathOnlyAttachment(t *testing.T) {
 
 	parts := []message.ContentPart{
 		{Type: "text", Text: "what is this?"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
 		{Type: "image", MimeType: "image/png", ImagePath: imagePath, FileName: "screenshot.png"},
 	}
 
 	cmd := m.handleAgentEvent(agentEventMsg{event: agent.ForkSessionEvent{Parts: parts}})
 	applyTestCmd(t, &m, cmd)
+	if got := m.input.Value(); got != "what is this?[screenshot.png]" {
+		t.Fatalf("input value = %q, want one image token without the structural label", got)
+	}
+	if got := len(m.input.InlinePastes()); got != 1 {
+		t.Fatalf("inline image tokens = %d, want 1", got)
+	}
 	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 
 	if got := len(backend.submittedInputs); got != 1 {
 		t.Fatalf("SubmitUserInput() calls = %d, want 1", got)
 	}
 	sent := backend.submittedInputs[0].Parts
-	if got := len(sent); got != 2 {
-		t.Fatalf("sent parts = %d, want 2", got)
+	if got := len(sent); got != 3 {
+		t.Fatalf("sent parts = %d, want 3", got)
 	}
-	img := sent[1]
+	if sent[1].Type != message.ContentPartText || sent[1].Text != "[image1]" {
+		t.Fatalf("sent image label = %#v, want [image1]", sent[1])
+	}
+	img := sent[2]
 	if img.Type != "image" {
-		t.Fatalf("sent[1].Type = %q, want image", img.Type)
+		t.Fatalf("sent[2].Type = %q, want image", img.Type)
 	}
 	if !bytes.Equal(img.Data, imageData) {
 		t.Fatalf("sent image data = %v, want %v", img.Data, imageData)
@@ -438,6 +450,7 @@ func TestForkSessionEventSubmitRestoresImageAfterPlainTextEdit(t *testing.T) {
 	imageData := []byte{0x89, 'P', 'N', 'G'}
 	parts := []message.ContentPart{
 		{Type: "text", Text: "what is this?"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
 		{Type: "image", MimeType: "image/png", Data: imageData, FileName: "screenshot.png"},
 	}
 
@@ -453,15 +466,18 @@ func TestForkSessionEventSubmitRestoresImageAfterPlainTextEdit(t *testing.T) {
 		t.Fatalf("SubmitUserInput() calls = %d, want 1", got)
 	}
 	sent := backend.submittedInputs[0].Parts
-	if got := len(sent); got != 2 {
-		t.Fatalf("sent parts = %d, want 2", got)
+	if got := len(sent); got != 3 {
+		t.Fatalf("sent parts = %d, want 3", got)
 	}
 	if got := sent[0].Text; got != "edited what is this?" {
-		t.Fatalf("sent text = %q, want edited prompt without UI-only attachment label", got)
+		t.Fatalf("sent text = %q, want edited prompt before image reference", got)
 	}
-	img := sent[1]
+	if sent[1].Type != message.ContentPartText || sent[1].Text != "[image1]" {
+		t.Fatalf("sent image label = %#v, want [image1]", sent[1])
+	}
+	img := sent[2]
 	if img.Type != "image" {
-		t.Fatalf("sent[1].Type = %q, want image", img.Type)
+		t.Fatalf("sent[2].Type = %q, want image", img.Type)
 	}
 	if !bytes.Equal(img.Data, imageData) {
 		t.Fatalf("sent image data = %v, want %v", img.Data, imageData)
@@ -476,6 +492,7 @@ func TestForkSessionEventSubmitKeepsLiteralImageTextAfterPlainTextEdit(t *testin
 	imageData := []byte{0x89, 'P', 'N', 'G'}
 	parts := []message.ContentPart{
 		{Type: "text", Text: "literal [image] text"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
 		{Type: "image", MimeType: "image/png", Data: imageData, FileName: "screenshot.png"},
 	}
 
@@ -491,18 +508,202 @@ func TestForkSessionEventSubmitKeepsLiteralImageTextAfterPlainTextEdit(t *testin
 		t.Fatalf("SubmitUserInput() calls = %d, want 1", got)
 	}
 	sent := backend.submittedInputs[0].Parts
-	if got := len(sent); got != 2 {
-		t.Fatalf("sent parts = %d, want 2", got)
+	if got := len(sent); got != 3 {
+		t.Fatalf("sent parts = %d, want 3", got)
 	}
 	if got := sent[0].Text; got != "edited literal [image] text" {
-		t.Fatalf("sent text = %q, want literal text without UI-only attachment label", got)
+		t.Fatalf("sent text = %q, want literal text before image reference", got)
 	}
-	img := sent[1]
+	if sent[1].Type != message.ContentPartText || sent[1].Text != "[image1]" || sent[1].InlineToken != message.InlineImageTokenMarker {
+		t.Fatalf("sent image label = %#v, want [image1]", sent[1])
+	}
+	img := sent[2]
 	if img.Type != "image" {
-		t.Fatalf("sent[1].Type = %q, want image", img.Type)
+		t.Fatalf("sent[2].Type = %q, want image", img.Type)
 	}
 	if !bytes.Equal(img.Data, imageData) {
 		t.Fatalf("sent image data = %v, want %v", img.Data, imageData)
+	}
+}
+
+func TestForkSessionEventRoundTripsImageReferenceLabels(t *testing.T) {
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeNormal
+
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "first"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("one"), DataBytes: 3, FileName: "one.png"},
+		{Type: message.ContentPartText, Text: " then "},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(2), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("two"), DataBytes: 3, FileName: "two.png"},
+	}
+
+	cmd := m.handleAgentEvent(agentEventMsg{event: agent.ForkSessionEvent{Parts: parts}})
+	applyTestCmd(t, &m, cmd)
+
+	const wantDisplay = "first[one.png] then [two.png]"
+	if got := m.input.Value(); got != wantDisplay {
+		t.Fatalf("restored input value = %q, want %q", got, wantDisplay)
+	}
+	pastes := m.input.InlinePastes()
+	if len(pastes) != 2 || pastes[0].RawContent != "[image1]" || pastes[1].RawContent != "[image2]" {
+		t.Fatalf("restored inline tokens = %#v, want [image1] and [image2]", pastes)
+	}
+	if got := len(m.attachments); got != 2 {
+		t.Fatalf("restored attachments = %d, want 2", got)
+	}
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if got := len(backend.submittedInputs); got != 1 {
+		t.Fatalf("SubmitUserInput() calls = %d, want 1", got)
+	}
+	sent := backend.submittedInputs[0].Parts
+	if got := len(sent); got != 6 {
+		t.Fatalf("sent parts = %d, want 6", got)
+	}
+	for _, tc := range []struct {
+		part  message.ContentPart
+		label string
+	}{
+		{part: sent[1], label: "[image1]"},
+		{part: sent[4], label: "[image2]"},
+	} {
+		if tc.part.Type != message.ContentPartText || tc.part.Text != tc.label || tc.part.InlineToken != message.InlineImageTokenMarker {
+			t.Fatalf("sent image label = %#v, want %s with the inline marker", tc.part, tc.label)
+		}
+	}
+	if sent[2].FileName != "one.png" || sent[5].FileName != "two.png" {
+		t.Fatalf("sent images = %q, %q, want one.png then two.png", sent[2].FileName, sent[5].FileName)
+	}
+
+	// Resubmitting the restored message must reproduce the same parts.
+	m2 := NewModel(backend)
+	m2.mode = ModeNormal
+	cmd = m2.handleAgentEvent(agentEventMsg{event: agent.ForkSessionEvent{Parts: sent}})
+	applyTestCmd(t, &m2, cmd)
+	if got := m2.input.Value(); got != wantDisplay {
+		t.Fatalf("second restored input value = %q, want %q", got, wantDisplay)
+	}
+	_ = m2.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if got := len(backend.submittedInputs); got != 2 {
+		t.Fatalf("SubmitUserInput() calls = %d, want 2", got)
+	}
+	if got := backend.submittedInputs[1].Parts; !message.ContentPartsEqual(sent, got) {
+		t.Fatalf("second submit parts = %#v, want the first submit unchanged", got)
+	}
+}
+
+func TestForkSessionEventRestoreReorderedImagesRelabelsByDisplayOrder(t *testing.T) {
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeNormal
+
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "first"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("two"), FileName: "two.png"},
+		{Type: message.ContentPartText, Text: " then "},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(2), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("one"), FileName: "one.png"},
+	}
+
+	cmd := m.handleAgentEvent(agentEventMsg{event: agent.ForkSessionEvent{Parts: parts}})
+	applyTestCmd(t, &m, cmd)
+	if got := m.input.Value(); got != "first[two.png] then [one.png]" {
+		t.Fatalf("restored input value = %q, want image display order preserved", got)
+	}
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	sent := backend.submittedInputs[0].Parts
+	if len(sent) != 6 {
+		t.Fatalf("sent parts = %d, want 6", len(sent))
+	}
+	if sent[1].Text != "[image1]" || sent[2].FileName != "two.png" || sent[4].Text != "[image2]" || sent[5].FileName != "one.png" {
+		t.Fatalf("sent parts = %#v, want reference labels following display order", sent)
+	}
+}
+
+func TestForkSessionEventRestoreKeepsTypedImageReferenceText(t *testing.T) {
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeNormal
+
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "typed [image1] stays"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("one"), FileName: "one.png"},
+	}
+
+	cmd := m.handleAgentEvent(agentEventMsg{event: agent.ForkSessionEvent{Parts: parts}})
+	applyTestCmd(t, &m, cmd)
+
+	const wantDisplay = "typed [image1] stays[one.png]"
+	if got := m.input.Value(); got != wantDisplay {
+		t.Fatalf("restored input value = %q, want the typed literal before one image token", got)
+	}
+	if got := len(m.input.InlinePastes()); got != 1 {
+		t.Fatalf("restored inline tokens = %d, want 1", got)
+	}
+	if got := len(m.attachments); got != 1 {
+		t.Fatalf("restored attachments = %d, want 1", got)
+	}
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	sent := backend.submittedInputs[0].Parts
+	if got := len(sent); got != 3 {
+		t.Fatalf("sent parts = %d, want 3", got)
+	}
+	if got := sent[0].Text; got != "typed [image1] stays" {
+		t.Fatalf("sent text = %q, want the typed literal kept verbatim", got)
+	}
+	if sent[1].Text != "[image1]" || sent[1].InlineToken != message.InlineImageTokenMarker || sent[2].FileName != "one.png" {
+		t.Fatalf("sent reference = %#v then %#v, want one image reference", sent[1], sent[2])
+	}
+}
+
+func TestForkSessionEventRestoreDeleteImageReindexesRemainingReference(t *testing.T) {
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeNormal
+
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "first"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("one"), FileName: "one.png"},
+		{Type: message.ContentPartText, Text: " then "},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(2), InlineToken: message.InlineImageTokenMarker},
+		{Type: message.ContentPartImage, MimeType: "image/png", Data: []byte("two"), FileName: "two.png"},
+	}
+
+	cmd := m.handleAgentEvent(agentEventMsg{event: agent.ForkSessionEvent{Parts: parts}})
+	applyTestCmd(t, &m, cmd)
+	if !m.input.RemoveInlineImagePlaceholderByRaw("[image1]") {
+		t.Fatal("RemoveInlineImagePlaceholderByRaw([image1]) = false, want the restored token removed")
+	}
+	m.syncAttachmentsToInlineImagePlaceholders()
+
+	if got := m.input.Value(); got != "first then [two.png]" {
+		t.Fatalf("input value after deletion = %q, want no label residue", got)
+	}
+	if got := m.input.InlinePastes(); len(got) != 1 || got[0].RawContent != "[image1]" {
+		t.Fatalf("remaining inline tokens = %#v, want the second image reindexed to [image1]", got)
+	}
+	if got := len(m.attachments); got != 1 || m.attachments[0].FileName != "two.png" {
+		t.Fatalf("remaining attachments = %#v, want only two.png", m.attachments)
+	}
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	sent := backend.submittedInputs[0].Parts
+	if got := len(sent); got != 3 {
+		t.Fatalf("sent parts = %d, want the remaining image and its reference", got)
+	}
+	if got := sent[0].Text; got != "first then " {
+		t.Fatalf("sent text = %q, want only the surviving text", got)
+	}
+	if sent[1].Text != "[image1]" || sent[1].InlineToken != message.InlineImageTokenMarker || sent[2].FileName != "two.png" {
+		t.Fatalf("sent parts = %#v, want [image1] immediately before two.png", sent)
 	}
 }
 
@@ -539,7 +740,9 @@ func TestForkSessionEventBackfillsImagesOnly(t *testing.T) {
 	m.mode = ModeNormal
 
 	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(1), InlineToken: message.InlineImageTokenMarker},
 		{Type: "image", MimeType: "image/jpeg", Data: []byte{0xff, 0xd8}, FileName: "photo.jpg"},
+		{Type: message.ContentPartText, Text: composer.ImagePlaceholder(2), InlineToken: message.InlineImageTokenMarker},
 		{Type: "image", MimeType: "image/png", Data: []byte{0x89, 'P'}, FileName: "diagram.png"},
 	}
 

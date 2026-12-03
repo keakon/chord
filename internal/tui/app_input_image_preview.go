@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/keakon/bubbletea/v2"
 
+	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tui/composer"
 	"github.com/keakon/chord/internal/tui/imagecache"
 )
@@ -29,7 +30,7 @@ func (m *Model) inputImageAt(offset int, hit bool) (composer.Token, Attachment, 
 	if !ok || token.Kind != composer.TokenImage {
 		return composer.Token{}, Attachment{}, false
 	}
-	ordinal, ok := composer.InlineImagePlaceholderIndex(token.RawContent)
+	ordinal, ok := message.InlineImagePlaceholderIndex(token.RawContent)
 	if !ok {
 		return composer.Token{}, Attachment{}, false
 	}

@@ -150,12 +150,20 @@ type Attachment struct {
 func attachmentsFromParts(parts []message.ContentPart) []Attachment {
 	attachments := make([]Attachment, 0, len(parts))
 	imageIndex := 0
+	pdfIndex := 0
 	for _, part := range parts {
 		if !part.IsBinary() {
 			continue
 		}
-		imageIndex++
-		fileName := composer.ImagePartDisplayName(part.FileName, part.ImagePath, part.MimeType, imageIndex)
+		var ordinal int
+		if part.Type == message.ContentPartImage {
+			imageIndex++
+			ordinal = imageIndex
+		} else {
+			pdfIndex++
+			ordinal = pdfIndex
+		}
+		fileName := composer.ImagePartDisplayName(part.FileName, part.ImagePath, part.MimeType, ordinal)
 		attachments = append(attachments, Attachment{
 			FileName:               fileName,
 			MimeType:               part.MimeType,

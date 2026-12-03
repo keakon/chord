@@ -53,9 +53,13 @@ func TestRenderUserPlainImageRenderRangeIncludesCardPadding(t *testing.T) {
 	boxWidth := renderWidth - style.GetHorizontalMargins()
 	innerWidth := boxWidth - style.GetHorizontalPadding() - style.GetHorizontalBorderSize()
 	contentWidth := innerWidth - 2
-	imageLines, _, _, err := renderImageBlock(&block.ImageParts[0], contentWidth, currentStyles.Palette.UserCardBg, currentImageCapabilities())
+	part := block.ImageParts[0]
+	imageLines, _, _, err := renderImageBlock(&block.ImageParts[0], contentWidth, currentStyles.Palette.UserCardBg, currentImageCapabilities(), imageReferenceDisplayLabel(part, contentWidth))
 	if err != nil {
 		t.Fatalf("renderImageBlock: %v", err)
+	}
+	if !strings.Contains(strings.Join(imageLines, "\n"), "📷 sample.png [image1]") {
+		t.Fatalf("image preview lines = %q, want matching [image1] label and filename", strings.Join(imageLines, "\n"))
 	}
 
 	expectedStart := style.GetPaddingTop() + 2 // USER label + spacer line
@@ -142,6 +146,44 @@ func TestBlockPlainContentIncludesImagePlaceholderLabels(t *testing.T) {
 	}
 }
 
+func TestUserImagePreviewLabelsFollowMessageImageOrder(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	setCurrentTerminalImageCapabilities(TerminalImageCapabilities{Backend: ImageBackendNone})
+	parts := []message.ContentPart{
+		{Type: message.ContentPartText, Text: "first [image1]"},
+		{Type: message.ContentPartImage, FileName: "first.png", MimeType: "image/png"},
+		{Type: message.ContentPartPDF, FileName: "report.pdf", MimeType: "application/pdf"},
+		{Type: message.ContentPartText, Text: " second [image2]"},
+		{Type: message.ContentPartImage, FileName: "second.png", MimeType: "image/png"},
+	}
+	block := &Block{ID: 1, Type: BlockUser, Content: userBlockTextFromParts(parts, ""), ImageCount: 2, ImageParts: imagePartsFromContentParts(parts)}
+
+	lines := strings.Join(block.Render(80, ""), "\n")
+	for _, want := range []string{"📷 first.png [image1]", "📷 second.png [image2]"} {
+		if !strings.Contains(lines, want) {
+			t.Fatalf("rendered user image labels = %q, want %q", lines, want)
+		}
+	}
+	if strings.Contains(lines, "[image3]") {
+		t.Fatalf("PDF attachment advanced the image reference: %q", lines)
+	}
+	spilled := strings.Join(cloneBlockForDeferredSource(block).Render(80, ""), "\n")
+	if spilled != lines {
+		t.Fatalf("spilled user image labels = %q, want %q", spilled, lines)
+	}
+}
+
+func TestImageReferenceDisplayLabelKeepsReferenceOnNarrowWidth(t *testing.T) {
+	part := BlockImagePart{FileName: strings.Repeat("a", 80) + ".png", Index: 1}
+	label := imageReferenceDisplayLabel(part, 20)
+	if !strings.HasSuffix(label, " [image2]") {
+		t.Fatalf("narrow user image label = %q, want reserved [image2] reference", label)
+	}
+	if !strings.Contains(label, "📷") || !strings.Contains(label, "...") {
+		t.Fatalf("narrow user image label = %q, want truncated filename preview", label)
+	}
+}
+
 func TestToolResultImagePreviewRendersAndCopiesPlaceholder(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	setCurrentTerminalImageCapabilities(TerminalImageCapabilities{Backend: ImageBackendNone})
@@ -170,6 +212,9 @@ func TestToolResultImagePreviewRendersAndCopiesPlaceholder(t *testing.T) {
 	}
 	if block.ImageParts[0].RenderStartLine < 0 || block.ImageParts[0].RenderRows <= 0 {
 		t.Fatalf("image render metadata not populated: %#v", block.ImageParts[0])
+	}
+	if rendered := strings.Join(lines, "\n"); !strings.Contains(rendered, "📷 sample.png") || strings.Contains(rendered, "[image") {
+		t.Fatalf("tool image preview = %q, want plain filename label", rendered)
 	}
 	if _, ok := block.imagePartAtLine(block.ImageParts[0].RenderStartLine, renderWidth); !ok {
 		t.Fatal("expected image hit on rendered tool result image line")

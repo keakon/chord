@@ -23,13 +23,13 @@ func isInlineImagePlaceholderPart(part message.ContentPart) bool {
 	if part.Type != message.ContentPartText {
 		return false
 	}
-	if part.InlineToken != "" && part.InlineToken != composer.InlineImageTokenMarker {
+	if part.InlineToken != "" && part.InlineToken != message.InlineImageTokenMarker {
 		return false
 	}
 	if part.InlineToken == "" && part.DisplayText == "" {
 		return false
 	}
-	_, ok := composer.InlineImagePlaceholderIndex(part.Text)
+	_, ok := message.InlineImagePlaceholderIndex(part.Text)
 	return ok
 }
 
@@ -51,7 +51,7 @@ func interleaveAttachmentsInTextPart(part message.ContentPart, attachments []Att
 	if !isInlineImagePlaceholderPart(part) {
 		return interleavePlainImagePlaceholdersInTextPart(part, attachments, used)
 	}
-	imageIndex, ok := composer.InlineImagePlaceholderIndex(part.Text)
+	imageIndex, ok := message.InlineImagePlaceholderIndex(part.Text)
 	if !ok {
 		return []message.ContentPart{{Type: message.ContentPartText, Text: part.Text}}
 	}
@@ -162,11 +162,11 @@ func nextUnusedImageAttachmentIndex(attachments []Attachment, used []bool) (int,
 	return 0, false
 }
 
-// interleaveImageAttachments replaces inline image placeholders with image
-// content parts in the same positions.
+// interleaveAttachments replaces inline image placeholders with image content
+// parts and adds sequential image reference labels.
 //
 // Placeholders:
-//   - N is 1-based and refers to the Nth pending attachment (current attachments slice order).
+//   - N is 1-based and refers to the Nth pending inline image attachment (current attachments slice order).
 //   - Explicit inline image placeholder parts are converted.
 //   - Plain text placeholders are converted only when their count exactly matches
 //     the unused inline image attachments, avoiding ambiguous literal [image] text.
@@ -179,14 +179,24 @@ func interleaveAttachments(parts []message.ContentPart, attachments []Attachment
 
 	used := make([]bool, len(attachments))
 	out := make([]message.ContentPart, 0, len(parts)+len(attachments))
+	imageCount := 0
+	appendPart := func(part message.ContentPart) {
+		if part.Type == message.ContentPartImage {
+			imageCount++
+			out = append(out, message.ContentPart{Type: message.ContentPartText, Text: composer.ImagePlaceholder(imageCount), InlineToken: message.InlineImageTokenMarker})
+		}
+		out = append(out, part)
+	}
 	for _, part := range parts {
-		out = append(out, interleaveAttachmentsInTextPart(part, attachments, used)...)
+		for _, resolved := range interleaveAttachmentsInTextPart(part, attachments, used) {
+			appendPart(resolved)
+		}
 	}
 	for i, att := range attachments {
 		if used[i] {
 			continue
 		}
-		out = append(out, attachmentContentPart(att))
+		appendPart(attachmentContentPart(att))
 	}
 	if len(out) == 0 {
 		return nil
@@ -200,7 +210,7 @@ func imageAttachmentIndex(attachments []Attachment, imageOrdinal int) (int, bool
 	}
 	seen := 0
 	for idx, att := range attachments {
-		if !att.InlineImagePlaceholder {
+		if !att.InlineImagePlaceholder || attachmentPartType(att.MimeType) != message.ContentPartImage {
 			continue
 		}
 		seen++
@@ -215,7 +225,7 @@ func (m *Model) removeAttachmentForInlinePaste(paste composer.Token) {
 	if paste.Kind != composer.TokenImage {
 		return
 	}
-	imageIndex, ok := composer.InlineImagePlaceholderIndex(paste.RawContent)
+	imageIndex, ok := message.InlineImagePlaceholderIndex(paste.RawContent)
 	if !ok {
 		return
 	}
@@ -236,7 +246,7 @@ func (m *Model) syncAttachmentsToInlineImagePlaceholders() {
 		if paste.Kind != composer.TokenImage {
 			continue
 		}
-		imageIndex, ok := composer.InlineImagePlaceholderIndex(paste.RawContent)
+		imageIndex, ok := message.InlineImagePlaceholderIndex(paste.RawContent)
 		if !ok {
 			continue
 		}
@@ -251,14 +261,15 @@ func (m *Model) syncAttachmentsToInlineImagePlaceholders() {
 	oldImageOrdinal := 0
 	newImageOrdinal := 0
 	for idx, att := range m.attachments {
-		if att.InlineImagePlaceholder {
+		isInlineImage := att.InlineImagePlaceholder && attachmentPartType(att.MimeType) == message.ContentPartImage
+		if isInlineImage {
 			oldImageOrdinal++
 		}
-		if att.InlineImagePlaceholder && !usedImages[idx] {
+		if isInlineImage && !usedImages[idx] {
 			continue
 		}
 		kept = append(kept, att)
-		if att.InlineImagePlaceholder {
+		if isInlineImage {
 			newImageOrdinal++
 			mapping[oldImageOrdinal] = newImageOrdinal
 		}
@@ -299,7 +310,7 @@ func (m *Model) rollbackPendingInlineImagePlaceholder(raw string) tea.Cmd {
 func (m *Model) nextInlineImageOrdinal() int {
 	ordinal := 1
 	for _, att := range m.attachments {
-		if att.InlineImagePlaceholder {
+		if att.InlineImagePlaceholder && attachmentPartType(att.MimeType) == message.ContentPartImage {
 			ordinal++
 		}
 	}

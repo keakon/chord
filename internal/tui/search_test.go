@@ -87,9 +87,14 @@ func TestFindMatchesAtWidthKeepsVisibleAttachmentPrefix(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	block := &Block{ID: 1, Type: BlockUser, ImageCount: 1, ImageParts: []BlockImagePart{{FileName: "visible-needle-" + strings.Repeat("a", 80) + ".png"}}}
 
-	matches := FindMatchesAtWidth([]*Block{block}, "visible-needle", 30)
+	matches := FindMatchesAtWidth([]*Block{block}, "visibl", 30)
 	if len(matches) != 1 {
 		t.Fatalf("FindMatchesAtWidth() returned %d matches for visible prefix, want 1", len(matches))
+	}
+	// The [image1] suffix and the truncation ellipsis leave "📷 visibl...";
+	// the rest of the filename must not match.
+	if matches := FindMatchesAtWidth([]*Block{block}, "visible-needle", 30); len(matches) != 0 {
+		t.Fatalf("FindMatchesAtWidth() returned %d matches for truncated filename, want 0", len(matches))
 	}
 }
 

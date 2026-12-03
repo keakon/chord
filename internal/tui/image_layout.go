@@ -8,6 +8,7 @@ import (
 
 	xansi "github.com/keakon/x/ansi"
 
+	"github.com/keakon/chord/internal/tui/composer"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
@@ -30,11 +31,11 @@ const (
 	imageViewerMinReservedLines = 3
 )
 
-func imageRenderSize(part BlockImagePart, width int, caps TerminalImageCapabilities) (cols, rows int, err error) {
+func imageRenderSize(part BlockImagePart, width int, caps TerminalImageCapabilities, label string) (cols, rows int, err error) {
 	if width <= 0 {
 		width = 1
 	}
-	labelWidth := visibleImageLabelWidth(part, width)
+	labelWidth := visibleImageLabelWidth(label, width)
 	if caps.Backend == ImageBackendNone || !caps.SupportsInline {
 		return labelWidth, 1, nil
 	}
@@ -74,34 +75,43 @@ func imageRenderSize(part BlockImagePart, width int, caps TerminalImageCapabilit
 	return cols, rows + 1, nil // + label row
 }
 
-func visibleImageLabelWidth(part BlockImagePart, width int) int {
+func visibleImageLabelWidth(label string, width int) int {
 	labelWidth := max(width-imagePlaceholderMargin, 1)
+	return min(max(xansi.StringWidth(label), 1), labelWidth)
+}
+
+func imageDisplayLabel(part BlockImagePart) string {
 	name := strings.TrimSpace(part.FileName)
 	if name == "" {
 		name = "image"
 	}
-	label := "📷 " + name
-	w := xansi.StringWidth(label)
-	if w > labelWidth {
-		return labelWidth
-	}
-	if w < 1 {
-		return 1
-	}
-	return w
+	return "📷 " + name
 }
 
-func renderImageBlock(part *BlockImagePart, width int, cardBG string, caps TerminalImageCapabilities) ([]string, int, int, error) {
+// imageReferenceDisplayLabel is the caption under a user-message image. Its
+// [imageN] suffix mirrors the reference inserted in the message text, so the
+// filename gives up space to it when the line is too narrow.
+func imageReferenceDisplayLabel(part BlockImagePart, width int) string {
+	suffix := " " + composer.ImagePlaceholder(part.Index+1)
+	prefixWidth := max(max(width-imagePlaceholderMargin, 1)-xansi.StringWidth(suffix), 0)
+	return runewidthTruncateLabel(imageDisplayLabel(part), prefixWidth) + suffix
+}
+
+func renderImageBlock(part *BlockImagePart, width int, cardBG string, caps TerminalImageCapabilities, displayLabel string) ([]string, int, int, error) {
 	part.RenderImageID = 0
 	if width <= 0 {
 		width = 1
 	}
-	if caps.Backend == ImageBackendNone || !caps.SupportsInline {
-		return renderImageFallback(*part, width), visibleImageLabelWidth(*part, width), 1, nil
+	displayLabel = runewidthTruncateLabel(displayLabel, max(width-imagePlaceholderMargin, 1))
+	fallback := func() ([]string, int, int, error) {
+		return []string{currentStyles.DimStyle.Render("  " + displayLabel)}, visibleImageLabelWidth(displayLabel, width), 1, nil
 	}
-	cols, totalRows, err := imageRenderSize(*part, width, caps)
+	if caps.Backend == ImageBackendNone || !caps.SupportsInline {
+		return fallback()
+	}
+	cols, totalRows, err := imageRenderSize(*part, width, caps, displayLabel)
 	if err != nil {
-		return renderImageFallback(*part, width), visibleImageLabelWidth(*part, width), 1, nil
+		return fallback()
 	}
 	bodyRows := max(totalRows-1, 1)
 	useKittyBackend := caps.Backend == ImageBackendKitty
@@ -109,7 +119,7 @@ func renderImageBlock(part *BlockImagePart, width int, cardBG string, caps Termi
 	if useKittyBackend {
 		imageID, err = kittyRenderImageID(*part, cols, bodyRows)
 		if err != nil {
-			return renderImageFallback(*part, width), visibleImageLabelWidth(*part, width), 1, nil
+			return fallback()
 		}
 	}
 	part.RenderImageID = imageID
@@ -123,24 +133,8 @@ func renderImageBlock(part *BlockImagePart, width int, cardBG string, caps Termi
 			lines = append(lines, bgStyle.Styled("  "+blank))
 		}
 	}
-	labelWidth := max(width-imagePlaceholderMargin, 1)
-	name := strings.TrimSpace(part.FileName)
-	if name == "" {
-		name = "image"
-	}
-	label := runewidthTruncateLabel("📷 "+name, labelWidth)
-	lines = append(lines, currentStyles.DimStyle.Render("  "+label))
+	lines = append(lines, currentStyles.DimStyle.Render("  "+displayLabel))
 	return lines, cols, bodyRows, nil
-}
-
-func renderImageFallback(part BlockImagePart, width int) []string {
-	labelWidth := max(width-imagePlaceholderMargin, 1)
-	name := strings.TrimSpace(part.FileName)
-	if name == "" {
-		name = "image"
-	}
-	label := runewidthTruncateLabel("📷 "+name, labelWidth)
-	return []string{currentStyles.DimStyle.Render("  " + label)}
 }
 
 func runewidthTruncateLabel(s string, width int) string {

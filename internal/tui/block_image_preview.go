@@ -14,7 +14,11 @@ func (b *Block) appendImagePreviewLines(finalLines *[]string, contentWidth int, 
 		if b.ImageParts[i].MetadataOnly {
 			caps = TerminalImageCapabilities{}
 		}
-		imageLines, renderCols, renderRows, err := renderImageBlock(&b.ImageParts[i], contentWidth, cardBg, caps)
+		label := imageDisplayLabel(b.ImageParts[i])
+		if b.Type == BlockUser {
+			label = imageReferenceDisplayLabel(b.ImageParts[i], contentWidth)
+		}
+		imageLines, renderCols, renderRows, err := renderImageBlock(&b.ImageParts[i], contentWidth, cardBg, caps, label)
 		if err != nil {
 			b.ImageParts[i].RenderStartLine = -1
 			b.ImageParts[i].RenderEndLine = -1

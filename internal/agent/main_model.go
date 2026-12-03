@@ -65,59 +65,22 @@ func (a *MainAgent) filterUnsupportedParts(content string, parts []message.Conte
 		return content, parts
 	}
 
-	var filtered []message.ContentPart
-	var dropped []string
-	for _, p := range parts {
-		switch p.Type {
-		case message.ContentPartImage:
-			if !client.SupportsInput("image") {
-				dropped = append(dropped, "image")
-				continue
-			}
-		case message.ContentPartPDF:
-			if !client.SupportsInput("pdf") {
-				dropped = append(dropped, "pdf")
-				continue
-			}
-		}
-		filtered = append(filtered, p)
-	}
-
-	if len(dropped) == 0 {
+	filtered, dropped := filterUserInputParts(content, parts, client)
+	if !dropped.any() {
 		return content, parts
 	}
-
-	// Deduplicate dropped types for the toast message.
-	seen := map[string]bool{}
-	var unique []string
-	for _, d := range dropped {
-		if !seen[d] {
-			seen[d] = true
-			unique = append(unique, d)
-		}
-	}
-	if a.unsupportedPartToast.first(modelName, toastCategoryInput, droppedSummary(unique)) {
+	if a.unsupportedPartToast.first(modelName, toastCategoryInput, dropped.summary()) {
 		a.emitToTUI(ToastEvent{
-			Message: "The current model does not support " + strings.Join(unique, "/") + " input; attachments were ignored",
+			Message: "The current model does not support " + dropped.summary() + " input; attachments were ignored",
 			Level:   "warn",
 		})
 	}
 
 	// If only text parts remain, collapse to plain content.
-	if len(filtered) == 0 {
-		return content, nil
+	if len(filtered.Parts) == 1 && filtered.Parts[0].Type == message.ContentPartText {
+		return filtered.Parts[0].Text, nil
 	}
-	allText := true
-	for _, p := range filtered {
-		if p.Type != message.ContentPartText {
-			allText = false
-			break
-		}
-	}
-	if allText && len(filtered) == 1 {
-		return filtered[0].Text, nil
-	}
-	return content, filtered
+	return filtered.Content, filtered.Parts
 }
 
 // ModelName returns the name of the model the agent is using.

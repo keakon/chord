@@ -239,7 +239,7 @@ func (i *Input) ReindexInlineImagePlaceholdersAfterRemoval(removedIndex int) {
 		if i.inlinePastes[idx].Kind != TokenImage {
 			continue
 		}
-		imageIndex, ok := InlineImagePlaceholderIndex(i.inlinePastes[idx].RawContent)
+		imageIndex, ok := message.InlineImagePlaceholderIndex(i.inlinePastes[idx].RawContent)
 		if !ok || imageIndex <= removedIndex {
 			continue
 		}
@@ -255,7 +255,7 @@ func (i *Input) ReindexInlineImagePlaceholders(mapping map[int]int) {
 		if i.inlinePastes[idx].Kind != TokenImage {
 			continue
 		}
-		imageIndex, ok := InlineImagePlaceholderIndex(i.inlinePastes[idx].RawContent)
+		imageIndex, ok := message.InlineImagePlaceholderIndex(i.inlinePastes[idx].RawContent)
 		if !ok {
 			continue
 		}

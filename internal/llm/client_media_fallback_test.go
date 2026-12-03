@@ -125,7 +125,8 @@ func TestCompleteStreamDropsUnsupportedUserImagePartsForFallback(t *testing.T) {
 	messages := []message.Message{{
 		Role: "user",
 		Parts: []message.ContentPart{
-			{Type: "text", Text: "what is in this image?"},
+			{Type: "text", Text: "compare [image1]"},
+			{Type: "text", Text: "[image1]", InlineToken: message.InlineImageTokenMarker},
 			{Type: "image", MimeType: "image/png", Data: tinyPNG},
 		},
 	}}
@@ -156,6 +157,12 @@ func TestCompleteStreamDropsUnsupportedUserImagePartsForFallback(t *testing.T) {
 	replayed := textProvider.LastMessages()
 	if len(replayed) != 1 || len(replayed[0].Parts) != 1 || replayed[0].Parts[0].Type != message.ContentPartText {
 		t.Fatalf("fallback messages = %#v, want text-only user message", replayed)
+	}
+	if replayed[0].Parts[0].Text != "compare [image1]" || replayed[0].Parts[0].InlineToken != "" {
+		t.Fatalf("fallback text = %+v, want the original user text", replayed[0].Parts[0])
+	}
+	if len(messages[0].Parts) != 3 || !messages[0].Parts[1].IsImageReferenceLabel() || messages[0].Parts[2].Type != message.ContentPartImage {
+		t.Fatalf("fallback mutated image history: %+v", messages)
 	}
 }
 

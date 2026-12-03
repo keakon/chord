@@ -314,34 +314,15 @@ func (s *SubAgent) filterUnsupportedParts(content string, parts []message.Conten
 		return content, parts
 	}
 
-	var filtered []message.ContentPart
-	var dropped []string
-	for _, p := range parts {
-		switch p.Type {
-		case "image":
-			if !llmClient.SupportsInput("image") {
-				dropped = append(dropped, "image")
-				continue
-			}
-		case "pdf":
-			if !llmClient.SupportsInput("pdf") {
-				dropped = append(dropped, "pdf")
-				continue
-			}
-		}
-		filtered = append(filtered, p)
-	}
-	if len(dropped) > 0 && s.unsupportedPartToast.first(modelName, toastCategoryInput, droppedSummary(dropped)) {
+	filtered, dropped := filterUserInputParts(content, parts, llmClient)
+	if dropped.any() && s.unsupportedPartToast.first(modelName, toastCategoryInput, dropped.summary()) {
 		s.parent.emitToTUI(ToastEvent{
 			Level:   "warn",
-			Message: "Input dropped (unsupported): " + strings.Join(dropped, ", "),
+			Message: "Input dropped (unsupported): " + dropped.summary(),
 			AgentID: s.instanceID,
 		})
 	}
-	if len(filtered) == 0 {
-		return content, nil
-	}
-	return content, filtered
+	return filtered.Content, filtered.Parts
 }
 
 func (s *SubAgent) toolResultParts(text string, images []message.ContentPart) []message.ContentPart {

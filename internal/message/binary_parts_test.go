@@ -80,6 +80,29 @@ func TestFilterUnsupportedBinaryPartsKeepsImageOnlyMessageWithContent(t *testing
 	}
 }
 
+func TestFilterUnsupportedBinaryPartsDropsOnlyPairedImageLabels(t *testing.T) {
+	label := ContentPart{Type: ContentPartText, Text: "[image1]", InlineToken: InlineImageTokenMarker}
+	img := ContentPart{Type: ContentPartImage}
+	literal := ContentPart{Type: ContentPartText, Text: "[image1]"}
+	pdf := ContentPart{Type: ContentPartPDF}
+	msgs := []Message{
+		{Role: RoleUser, Content: "[image1]", Parts: []ContentPart{label, img}},
+		{Role: RoleUser, Parts: []ContentPart{literal, label, img, pdf, label, img}},
+		{Role: RoleUser, Content: "independent caption", Parts: []ContentPart{img}},
+	}
+	got, counts := FilterUnsupportedBinaryParts(msgs, false, true)
+	if counts.Images != 4 || counts.PDFs != 0 || len(got) != 2 {
+		t.Fatalf("filtered messages = %+v, counts = %+v", got, counts)
+	}
+	parts := got[0].Parts
+	if len(parts) != 2 || parts[0].Text != literal.Text || parts[0].InlineToken != "" || parts[1].Type != ContentPartPDF || got[0].Content != literal.Text {
+		t.Fatalf("literal label or PDF changed: %+v", got[0])
+	}
+	if got[1].Content != "independent caption" || len(got[1].Parts) != 0 {
+		t.Fatalf("lost separate content on an unlabeled message: %+v", got[1])
+	}
+}
+
 func TestFilterUnsupportedBinaryPartsDropsPDF(t *testing.T) {
 	msgs := []Message{{
 		Role:  RoleUser,

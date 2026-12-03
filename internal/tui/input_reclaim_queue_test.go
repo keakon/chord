@@ -201,20 +201,23 @@ func TestHandleInsertKeySubmitsImagePlaceholderBeforeLargePasteAndFileRef(t *tes
 		t.Fatalf("user card before durable consumption: %d", got)
 	}
 	m.handleTurnAgentEvent(agent.PendingDraftConsumedEvent{Target: backend.InputDeliveryTarget(), InputID: "input-1", DraftID: backend.submittedInputs[0].DraftID, Revision: 1, Parts: parts})
-	if len(parts) != 3 {
-		t.Fatalf("sent parts len = %d, want 3 (image + hidden paste + file)", len(parts))
+	if len(parts) != 4 {
+		t.Fatalf("sent parts len = %d, want 4 (image label + image + hidden paste + file)", len(parts))
 	}
-	if parts[0].Type != "image" {
-		t.Fatalf("parts[0].Type = %q, want image", parts[0].Type)
+	if parts[0].Type != "text" || parts[0].Text != "[image1]" {
+		t.Fatalf("parts[0] = %#v, want image label [image1]", parts[0])
 	}
-	if parts[1].Type != "text" || parts[1].Text != longText || parts[1].DisplayText == "" {
-		t.Fatalf("parts[1] = %#v, want hidden large-paste text part", parts[1])
+	if parts[1].Type != "image" {
+		t.Fatalf("parts[1].Type = %q, want image", parts[1].Type)
 	}
-	if !strings.Contains(parts[2].Text, `<file path="docs/RATE_LIMIT_PLAN.md" covered_lines=`) {
-		t.Fatalf("parts[2] = %q, want embedded file ref", parts[2].Text)
+	if parts[2].Type != "text" || parts[2].Text != longText || parts[2].DisplayText == "" {
+		t.Fatalf("parts[2] = %#v, want hidden large-paste text part", parts[2])
 	}
-	if got := m.viewport.visibleBlocks()[0].Content; got != longText {
-		t.Fatalf("user block content = %q, want full pasted text", got)
+	if !strings.Contains(parts[3].Text, `<file path="docs/RATE_LIMIT_PLAN.md" covered_lines=`) {
+		t.Fatalf("parts[3] = %q, want embedded file ref", parts[3].Text)
+	}
+	if got := m.viewport.visibleBlocks()[0].Content; got != "[image1]"+longText {
+		t.Fatalf("user block content = %q, want image reference and full pasted text", got)
 	}
 	if got := m.viewport.visibleBlocks()[0].FileRefs; len(got) != 1 || got[0] != "docs/RATE_LIMIT_PLAN.md" {
 		t.Fatalf("user block file refs = %#v, want docs/RATE_LIMIT_PLAN.md", got)
@@ -238,14 +241,14 @@ func TestHandleInsertKeyKeepsLiteralImagePlaceholderText(t *testing.T) {
 		t.Fatalf("user card before durable consumption: %d", got)
 	}
 	m.handleTurnAgentEvent(agent.PendingDraftConsumedEvent{Target: backend.InputDeliveryTarget(), InputID: "input-1", DraftID: backend.submittedInputs[0].DraftID, Revision: 1, Parts: parts})
-	if len(parts) != 2 {
-		t.Fatalf("sent parts len = %d, want 2 (literal text + image)", len(parts))
+	if len(parts) != 3 {
+		t.Fatalf("sent parts len = %d, want 3 (literal text, reference, image)", len(parts))
 	}
-	if parts[0].Type != "text" || parts[0].Text != "[image1]" {
+	if parts[0].Type != message.ContentPartText || parts[0].Text != "[image1]" || parts[0].InlineToken != "" {
 		t.Fatalf("parts[0] = %#v, want literal text part", parts[0])
 	}
-	if parts[1].Type != "image" {
-		t.Fatalf("parts[1].Type = %q, want image", parts[1].Type)
+	if parts[1].Text != "[image1]" || parts[1].InlineToken != message.InlineImageTokenMarker || parts[2].Type != message.ContentPartImage {
+		t.Fatalf("parts after literal = %#v, want reference and image", parts[1:])
 	}
 }
 
@@ -569,11 +572,14 @@ func TestHandleInsertKeyBusySubAgentWithImageQueuesParts(t *testing.T) {
 		t.Fatalf("SubmitUserInput() calls = %d, want 0", got)
 	}
 	parts := m.queuedDrafts[0].contentParts()
-	if len(parts) != 2 {
-		t.Fatalf("sent parts len = %d, want 2", len(parts))
+	if len(parts) != 3 {
+		t.Fatalf("sent parts len = %d, want 3", len(parts))
 	}
-	if parts[1].Type != "image" || parts[1].MimeType != "image/png" {
-		t.Fatalf("image part = %#v", parts[1])
+	if parts[1].Type != "text" || parts[1].Text != "[image1]" {
+		t.Fatalf("image label part = %#v", parts[1])
+	}
+	if parts[2].Type != "image" || parts[2].MimeType != "image/png" {
+		t.Fatalf("image part = %#v", parts[2])
 	}
 }
 
