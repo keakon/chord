@@ -24,10 +24,23 @@ import (
 )
 
 func TestResponsesProvider_CodexOAuth429EmitsRateLimitDelta(t *testing.T) {
+	t.Run("complete body", func(t *testing.T) {
+		testResponsesCodexOAuth429RateLimitDelta(t, false)
+	})
+	t.Run("truncated body", func(t *testing.T) {
+		testResponsesCodexOAuth429RateLimitDelta(t, true)
+	})
+}
+
+func testResponsesCodexOAuth429RateLimitDelta(t *testing.T, truncated bool) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("x-codex-primary-used-percent", "91")
 		w.Header().Set("x-codex-primary-window-minutes", "300")
 		w.Header().Set("x-codex-primary-reset-after-seconds", "120")
+		if truncated {
+			w.Header().Set("Content-Length", "1000")
+		}
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"error":{"message":"rate limited"}}`)
 	}))
@@ -56,8 +69,11 @@ func TestResponsesProvider_CodexOAuth429EmitsRateLimitDelta(t *testing.T) {
 			deltas = append(deltas, delta)
 		},
 	)
-	if err == nil {
-		t.Fatal("expected 429 error")
+	if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("CompleteStream error = %v, want APIError with HTTP 429", err)
+	}
+	if truncated && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("CompleteStream error = %v, want unexpected EOF in error chain", err)
 	}
 
 	var got *message.StreamDelta

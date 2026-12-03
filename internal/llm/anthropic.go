@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/user"
@@ -440,23 +439,16 @@ func (a *AnthropicProvider) CompleteStream(
 	}
 	defer httpResp.Body.Close()
 
-	// Handle gzip response if server supports it
-	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
-		gr, err := gzip.NewReader(httpResp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("create gzip reader: %w", err)
-		}
-		httpResp.Body = gr
-		defer gr.Close()
-	}
-
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
 
 	// Handle non-2xx responses.
 	if httpResp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPErrorBodyBytes))
-		io.Copy(io.Discard, httpResp.Body)
+		errBody, readErr := readHTTPErrorResponseBody(httpResp)
 		apiErr := parseHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, errBody)
+		var callErr error = apiErr
+		if readErr != nil {
+			callErr = httpErrorResponseReadFailure("Anthropic", httpResp.StatusCode, apiErr, readErr)
+		}
 		// Dump error response if enabled.
 		if dumpWriter != nil {
 			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
@@ -471,7 +463,7 @@ func (a *AnthropicProvider) CompleteStream(
 					HTTPStatus:     statusCode,
 					HTTPHeaders:    headers,
 					HTTPBody:       bodyCopy,
-					Error:          apiErr.Error(),
+					Error:          callErr.Error(),
 					DurationMS:     time.Since(start).Milliseconds(),
 				}
 				if wErr := dumpWriter.Write(dump); wErr != nil {
@@ -479,8 +471,17 @@ func (a *AnthropicProvider) CompleteStream(
 				}
 			}()
 		}
-		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, nil, apiErr)
-		return nil, apiErr
+		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, nil, callErr)
+		return nil, callErr
+	}
+
+	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
+		gr, err := gzip.NewReader(httpResp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("create gzip reader: %w", err)
+		}
+		httpResp.Body = gr
+		defer gr.Close()
 	}
 
 	if nonStreaming {

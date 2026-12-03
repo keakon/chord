@@ -1,11 +1,14 @@
 package llm
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"time"
 
 	"github.com/keakon/chord/internal/config"
@@ -99,4 +102,32 @@ func readNonStreamJSONResponse(body io.Reader, result any) ([]byte, error) {
 		return raw, markNonRetriable(fmt.Errorf("decode non-stream response JSON: %w", err))
 	}
 	return raw, nil
+}
+
+func readHTTPErrorResponseBody(resp *http.Response) ([]byte, error) {
+	body := io.Reader(resp.Body)
+	if resp.Header.Get(headerContentEncoding) == headerValueGzip {
+		reader, err := gzip.NewReader(body)
+		if err != nil {
+			return nil, fmt.Errorf("create gzip reader: %w", err)
+		}
+		defer reader.Close()
+		body = reader
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, maxHTTPErrorBodyBytes))
+	if err != nil {
+		return raw, fmt.Errorf("read HTTP error response body: %w", err)
+	}
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return raw, fmt.Errorf("drain HTTP error response body: %w", err)
+	}
+	return raw, nil
+}
+
+func httpErrorResponseReadFailure(provider string, statusCode int, apiErr *APIError, readErr error) error {
+	message := fmt.Sprintf("read %s HTTP %d error response", provider, statusCode)
+	if errors.Is(readErr, context.Canceled) || isTimeoutLikeError(readErr) {
+		return fmt.Errorf("%s: %w", message, readErr)
+	}
+	return fmt.Errorf("%s: %w; response body read failed: %w", message, apiErr, readErr)
 }

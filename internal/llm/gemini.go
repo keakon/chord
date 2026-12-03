@@ -411,6 +411,29 @@ func (g *GeminiProvider) CompleteStream(
 	}
 	defer httpResp.Body.Close()
 
+	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
+
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		errBody, readErr := readHTTPErrorResponseBody(httpResp)
+		apiErr := parseGeminiHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, errBody)
+		var callErr error = apiErr
+		if readErr != nil {
+			callErr = httpErrorResponseReadFailure("Gemini", httpResp.StatusCode, apiErr, readErr)
+		}
+		if dumpWriter != nil {
+			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
+			bodyCopy := string(append([]byte(nil), errBody...))
+			go func() {
+				dump := &LLMDump{Timestamp: start.Format(time.RFC3339Nano), Provider: "gemini", Model: model, RequestBody: dumpRequestBody, RequestHeaders: requestHeaders, HTTPStatus: statusCode, HTTPHeaders: headers, HTTPBody: bodyCopy, Error: callErr.Error(), DurationMS: time.Since(start).Milliseconds()}
+				if wErr := dumpWriter.Write(dump); wErr != nil {
+					log.Warnf("failed to write LLM dump error=%v", wErr)
+				}
+			}()
+		}
+		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, nil, callErr)
+		return nil, callErr
+	}
+
 	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
 		gr, err := gzip.NewReader(httpResp.Body)
 		if err != nil {
@@ -418,26 +441,6 @@ func (g *GeminiProvider) CompleteStream(
 		}
 		httpResp.Body = gr
 		defer gr.Close()
-	}
-
-	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
-
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPErrorBodyBytes))
-		io.Copy(io.Discard, httpResp.Body)
-		apiErr := parseGeminiHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, errBody)
-		if dumpWriter != nil {
-			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
-			bodyCopy := string(append([]byte(nil), errBody...))
-			go func() {
-				dump := &LLMDump{Timestamp: start.Format(time.RFC3339Nano), Provider: "gemini", Model: model, RequestBody: dumpRequestBody, RequestHeaders: requestHeaders, HTTPStatus: statusCode, HTTPHeaders: headers, HTTPBody: bodyCopy, Error: apiErr.Error(), DurationMS: time.Since(start).Milliseconds()}
-				if wErr := dumpWriter.Write(dump); wErr != nil {
-					log.Warnf("failed to write LLM dump error=%v", wErr)
-				}
-			}()
-		}
-		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, nil, apiErr)
-		return nil, apiErr
 	}
 
 	var collector *SSECollector

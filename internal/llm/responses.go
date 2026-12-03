@@ -1006,31 +1006,15 @@ func (r *ResponsesProvider) sendAndParse(
 	}
 	defer httpResp.Body.Close()
 
-	// Handle gzip response if server supports it
-	responseBody := io.Reader(httpResp.Body)
-	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
-		gr, err := gzip.NewReader(httpResp.Body)
-		if err != nil {
-			return nil, 0, fmt.Errorf("create gzip reader: %w", err)
-		}
-		defer gr.Close()
-		responseBody = gr
-	}
-
 	if cb != nil {
 		cb(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
 	}
 
 	// Handle non-2xx responses.
 	if httpResp.StatusCode != http.StatusOK {
-		// Read up to 4KB for error logging to avoid memory issues with large responses.
-		errBody, _ := io.ReadAll(io.LimitReader(responseBody, maxHTTPErrorBodyBytes))
-		// Discard any remaining body content to ensure clean connection reuse.
-		io.Copy(io.Discard, responseBody) //nolint:errcheck
-		log.Debugf("responses error response status=%v body_len=%v", httpResp.StatusCode, len(errBody))
 		// For preset: codex OAuth 429: parse x-codex-* headers on the error response so
 		// markKeyCooldown can use the window reset time when Retry-After is absent.
-		if useOpenAIOAuth && httpResp.StatusCode == 429 {
+		if useOpenAIOAuth && httpResp.StatusCode == http.StatusTooManyRequests {
 			if snap := ratelimit.ParseCodexHeaders(httpResp.Header); snap != nil {
 				snap.Provider = r.provider.Name()
 				r.provider.UpdateKeySnapshot(apiKey, snap)
@@ -1039,7 +1023,13 @@ func (r *ResponsesProvider) sendAndParse(
 				}
 			}
 		}
+		errBody, readErr := readHTTPErrorResponseBody(httpResp)
 		apiErr := parseOpenAIHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, errBody)
+		var callErr error = apiErr
+		if readErr != nil {
+			callErr = httpErrorResponseReadFailure("Responses", httpResp.StatusCode, apiErr, readErr)
+		}
+		log.Debugf("responses error response status=%v body_len=%v", httpResp.StatusCode, len(errBody))
 		if dumpWriter != nil {
 			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
 			bodyCopy := string(append([]byte(nil), errBody...))
@@ -1053,10 +1043,10 @@ func (r *ResponsesProvider) sendAndParse(
 					HTTPStatus:     statusCode,
 					HTTPHeaders:    headers,
 					HTTPBody:       bodyCopy,
-					Error:          apiErr.Error(),
+					Error:          callErr.Error(),
 					DurationMS:     time.Since(start).Milliseconds(),
 				}
-				if IsContextLengthExceeded(apiErr) {
+				if IsContextLengthExceeded(callErr) {
 					dump.Recovery = &DumpRecovery{
 						Reason: "context_length_exceeded",
 						Stage:  "http_error",
@@ -1069,7 +1059,17 @@ func (r *ResponsesProvider) sendAndParse(
 				}
 			}()
 		}
-		return nil, httpResp.StatusCode, apiErr
+		return nil, httpResp.StatusCode, callErr
+	}
+
+	responseBody := io.Reader(httpResp.Body)
+	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
+		gr, err := gzip.NewReader(httpResp.Body)
+		if err != nil {
+			return nil, 0, fmt.Errorf("create gzip reader: %w", err)
+		}
+		defer gr.Close()
+		responseBody = gr
 	}
 
 	// Parse OpenAI Codex OAuth rate-limit headers from the 200 response and notify via callback.

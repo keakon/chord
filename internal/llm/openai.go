@@ -709,26 +709,17 @@ func (o *OpenAIProvider) CompleteStream(
 	}
 	defer httpResp.Body.Close()
 
-	// Handle gzip response if server supports it
-	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
-		gr, err := gzip.NewReader(httpResp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("create gzip reader: %w", err)
-		}
-		httpResp.Body = gr
-		defer gr.Close()
-	}
-
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
 
 	// Handle non-2xx responses.
 	if httpResp.StatusCode != http.StatusOK {
-		// Read up to 4KB for error logging to avoid memory issues with large responses.
-		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPErrorBodyBytes))
-		// Discard any remaining body content to ensure clean connection reuse.
-		io.Copy(io.Discard, httpResp.Body)
-		log.Debugf("openai error response status=%v body_len=%v", httpResp.StatusCode, len(errBody))
+		errBody, readErr := readHTTPErrorResponseBody(httpResp)
 		apiErr := parseOpenAIHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, errBody)
+		var callErr error = apiErr
+		if readErr != nil {
+			callErr = httpErrorResponseReadFailure("OpenAI", httpResp.StatusCode, apiErr, readErr)
+		}
+		log.Debugf("openai error response status=%v body_len=%v", httpResp.StatusCode, len(errBody))
 		// Dump error response if enabled.
 		if dumpWriter != nil {
 			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
@@ -743,7 +734,7 @@ func (o *OpenAIProvider) CompleteStream(
 					HTTPStatus:     statusCode,
 					HTTPHeaders:    headers,
 					HTTPBody:       bodyCopy,
-					Error:          apiErr.Error(),
+					Error:          callErr.Error(),
 					DurationMS:     time.Since(start).Milliseconds(),
 				}
 				if wErr := dumpWriter.Write(dump); wErr != nil {
@@ -751,8 +742,17 @@ func (o *OpenAIProvider) CompleteStream(
 				}
 			}()
 		}
-		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, nil, apiErr)
-		return nil, apiErr
+		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, nil, callErr)
+		return nil, callErr
+	}
+
+	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
+		gr, err := gzip.NewReader(httpResp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("create gzip reader: %w", err)
+		}
+		httpResp.Body = gr
+		defer gr.Close()
 	}
 
 	inferFinishReason := false

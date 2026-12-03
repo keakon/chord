@@ -241,6 +241,71 @@ func TestNonStreamBodyErrorReleasesLease(t *testing.T) {
 	}
 }
 
+func TestNonStreamHTTPErrorBodyDeadlinePropagates(t *testing.T) {
+	for _, protocol := range []string{
+		config.ProviderTypeChatCompletions,
+		config.ProviderTypeMessages,
+		config.ProviderTypeResponses,
+		config.ProviderTypeGenerateContent,
+	} {
+		t.Run(protocol, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				apiURL := "https://example.invalid/v1/chat/completions"
+				switch protocol {
+				case config.ProviderTypeMessages:
+					apiURL = "https://example.invalid/v1/messages"
+				case config.ProviderTypeResponses:
+					apiURL = "https://example.invalid/v1/responses"
+				case config.ProviderTypeGenerateContent:
+					apiURL = "https://example.invalid/v1beta"
+				}
+				cfg := NewProviderConfig("sample", config.ProviderConfig{
+					Type: protocol, APIURL: apiURL, Stream: new(false),
+					NonStreamTimeout: new(1),
+					Models:           map[string]config.ModelConfig{"test-model": {Stream: new(false)}},
+				}, []string{"sample-key"})
+				var body *nonStreamTestBody
+				httpClient := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					body = &nonStreamTestBody{Reader: nonStreamTestReadFunc(func([]byte) (int, error) {
+						<-req.Context().Done()
+						return 0, context.Cause(req.Context())
+					})}
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     make(http.Header),
+						Body:       body,
+						Request:    req,
+					}, nil
+				})}
+				var impl Provider
+				var err error
+				switch protocol {
+				case config.ProviderTypeChatCompletions:
+					impl, err = NewOpenAIProviderWithClient(cfg, httpClient, "")
+				case config.ProviderTypeMessages:
+					impl, err = NewAnthropicProviderWithClient(cfg, httpClient, "")
+				case config.ProviderTypeResponses:
+					impl, err = NewResponsesProviderWithClient(cfg, httpClient, "")
+				case config.ProviderTypeGenerateContent:
+					impl, err = NewGeminiProviderWithClient(cfg, httpClient, "")
+				}
+				if err != nil {
+					t.Fatalf("create provider: %v", err)
+				}
+				_, err = impl.CompleteStream(t.Context(), "sample-key", "test-model", "", []message.Message{
+					{Role: message.RoleUser, Content: "hello"},
+				}, nil, 128, RequestTuning{}, nil)
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "HTTP 400") {
+					t.Fatalf("CompleteStream error = %v, want HTTP status context and deadline cause", err)
+				}
+				if body == nil || !body.closed {
+					t.Fatalf("error response body closed = %v, want true", body != nil && body.closed)
+				}
+			})
+		})
+	}
+}
+
 func TestNonStreamStructuredRequestErrorsAreTerminal(t *testing.T) {
 	for _, tc := range []struct {
 		protocol, path, payload string
@@ -283,5 +348,103 @@ func TestNonStreamStructuredRequestErrorsAreTerminal(t *testing.T) {
 				t.Fatalf("API error = %+v, requestDefect=%t terminal=%t, want model-pool terminal request defect", apiErr, requestDefect(cfg, err), isTerminalModelPoolFailureForProvider(cfg, err))
 			}
 		})
+	}
+}
+
+func TestHTTPErrorResponseReadFailureRetainsAPIError(t *testing.T) {
+	drainErr := errors.New("local response drain failure")
+	for _, protocol := range []string{
+		config.ProviderTypeChatCompletions,
+		config.ProviderTypeMessages,
+		config.ProviderTypeResponses,
+		config.ProviderTypeGenerateContent,
+	} {
+		for _, streaming := range []bool{true, false} {
+			for _, failure := range []string{"short read", "drain", "truncated gzip header"} {
+				t.Run(protocol+"/"+map[bool]string{true: "stream", false: "non-stream"}[streaming]+"/"+failure, func(t *testing.T) {
+					apiURL := "https://example.invalid/v1/chat/completions"
+					switch protocol {
+					case config.ProviderTypeMessages:
+						apiURL = "https://example.invalid/v1/messages"
+					case config.ProviderTypeResponses:
+						apiURL = "https://example.invalid/v1/responses"
+					case config.ProviderTypeGenerateContent:
+						apiURL = "https://example.invalid/v1beta"
+					}
+
+					headers := http.Header{"Retry-After": {"60"}}
+					var bodyReader io.Reader
+					wantReadErr := error(io.ErrUnexpectedEOF)
+					switch failure {
+					case "short read":
+						bodyReader = nonStreamTestReadFunc(func(p []byte) (int, error) {
+							return copy(p, []byte(`{"error":`)), io.ErrUnexpectedEOF
+						})
+					case "truncated gzip header":
+						headers.Set(headerContentEncoding, headerValueGzip)
+						bodyReader = strings.NewReader("\x1f")
+					case "drain":
+						wantReadErr = drainErr
+						remaining := maxHTTPErrorBodyBytes
+						bodyReader = nonStreamTestReadFunc(func(p []byte) (int, error) {
+							if remaining == 0 {
+								return 0, drainErr
+							}
+							n := min(len(p), remaining)
+							clear(p[:n])
+							remaining -= n
+							return n, nil
+						})
+					}
+
+					var body *nonStreamTestBody
+					httpClient := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+						body = &nonStreamTestBody{Reader: bodyReader}
+						return &http.Response{
+							StatusCode: http.StatusTooManyRequests,
+							Header:     headers,
+							Body:       body,
+							Request:    req,
+						}, nil
+					})}
+					cfg := NewProviderConfig("sample", config.ProviderConfig{
+						Type: protocol, APIURL: apiURL, Stream: new(streaming),
+						Models: map[string]config.ModelConfig{"test-model": {Stream: new(streaming)}},
+					}, []string{"sample-key"})
+					var impl Provider
+					var err error
+					switch protocol {
+					case config.ProviderTypeChatCompletions:
+						impl, err = NewOpenAIProviderWithClient(cfg, httpClient, "")
+					case config.ProviderTypeMessages:
+						impl, err = NewAnthropicProviderWithClient(cfg, httpClient, "")
+					case config.ProviderTypeResponses:
+						impl, err = NewResponsesProviderWithClient(cfg, httpClient, "")
+					case config.ProviderTypeGenerateContent:
+						impl, err = NewGeminiProviderWithClient(cfg, httpClient, "")
+					}
+					if err != nil {
+						t.Fatalf("create provider: %v", err)
+					}
+
+					_, err = impl.CompleteStream(t.Context(), "sample-key", "test-model", "", []message.Message{
+						{Role: message.RoleUser, Content: "hello"},
+					}, nil, 128, RequestTuning{}, nil)
+					apiErr, ok := errors.AsType[*APIError](err)
+					if !ok || apiErr == nil {
+						t.Fatalf("error = %T %v, want preserved APIError", err, err)
+					}
+					if apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfter != 60*time.Second {
+						t.Fatalf("API error status/retry-after = %d/%v, want 429/60s", apiErr.StatusCode, apiErr.RetryAfter)
+					}
+					if !errors.Is(err, wantReadErr) || !isRetriable(err) || isTerminalModelPoolFailureForProvider(cfg, err) {
+						t.Fatalf("error = %v, want retryable 429 preserving body read failure", err)
+					}
+					if body == nil || !body.closed {
+						t.Fatalf("error response body closed = %v, want true", body != nil && body.closed)
+					}
+				})
+			}
+		}
 	}
 }
