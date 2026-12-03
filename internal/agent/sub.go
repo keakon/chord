@@ -1237,6 +1237,7 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 			wallReq.wireStreamReducer(streamReducer)
 		}
 		requestCtx := llm.WithResponsesTurnState(turn.Ctx, turn.LLMResponsesState)
+		requestCtx = llm.WithNonStreamAttempt(requestCtx, s.beginNonStreamAttempt(turn.Ctx))
 		requestCtx = llm.WithRequestStarted(requestCtx, func() {
 			s.pauseRequestStarted.Store(true)
 			s.emitStagedLSPFollowup()

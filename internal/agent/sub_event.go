@@ -203,16 +203,22 @@ func (s *SubAgent) runLoop() {
 // bounds the wait for the aborted request goroutine to release the in-flight
 // gate, so a provider that ignores context cancellation still terminates.
 func (s *SubAgent) llmSilenceWatchdogDeadline() (time.Time, bool) {
-	if s == nil || s.sessionExecutionPaused() || s.llmSilenceBudget <= 0 {
+	if s == nil || s.sessionExecutionPaused() || s.llmSilenceBudget <= 0 || s.parentCtx.Err() != nil {
 		return time.Time{}, false
 	}
 	if s.pendingLLMSilenceRecovery != "" {
 		return s.llmSilenceEscalatedAt.Add(s.llmSilenceBudget), true
 	}
-	if !s.llmRequestInFlight.Load() || s.turn == nil {
+	if !s.llmRequestInFlight.Load() || s.turn == nil || s.State() != SubAgentStateRunning {
 		return time.Time{}, false
 	}
-	deadline := s.StateChangedAt().Add(s.llmSilenceBudget)
+	lastActivity, attemptDeadline := s.llmAttemptActivity()
+	deadline := lastActivity.Add(s.llmSilenceBudget)
+	if attemptDeadline.After(lastActivity) {
+		// Let the transport handle its own timeout and retry first, but keep
+		// a bounded watchdog for a request that never returns after expiry.
+		deadline = attemptDeadline.Add(s.llmSilenceBudget)
+	}
 	// A request sleeping out an API key cooldown is silent by design, and the
 	// cooldown can legitimately outlast the silence budget. Push the deadline
 	// past the reported recovery instant plus one budget: the extra budget
@@ -230,15 +236,7 @@ func (s *SubAgent) llmSilenceWatchdogDeadline() (time.Time, bool) {
 // deadline has already passed, and reports whether the loop must restart its
 // evaluation so a queued recovery is issued the moment the gate clears.
 func (s *SubAgent) handleLLMSilenceIfDue() bool {
-	deadline, armed := s.llmSilenceWatchdogDeadline()
-	if !armed {
-		return false
-	}
-	now := time.Now()
-	if now.Before(deadline) {
-		return false
-	}
-	return s.handleLLMSilenceDeadline(now)
+	return s.handleLLMSilenceDeadline(time.Now())
 }
 
 // handleLLMSilenceDeadline runs when an in-flight request has produced nothing
@@ -247,7 +245,8 @@ func (s *SubAgent) handleLLMSilenceIfDue() bool {
 // the turn with EventAgentError once the recovery budget is exhausted. It
 // reports whether it changed state (so the caller re-evaluates the loop).
 func (s *SubAgent) handleLLMSilenceDeadline(now time.Time) bool {
-	if s == nil || s.sessionExecutionPaused() || s.parentCtx.Err() != nil || s.llmSilenceBudget <= 0 {
+	deadline, armed := s.llmSilenceWatchdogDeadline()
+	if !armed || now.Before(deadline) {
 		return false
 	}
 	if s.pendingLLMSilenceRecovery != "" {
@@ -272,6 +271,10 @@ func (s *SubAgent) handleLLMSilenceDeadline(now time.Time) bool {
 		// A delta or boundary arrived between arming and firing, so the
 		// request is alive again; re-arm against the fresh deadline.
 		return false
+	}
+	if s.turn.Ctx.Err() != nil {
+		s.failTurnForLLMSilence("request goroutine did not abort after cancellation within the silence budget")
+		return true
 	}
 	if s.llmSilenceRecoveries >= maxSubAgentLLMSilentRecoveries {
 		s.failTurnForLLMSilence(fmt.Sprintf("no output within %s across %d recovery attempt(s)", s.llmSilenceBudget.Round(time.Second), s.llmSilenceRecoveries))

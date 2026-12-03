@@ -390,12 +390,14 @@ chord doctor config --model sample/model-1 --field limit.input --json
 | `--pool <name>`        | 按顺序独立测试指定 `model_pools` 中的每个模型 ref                                                     |
 | `--all-models`         | 测试 `--provider` 下配置的全部模型（必须与 `--provider` 一起使用）                                    |
 | `--all-pools`          | 测试所有已配置 model pool                                                                             |
-| `--timeout <duration>` | 每个模型请求的超时时间（默认 `30s`）                                                                  |
+| `--timeout <duration>` | 可选的单个目标探测时限，包含重试和等待，例如 `5m`。模型自身更短的超时仍然生效。 |
 | `--retry <count>`      | 每个目标最多请求次数（默认 `1`；400/401/403 等客户端/鉴权错误不会重试）                               |
 | `--fail-fast`          | 第一次请求失败或配置错误后停止                                                                        |
 | `--json`               | 输出机器可读 JSON 报告                                                                                |
 
 `--model`、`--pool` 与 `--all-pools` 互斥。Pool 检查不会走 fallback：每个池条目都会单独请求，避免后续模型成功掩盖某个不可用的 fallback 目标。
+
+省略 `--timeout` 时，每次探测沿用目标的 [provider 和模型超时配置](./configuration_CN.md#provider-超时)。未设置 `stream_total_timeout` 时，持续输出的流没有总时限。CI 或批量巡检如需限制每个目标的等待时间，可显式传 `--timeout`。
 
 ### 示例
 

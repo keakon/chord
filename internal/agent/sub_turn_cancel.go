@@ -26,6 +26,9 @@ func (s *SubAgent) cancelCurrentTurnFromLoop() {
 	// Parent control paths also call this under turnMu. Directory discovery
 	// stays owner-only; runLoop observes cancellation and clears it.
 	turn := s.turn
+	if s.llmRequestInFlight.Load() && turn.Ctx.Err() == nil {
+		s.markActivity()
+	}
 	if turn.deliveryPending.Load() {
 		turn.deliverySubCancel.Store(true)
 		turn.Cancel()

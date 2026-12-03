@@ -91,6 +91,9 @@ func (s *SubAgent) interruptCurrentTurnWithStatus(status message.ToolResultStatu
 		return false
 	}
 
+	if s.llmRequestInFlight.Load() && s.turn.Ctx.Err() == nil {
+		s.markActivity()
+	}
 	pending := s.turn.PendingToolCalls.Load()
 	if s.turn.activeToolBatchCancel != nil {
 		s.turn.activeToolBatchCancel()

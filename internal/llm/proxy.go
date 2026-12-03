@@ -61,12 +61,12 @@ func NewHTTPClientWithProxyAndHeaderTimeout(proxyURL string, totalTimeout, respo
 				if err != nil {
 					return nil, fmt.Errorf("create SOCKS5 dialer from %q: %w", proxyURL, err)
 				}
+				contextDialer, ok := dialer.(proxy.ContextDialer)
+				if !ok {
+					return nil, fmt.Errorf("SOCKS5 dialer from %q does not support context", proxyURL)
+				}
 				transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if cd, ok := dialer.(proxy.ContextDialer); ok {
-						return cd.DialContext(ctx, network, addr)
-					}
-					conn, err := dialer.Dial(network, addr)
-					return conn, err
+					return dialSOCKS5WithTimeout(ctx, contextDialer, network, addr, defaultHTTPDialTimeout)
 				}
 			default:
 				return nil, fmt.Errorf("unsupported proxy scheme %q", scheme)
@@ -76,6 +76,12 @@ func NewHTTPClientWithProxyAndHeaderTimeout(proxyURL string, totalTimeout, respo
 	}
 
 	return &http.Client{Timeout: totalTimeout, Transport: transport}, nil
+}
+
+func dialSOCKS5WithTimeout(ctx context.Context, dialer proxy.ContextDialer, network, addr string, timeout time.Duration) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return dialer.DialContext(dialCtx, network, addr)
 }
 
 func NewHTTPClientWithProxy(proxyURL string, totalTimeout time.Duration) (*http.Client, error) {

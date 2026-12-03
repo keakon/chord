@@ -29,9 +29,25 @@ func markNonRetriable(err error) error {
 	return &nonRetriableError{err: err}
 }
 
+type nonStreamAttemptObserverKey struct{}
+
+// WithNonStreamAttempt observes the actual timed context of each non-streaming
+// HTTP attempt. Its returned callback runs as the attempt exits, before retry
+// or fallback. Both callbacks run synchronously on the request goroutine.
+func WithNonStreamAttempt(ctx context.Context, begin func(context.Context) func()) context.Context {
+	return context.WithValue(ctx, nonStreamAttemptObserverKey{}, begin)
+}
+
 func nonStreamRequestContext(ctx context.Context, provider *ProviderConfig, model string) (context.Context, context.CancelFunc, func()) {
 	requestCtx, cancel := context.WithTimeoutCause(ctx, provider.NonStreamTimeout(model), errNonStreamDeadline)
+	var end func()
+	if begin, _ := ctx.Value(nonStreamAttemptObserverKey{}).(func(context.Context) func()); begin != nil {
+		end = begin(requestCtx)
+	}
 	finalizeTimeoutObserver := func() {
+		if end != nil {
+			end()
+		}
 		if context.Cause(requestCtx) == errNonStreamDeadline {
 			NotifyRequestTimedOut(ctx)
 		}

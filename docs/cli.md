@@ -390,12 +390,14 @@ By default, Chord tests one representative model per configured provider. The re
 | `--pool <name>`       | Test every model ref in the named `model_pools` entry independently, preserving pool order                |
 | `--all-models`        | Test all configured models for `--provider` (must be combined with `--provider`)                          |
 | `--all-pools`         | Test every configured model pool                                                                         |
-| `--timeout <duration>`| Per-model request timeout (default `30s`)                                                                |
+| `--timeout <duration>`| Optional time limit per target, including retries and waits (e.g. `5m`). A shorter model timeout still applies. |
 | `--retry <count>`     | Maximum request attempts per target (default `1`; client/auth errors such as 400/401/403 are not retried) |
 | `--fail-fast`         | Stop after the first failed request or configuration error                                                |
 | `--json`              | Emit a machine-readable JSON report                                                                      |
 
 `--model`, `--pool`, and `--all-pools` are mutually exclusive. Pool checks do not use fallback: each pool entry is requested independently so an unavailable fallback target is not hidden by a later successful model.
+
+Without `--timeout`, each probe uses its target's [provider and model timeouts](./configuration.md#provider-timeouts). A stream that keeps producing data has no overall limit unless `stream_total_timeout` is set. Use `--timeout` to give each probe a fixed budget in CI or a batch check.
 
 ### Examples
 

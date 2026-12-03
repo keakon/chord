@@ -39,8 +39,7 @@ const (
 	doctorModelResultSkipped     = "skipped"
 	doctorModelResultConfigError = "config_error"
 
-	doctorModelsDefaultTimeout = 30 * time.Second
-	doctorModelsDefaultRetry   = 1
+	doctorModelsDefaultRetry = 1
 )
 
 type doctorModelsOptions struct {
@@ -153,7 +152,7 @@ func newDoctorCmd() *cobra.Command {
 }
 
 func newDoctorModelsCmd() *cobra.Command {
-	opts := doctorModelsOptions{Timeout: doctorModelsDefaultTimeout, Retry: doctorModelsDefaultRetry}
+	opts := doctorModelsOptions{Retry: doctorModelsDefaultRetry}
 	cmd := &cobra.Command{
 		Use:   "models",
 		Short: "Diagnose configured model calls",
@@ -168,6 +167,9 @@ By default, diagnostics make a single request attempt per target. Increase --ret
 only when you explicitly want extra retry rounds for transient failures.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("timeout") && opts.Timeout == 0 {
+				return cliExitError{code: 2, err: fmt.Errorf("--timeout must be greater than zero")}
+			}
 			if cmd.Flags().Changed("retry") && opts.Retry <= 0 {
 				return cliExitError{code: 2, err: fmt.Errorf("--retry must be greater than zero")}
 			}
@@ -182,7 +184,7 @@ only when you explicitly want extra retry rounds for transient failures.`,
 	cmd.Flags().StringVar(&opts.Pool, "pool", "", "Model pool name to test")
 	cmd.Flags().BoolVar(&opts.AllModels, "all-models", false, "Test all configured models for --provider")
 	cmd.Flags().BoolVar(&opts.AllPools, "all-pools", false, "Test all configured model pools")
-	cmd.Flags().DurationVar(&opts.Timeout, "timeout", doctorModelsDefaultTimeout, "Per-model request timeout")
+	cmd.Flags().DurationVar(&opts.Timeout, "timeout", 0, "Limit each model probe, including retries (default: use configured model timeouts)")
 	cmd.Flags().IntVar(&opts.Retry, "retry", doctorModelsDefaultRetry, "Maximum request attempts per target (default 1)")
 	cmd.Flags().BoolVar(&opts.FailFast, "fail-fast", false, "Stop after the first failed request or configuration error")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Write a JSON report")
@@ -288,7 +290,7 @@ func validateDoctorModelsOptions(opts doctorModelsOptions) error {
 			return fmt.Errorf("--all-models cannot be combined with --model, --pool, or --all-pools")
 		}
 	}
-	if opts.Timeout <= 0 {
+	if opts.Timeout < 0 {
 		return fmt.Errorf("--timeout must be greater than zero")
 	}
 	if opts.Retry < 0 {
@@ -789,7 +791,12 @@ func configureDoctorModelsOAuthRefresher(ctx context.Context, runtimeCfg *doctor
 	return nil
 }
 
-func executeDoctorModelTarget(parentCtx context.Context, runtimeCfg *doctorModelsRuntimeConfig, target doctorModelTarget, opts doctorModelsOptions) doctorModelResult {
+func executeDoctorModelTarget(ctx context.Context, runtimeCfg *doctorModelsRuntimeConfig, target doctorModelTarget, opts doctorModelsOptions) doctorModelResult {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
 	result := resultFromTarget(target)
 	if runtimeCfg == nil || runtimeCfg.Cfg == nil {
 		result.Status = doctorModelResultConfigError
@@ -829,7 +836,7 @@ func executeDoctorModelTarget(parentCtx context.Context, runtimeCfg *doctorModel
 		llmProviderCfg.SetRateLimiter(normalizedCfg.RateLimit)
 	}
 	effectiveProxy := llm.ResolveEffectiveProxy(normalizedCfg.Proxy, cfg.Proxy)
-	if err := configureDoctorModelsOAuthRefresher(parentCtx, runtimeCfg, target.ProviderName, normalizedCfg, creds, llmProviderCfg, effectiveProxy); err != nil {
+	if err := configureDoctorModelsOAuthRefresher(ctx, runtimeCfg, target.ProviderName, normalizedCfg, creds, llmProviderCfg, effectiveProxy); err != nil {
 		result.Status = doctorModelResultConfigError
 		result.Error = err.Error()
 		return result
@@ -849,8 +856,6 @@ func executeDoctorModelTarget(parentCtx context.Context, runtimeCfg *doctorModel
 		client.SetVariant(target.VariantName)
 	}
 
-	reqCtx, cancel := context.WithTimeout(parentCtx, opts.Timeout)
-	defer cancel()
 	messages := []message.Message{{Role: "user", Content: "Say hello in one word."}}
 	if llmProviderCfg.IsStreaming(target.ModelName) {
 		result.RequestMode = "streaming"
@@ -859,7 +864,7 @@ func executeDoctorModelTarget(parentCtx context.Context, runtimeCfg *doctorModel
 	}
 	textChunks := 0
 	start := time.Now()
-	resp, err := client.CompleteStream(reqCtx, messages, nil, func(delta message.StreamDelta) {
+	resp, err := client.CompleteStream(ctx, messages, nil, func(delta message.StreamDelta) {
 		if delta.Type == "text" {
 			textChunks++
 		}

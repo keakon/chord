@@ -985,7 +985,7 @@ providers:
 ```
 
 - `non_stream_timeout`：单次非流式 HTTP 请求的最长耗时，包括连接、上传、响应头和完整响应体读取。每次 retry 或 fallback 都使用独立期限。模型值覆盖 provider 值；provider 未设置时默认 10 分钟。显式 `0` 使用该默认值；负值会被忽略并产生配置诊断。正数 `response_header_timeout` 仍独立限制响应头等待；设为 `0` 或省略时，非流式请求不继承流式 header timeout 默认值。解压后超过 64 MiB 的响应会被拒绝。
-- `response_header_timeout`：从开始流式 HTTP 请求到收到响应头的超时，包括连接建立与请求体上传。收到响应头后该计时器即停止，不限制健康流的总耗时；流式 chunk 之间的最大空闲时间由 `stream_idle_timeout` 控制。`0` 保持内置默认值。
+- `response_header_timeout`：从发起 HTTP 请求到收到响应头的时限，包括建连和上传。省略或设为 `0` 时，流式 HTTP 默认等 25 秒，非流式 HTTP 不额外限制。有些网关在生成结束时才发响应头；显式设置较短的值，可能让非流式长请求在 `non_stream_timeout` 之前就超时。
 - `stream_idle_timeout`：流式模型数据的最大空闲等待时间。设置后会覆盖该 provider 的普通 SSE idle timeout 和慢阶段 idle timeout，也会用于 Codex Responses WebSocket 读等待。
 - `stream_total_timeout`：单条流的墙钟上限，单位秒，从响应体开始读取时计时。设置后也用于 Codex Responses WebSocket 读等待。`0` / 省略表示不设上限（默认）：持续产出数据的流只是慢、并非故障，只由 `stream_idle_timeout` 约束。设置它可以覆盖 idle 超时兜不住的那种形态：持续以足够频率滴数据从而不断重置 idle 计时器、但永不结束的流。超时后读取以超时错误结束，走正常的 key/model 重试路径。
 - `websocket_handshake_timeout`：Responses WebSocket 握手超时，主要用于启用了该 transport 的 provider，例如 `preset: codex` 且 `responses_websocket` 生效时。

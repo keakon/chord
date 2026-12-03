@@ -125,25 +125,50 @@ func TestNonStreamAttemptLifecycle(t *testing.T) {
 		name                  string
 		headers, cancelParent bool
 		headerSeconds         int
+		parentDeadline        bool
 	}{
 		{name: "total before headers", headers: true},
 		{name: "header cap first", headers: true, headerSeconds: 1},
 		{name: "total during body", headerSeconds: 1},
 		{name: "parent cancellation", cancelParent: true},
+		{name: "parent deadline", parentDeadline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var gate executiongate.Gate
 				ctx, cancel := context.WithCancel(executiongate.WithContext(t.Context(), &gate, "test"))
 				defer cancel()
+				timeout := 3 * time.Second
+				if tc.parentDeadline {
+					timeout = time.Second
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, timeout)
+					defer stop()
+				}
+				var active context.Context
+				ended := false
+				ctx = WithNonStreamAttempt(ctx, func(attempt context.Context) func() {
+					active = attempt
+					return func() { ended = true }
+				})
 				var body nonStreamTestBody
 				cfg := NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeChatCompletions, APIURL: "https://example.invalid", Stream: new(false), NonStreamTimeout: new(3), ResponseHeaderTimeout: tc.headerSeconds}, nil)
 				client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if active == nil || ended {
+						t.Fatal("no active non-stream attempt at HTTP submission")
+					}
+					deadline, _ := active.Deadline()
+					if got := time.Until(deadline); got != timeout {
+						t.Fatalf("reported timeout = %v, want %v", got, timeout)
+					}
 					if tc.headers {
 						<-req.Context().Done()
 						return nil, context.Cause(req.Context())
 					}
 					body.Reader = nonStreamTestReadFunc(func([]byte) (int, error) {
+						if ended {
+							t.Fatal("attempt ended before the body was consumed")
+						}
 						if tc.cancelParent {
 							cancel()
 						}
@@ -158,7 +183,10 @@ func TestNonStreamAttemptLifecycle(t *testing.T) {
 				}
 				start := time.Now()
 				_, err = impl.CompleteStream(ctx, "key", "model", "", nil, nil, 128, RequestTuning{}, nil)
-				wantErr, elapsed := context.DeadlineExceeded, 3*time.Second
+				if !ended {
+					t.Fatal("non-stream attempt outlived the provider call")
+				}
+				wantErr, elapsed := context.DeadlineExceeded, timeout
 				if tc.cancelParent {
 					wantErr, elapsed = context.Canceled, 0
 				}

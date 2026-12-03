@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -90,7 +91,9 @@ type subAgentRuntimeState struct {
 	// wall-clock window. WaitingMain expiry reads the same clock as its
 	// wait-since anchor; waiting workers do not generate activity, so the two
 	// uses stay coherent.
-	stateChangedAt time.Time
+	stateChangedAt   time.Time
+	nonStreamAttempt context.Context
+	nonStreamTurnCtx context.Context
 	// stallAlertRaised deduplicates the owner-facing stall risk alert: the
 	// periodic lifecycle sweep notifies once per stall episode and clears the
 	// flag when the worker shows activity again.
@@ -279,6 +282,39 @@ func (s *SubAgent) markActivity() {
 	// the liveness deadlines for a request that later wedges. Every request
 	// boundary (issue, stream progress, response, tool result) lands here.
 	s.clearLLMCoolingWait()
+}
+
+func (s *SubAgent) beginNonStreamAttempt(turnCtx context.Context) func(context.Context) func() {
+	return func(ctx context.Context) func() {
+		state := &s.runtimeState
+		state.mu.Lock()
+		state.nonStreamAttempt = ctx
+		state.nonStreamTurnCtx = turnCtx
+		state.mu.Unlock()
+		s.signalWake()
+		return func() {
+			state.mu.Lock()
+			if state.nonStreamAttempt == ctx {
+				state.nonStreamAttempt = nil
+				state.nonStreamTurnCtx = nil
+				// The next target gets a normal silence window even when the
+				// previous target spent its entire budget waiting for JSON.
+				state.stateChangedAt = time.Now()
+			}
+			state.mu.Unlock()
+			s.signalWake()
+		}
+	}
+}
+
+func (s *SubAgent) llmAttemptActivity() (lastActivity, nonStreamDeadline time.Time) {
+	state := &s.runtimeState
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	if ctx := state.nonStreamAttempt; ctx != nil && state.nonStreamTurnCtx.Err() == nil {
+		nonStreamDeadline, _ = ctx.Deadline()
+	}
+	return state.stateChangedAt, nonStreamDeadline
 }
 
 // noteLLMCoolingWait records the end of a bounded cooling wait reported by the

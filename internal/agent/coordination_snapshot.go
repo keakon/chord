@@ -263,14 +263,17 @@ func runningRuntimeStallReason(rt subAgentRuntime, now time.Time) string {
 	if rt == nil || !rt.slotHeld() {
 		return ""
 	}
-	// A SubAgent sleeping out an API key cooldown is silent by design: the wait
-	// has a known end and the request resumes on its own, so reporting it as a
-	// suspected stall would send the owner chasing healthy work. External
-	// workers have no Chord LLM cooldown.
-	if sub := asSubAgent(rt); sub != nil && !sub.llmCoolingWaitDeadline().IsZero() {
-		return ""
+	var lastActivity time.Time
+	if sub := asSubAgent(rt); sub != nil {
+		var attemptDeadline time.Time
+		lastActivity, attemptDeadline = sub.llmAttemptActivity()
+		if now.Before(attemptDeadline) || !sub.llmCoolingWaitDeadline().IsZero() {
+			return ""
+		}
+	} else {
+		lastActivity = rt.StateChangedAt()
 	}
-	if now.Sub(rt.StateChangedAt()) > coordinationSnapshotStallAfter {
+	if now.Sub(lastActivity) > coordinationSnapshotStallAfter {
 		return "running with no recent state/progress update"
 	}
 	return ""

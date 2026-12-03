@@ -275,6 +275,22 @@ func TestDoctorModelsCommandRejectsExplicitZeroRetry(t *testing.T) {
 	}
 }
 
+func TestDoctorModelsCommandTimeoutIsOptIn(t *testing.T) {
+	if d, err := newDoctorModelsCmd().Flags().GetDuration("timeout"); err != nil || d != 0 {
+		t.Fatalf("implicit probe timeout = %s, err = %v", d, err)
+	}
+	for _, invalid := range []string{"0", "-1s"} {
+		cmd := newDoctorModelsCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--timeout", invalid})
+		err := cmd.ExecuteContext(t.Context())
+		if exit, ok := errors.AsType[cliExitError](err); !ok || exit.code != 2 || !strings.Contains(err.Error(), "--timeout must be greater than zero") {
+			t.Fatalf("--timeout %s: got %v, want timeout validation error", invalid, err)
+		}
+	}
+}
+
 func TestShouldPrintCLIErrorSuppressesCanceledExit(t *testing.T) {
 	if shouldPrintCLIError(cliExitError{code: 130, err: context.Canceled}) {
 		t.Fatal("should not print CLI error for canceled exit")
@@ -670,7 +686,7 @@ func TestRunDoctorModelsCanceledReturnsExit130(t *testing.T) {
 	cancel()
 
 	var out bytes.Buffer
-	err := runDoctorModels(ctx, doctorModelsOptions{ModelRef: "local/gpt", Timeout: 5 * time.Second, JSON: true, Out: &out})
+	err := runDoctorModels(ctx, doctorModelsOptions{ModelRef: "local/gpt", JSON: true, Out: &out})
 	if exitErr, ok := errors.AsType[cliExitError](err); !ok || exitErr.code != 130 {
 		t.Fatalf("runDoctorModels err = %v, want exit 130\noutput: %s", err, out.String())
 	}
@@ -1449,7 +1465,7 @@ func TestDoctorModelsReportsNonStreamingResponse(t *testing.T) {
         limit: {context: 1000, output: 128}
 `, server.URL), "sample:\n  - test-key\n")
 	var out bytes.Buffer
-	if err := runDoctorModels(t.Context(), doctorModelsOptions{ModelRef: "sample/test-model", Timeout: 5 * time.Second, JSON: true, Out: &out}); err != nil {
+	if err := runDoctorModels(t.Context(), doctorModelsOptions{ModelRef: "sample/test-model", JSON: true, Out: &out}); err != nil {
 		t.Fatalf("probe: %v\n%s", err, out.String())
 	}
 	var report doctorModelsReport
@@ -1472,5 +1488,50 @@ func TestDoctorModelsRejectsUnknownCatalogBeforeNetwork(t *testing.T) {
 	result := executeDoctorModelTarget(context.Background(), &doctorModelsRuntimeConfig{Cfg: cfg}, doctorModelTarget{ProviderName: "sample", ModelName: "alias"}, doctorModelsOptions{})
 	if result.Status != doctorModelResultConfigError || !strings.Contains(result.Error, "catalog model") {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestDoctorModelsProbeAndModelDeadlines(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+			t.Error("probe did not cancel its HTTP request")
+		}
+	}))
+	defer server.Close()
+	setupDoctorModelsConfigHome(t, fmt.Sprintf(`providers:
+  sample:
+    type: chat-completions
+    api_url: %s
+    stream: false
+    non_stream_timeout: 4
+    models:
+      test-model:
+        non_stream_timeout: 1
+        limit: {context: 1000, output: 128}
+`, server.URL), "sample:\n  - test-key\n")
+	for _, tc := range []struct {
+		name      string
+		probeCap  time.Duration
+		wantModel bool
+	}{
+		{"model deadline by default", 0, true},
+		{"shorter probe cap", 100 * time.Millisecond, false},
+		{"longer probe cap", 3 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runDoctorModels(t.Context(), doctorModelsOptions{ModelRef: "sample/test-model", Timeout: tc.probeCap, JSON: true, Out: &out})
+			var report doctorModelsReport
+			if err == nil || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Results) != 1 {
+				t.Fatalf("probe err=%v, output=%s", err, out.String())
+			}
+			result := report.Results[0]
+			if result.Status != doctorModelResultFailed || !strings.Contains(result.Error, "deadline exceeded") || strings.Contains(result.Error, "non-streaming HTTP attempt timed out") != tc.wantModel {
+				t.Fatalf("unexpected deadline: %+v", result)
+			}
+		})
 	}
 }
