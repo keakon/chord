@@ -72,6 +72,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- SubAgents keep retrying when the model server is temporarily unreachable. Connection attempts and scheduled retry waits no longer trigger a false stall, and a cancelled silent request can resume without manual input.
 - Editing a queued message after cancelling the active turn now sends it as a new request instead of leaving it stuck in the queue; messages left unedited stay cancelled.
 - Context-notice cards from a SubAgent now appear only in that agent's view, and a notice arriving after transcript rebuild no longer creates a duplicate card.
 - Cancelled SubAgents now leave an expanded `AGENT CANCELLED` card in their transcript. The durable card records the actor and reason, includes dropped queued inputs for external workers, and stays out of model requests.

@@ -276,6 +276,11 @@ func (s *SubAgent) handleSkillDiscoveryPublish(evt skillDiscoveryPublishEvent) {
 		return
 	}
 	current := s.turn != nil && s.turn.ID == evt.Ticket.TurnID && s.turn.Epoch == evt.Ticket.Attempt && s.turn.Ctx.Err() == nil && s.workDirState.load().Generation == evt.Ticket.WorkDirGeneration && view.CheckoutRoot == s.skillPublisher.checkoutRoot
+	if s.skillPublisher.waiting && evt.Ticket == s.skillPublisher.ticket && s.turn != nil && s.turn.ID == evt.Ticket.TurnID && s.turn.Ctx.Err() != nil {
+		// No provider goroutine owns this flight. Release it before handle
+		// reconciles the write and possibly starts a pending continuation.
+		s.llmRequestInFlight.Store(false)
+	}
 	err := s.skillPublisher.handle(evt, s.parentCtx, s.ctxMgr.Snapshot(), view, s.parent.persist, current, func(manager *recovery.RecoveryManager, msg message.Message) bool {
 		return s.parent.persistAsyncThrough(manager, s.instanceID, msg, nil)
 	}, s.ctxMgr.Append, s.skillDiscoverySend)

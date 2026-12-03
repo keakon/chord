@@ -256,13 +256,12 @@ func (s *SubAgent) handleLLMSilenceDeadline(now time.Time) bool {
 			// goroutine never released the in-flight gate — it is ignoring
 			// context cancellation. Recovering again cannot help; fail.
 			s.failTurnForLLMSilence("request goroutine did not abort after cancellation within the silence budget")
-		} else {
-			// The gate cleared but the recovery was never issued (the worker
-			// left Running in the meantime); drop the stale pending recovery
-			// instead of looping on it.
+		} else if s.State() != SubAgentStateRunning || s.turn == nil {
 			s.pendingLLMSilenceRecovery = ""
 			s.llmSilenceEscalatedAt = time.Time{}
 		}
+		// When the timer wins the select against the request-exit wake,
+		// leave a runnable worker's recovery queued for the top of the loop.
 		return true
 	}
 	if !s.llmRequestInFlight.Load() || s.State() != SubAgentStateRunning || s.turn == nil {

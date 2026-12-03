@@ -247,6 +247,159 @@ func TestLLMRequestSilenceWatchdogBoundsNeverReturningRequest(t *testing.T) {
 	t.Fatal("silence watchdog never produced the bounded fallback error")
 }
 
+func TestSubAgentLLMSilenceRecoveryAtGraceDeadline(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-grace-deadline")
+	prepareSubRequestDirectoryFixture(t, sub)
+	provider := &blockingStreamProvider{
+		streamedCh: make(chan struct{}),
+		calls: []scriptedStreamCall{
+			{holdAfterStreams: true},
+			{resp: &message.Response{ToolCalls: []message.ToolCall{
+				{ID: "done-1", Name: "complete", Args: []byte(`{"summary":"finished"}`)},
+			}}},
+		},
+	}
+	sub.llmClient = llm.NewClient(sub.llmClient.ProviderConfig(), provider, "test-model", 1024, "")
+	sub.handleUserInput(pendingUserMessage{Content: "work on the task"})
+	select {
+	case <-provider.streamedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider did not receive the initial request")
+	}
+	if !sub.handleLLMSilenceDeadline(sub.StateChangedAt().Add(sub.llmSilenceBudget)) {
+		t.Fatal("watchdog did not cancel the first request")
+	}
+	// The timer case can win the select even when the request-exit wake is
+	// also ready. Deliver the deadline after the goroutine has released flight.
+	select {
+	case evt := <-a.eventCh:
+		if evt.Type != EventSubAgentRequestBoundary || sub.llmRequestInFlight.Load() {
+			t.Fatalf("expected cancelled request boundary, got %s", evt.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled request did not exit")
+	}
+	sub.handleLLMSilenceDeadline(sub.llmSilenceEscalatedAt.Add(sub.llmSilenceBudget))
+	sub.startRunLoop()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case evt := <-a.eventCh:
+			if evt.SourceID == sub.instanceID && evt.Type == EventAgentError {
+				t.Fatalf("recovery failed: %v", evt.Payload)
+			}
+			if evt.SourceID == sub.instanceID && evt.Type == EventAgentDone {
+				calls, _ := provider.snapshot()
+				if len(calls) != 2 || !conversationContainsUserText(calls[1], subAgentLLMSilenceRecoveryInstruction()) {
+					t.Fatal("expected exactly one retry carrying the recovery instruction")
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("worker did not complete after the cancellation grace deadline")
+		}
+	}
+}
+
+func TestSubAgentLLMSilenceDuringConnectionRetries(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-connect-retries")
+	turn := sub.newTurn()
+	sub.llmRequestInFlight.Store(true)
+	stale := time.Now().Add(-2 * sub.llmSilenceBudget)
+	sub.runtimeState.stateChangedAt = stale
+	reducer := sub.newSubLLMStreamReducer(turn, func(string) {}, false, nil, 1)
+	retryAt := time.Now().Add(3 * sub.llmSilenceBudget)
+	reducer.Handle(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{
+		Type: message.StatusDeltaRetrying, Deadline: retryAt,
+	}})
+	if deadline, armed := sub.llmSilenceWatchdogDeadline(); !armed || deadline.Before(retryAt.Add(sub.llmSilenceBudget)) {
+		t.Fatalf("watchdog deadline %v ignores retry at %v", deadline, retryAt)
+	}
+	reducer.Handle(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaConnecting}})
+	if sub.handleLLMSilenceIfDue() || !sub.StateChangedAt().After(stale) {
+		t.Fatal("new connection attempt did not renew the silence budget")
+	}
+	deadline, armed := sub.llmSilenceWatchdogDeadline()
+	if !armed || !deadline.Equal(sub.StateChangedAt().Add(sub.llmSilenceBudget)) {
+		t.Fatalf("new connection still has the previous retry deadline: %v", deadline)
+	}
+	if !sub.handleLLMSilenceDeadline(deadline) || turn.Ctx.Err() == nil {
+		t.Fatal("a connection that remains silent must still be cancelled")
+	}
+}
+
+func TestSubAgentLLMSilenceWhenProviderIgnoresCancel(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-stuck-request")
+	prepareSubRequestDirectoryFixture(t, sub)
+	provider := &uncancellableBlockingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	sub.llmClient = llm.NewClient(sub.llmClient.ProviderConfig(), provider, "test-model", 1024, "")
+	defer close(provider.release)
+	sub.handleUserInput(pendingUserMessage{Content: "work on the task"})
+	select {
+	case <-provider.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider did not receive the request")
+	}
+	sub.handleLLMSilenceDeadline(sub.StateChangedAt().Add(sub.llmSilenceBudget))
+	sub.handleLLMSilenceDeadline(sub.llmSilenceEscalatedAt.Add(sub.llmSilenceBudget))
+	select {
+	case evt := <-a.eventCh:
+		err, ok := evt.Payload.(error)
+		if evt.Type != EventAgentError || !ok || !strings.Contains(err.Error(), "did not abort after cancellation") {
+			t.Fatalf("expected a terminal cancellation timeout, got %+v", evt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not report that the provider ignored cancellation")
+	}
+	if sub.llmRequestSeq != 1 || sub.pendingLLMSilenceRecovery != "" {
+		t.Fatal("worker retried or left a retry queued while the provider was still running")
+	}
+}
+
+func TestSubAgentLLMSilenceRecoveryResumesAfterCancelledSkillGate(t *testing.T) {
+	v := skillActivationFixture(t, 1)
+	a := newTestMainAgent(t, v.CheckoutRoot)
+	a.SetSkills(v.Catalog)
+	a.SetAgentConfigs(map[string]*config.AgentConfig{"worker": {Name: "worker"}})
+	sub := newControllableTestSubAgent(t, a, v.TaskID)
+	prepareSubRequestDirectoryFixture(t, sub)
+	provider := &gatedMailboxCaptureProvider{started: make(chan struct{}, 1)}
+	sub.llmClient = llm.NewClient(sub.llmClient.ProviderConfig(), provider, "test-model", 1024, "")
+	for _, msg := range activationReadHistory(sub.skillActivationView()) {
+		sub.ctxMgr.Append(msg)
+	}
+	turn := sub.newTurn()
+	sub.asyncCallLLMWithFlightMarked(turn)
+	if !sub.skillPublisher.waiting || sub.llmRequestSeq != 0 {
+		t.Fatal("request did not stop at the skill gate before provider dispatch")
+	}
+	if !sub.handleLLMSilenceDeadline(sub.StateChangedAt().Add(sub.llmSilenceBudget)) || turn.Ctx.Err() == nil {
+		t.Fatal("watchdog did not cancel the waiting request")
+	}
+
+	sub.startRunLoop()
+	t.Cleanup(func() {
+		sub.cancel()
+		select {
+		case <-sub.done:
+		case <-time.After(2 * time.Second):
+			t.Error("SubAgent run loop did not stop")
+		}
+	})
+
+	select {
+	case <-provider.started:
+		if !conversationContainsUserText(provider.captured(), subAgentLLMSilenceRecoveryInstruction()) {
+			t.Fatal("provider did not receive the recovery instruction")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("skill publish completion did not automatically dispatch the recovery request")
+	}
+}
+
 // TestSubAgentToolHeartbeatRefreshesWhileRunningAndStops pins the long-tool
 // heartbeat: runActivityHeartbeat refreshes the worker activity clock on a
 // short interval while running (a single tool can run past the stall

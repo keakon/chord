@@ -1442,9 +1442,15 @@ func (s *SubAgent) newSubLLMStreamReducer(turn *Turn, promoteStreamingActivity f
 	}
 	streamReducer.emitActivity = func(status *message.StatusDelta) {
 		if status != nil {
-			if status.Type == message.StatusDeltaCooling {
+			switch status.Type {
+			case message.StatusDeltaCooling:
 				s.noteLLMCoolingWait(status.Deadline)
-			} else {
+			case message.StatusDeltaRetrying:
+				s.markActivity()
+				s.noteLLMCoolingWait(status.Deadline)
+			case message.StatusDeltaConnecting, message.StatusDeltaRetryingKey:
+				s.markActivity()
+			default:
 				s.clearLLMCoolingWait()
 			}
 		}
