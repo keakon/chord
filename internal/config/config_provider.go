@@ -62,7 +62,9 @@ type ProviderConfig struct {
 	Preset                    string                 `json:"preset,omitempty" yaml:"preset,omitempty"`       // e.g. "codex" for official ChatGPT/Codex OAuth
 	Store                     *bool                  `json:"store,omitzero" yaml:"store,omitempty"`
 	ResponsesWebsocket        *bool                  `json:"responses_websocket,omitzero" yaml:"responses_websocket,omitempty"`
+	Stream                    *bool                  `json:"stream,omitzero" yaml:"stream,omitempty"`
 	ResponseHeaderTimeout     int                    `json:"response_header_timeout,omitzero" yaml:"response_header_timeout,omitempty"`         // timeout from starting an HTTP request until response headers arrive, including request-body upload (seconds; 0 = built-in default)
+	NonStreamTimeout          *int                   `json:"non_stream_timeout,omitzero" yaml:"non_stream_timeout,omitempty"`                   // per-attempt total timeout for non-streaming requests (seconds; 0 = built-in default)
 	StreamIdleTimeout         int                    `json:"stream_idle_timeout,omitzero" yaml:"stream_idle_timeout,omitempty"`                 // per-stream idle timeout in seconds (0 = built-in defaults)
 	StreamTotalTimeout        int                    `json:"stream_total_timeout,omitzero" yaml:"stream_total_timeout,omitempty"`               // wall-clock cap for one stream in seconds, counted from when the response body starts (0 = no cap; a stream that keeps producing data is never cut off by time alone)
 	WebSocketHandshakeTimeout int                    `json:"websocket_handshake_timeout,omitzero" yaml:"websocket_handshake_timeout,omitempty"` // Responses WebSocket handshake timeout in seconds (0 = built-in default)
@@ -179,7 +181,7 @@ func EffectiveAuthScheme(preset, providerType, apiURL, authScheme string) string
 }
 
 // collectProviderIssues returns the retry, compression, key-selection,
-// native-thinking, and reasoning-continuity problems for one provider config.
+// native-thinking, reasoning-continuity, and transport-tuning problems for one provider config.
 func collectProviderIssues(providerName string, cfg *ProviderConfig) []string {
 	var issues []string
 	if err := ValidateProviderGenerateContentCompat(providerName, *cfg); err != nil {
@@ -200,6 +202,14 @@ func collectProviderIssues(providerName string, cfg *ProviderConfig) []string {
 	if err := ValidateProviderReasoningContinuity(providerName, *cfg); err != nil {
 		issues = append(issues, err.Error())
 	}
+	if cfg.NonStreamTimeout != nil && *cfg.NonStreamTimeout < 0 {
+		issues = append(issues, fmt.Sprintf("provider %q non_stream_timeout must be non-negative; ignoring value", providerName))
+	}
+	for modelName, model := range cfg.Models {
+		if model.NonStreamTimeout != nil && *model.NonStreamTimeout < 0 {
+			issues = append(issues, fmt.Sprintf("provider %q model %q non_stream_timeout must be non-negative; ignoring value", providerName, modelName))
+		}
+	}
 	return issues
 }
 
@@ -207,6 +217,15 @@ func collectProviderIssues(providerName string, cfg *ProviderConfig) []string {
 // validation, restoring their unset (default) state so the rest of the config
 // still applies.
 func resetInvalidProviderFields(cfg ProviderConfig) ProviderConfig {
+	if cfg.NonStreamTimeout != nil && *cfg.NonStreamTimeout < 0 {
+		cfg.NonStreamTimeout = nil
+	}
+	for modelName, model := range cfg.Models {
+		if model.NonStreamTimeout != nil && *model.NonStreamTimeout < 0 {
+			model.NonStreamTimeout = nil
+			cfg.Models[modelName] = model
+		}
+	}
 	if !validRetryBackoff(cfg.RetryBackoff) {
 		cfg.RetryBackoff = ""
 	}

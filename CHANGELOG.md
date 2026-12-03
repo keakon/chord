@@ -27,6 +27,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Features
 
+- Provider and model entries can set `stream: false` to use complete JSON responses for ordinary chat-completions, Messages, Responses, and Gemini Generate Content requests. Streaming remains the default; hosted and native-tool requests keep their existing behavior. Configure `non_stream_timeout` per provider or model to bound each non-streaming HTTP attempt.
 - Subagents can run Google's Antigravity CLI through its official ACP interface. Chord applies supported ACP permission requests to the worker's role rules; calls Antigravity approves under its own CLI policy may proceed without a Chord prompt.
 - `on_task_start` and `on_task_complete` hooks run background commands when a delegated task opens a new attempt or its outcome is saved. Use them for notifications or follow-up automation that can tolerate missed events.
 - Each MCP server can bound a single tool call's wait with `timeout_ms` (milliseconds). Without it, HTTP servers keep the 120-second transport default and stdio servers wait without a limit; a timed-out call settles as an unknown outcome and the result asks the model to verify external state before retrying. `chord doctor mcp` shows each server's effective timeout and where it comes from.

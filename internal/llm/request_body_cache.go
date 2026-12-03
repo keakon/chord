@@ -56,13 +56,9 @@ func sliceID[T any](s []T) *T {
 
 // requestBodyIdentity captures the inputs a provider's marshaled body derives
 // from, comparable by value. The message and tool slices are identified by
-// sliceID. Most request tuning is deliberately not part of the identity, which
-// is sound only while one (messages, tools) slice is converted under a single
-// model and tuning: the pool's key-attempt loop reuses one target's slice while
-// rotating only the auth key, and modelcompat.NormalizeForTarget builds a fresh
-// slice per target. A future path that re-converts the same slice under a
-// different model or tuning would reuse the wrong body, so it must rebuild the
-// slice (or extend this identity) instead.
+// sliceID. A shared adapter can receive the same slices for different models,
+// with different transport modes and overrides. Within a key-attempt loop the
+// remaining request tuning stays fixed while only the credential rotates.
 //
 // sessionKey is the exception: it is tuning that lands inside the body itself
 // (the Responses prompt_cache_key / client_metadata pair), and it can change
@@ -70,6 +66,8 @@ func sliceID[T any](s []T) *T {
 // learns after a swap would otherwise keep serving a body built before it was
 // known.
 type requestBodyIdentity struct {
+	model      string
+	special    bool
 	system     string
 	maxTokens  int
 	sessionKey string

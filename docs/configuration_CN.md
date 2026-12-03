@@ -952,6 +952,21 @@ Codex OAuth 遵循同样的规则：Codex 的所有 429 都算普通 429。未�
 
 项目级 `.chord/config.yaml` 可以单独覆盖某个 provider 的这些字段。
 
+## 请求流式模式
+
+模型请求默认使用流式传输。可在 provider 上设置 `stream: false`，让其普通模型调用改用完整 HTTP JSON 响应；也可在单个模型上设置该字段，覆盖 provider 值。模型级设置优先，省略时继承 provider。切换 fallback target 时，会按目标模型的有效设置选择请求模式。
+
+```yaml
+providers:
+  sample:
+    stream: false
+    models:
+      test-model:
+        stream: true
+```
+
+该设置适用于 chat-completions、Messages、Responses 和 Gemini Generate Content 请求。请求体 override 不能更改或重命名已选定的传输模式。hosted tool 和服务端原生工具请求保持现有流式行为。Responses 非流式请求使用 HTTP JSON，不走 WebSocket；Gemini 自动续传不能与非流式模式同时使用，组合时会报错。端点不支持所选 JSON 响应模式时会明确失败，不会静默切回流式。
+
 ## Provider 超时
 
 Provider 级超时配置都是可选项，单位为秒。省略或设为 `0` 会保持内置默认行为。
@@ -963,8 +978,13 @@ providers:
     stream_idle_timeout: 90
     stream_total_timeout: 1800
     websocket_handshake_timeout: 45
+    non_stream_timeout: 600
+    models:
+      test-model:
+        non_stream_timeout: 900
 ```
 
+- `non_stream_timeout`：单次非流式 HTTP 请求的最长耗时，包括连接、上传、响应头和完整响应体读取。每次 retry 或 fallback 都使用独立期限。模型值覆盖 provider 值；provider 未设置时默认 10 分钟。显式 `0` 使用该默认值；负值会被忽略并产生配置诊断。正数 `response_header_timeout` 仍独立限制响应头等待；设为 `0` 或省略时，非流式请求不继承流式 header timeout 默认值。解压后超过 64 MiB 的响应会被拒绝。
 - `response_header_timeout`：从开始流式 HTTP 请求到收到响应头的超时，包括连接建立与请求体上传。收到响应头后该计时器即停止，不限制健康流的总耗时；流式 chunk 之间的最大空闲时间由 `stream_idle_timeout` 控制。`0` 保持内置默认值。
 - `stream_idle_timeout`：流式模型数据的最大空闲等待时间。设置后会覆盖该 provider 的普通 SSE idle timeout 和慢阶段 idle timeout，也会用于 Codex Responses WebSocket 读等待。
 - `stream_total_timeout`：单条流的墙钟上限，单位秒，从响应体开始读取时计时。设置后也用于 Codex Responses WebSocket 读等待。`0` / 省略表示不设上限（默认）：持续产出数据的流只是慢、并非故障，只由 `stream_idle_timeout` 约束。设置它可以覆盖 idle 超时兜不住的那种形态：持续以足够频率滴数据从而不断重置 idle 计时器、但永不结束的流。超时后读取以超时错误结束，走正常的 key/model 重试路径。

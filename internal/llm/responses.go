@@ -24,6 +24,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/modelcompat"
 	"github.com/keakon/chord/internal/ratelimit"
+	"github.com/keakon/chord/internal/reasoningtext"
 )
 
 // ResponsesProvider implements streaming completion against the OpenAI Responses API.
@@ -70,7 +71,7 @@ func NewResponsesProviderWithClient(provider *ProviderConfig, client *http.Clien
 
 // NewResponsesProvider creates a new ResponsesProvider.
 func NewResponsesProvider(provider *ProviderConfig, proxyURL string) (*ResponsesProvider, error) {
-	client, err := NewStreamingHTTPClientWithProxy(proxyURL, providerResponseHeaderTimeout(provider))
+	client, err := newModelHTTPClientWithProxy(proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP client for responses provider: %w", err)
 	}
@@ -437,9 +438,10 @@ func (r *ResponsesProvider) CompleteStream(
 	// affinity the session-id header and prompt_cache_key are used for.
 	wire := deriveResponsesWireIdentity(localSessionKey, tuning.WindowNumber, tuning.SubAgentSession)
 	sessionKey := wire.sessionID
+	streaming := r.provider.IsStreaming(model) || tuning.HostedTool != nil || tuning.nativeTool != nil
 	// The WebSocket transport takes the live request struct and mutates it for
 	// incremental sends, so cached bodies only serve the plain HTTP path.
-	wsEligible := useOpenAIOAuth && r.provider != nil && r.provider.IsCodexOAuthTransport() && r.provider.EffectiveResponsesWebsocket() && requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
+	wsEligible := streaming && useOpenAIOAuth && r.provider != nil && r.provider.IsCodexOAuthTransport() && r.provider.EffectiveResponsesWebsocket() && requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
 
 	// buildResponsesRequest converts the history and marshals the body. It is
 	// cached per target across key-rotation attempts (requestBodyReuse): the
@@ -468,7 +470,7 @@ func (r *ResponsesProvider) CompleteStream(
 			if err != nil {
 				return nil, nil, fmt.Errorf("marshal request body: %w", err)
 			}
-			bodyBytes, err = applyRequestBodyOverrides(bodyBytes, overrides)
+			bodyBytes, err = applyRequestBodyOverridesWithStreamMode(bodyBytes, overrides, streaming, true, true)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -574,7 +576,7 @@ func (r *ResponsesProvider) CompleteStream(
 			Model:   model,
 			Tools:   apiTools,
 			Store:   store,
-			Stream:  true,
+			Stream:  streaming,
 			Include: []string{},
 		}
 		// Tool-only fields are rejected by some Responses-compatible relays when
@@ -650,7 +652,7 @@ func (r *ResponsesProvider) CompleteStream(
 		if err != nil {
 			return nil, nil, fmt.Errorf("marshal request body: %w", err)
 		}
-		bodyBytes, err = applyRequestBodyOverrides(bodyBytes, overrides)
+		bodyBytes, err = applyRequestBodyOverridesWithStreamMode(bodyBytes, overrides, streaming, true, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -671,6 +673,7 @@ func (r *ResponsesProvider) CompleteStream(
 	var builtAny any
 	var err error
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, wire.cacheKey())
+	bodyIdentity.model = model
 	bodyCached := !wsEligible && tuning.HostedTool == nil && tuning.nativeTool == nil
 	if wsEligible || tuning.HostedTool != nil || tuning.nativeTool != nil {
 		// Hosted sub-requests bypass the body-reuse cache: the cache identity
@@ -778,12 +781,70 @@ func (r *ResponsesProvider) CompleteStream(
 	}
 
 	r.lastTransportUsed.Store("http")
-	resp, httpStatus, parseErr := r.sendAndParse(ctx, url, bodyBytes, bodyIdentity, bodyCached, dumpRequestBody, dumpWriter, model, apiKey, useOpenAIOAuth, sessionKey, reqBody.ClientMetadata, overrides, tuning.HostedTool, tuning.nativeTool != nil, traceCB)
+	resp, httpStatus, parseErr := r.sendAndParse(ctx, url, bodyBytes, bodyIdentity, bodyCached, dumpRequestBody, dumpWriter, model, apiKey, useOpenAIOAuth, sessionKey, reqBody.ClientMetadata, overrides, tuning.HostedTool, tuning.nativeTool != nil, streaming, traceCB)
 
 	// HTTP full-input path: no previous_response_id retry/rollback handling required.
 
 	persistLLMTrace(traceWriter, traceCollector, httpStatus, "http", start, resp, parseErr)
 	return resp, parseErr
+}
+
+func parseResponsesJSONCompletionPayload(payload responsesCompletedPayload, visibleReasoningText bool) (*message.Response, error) {
+	resp := &message.Response{}
+	var truncated bool
+	applyResponsesCompletionPayload(resp, payload, &truncated)
+	if text, ok := responsesTerminalOutputText(payload.Output); ok {
+		resp.Content = text
+	}
+
+	state := responsesEventState{
+		resp:              resp,
+		toolCalls:         make(map[int]*responsesToolAccumulator),
+		customItemToIndex: make(map[string]int),
+		finalizedCalls:    make(map[string]bool),
+		incompleteCalls:   make(map[string]bool),
+	}
+	if truncated || payload.Status == "incomplete" {
+		resp.StopReason = "length"
+		completedOutput := make([]responsesOutputEntry, 0, len(payload.Output))
+		for _, out := range payload.Output {
+			if (out.Type == "function_call" || out.Type == "custom_tool_call") && out.Status == responsesToolStatusCompleted {
+				completedOutput = append(completedOutput, out)
+			}
+		}
+		if err := completeResponsesToolCallsFromOutput(state, completedOutput); err != nil {
+			return nil, err
+		}
+		collectTruncatedResponsesOutput(resp, payload.Output)
+	} else if err := completeResponsesToolCallsFromOutput(state, payload.Output); err != nil {
+		return nil, err
+	}
+
+	for _, out := range payload.Output {
+		if out.Type != "reasoning" {
+			continue
+		}
+		for _, summary := range out.Summary {
+			if summary.Text != "" {
+				resp.ThinkingBlocks = append(resp.ThinkingBlocks, message.ThinkingBlock{
+					Thinking: reasoningtext.NormalizeHeadings(summary.Text),
+				})
+			}
+		}
+		var reasoning strings.Builder
+		for _, content := range out.Content {
+			if content.Type == "reasoning_text" {
+				reasoning.WriteString(content.Text)
+			}
+		}
+		if text := reasoning.String(); text != "" {
+			resp.ReasoningContent += text
+			if visibleReasoningText {
+				projectVisibleReasoningText(resp, &reasoning, text)
+			}
+		}
+	}
+	return resp, nil
 }
 
 func apiErrorStatusCode(err error) int {
@@ -859,6 +920,7 @@ func (r *ResponsesProvider) sendAndParse(
 	overrides config.RequestOverridesConfig,
 	hosted *HostedToolRequest,
 	captureNative bool,
+	streaming bool,
 	cb StreamCallback,
 ) (*message.Response, int, error) {
 	if err := ctx.Err(); err != nil {
@@ -867,10 +929,18 @@ func (r *ResponsesProvider) sendAndParse(
 	// Match the freeform replay shape used to build the request body so the
 	// incremental output items parsed from the stream agree with history.
 	freeform := shouldEmitFreeformApplyPatch(r.provider, model)
-	// Build HTTP request with a derived context for per-chunk timeout enforcement.
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	var requestCtx context.Context
+	var requestCancel context.CancelFunc
+	var stopTimeoutObserver func()
+	if streaming {
+		requestCtx, requestCancel = context.WithCancel(ctx)
+		stopTimeoutObserver = func() {}
+	} else {
+		requestCtx, requestCancel, stopTimeoutObserver = nonStreamRequestContext(ctx, r.provider, model)
+	}
+	defer requestCancel()
+	defer stopTimeoutObserver()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, 0, fmt.Errorf("create request: %w", err)
 	}
@@ -903,6 +973,9 @@ func (r *ResponsesProvider) sendAndParse(
 		req, _ = compressRequestBody(req, bodyBytes, r.provider.RequestCompression())
 	}
 	applyRequestHeaderOverrides(req.Header, overrides)
+	if !streaming {
+		req.Header.Set(headerAccept, headerValueApplicationJSON)
+	}
 	if err := applyHostedToolHeaders(req.Header, hosted); err != nil {
 		return nil, 0, err
 	}
@@ -923,19 +996,25 @@ func (r *ResponsesProvider) sendAndParse(
 	if err := ctx.Err(); err != nil {
 		return nil, 0, fmt.Errorf("responses request aborted: %w", err)
 	}
-	httpResp, err := doRequestUntilHeaders(nativeToolHTTPClient(r.client, captureNative), req, providerResponseHeaderTimeout(r.provider))
+	headerTimeout := providerResponseHeaderTimeout(r.provider)
+	if !streaming {
+		headerTimeout = nonStreamHeaderTimeout(r.provider)
+	}
+	httpResp, err := doRequestUntilHeaders(nativeToolHTTPClient(r.client, captureNative), req, headerTimeout)
 	if err != nil {
 		return nil, 0, fmt.Errorf("send request: %w", err)
 	}
 	defer httpResp.Body.Close()
 
 	// Handle gzip response if server supports it
+	responseBody := io.Reader(httpResp.Body)
 	if httpResp.Header.Get(headerContentEncoding) == headerValueGzip {
 		gr, err := gzip.NewReader(httpResp.Body)
 		if err != nil {
 			return nil, 0, fmt.Errorf("create gzip reader: %w", err)
 		}
-		httpResp.Body = gr
+		defer gr.Close()
+		responseBody = gr
 	}
 
 	if cb != nil {
@@ -945,9 +1024,9 @@ func (r *ResponsesProvider) sendAndParse(
 	// Handle non-2xx responses.
 	if httpResp.StatusCode != http.StatusOK {
 		// Read up to 4KB for error logging to avoid memory issues with large responses.
-		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPErrorBodyBytes))
+		errBody, _ := io.ReadAll(io.LimitReader(responseBody, maxHTTPErrorBodyBytes))
 		// Discard any remaining body content to ensure clean connection reuse.
-		io.Copy(io.Discard, httpResp.Body) //nolint:errcheck
+		io.Copy(io.Discard, responseBody) //nolint:errcheck
 		log.Debugf("responses error response status=%v body_len=%v", httpResp.StatusCode, len(errBody))
 		// For preset: codex OAuth 429: parse x-codex-* headers on the error response so
 		// markKeyCooldown can use the window reset time when Retry-After is absent.
@@ -1005,12 +1084,60 @@ func (r *ResponsesProvider) sendAndParse(
 	}
 	captureResponsesTurnState(turnState, httpResp.Header, turnStateIdentity)
 
+	if !streaming {
+		var payload struct {
+			responsesCompletedPayload
+			Error *responsesProviderError `json:"error"`
+		}
+		rawBody, parseErr := readNonStreamJSONResponse(responseBody, &payload)
+		var resp *message.Response
+		if parseErr == nil {
+			switch {
+			case payload.Error != nil:
+				parseErr = &APIError{Origin: APIErrorOriginHTTPResponse, Code: payload.Error.Code, Type: payload.Error.Type, Message: payload.Error.Message, Param: payload.Error.Param}
+			case payload.Status != "completed" && payload.Status != "incomplete":
+				parseErr = markNonRetriable(fmt.Errorf("expected a terminal Responses object, got status %q", payload.Status))
+			default:
+				resp, parseErr = parseResponsesJSONCompletionPayload(payload.responsesCompletedPayload, responsesVisibleReasoningText(r.provider, model))
+				parseErr = markNonRetriable(parseErr)
+			}
+		}
+		if dumpWriter != nil {
+			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
+			bodyCopy := string(rawBody)
+			dumpResponse := DumpResponseFromResponse(resp)
+			var parseError string
+			if parseErr != nil {
+				parseError = parseErr.Error()
+			}
+			go func() {
+				dump := &LLMDump{
+					Timestamp:      start.Format(time.RFC3339Nano),
+					Provider:       "responses",
+					Model:          model,
+					RequestBody:    dumpRequestBody,
+					RequestHeaders: requestHeaders,
+					HTTPStatus:     statusCode,
+					HTTPHeaders:    headers,
+					HTTPBody:       bodyCopy,
+					Response:       dumpResponse,
+					Error:          parseError,
+					DurationMS:     time.Since(start).Milliseconds(),
+				}
+				if wErr := dumpWriter.Write(dump); wErr != nil {
+					log.Warnf("failed to write LLM dump error=%v", wErr)
+				}
+			}()
+		}
+		return resp, httpResp.StatusCode, parseErr
+	}
+
 	// Parse SSE stream.
 	var collector *SSECollector
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, r.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
+	cr := NewProviderChunkTimeoutReader(responseBody, r.provider, DefaultChunkTimeout, requestCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	visibleReasoningText := responsesVisibleReasoningText(r.provider, model)
 	resp, _, parseErr := parseResponsesSSEWithOutputItemsAndTurnState(cr, cb, collector, turnState, turnStateIdentity, freeform, hosted != nil || captureNative, visibleReasoningText)

@@ -1427,6 +1427,46 @@ func TestRenderDoctorModelResultEscapesResponseModel(t *testing.T) {
 	}
 }
 
+func TestDoctorModelsReportsNonStreamingResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Stream *bool }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Stream == nil || *req.Stream {
+			t.Errorf("expected a non-streaming request: stream=%v err=%v", req.Stream, err)
+			http.Error(w, "wrong request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"model":"reported","choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	setupDoctorModelsConfigHome(t, fmt.Sprintf(`providers:
+  sample:
+    type: chat-completions
+    api_url: %s
+    models:
+      test-model:
+        stream: false
+        limit: {context: 1000, output: 128}
+`, server.URL), "sample:\n  - test-key\n")
+	var out bytes.Buffer
+	if err := runDoctorModels(t.Context(), doctorModelsOptions{ModelRef: "sample/test-model", Timeout: 5 * time.Second, JSON: true, Out: &out}); err != nil {
+		t.Fatalf("probe: %v\n%s", err, out.String())
+	}
+	var report doctorModelsReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Results) != 1 {
+		t.Fatalf("report: %s, error: %v", out.String(), err)
+	}
+	result := report.Results[0]
+	if result.Status != doctorModelResultSuccess || result.RequestMode != "non-streaming" || result.TextChunks != 0 || result.ReportedModel != "reported" {
+		t.Fatalf("result: %+v", result)
+	}
+	out.Reset()
+	renderDoctorModelResult(&out, doctorModelsPlan{Mode: doctorModelsModeExplicitModel}, 1, 1, result)
+	if !strings.Contains(out.String(), "text chunks: n/a (non-streaming response)") {
+		t.Fatalf("non-streaming result omitted the chunk-count explanation:\n%s", out.String())
+	}
+}
+
 func TestDoctorModelsRejectsUnknownCatalogBeforeNetwork(t *testing.T) {
 	cfg := &config.Config{Providers: map[string]config.ProviderConfig{"sample": {Type: config.ProviderTypeResponses, Models: map[string]config.ModelConfig{"alias": {Catalog: &config.ModelCatalogRef{ID: "unknown/model"}}}}}}
 	result := executeDoctorModelTarget(context.Background(), &doctorModelsRuntimeConfig{Cfg: cfg}, doctorModelTarget{ProviderName: "sample", ModelName: "alias"}, doctorModelsOptions{})

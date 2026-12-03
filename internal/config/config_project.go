@@ -216,6 +216,9 @@ func semanticInvalidOverridePaths(data []byte) ([][]string, error) {
 	}
 	for name, p := range cfg.Providers {
 		base := []string{"providers", name}
+		if p.NonStreamTimeout != nil && *p.NonStreamTimeout < 0 {
+			paths = append(paths, append(slices.Clip(base), "non_stream_timeout"))
+		}
 		v := strings.TrimSpace(p.RetryBackoff)
 		if v != "" && !validRetryBackoff(v) {
 			paths = append(paths, append(slices.Clip(base), "retry_backoff"))
@@ -233,6 +236,12 @@ func semanticInvalidOverridePaths(data []byte) ([][]string, error) {
 		v = strings.TrimSpace(p.KeyOrder)
 		if v != "" && v != KeyOrderSequential && v != KeyOrderRandom && v != KeyOrderSmart {
 			paths = append(paths, append(slices.Clip(base), "key_order"))
+		}
+		for modelName, model := range p.Models {
+			if model.NonStreamTimeout == nil || *model.NonStreamTimeout >= 0 {
+				continue
+			}
+			paths = append(paths, []string{"providers", name, "models", modelName, "non_stream_timeout"})
 		}
 	}
 	for _, issue := range collectDiagnosticIssues(cfg) {

@@ -273,6 +273,7 @@ model_pools:
 		{"request overrides", "providers:\n  sample:\n    compat:\n      request_overrides:\n        body: {metadata: {sample: value}}\n", `provider "sample" settings changed`},
 		{"model image endpoint", "providers:\n  sample:\n    models:\n      images:\n        image_generation: {type: openai, base_url: https://images.example.invalid/v1}\n", `provider "sample" settings changed`},
 		{"tuning only", "providers:\n  sample:\n    response_header_timeout: 30\n    stream_idle_timeout: 60\n    rate_limit: 10\n    retry_backoff: fixed\n    key_order: random\n    compress: gzip\n    user_agent: sample-agent/1.0\n", ""},
+		{"transport mode tuning only", "providers:\n  sample:\n    stream: false\n    non_stream_timeout: 600\n    models:\n      test-model:\n        stream: true\n        non_stream_timeout: 0\n", ""},
 		{"add a model with limits", "providers:\n  sample:\n    models:\n      test-large:\n        limit: {context: 200000, output: 8192}\n        thinking: {type: enabled, budget_tokens: 2048}\n", ""},
 		{"web-fetch user agent", "web_fetch:\n  user_agent: sample-agent/1.0\n", ""},
 	} {

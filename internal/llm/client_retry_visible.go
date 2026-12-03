@@ -104,21 +104,24 @@ func (t *visibleStreamTracker) emitPendingRollbackBefore(delta message.StreamDel
 	switch delta.Type {
 	case message.StreamDeltaText, message.StreamDeltaThinking,
 		message.StreamDeltaToolUseStart, message.StreamDeltaToolUseDelta, message.StreamDeltaToolUseEnd:
-		t.inner(message.StreamDelta{
-			Type: message.StreamDeltaRollback,
-			Rollback: &message.RollbackDelta{
-				Reason: t.pendingRollback,
-			},
-		})
-		t.pendingRollback = ""
-		t.rollbackFired = true
+		t.emitPendingRollback()
 	}
+}
+
+func (t *visibleStreamTracker) emitPendingRollback() bool {
+	if t.pendingRollback == "" || t.inner == nil {
+		return false
+	}
+	t.inner(message.StreamDelta{Type: message.StreamDeltaRollback, Rollback: &message.RollbackDelta{Reason: t.pendingRollback}})
+	t.pendingRollback = ""
+	t.rollbackFired = true
+	return true
 }
 
 // EmitRollback tells the UI to discard what the current attempt already
 // rendered and reports whether a rollback was actually emitted.
 func (t *visibleStreamTracker) EmitRollback(reason string) bool {
-	if t == nil || !t.visible || t.inner == nil {
+	if t == nil || t.inner == nil || !t.visible {
 		return false
 	}
 	t.inner(message.StreamDelta{

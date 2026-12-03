@@ -14,6 +14,7 @@
 <p align="center">
   <a href="./docs/quickstart_CN.md">快速开始</a> ·
   <a href="./docs/model-choice_CN.md#账号与-api-支持">模型接入</a> ·
+  <a href="./docs/configuration_CN.md">配置说明</a> ·
   <a href="https://keakon.github.io/chord/zh/">文档站</a> ·
   <a href="./README.md">English README</a>
 </p>

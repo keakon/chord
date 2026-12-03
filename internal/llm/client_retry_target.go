@@ -490,16 +490,11 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 						recordResponseTiming(resp, timing.startedAt, tracker)
 					}
 					result.roundHadUsableReply = true
+					t.provider.MarkKeySuccess(apiKey)
+					t.provider.ClearTransportCooldown(apiKey)
 				} else {
 					timing.discard()
 				}
-				t.provider.MarkKeySuccess(apiKey)
-				// The reply ran to completion, so the credential is not the
-				// one truncating: drop the transport backoff. First visible
-				// output (where the stream tracker marks the key successful)
-				// is deliberately not enough — that is exactly what a gateway
-				// which truncates every reply produces.
-				t.provider.ClearTransportCooldown(apiKey)
 			}
 			t.provider.WakeCodexRateLimitPolling()
 			inputTok, outputTok := 0, 0
@@ -814,6 +809,9 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			emitRetryErrorForKey(cb, interruptedErr, t.provider, t.modelID, apiKey)
 			pendingRollback = ""
 			return result, lastInputTokens, interruptedErr
+		}
+		if pendingRollback != "" && tracker.emitPendingRollback() {
+			pendingRollback = ""
 		}
 		result.resp = resp
 	}

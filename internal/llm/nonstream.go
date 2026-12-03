@@ -1,0 +1,86 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"time"
+
+	"github.com/keakon/chord/internal/config"
+)
+
+const maxNonStreamResponseBodyBytes = 64 << 20
+
+var errNonStreamDeadline = fmt.Errorf("non-streaming HTTP attempt timed out: %w", context.DeadlineExceeded)
+
+type nonRetriableError struct {
+	err error
+}
+
+func (e *nonRetriableError) Error() string { return e.err.Error() }
+func (e *nonRetriableError) Unwrap() error { return e.err }
+
+func markNonRetriable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &nonRetriableError{err: err}
+}
+
+func nonStreamRequestContext(ctx context.Context, provider *ProviderConfig, model string) (context.Context, context.CancelFunc, func()) {
+	requestCtx, cancel := context.WithTimeoutCause(ctx, provider.NonStreamTimeout(model), errNonStreamDeadline)
+	finalizeTimeoutObserver := func() {
+		if context.Cause(requestCtx) == errNonStreamDeadline {
+			NotifyRequestTimedOut(ctx)
+		}
+	}
+	return requestCtx, cancel, finalizeTimeoutObserver
+}
+
+func nonStreamHeaderTimeout(provider *ProviderConfig) time.Duration {
+	if provider != nil && provider.ResponseHeaderTimeout() > 0 {
+		return provider.ResponseHeaderTimeout()
+	}
+	return noResponseHeaderTimeout
+}
+
+func applyRequestBodyOverridesWithStreamMode(body []byte, overrides config.RequestOverridesConfig, stream, bodyHasStream, removeStreamOptions bool) ([]byte, error) {
+	for source, target := range overrides.RenameBodyFields {
+		if source == "stream" || target != nil && *target == "stream" {
+			return nil, markNonRetriable(fmt.Errorf("request overrides cannot rename the transport field %q", "stream"))
+		}
+	}
+	_, overridesStream := overrides.Body["stream"]
+	if !overridesStream && (stream || !bodyHasStream) {
+		return applyRequestBodyOverrides(body, overrides)
+	}
+	overrides.Body = maps.Clone(overrides.Body)
+	if overrides.Body == nil {
+		overrides.Body = make(map[string]any)
+	}
+	if bodyHasStream {
+		overrides.Body["stream"] = stream
+	} else {
+		delete(overrides.Body, "stream")
+	}
+	if removeStreamOptions && !stream {
+		overrides.Body["stream_options"] = nil
+	}
+	return applyRequestBodyOverrides(body, overrides)
+}
+
+func readNonStreamJSONResponse(body io.Reader, result any) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, maxNonStreamResponseBodyBytes+1))
+	if err != nil {
+		return raw, fmt.Errorf("read non-stream response body: %w", err)
+	}
+	if len(raw) > maxNonStreamResponseBodyBytes {
+		return nil, markNonRetriable(fmt.Errorf("non-stream response body exceeds %d-byte limit", maxNonStreamResponseBodyBytes))
+	}
+	if err := json.Unmarshal(raw, result); err != nil {
+		return raw, markNonRetriable(fmt.Errorf("decode non-stream response JSON: %w", err))
+	}
+	return raw, nil
+}

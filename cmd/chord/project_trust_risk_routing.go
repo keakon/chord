@@ -32,7 +32,9 @@ func providerDestination(cfg config.ProviderConfig) config.ProviderConfig {
 	cfg = applyRuntimeAPIBaseOverride(cfg)
 	cfg.Proxy = nil
 	cfg.ResponsesWebsocket = nil
+	cfg.Stream = nil
 	cfg.ResponseHeaderTimeout = 0
+	cfg.NonStreamTimeout = nil
 	cfg.StreamIdleTimeout = 0
 	cfg.StreamTotalTimeout = 0
 	cfg.WebSocketHandshakeTimeout = 0
@@ -54,6 +56,8 @@ func providerDestination(cfg config.ProviderConfig) config.ProviderConfig {
 		model.Catalog = nil
 		model.Modalities = nil
 		model.SupportedServiceTiers = nil
+		model.Stream = nil
+		model.NonStreamTimeout = nil
 		model.Compaction = nil
 		model.Thinking = nil
 		model.Reasoning = nil

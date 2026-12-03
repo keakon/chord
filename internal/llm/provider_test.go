@@ -42,7 +42,7 @@ func TestProviderConfigTimeoutSettings(t *testing.T) {
 	}
 }
 
-func TestNewProviderImplAppliesResponseHeaderTimeout(t *testing.T) {
+func TestNewProviderImplAppliesResponseHeaderTimeoutPerRequest(t *testing.T) {
 	p := NewProviderConfig("test", config.ProviderConfig{
 		Type:                  config.ProviderTypeResponses,
 		ResponseHeaderTimeout: 180,
@@ -61,12 +61,15 @@ func TestNewProviderImplAppliesResponseHeaderTimeout(t *testing.T) {
 	if r.client.Timeout != 0 {
 		t.Fatalf("responses HTTP total timeout = %v, want 0 for streaming", r.client.Timeout)
 	}
+	if got := providerResponseHeaderTimeout(p); got != 180*time.Second {
+		t.Fatalf("request response header timeout = %v, want 180s", got)
+	}
 	transport, ok := r.client.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("responses HTTP transport = %T, want *http.Transport", r.client.Transport)
 	}
-	if transport.ResponseHeaderTimeout != 180*time.Second {
-		t.Fatalf("responses response header timeout = %v, want 180s", transport.ResponseHeaderTimeout)
+	if transport.ResponseHeaderTimeout != 0 {
+		t.Fatalf("responses transport header timeout = %v, want 0 for per-request deadlines", transport.ResponseHeaderTimeout)
 	}
 }
 

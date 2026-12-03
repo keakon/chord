@@ -116,8 +116,14 @@ func relayScopedRequestRejection(provider *ProviderConfig, err error) bool {
 // requestDefect identifies failures to return after an unsuccessful full round.
 // Replay echoes and endpoint statuses are target-scoped and stay out.
 func requestDefect(provider *ProviderConfig, err error) bool {
+	if _, ok := errors.AsType[*nonRetriableError](err); ok {
+		return true
+	}
 	if _, echo := errors.AsType[*ReplayEvidenceEchoError](err); echo {
 		return false
+	}
+	if apiErr, ok := errors.AsType[*APIError](err); ok && isStructuredHTTPRequestError(apiErr) {
+		return true
 	}
 	if relayScopedRequestRejection(provider, err) {
 		return false

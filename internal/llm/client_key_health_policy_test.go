@@ -444,6 +444,7 @@ func TestMarkKeyCooldownAPIStatusPolicies(t *testing.T) {
 
 func TestClientCompleteEmptyResponseMarksKeyRecovering(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1", "k2"})
+	primaryCfg.keyStates[0].CooldownCount = 2
 	fallbackCfg := testProviderConfig("fallback-prov", "fallback-model")
 	primaryImpl := &recordingProvider{}
 	primaryImpl.calls = []scriptedCall{
@@ -469,6 +470,9 @@ func TestClientCompleteEmptyResponseMarksKeyRecovering(t *testing.T) {
 	}
 	if resp == nil || resp.Content != "from fallback" {
 		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if got := primaryCfg.keyStates[0].CooldownCount; got != 2 {
+		t.Fatalf("empty completion reset the credential cooldown count: got %d, want 2", got)
 	}
 	key, switched, err := primaryCfg.SelectKeyWithContext(context.Background())
 	if err != nil {

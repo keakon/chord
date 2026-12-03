@@ -106,6 +106,7 @@ type doctorModelResult struct {
 	ProviderType   string             `json:"type,omitempty"`
 	ReportedModel  string             `json:"reported_model,omitempty"`
 	Transport      string             `json:"transport,omitempty"`
+	RequestMode    string             `json:"request_mode,omitempty"`
 	Status         string             `json:"result"`
 	LatencySeconds float64            `json:"latency_seconds,omitzero"`
 	TextChunks     int                `json:"text_chunks,omitzero"`
@@ -851,6 +852,11 @@ func executeDoctorModelTarget(parentCtx context.Context, runtimeCfg *doctorModel
 	reqCtx, cancel := context.WithTimeout(parentCtx, opts.Timeout)
 	defer cancel()
 	messages := []message.Message{{Role: "user", Content: "Say hello in one word."}}
+	if llmProviderCfg.IsStreaming(target.ModelName) {
+		result.RequestMode = "streaming"
+	} else {
+		result.RequestMode = "non-streaming"
+	}
 	textChunks := 0
 	start := time.Now()
 	resp, err := client.CompleteStream(reqCtx, messages, nil, func(delta message.StreamDelta) {
@@ -1033,7 +1039,9 @@ func renderDoctorModelResult(out io.Writer, plan doctorModelsPlan, idx, total in
 	if result.LatencySeconds > 0 {
 		fmt.Fprintf(out, "%slatency: %.2fs\n", indent, result.LatencySeconds)
 	}
-	if result.TextChunks > 0 || result.Status == doctorModelResultSuccess {
+	if result.RequestMode == "non-streaming" {
+		fmt.Fprintf(out, "%stext chunks: n/a (non-streaming response)\n", indent)
+	} else if result.TextChunks > 0 || result.Status == doctorModelResultSuccess {
 		fmt.Fprintf(out, "%stext chunks: %d\n", indent, result.TextChunks)
 	}
 	if result.Usage != nil {

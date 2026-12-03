@@ -151,6 +151,69 @@ func TestLoadConfigResponseHeaderTimeoutAllowsExplicitZero(t *testing.T) {
 	}
 }
 
+func TestLoadConfigTransportModeAndNonStreamTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, `providers:
+  sample:
+    type: responses
+    stream: false
+    non_stream_timeout: 120
+    models:
+      inherited:
+        name: Inherited
+      override:
+        name: Override
+        stream: true
+        non_stream_timeout: 0
+`)
+
+	cfg, err := LoadConfigFromPath(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath: %v", err)
+	}
+	provider := cfg.Providers["sample"]
+	if provider.Stream == nil || *provider.Stream {
+		t.Fatalf("provider stream = %v, want explicit false", provider.Stream)
+	}
+	if provider.NonStreamTimeout == nil || *provider.NonStreamTimeout != 120 {
+		t.Fatalf("provider non_stream_timeout = %v, want 120", provider.NonStreamTimeout)
+	}
+	if model := provider.Models["inherited"]; model.Stream != nil || model.NonStreamTimeout != nil {
+		t.Fatalf("inherited model transport settings = %#v, want unset", model)
+	}
+	override := provider.Models["override"]
+	if override.Stream == nil || !*override.Stream {
+		t.Fatalf("model stream = %v, want explicit true", override.Stream)
+	}
+	if override.NonStreamTimeout == nil || *override.NonStreamTimeout != 0 {
+		t.Fatalf("model non_stream_timeout = %v, want explicit zero", override.NonStreamTimeout)
+	}
+}
+
+func TestLoadConfigResetsNegativeNonStreamTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, `providers:
+  sample:
+    type: responses
+    non_stream_timeout: -1
+    models:
+      test-model:
+        non_stream_timeout: -2
+`)
+
+	cfg, err := LoadConfigFromPath(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromPath: %v", err)
+	}
+	provider := cfg.Providers["sample"]
+	if provider.NonStreamTimeout != nil {
+		t.Fatalf("negative provider timeout was not reset: %v", *provider.NonStreamTimeout)
+	}
+	if got := provider.Models["test-model"].NonStreamTimeout; got != nil {
+		t.Fatalf("negative model timeout was not reset: %v", *got)
+	}
+}
+
 func TestMergeProjectConfigResponseHeaderTimeoutZeroOverridesGlobal(t *testing.T) {
 	globalPath := filepath.Join(t.TempDir(), "global.yaml")
 	writeTestFile(t, globalPath, `providers:

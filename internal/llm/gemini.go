@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,7 +50,7 @@ func NewGeminiProvider(provider *ProviderConfig, proxyURL string) (*GeminiProvid
 	if err := validateGeminiAPIURL(provider.APIURL()); err != nil {
 		return nil, err
 	}
-	client, err := NewStreamingHTTPClientWithProxy(proxyURL, providerResponseHeaderTimeout(provider))
+	client, err := newModelHTTPClientWithProxy(proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP client for gemini provider: %w", err)
 	}
@@ -217,6 +218,9 @@ func geminiToolConfigFromTuning(choice string) *geminiToolConfig {
 }
 
 type geminiStreamChunk struct {
+	PromptFeedback *struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
 	Error *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -252,6 +256,10 @@ func (g *GeminiProvider) CompleteStream(
 	cb StreamCallback,
 ) (*message.Response, error) {
 	compat := g.provider.GenerateContentCompat(model)
+	streaming := g.provider.IsStreaming(model) || tuning.HostedTool != nil || tuning.nativeTool != nil
+	if !streaming && automaticGeminiContinuation(compat) {
+		return nil, markNonRetriable(fmt.Errorf("automatic_continuation is incompatible with non-streaming mode for Gemini model %q", model))
+	}
 	if maxTokens <= 0 {
 		maxTokens = DefaultOutputTokenMax
 	}
@@ -276,6 +284,7 @@ func (g *GeminiProvider) CompleteStream(
 	// target lets key rotation resend the identical bytes instead of
 	// re-converting and re-marshaling the full history on every attempt.
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, strings.TrimSpace(tuning.SessionKey))
+	bodyIdentity.model = model
 	bodyBytes, err := g.bodyReuse.body(bodyIdentity, func() ([]byte, error) {
 		contents := convertMessagesToGemini(messages)
 		if geminiRequiresThoughtSignature(g.provider, model) {
@@ -329,7 +338,7 @@ func (g *GeminiProvider) CompleteStream(
 		if err != nil {
 			return nil, fmt.Errorf("marshal request body: %w", err)
 		}
-		bodyBytes, err = applyRequestBodyOverrides(bodyBytes, overrides)
+		bodyBytes, err = applyRequestBodyOverridesWithStreamMode(bodyBytes, overrides, streaming, false, false)
 		if err != nil {
 			return nil, err
 		}
@@ -350,9 +359,21 @@ func (g *GeminiProvider) CompleteStream(
 		dumpRequestBody = append([]byte(nil), bodyBytes...)
 	}
 
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, geminiStreamURL(g.provider.APIURL(), model), bytes.NewReader(bodyBytes))
+	requestCtx := ctx
+	var requestCancel context.CancelFunc
+	var stopObserver func()
+	requestURL := geminiStreamURL(g.provider.APIURL(), model)
+	if streaming {
+		requestCtx, requestCancel = context.WithCancel(ctx)
+	} else {
+		requestCtx, requestCancel, stopObserver = nonStreamRequestContext(ctx, g.provider, model)
+		requestURL = geminiGenerateContentURL(g.provider.APIURL(), model)
+	}
+	defer requestCancel()
+	if stopObserver != nil {
+		defer stopObserver()
+	}
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -362,6 +383,9 @@ func (g *GeminiProvider) CompleteStream(
 
 	req, _ = g.bodyReuse.compressBody(bodyIdentity, req, bodyBytes, g.provider.RequestCompression())
 	applyRequestHeaderOverrides(req.Header, overrides)
+	if !streaming {
+		req.Header.Set(headerAccept, headerValueApplicationJSON)
+	}
 
 	var requestHeaders http.Header
 	if dumpWriter != nil {
@@ -375,7 +399,11 @@ func (g *GeminiProvider) CompleteStream(
 		log.Debugf("LLM request via proxy provider=%v scheme=%v", "gemini", g.proxyScheme)
 	}
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaConnecting}})
-	httpResp, err := doRequestUntilHeaders(g.client, req, providerResponseHeaderTimeout(g.provider))
+	headerTimeout := providerResponseHeaderTimeout(g.provider)
+	if !streaming {
+		headerTimeout = nonStreamHeaderTimeout(g.provider)
+	}
+	httpResp, err := doRequestUntilHeaders(g.client, req, headerTimeout)
 	if err != nil {
 		callErr := fmt.Errorf("send request: %w", err)
 		persistLLMTrace(traceWriter, traceCollector, 0, "http", start, nil, callErr)
@@ -389,6 +417,7 @@ func (g *GeminiProvider) CompleteStream(
 			return nil, fmt.Errorf("create gzip reader: %w", err)
 		}
 		httpResp.Body = gr
+		defer gr.Close()
 	}
 
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
@@ -412,17 +441,42 @@ func (g *GeminiProvider) CompleteStream(
 	}
 
 	var collector *SSECollector
-	if dumpWriter != nil {
+	if dumpWriter != nil && streaming {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, g.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
-	defer cr.Stop()
-	resp, parseErr := parseGeminiSSEStream(cr, traceCB, collector)
+	var resp *message.Response
+	var parseErr error
+	var responseBody []byte
+	if streaming {
+		cr := NewProviderChunkTimeoutReader(httpResp.Body, g.provider, DefaultChunkTimeout, requestCancel, func() { NotifyRequestTimedOut(ctx) })
+		defer cr.Stop()
+		resp, parseErr = parseGeminiSSEStream(cr, traceCB, collector)
+	} else {
+		var response geminiStreamChunk
+		responseBody, parseErr = readNonStreamJSONResponse(httpResp.Body, &response)
+		if parseErr == nil {
+			resp, parseErr = parseGeminiJSONResponse(response)
+			if parseErr != nil {
+				_, apiError := errors.AsType[*APIError](parseErr)
+				_, continuationError := errors.AsType[*GeminiContinuationError](parseErr)
+				_, emptyResponse := errors.AsType[*EmptyResponseError](parseErr)
+				_, emptyTruncation := errors.AsType[*EmptyTruncationError](parseErr)
+				if !apiError && !continuationError && !emptyResponse && !emptyTruncation {
+					parseErr = markNonRetriable(parseErr)
+				}
+			}
+		}
+	}
 
 	if dumpWriter != nil {
 		statusCode, headers := dumpHTTPResponseMetadata(httpResp)
 		go func() {
-			dump := &LLMDump{Timestamp: start.Format(time.RFC3339Nano), Provider: "gemini", Model: model, RequestBody: dumpRequestBody, RequestHeaders: requestHeaders, HTTPStatus: statusCode, HTTPHeaders: headers, SSEChunks: collector.Chunks(), Response: DumpResponseFromResponse(resp), DurationMS: time.Since(start).Milliseconds()}
+			dump := &LLMDump{Timestamp: start.Format(time.RFC3339Nano), Provider: "gemini", Model: model, RequestBody: dumpRequestBody, RequestHeaders: requestHeaders, HTTPStatus: statusCode, HTTPHeaders: headers, Response: DumpResponseFromResponse(resp), DurationMS: time.Since(start).Milliseconds()}
+			if streaming {
+				dump.SSEChunks = collector.Chunks()
+			} else {
+				dump.HTTPBody = string(responseBody)
+			}
 			if parseErr != nil {
 				dump.Error = parseErr.Error()
 			}
@@ -453,6 +507,35 @@ func geminiStreamURL(apiURL, model string) string {
 		separator = "&"
 	}
 	return base + "/models/" + model + ":streamGenerateContent" + separator + "alt=sse"
+}
+
+func geminiGenerateContentURL(apiURL, model string) string {
+	apiURL = strings.TrimSpace(apiURL)
+	model = strings.TrimLeft(model, "/")
+	if parsed, err := url.Parse(apiURL); err == nil && parsed.Path != "" {
+		parsed.Path = strings.TrimRight(parsed.Path, "/") + "/models/" + model + ":generateContent"
+		parsed.RawPath = ""
+		query := parsed.Query()
+		query.Del("alt")
+		parsed.RawQuery = query.Encode()
+		parsed.Fragment = ""
+		return parsed.String()
+	}
+	base := strings.TrimRight(apiURL, "/")
+	query := ""
+	if queryIndex := strings.IndexByte(base, '?'); queryIndex >= 0 {
+		values, parseErr := url.ParseQuery(base[queryIndex+1:])
+		if parseErr == nil {
+			values.Del("alt")
+			query = values.Encode()
+		}
+		base = base[:queryIndex]
+	}
+	result := base + "/models/" + model + ":generateContent"
+	if query != "" {
+		result += "?" + query
+	}
+	return result
 }
 
 func convertMessagesToGemini(msgs []message.Message) []geminiContent {
@@ -1021,7 +1104,7 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 	var textParts = newGeminiTextPartAccumulator(&resp)
 	var inThinking bool
 	var toolCalls = make(map[int]*openAIToolAccumulator)
-	var latestToolCallByCandidate = make(map[int]int)
+	var latestToolCallByCandidate = make(map[int]*openAIToolAccumulator)
 	var nextToolIndex int
 	var continuationToken string
 	var sawDataLine bool
@@ -1126,48 +1209,17 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 				}
 				if part.FunctionCall != nil {
 					finishThinking()
-					name := part.FunctionCall.Name
-					if name == "" {
-						idx, ok := latestToolCallByCandidate[candidateIndex]
-						acc := toolCalls[idx]
-						if !ok || acc == nil {
-							log.Warnf("discarding Gemini tool-call arguments without a preceding named call candidate=%v", candidateIndex)
-							continue
-						}
-						if len(part.FunctionCall.Args) > 0 {
-							args, err := mergeGeminiFunctionCallArgs(json.RawMessage(acc.args.String()), part.FunctionCall.Args)
-							if err != nil {
-								return nil, fmt.Errorf("merge Gemini function call arguments: %w", err)
-							}
-							acc.args.Reset()
-							acc.args.Write(args)
-						}
-						if part.ThoughtSignature != "" {
-							acc.thoughtSignature = part.ThoughtSignature
-							for i := range resp.GeminiParts {
-								if resp.GeminiParts[i].Type == "function_call" && resp.GeminiParts[i].ToolCallID == acc.id {
-									resp.GeminiParts[i].ThoughtSignature = part.ThoughtSignature
-									break
-								}
-							}
-						}
-						continue
+					call, err := textParts.functionCall(part, latestToolCallByCandidate[candidateIndex], streamToken, nextToolIndex)
+					if err != nil {
+						return nil, err
 					}
-					idx := nextToolIndex
-					nextToolIndex++
-					id := fmt.Sprintf("gemini_%x_%d", streamToken, idx)
-					args := part.FunctionCall.Args
-					if len(args) == 0 {
-						args = json.RawMessage("{}")
-					}
-					acc := &openAIToolAccumulator{id: id, name: name, thoughtSignature: part.ThoughtSignature}
-					acc.args.Write(args)
-					toolCalls[idx] = acc
-					latestToolCallByCandidate[candidateIndex] = idx
-					textParts.Flush()
-					resp.GeminiParts = append(resp.GeminiParts, message.GeminiReplayPart{Type: "function_call", ToolCallID: id, ThoughtSignature: acc.thoughtSignature})
-					if cb != nil {
-						cb(message.StreamDelta{Type: message.StreamDeltaToolUseStart, ToolCall: &message.ToolCallDelta{ID: id, Name: acc.name}})
+					if call != nil {
+						toolCalls[nextToolIndex] = call
+						nextToolIndex++
+						latestToolCallByCandidate[candidateIndex] = call
+						if cb != nil {
+							cb(message.StreamDelta{Type: message.StreamDeltaToolUseStart, ToolCall: &message.ToolCallDelta{ID: call.id, Name: call.name}})
+						}
 					}
 				}
 			}
@@ -1214,6 +1266,125 @@ func parseGeminiSSEStream(reader io.Reader, cb StreamCallback, collector *SSECol
 		return &resp, &EmptyResponseError{}
 	}
 	return &resp, nil
+}
+
+func parseGeminiJSONResponse(chunk geminiStreamChunk) (*message.Response, error) {
+	var continuationToken string
+	if len(chunk.Candidates) > 0 {
+		continuationToken = chunk.Candidates[0].ContinuationToken
+	}
+	if chunk.Error != nil {
+		return nil, &APIError{
+			Origin:  APIErrorOriginHTTPResponse,
+			Code:    strconv.Itoa(chunk.Error.Code),
+			Type:    chunk.Error.Status,
+			Message: redactGeminiErrorMessage(chunk.Error.Message, continuationToken),
+		}
+	}
+	if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" {
+		return nil, fmt.Errorf("generateContent prompt blocked: %s", chunk.PromptFeedback.BlockReason)
+	}
+	if len(chunk.Candidates) != 1 {
+		return nil, fmt.Errorf("generateContent response has %d candidates, want exactly one", len(chunk.Candidates))
+	}
+	candidate := chunk.Candidates[0]
+	if candidate.FinishReason == "" {
+		return nil, fmt.Errorf("generateContent response missing finishReason")
+	}
+	if candidate.FinishReason == geminiContinuationFinish {
+		return nil, &GeminiContinuationError{Reason: "continuation_disabled"}
+	}
+
+	resp := &message.Response{}
+	if chunk.ModelVersion != "" {
+		resp.ReportedModel = chunk.ModelVersion
+	} else if chunk.Model != "" {
+		resp.ReportedModel = chunk.Model
+	}
+	if usage := geminiChunkUsage(chunk); usage != nil {
+		resp.Usage = usage.tokens()
+	}
+
+	var content strings.Builder
+	var reasoning strings.Builder
+	textParts := newGeminiTextPartAccumulator(resp)
+	toolCalls := make(map[int]*openAIToolAccumulator)
+	streamToken := geminiToolCallSeq.Add(1)
+	var latestToolCall *openAIToolAccumulator
+	for _, part := range candidate.Content.Parts {
+		if part.FunctionCall == nil {
+			textParts.append(part)
+		}
+		if part.Text != "" {
+			if part.Thought {
+				reasoning.WriteString(part.Text)
+			} else {
+				content.WriteString(part.Text)
+			}
+		}
+		if part.FunctionCall == nil {
+			continue
+		}
+		call, err := textParts.functionCall(part, latestToolCall, streamToken, len(toolCalls))
+		if err != nil {
+			return nil, err
+		}
+		if call != nil {
+			toolCalls[len(toolCalls)] = call
+			latestToolCall = call
+		}
+	}
+	textParts.Flush()
+	resp.Content = content.String()
+	resp.StopReason = candidate.FinishReason
+	finalizeGeminiToolCalls(toolCalls, resp, nil, candidate.FinishReason == "MAX_TOKENS")
+	if reasoning.Len() > 0 {
+		resp.ReasoningContent = reasoning.String()
+	}
+	if resp.StopReason == "MAX_TOKENS" && resp.Content == "" && len(resp.ToolCalls) == 0 && resp.ReasoningContent == "" {
+		return resp, &EmptyTruncationError{}
+	}
+	if resp.StopReason != "" && resp.Content == "" && len(resp.ToolCalls) == 0 && resp.ReasoningContent == "" {
+		return resp, &EmptyResponseError{}
+	}
+	return resp, nil
+}
+
+func (a *geminiTextPartAccumulator) functionCall(part geminiPart, previous *openAIToolAccumulator, token uint64, index int) (*openAIToolAccumulator, error) {
+	if name := part.FunctionCall.Name; name != "" {
+		id := fmt.Sprintf("gemini_%x_%d", token, index)
+		args := part.FunctionCall.Args
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		call := &openAIToolAccumulator{id: id, name: name, thoughtSignature: part.ThoughtSignature}
+		call.args.Write(args)
+		a.Flush()
+		a.resp.GeminiParts = append(a.resp.GeminiParts, message.GeminiReplayPart{Type: "function_call", ToolCallID: id, ThoughtSignature: call.thoughtSignature})
+		return call, nil
+	}
+	if previous == nil {
+		log.Warn("discarding Gemini function-call arguments without a preceding named call")
+		return nil, nil
+	}
+	if len(part.FunctionCall.Args) > 0 {
+		args, err := mergeGeminiFunctionCallArgs(json.RawMessage(previous.args.String()), part.FunctionCall.Args)
+		if err != nil {
+			return nil, fmt.Errorf("merge Gemini function call arguments: %w", err)
+		}
+		previous.args.Reset()
+		previous.args.Write(args)
+	}
+	if part.ThoughtSignature != "" {
+		previous.thoughtSignature = part.ThoughtSignature
+		for i := range a.resp.GeminiParts {
+			if p := &a.resp.GeminiParts[i]; p.Type == "function_call" && p.ToolCallID == previous.id {
+				p.ThoughtSignature = part.ThoughtSignature
+				break
+			}
+		}
+	}
+	return nil, nil
 }
 
 func finalizeGeminiToolCalls(toolCalls map[int]*openAIToolAccumulator, resp *message.Response, cb StreamCallback, truncated bool) {

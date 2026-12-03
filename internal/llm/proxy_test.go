@@ -35,10 +35,10 @@ func TestNewHTTPClientWithProxyUsesDocumentedTimeouts(t *testing.T) {
 	}
 }
 
-func TestNewStreamingHTTPClientWithProxyDisablesTotalTimeout(t *testing.T) {
-	client, err := NewStreamingHTTPClientWithProxy("", 45*time.Second)
+func TestModelHTTPClientUsesPerRequestHeaderTimeout(t *testing.T) {
+	client, err := newModelHTTPClientWithProxy("")
 	if err != nil {
-		t.Fatalf("NewStreamingHTTPClientWithProxy returned error: %v", err)
+		t.Fatalf("newModelHTTPClientWithProxy returned error: %v", err)
 	}
 	if client.Timeout != 0 {
 		t.Fatalf("client.Timeout = %v, want 0", client.Timeout)
@@ -47,8 +47,35 @@ func TestNewStreamingHTTPClientWithProxyDisablesTotalTimeout(t *testing.T) {
 	if !ok {
 		t.Fatalf("client.Transport = %T, want *http.Transport", client.Transport)
 	}
-	if transport.ResponseHeaderTimeout != 45*time.Second {
-		t.Fatalf("ResponseHeaderTimeout = %v, want 45s", transport.ResponseHeaderTimeout)
+	if transport.ResponseHeaderTimeout != 0 {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 0 so requests choose their own deadline", transport.ResponseHeaderTimeout)
+	}
+}
+
+func TestDoRequestUntilHeadersAllowsDisabledHeaderTimeout(t *testing.T) {
+	client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		select {
+		case <-time.After(30 * time.Millisecond):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Request:    req,
+			}, nil
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	})}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://example.test", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	resp, err := doRequestUntilHeaders(client, req, noResponseHeaderTimeout)
+	if err != nil {
+		t.Fatalf("doRequestUntilHeaders: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close response body: %v", err)
 	}
 }
 

@@ -47,6 +47,42 @@ func TestIsRetriable5xxWinsOverRequestErrorBody(t *testing.T) {
 	}
 }
 
+func TestStructuredHTTP2xxRequestClassificationPreservesCapacitySignals(t *testing.T) {
+	t.Parallel()
+	requestError := &APIError{
+		Origin:  APIErrorOriginHTTPResponse,
+		Type:    "invalid_request_error",
+		Code:    "invalid_request_error",
+		Message: "unknown field",
+	}
+	if !isStructuredHTTPRequestError(requestError) {
+		t.Fatal("structured HTTP response request error should be terminal")
+	}
+
+	for _, apiErr := range []*APIError{
+		{
+			Origin:  APIErrorOriginHTTPResponse,
+			Type:    "invalid_request_error",
+			Message: "Request body buffering capacity is exhausted; retry later",
+		},
+		{
+			StatusCode: 429,
+			Origin:     APIErrorOriginHTTPResponse,
+			Type:       "invalid_request_error",
+			Message:    "unknown field",
+		},
+		{
+			Origin: APIErrorOriginSSEEvent,
+			Type:   "invalid_request_error",
+			Code:   "invalid_request_error",
+		},
+	} {
+		if isStructuredHTTPRequestError(apiErr) {
+			t.Fatalf("API error %#v should not be reclassified as an HTTP 2xx request defect", apiErr)
+		}
+	}
+}
+
 func TestIsRetriable5xxRequestShapeErrorIsTerminal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -460,6 +496,20 @@ func TestReplayEvidenceEchoIsTerminalAfterModelPoolExhaustion(t *testing.T) {
 	t.Parallel()
 	if !isTerminalModelPoolFailureForProvider(nil, &ReplayEvidenceEchoError{}) {
 		t.Fatal("repeated replay evidence echo should stop retry rounds after the model pool is exhausted")
+	}
+}
+
+func TestNonRetriableErrorStopsAfterModelPoolExhaustion(t *testing.T) {
+	t.Parallel()
+	err := markNonRetriable(errors.New("invalid non-stream response"))
+	if isRetriable(err) {
+		t.Fatal("non-retriable response error should not rotate keys")
+	}
+	if !isTerminalModelPoolFailureForProvider(nil, err) {
+		t.Fatal("non-retriable response error should exhaust its model target")
+	}
+	if !requestDefect(nil, err) {
+		t.Fatal("non-retriable response error should stop full-pool retries")
 	}
 }
 

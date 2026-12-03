@@ -56,7 +56,7 @@ func NewOpenAIProviderWithClient(provider *ProviderConfig, client *http.Client, 
 // NewOpenAIProvider creates a new OpenAIProvider wrapping the given ProviderConfig.
 // proxyURL configures an HTTP/HTTPS/SOCKS5 proxy; empty string means no proxy (direct connect).
 func NewOpenAIProvider(provider *ProviderConfig, proxyURL string) (*OpenAIProvider, error) {
-	client, err := NewStreamingHTTPClientWithProxy(proxyURL, providerResponseHeaderTimeout(provider))
+	client, err := newModelHTTPClientWithProxy(proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP client for openai provider: %w", err)
 	}
@@ -280,21 +280,52 @@ type openAIStreamChunk struct {
 		Code    string `json:"code"`
 		Param   string `json:"param"`
 	} `json:"error,omitempty"`
-	Usage *struct {
-		PromptTokens          int `json:"prompt_tokens"`
-		CompletionTokens      int `json:"completion_tokens"`
-		TotalTokens           int `json:"total_tokens"`
-		PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
-		PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
-		CacheReadTokens       int `json:"cache_read_tokens"`
-		PromptTokensDetails   *struct {
-			CachedTokens     int `json:"cached_tokens"`
-			CacheWriteTokens int `json:"cache_write_tokens"`
-		} `json:"prompt_tokens_details,omitempty"`
-		CompletionTokensDetails *struct {
-			ReasoningTokens int `json:"reasoning_tokens"`
-		} `json:"completion_tokens_details,omitempty"`
-	} `json:"usage,omitempty"`
+	Usage *openAIResponseUsage `json:"usage,omitempty"`
+}
+
+type openAIResponseUsage struct {
+	PromptTokens          int `json:"prompt_tokens"`
+	CompletionTokens      int `json:"completion_tokens"`
+	TotalTokens           int `json:"total_tokens"`
+	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
+	CacheReadTokens       int `json:"cache_read_tokens"`
+	PromptTokensDetails   *struct {
+		CachedTokens     int `json:"cached_tokens"`
+		CacheWriteTokens int `json:"cache_write_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details,omitempty"`
+}
+
+type openAICompletionResponse struct {
+	ID      string                   `json:"id"`
+	Model   string                   `json:"model"`
+	Choices []openAICompletionChoice `json:"choices"`
+	Usage   *openAIResponseUsage     `json:"usage,omitempty"`
+	Error   *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+		Param   string `json:"param"`
+	} `json:"error,omitempty"`
+}
+
+type openAICompletionChoice struct {
+	Message      *openAICompletionMessage `json:"message"`
+	FinishReason *string                  `json:"finish_reason"`
+}
+
+type openAICompletionMessage struct {
+	Content                *string                       `json:"content"`
+	Refusal                string                        `json:"refusal,omitempty"`
+	ReasoningContent       *string                       `json:"reasoning_content,omitzero"`
+	Reasoning              reasoningAlias                `json:"reasoning,omitempty"`
+	ReasoningText          reasoningAlias                `json:"reasoning_text,omitempty"`
+	ToolCalls              []openAIToolCall              `json:"tool_calls,omitempty"`
+	ThinkingBlocks         []anthropicContent            `json:"thinking_blocks,omitempty"`
+	ProviderSpecificFields *openAIProviderSpecificFields `json:"provider_specific_fields,omitzero"`
 }
 
 // openAIErrorResponse is returned for non-2xx responses.
@@ -305,6 +336,107 @@ type openAIErrorResponse struct {
 		Code    string `json:"code"`
 		Param   string `json:"param"`
 	} `json:"error"`
+}
+
+func parseOpenAICompletionJSON(reader io.Reader, inferFinishReason bool) (*message.Response, error) {
+	var payload openAICompletionResponse
+	if _, err := readNonStreamJSONResponse(reader, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Error != nil {
+		return nil, &APIError{
+			Origin:  APIErrorOriginHTTPResponse,
+			Code:    payload.Error.Code,
+			Type:    payload.Error.Type,
+			Param:   payload.Error.Param,
+			Message: payload.Error.Message,
+		}
+	}
+
+	if len(payload.Choices) == 0 || payload.Choices[0].Message == nil {
+		return nil, markNonRetriable(fmt.Errorf("chat completion response missing choices[0].message"))
+	}
+	resp := &message.Response{ReportedModel: payload.Model, ProviderResponseID: payload.ID}
+	applyOpenAIUsage(resp, payload.Usage)
+
+	choice := payload.Choices[0]
+	if choice.Message.Content != nil {
+		resp.Content = *choice.Message.Content
+	}
+	if strings.TrimSpace(resp.Content) == "" && choice.Message.Refusal != "" {
+		resp.Content = choice.Message.Refusal
+	}
+	resp.ReasoningContent = openAIReasoningDelta(openAIStreamDelta{
+		ReasoningContent: choice.Message.ReasoningContent,
+		Reasoning:        choice.Message.Reasoning,
+		ReasoningText:    choice.Message.ReasoningText,
+	})
+	resp.ThinkingToolcallMarkerHit = hasThinkingToolcallMarkers(resp.ReasoningContent)
+	resp.ThinkingBlocks = thinkingBlocksFromCarrier(openAIThinkingBlocksFromCarriers(
+		choice.Message.ThinkingBlocks,
+		choice.Message.ProviderSpecificFields,
+	))
+
+	toolCalls := make(map[int]*openAIToolAccumulator, len(choice.Message.ToolCalls))
+	for index, toolCall := range choice.Message.ToolCalls {
+		acc := &openAIToolAccumulator{
+			id:               toolCall.ID,
+			name:             toolCall.Function.Name,
+			thoughtSignature: openAIToolCallThoughtSignature(toolCall),
+		}
+		if len(toolCall.Function.Arguments) > 0 {
+			var arguments string
+			if err := json.Unmarshal(toolCall.Function.Arguments, &arguments); err == nil {
+				acc.args.WriteString(arguments)
+			} else {
+				acc.args.Write(toolCall.Function.Arguments)
+			}
+		}
+		toolCalls[index] = acc
+	}
+	truncated := choice.FinishReason != nil && *choice.FinishReason == "length"
+	finalizeToolCalls(toolCalls, resp, nil, truncated)
+	if choice.FinishReason != nil {
+		resp.StopReason = *choice.FinishReason
+	}
+	if resp.StopReason == "" && inferFinishReason {
+		applyInferredFinishReason(resp, len(resp.ToolCalls) > 0)
+	}
+	return resp, nil
+}
+
+func applyOpenAIUsage(resp *message.Response, usage *openAIResponseUsage) {
+	if usage == nil {
+		return
+	}
+	if resp.Usage == nil {
+		resp.Usage = &message.TokenUsage{}
+	}
+	promptTokens := usage.PromptTokens
+	if promptTokens <= 0 {
+		promptTokens = usage.PromptCacheHitTokens + usage.PromptCacheMissTokens
+	}
+	cacheReadTokens := usage.PromptCacheHitTokens
+	if cacheReadTokens <= 0 {
+		cacheReadTokens = usage.CacheReadTokens
+	}
+	if cacheReadTokens <= 0 && usage.PromptTokensDetails != nil {
+		cacheReadTokens = usage.PromptTokensDetails.CachedTokens
+	}
+	cacheWriteTokens := 0
+	if usage.PromptTokensDetails != nil {
+		cacheWriteTokens = usage.PromptTokensDetails.CacheWriteTokens
+	}
+	resp.Usage.InputTokens = promptTokens
+	resp.Usage.CacheReadTokens = cacheReadTokens
+	resp.Usage.CacheWriteTokens = cacheWriteTokens
+	resp.Usage.InputSemanticsKnown = true
+	resp.Usage.InputIncludesCacheRead = true
+	resp.Usage.InputIncludesCacheWrite = true
+	resp.Usage.OutputTokens = usage.CompletionTokens
+	if usage.CompletionTokensDetails != nil {
+		resp.Usage.ReasoningTokens = usage.CompletionTokensDetails.ReasoningTokens
+	}
 }
 
 func (o *OpenAIProvider) CompleteStream(
@@ -328,6 +460,9 @@ func (o *OpenAIProvider) CompleteStream(
 	// record nobody persists, so the raw callback is wired straight through.
 	var traceCollector *llmTraceCollector
 	traceCB := cb
+	if traceCB == nil {
+		traceCB = func(message.StreamDelta) {}
+	}
 	if traceWriter != nil {
 		traceCollector = newLLMTraceCollector("openai", model, cb)
 		traceCB = traceCollector.Callback
@@ -349,6 +484,9 @@ func (o *OpenAIProvider) CompleteStream(
 	if tuning.DisableReasoning {
 		overrides = withoutReasoningRequestOverrides(overrides)
 	}
+	ordinaryRequest := tuning.HostedTool == nil && tuning.nativeTool == nil
+	nonStreaming := ordinaryRequest && !o.provider.IsStreaming(model)
+	streaming := !nonStreaming
 
 	// Build request body.
 	url := o.provider.APIURL()
@@ -363,6 +501,8 @@ func (o *OpenAIProvider) CompleteStream(
 	// target lets key rotation resend the identical bytes instead of
 	// re-converting and re-marshaling the full history on every attempt.
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, strings.TrimSpace(tuning.SessionKey))
+	bodyIdentity.model = model
+	bodyIdentity.special = !ordinaryRequest
 	bodyBytes, err := o.bodyReuse.body(bodyIdentity, func() ([]byte, error) {
 		// Convert messages to OpenAI format.
 		wireFamily := providerWireFamily(o.provider)
@@ -504,11 +644,7 @@ func (o *OpenAIProvider) CompleteStream(
 		if err != nil {
 			return nil, fmt.Errorf("marshal request body: %w", err)
 		}
-		bodyBytes, err = applyRequestBodyOverrides(bodyBytes, overrides)
-		if err != nil {
-			return nil, err
-		}
-		return bodyBytes, nil
+		return applyRequestBodyOverridesWithStreamMode(bodyBytes, overrides, streaming, true, !streaming)
 	})
 	if err != nil {
 		return nil, err
@@ -519,10 +655,19 @@ func (o *OpenAIProvider) CompleteStream(
 		dumpRequestBody = append([]byte(nil), bodyBytes...)
 	}
 
-	// Build HTTP request with a derived context for per-chunk timeout enforcement.
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	// Non-streaming requests keep one per-attempt deadline through response
+	// parsing; streaming requests retain their per-chunk timeout behavior.
+	requestCtx := ctx
+	var requestCancel context.CancelFunc
+	stopTimeoutObserver := func() {}
+	if nonStreaming {
+		requestCtx, requestCancel, stopTimeoutObserver = nonStreamRequestContext(ctx, o.provider, model)
+	} else {
+		requestCtx, requestCancel = context.WithCancel(ctx)
+	}
+	defer requestCancel()
+	defer stopTimeoutObserver()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -535,6 +680,9 @@ func (o *OpenAIProvider) CompleteStream(
 	// Apply request body compression if configured
 	req, _ = o.bodyReuse.compressBody(bodyIdentity, req, bodyBytes, o.provider.RequestCompression())
 	applyRequestHeaderOverrides(req.Header, overrides)
+	if nonStreaming {
+		req.Header.Set(headerAccept, headerValueApplicationJSON)
+	}
 
 	var requestHeaders http.Header
 	if dumpWriter != nil {
@@ -549,7 +697,11 @@ func (o *OpenAIProvider) CompleteStream(
 		log.Debugf("LLM request via proxy provider=%v scheme=%v", "openai", o.proxyScheme)
 	}
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaConnecting}})
-	httpResp, err := doRequestUntilHeaders(o.client, req, providerResponseHeaderTimeout(o.provider))
+	headerTimeout := providerResponseHeaderTimeout(o.provider)
+	if nonStreaming {
+		headerTimeout = nonStreamHeaderTimeout(o.provider)
+	}
+	httpResp, err := doRequestUntilHeaders(o.client, req, headerTimeout)
 	if err != nil {
 		callErr := fmt.Errorf("send request: %w", err)
 		persistLLMTrace(traceWriter, traceCollector, 0, "http", start, nil, callErr)
@@ -564,6 +716,7 @@ func (o *OpenAIProvider) CompleteStream(
 			return nil, fmt.Errorf("create gzip reader: %w", err)
 		}
 		httpResp.Body = gr
+		defer gr.Close()
 	}
 
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
@@ -602,17 +755,51 @@ func (o *OpenAIProvider) CompleteStream(
 		return nil, apiErr
 	}
 
+	inferFinishReason := false
+	if chatCompat != nil {
+		inferFinishReason = compatBool(chatCompat.InferFinishReason, false)
+	}
+	if nonStreaming {
+		var bodyDump bytes.Buffer
+		responseBody := io.Reader(httpResp.Body)
+		if dumpWriter != nil {
+			responseBody = io.TeeReader(httpResp.Body, &bodyDump)
+		}
+		resp, parseErr := parseOpenAICompletionJSON(responseBody, inferFinishReason)
+		if dumpWriter != nil {
+			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
+			go func() {
+				dump := &LLMDump{
+					Timestamp:      start.Format(time.RFC3339Nano),
+					Provider:       "openai",
+					Model:          model,
+					RequestBody:    dumpRequestBody,
+					RequestHeaders: requestHeaders,
+					HTTPStatus:     statusCode,
+					HTTPHeaders:    headers,
+					HTTPBody:       bodyDump.String(),
+					Response:       DumpResponseFromResponse(resp),
+					DurationMS:     time.Since(start).Milliseconds(),
+				}
+				if parseErr != nil {
+					dump.Error = parseErr.Error()
+				}
+				if wErr := dumpWriter.Write(dump); wErr != nil {
+					log.Warnf("failed to write LLM dump error=%v", wErr)
+				}
+			}()
+		}
+		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, resp, parseErr)
+		return resp, parseErr
+	}
+
 	// Parse SSE stream, collecting chunks for dump if enabled.
 	var collector *SSECollector
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, o.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
+	cr := NewProviderChunkTimeoutReader(httpResp.Body, o.provider, DefaultChunkTimeout, requestCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
-	inferFinishReason := false
-	if chatCompat != nil {
-		inferFinishReason = compatBool(chatCompat.InferFinishReason, false)
-	}
 	resp, parseErr := parseOpenAISSEStreamOptions(cr, traceCB, collector, inferFinishReason)
 
 	// Write dump asynchronously (whether success or failure).
@@ -1250,36 +1437,7 @@ func parseOpenAISSEStreamOptions(reader io.Reader, cb StreamCallback, collector 
 		}
 
 		// Handle usage (only present when stream_options.include_usage=true).
-		if chunk.Usage != nil {
-			if resp.Usage == nil {
-				resp.Usage = &message.TokenUsage{}
-			}
-			promptTokens := chunk.Usage.PromptTokens
-			if promptTokens <= 0 {
-				promptTokens = chunk.Usage.PromptCacheHitTokens + chunk.Usage.PromptCacheMissTokens
-			}
-			cacheReadTokens := chunk.Usage.PromptCacheHitTokens
-			if cacheReadTokens <= 0 {
-				cacheReadTokens = chunk.Usage.CacheReadTokens
-			}
-			if cacheReadTokens <= 0 && chunk.Usage.PromptTokensDetails != nil {
-				cacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
-			}
-			cacheWriteTokens := 0
-			if chunk.Usage.PromptTokensDetails != nil {
-				cacheWriteTokens = chunk.Usage.PromptTokensDetails.CacheWriteTokens
-			}
-			resp.Usage.InputTokens = promptTokens
-			resp.Usage.CacheReadTokens = cacheReadTokens
-			resp.Usage.CacheWriteTokens = cacheWriteTokens
-			resp.Usage.InputSemanticsKnown = true
-			resp.Usage.InputIncludesCacheRead = true
-			resp.Usage.InputIncludesCacheWrite = true
-			resp.Usage.OutputTokens = chunk.Usage.CompletionTokens
-			if chunk.Usage.CompletionTokensDetails != nil {
-				resp.Usage.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
-			}
-		}
+		applyOpenAIUsage(&resp, chunk.Usage)
 	}
 
 	if err := readErr; err != nil {

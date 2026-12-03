@@ -638,6 +638,9 @@ func shouldFallback(err error) bool {
 	if !ok {
 		return false
 	}
+	if isStructuredHTTPRequestError(apiErr) {
+		return true
+	}
 	// A provider-stream upstream failure (upstream_connection_error /
 	// "upstream stream was interrupted") is deterministic and provider-wide:
 	// eligible to try another configured model without same-target retries.
@@ -826,6 +829,9 @@ func providerSkipReason(err error) string {
 // (currently 401/403).
 
 func isRetriable(err error) bool {
+	if _, ok := errors.AsType[*nonRetriableError](err); ok {
+		return false
+	}
 	// Context length exceeded is a model/context-size signal, not a key-health or
 	// transient stream failure. The current round may still try other models.
 	if IsContextLengthExceeded(err) {
@@ -943,6 +949,20 @@ func isRequestOrParamError(apiErr *APIError) bool {
 	return apiErrorSignalContains(apiErr, "invalid_request") || hasStructuredRequestShapeSignal(apiErr)
 }
 
+func isStructuredHTTPRequestError(apiErr *APIError) bool {
+	if apiErr == nil || apiErr.Origin != APIErrorOriginHTTPResponse || IsContextLengthExceeded(apiErr) {
+		return false
+	}
+	if apiErr.StatusCode != 0 && (apiErr.StatusCode < 200 || apiErr.StatusCode >= 300) {
+		return false
+	}
+	if hasTransientProviderCapacitySignal(apiErr) ||
+		apiErrMessageContainsAny(apiErr, "try again later", "temporarily", "capacity", "overload", "busy") {
+		return false
+	}
+	return isRequestOrParamError(apiErr)
+}
+
 func hasStructuredRequestShapeSignal(apiErr *APIError) bool {
 	return apiErrorSignalContains(apiErr,
 		"invalid_parameter",
@@ -1035,6 +1055,9 @@ func hasTerminalStructural400Signal(apiErr *APIError) bool {
 // request-shape validation is deterministic, but aggregating gateways have
 // been known to collapse upstream failures into generic 4xx bodies.
 func isTerminalModelPoolFailureForProvider(provider *ProviderConfig, err error) bool {
+	if _, ok := errors.AsType[*nonRetriableError](err); ok {
+		return true
+	}
 	if _, ok := errors.AsType[*ReplayEvidenceEchoError](err); ok {
 		return true
 	}
@@ -1044,6 +1067,9 @@ func isTerminalModelPoolFailureForProvider(provider *ProviderConfig, err error) 
 	apiErr, ok := errors.AsType[*APIError](err)
 	if !ok || apiErr == nil {
 		return false
+	}
+	if isStructuredHTTPRequestError(apiErr) {
+		return true
 	}
 	switch apiErr.StatusCode {
 	case 404, 405, 410, 414, 415:

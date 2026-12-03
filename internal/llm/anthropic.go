@@ -49,7 +49,7 @@ func NewAnthropicProviderWithClient(provider *ProviderConfig, client *http.Clien
 // NewAnthropicProvider creates a new AnthropicProvider wrapping the given ProviderConfig.
 // proxyURL configures an HTTP/HTTPS/SOCKS5 proxy; empty string means no proxy (direct connect).
 func NewAnthropicProvider(provider *ProviderConfig, proxyURL string) (*AnthropicProvider, error) {
-	client, err := NewStreamingHTTPClientWithProxy(proxyURL, providerResponseHeaderTimeout(provider))
+	client, err := newModelHTTPClientWithProxy(proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP client for anthropic provider: %w", err)
 	}
@@ -192,6 +192,15 @@ type anthropicErrorResponse struct {
 	} `json:"error"`
 }
 
+type anthropicNonStreamResponse struct {
+	anthropicErrorResponse
+	ID         string             `json:"id"`
+	Model      string             `json:"model"`
+	Content    []anthropicContent `json:"content"`
+	StopReason string             `json:"stop_reason"`
+	Usage      sseUsage           `json:"usage"`
+}
+
 func (a *AnthropicProvider) CompleteStream(
 	ctx context.Context,
 	apiKey string,
@@ -211,6 +220,9 @@ func (a *AnthropicProvider) CompleteStream(
 	// record nobody persists, so the raw callback is wired straight through.
 	var traceCollector *llmTraceCollector
 	traceCB := cb
+	if traceCB == nil {
+		traceCB = func(message.StreamDelta) {}
+	}
 	if traceWriter != nil {
 		traceCollector = newLLMTraceCollector("anthropic", model, cb)
 		traceCB = traceCollector.Callback
@@ -222,6 +234,7 @@ func (a *AnthropicProvider) CompleteStream(
 	}
 
 	overrides := a.provider.RequestOverrides(model)
+	nonStreaming := tuning.HostedTool == nil && tuning.nativeTool == nil && !a.provider.IsStreaming(model)
 	// The marshaled body depends only on (system, messages, tools, maxTokens,
 	// tuning) plus static provider config — not on the API key. Caching it per
 	// target lets key rotation resend the identical bytes instead of
@@ -241,7 +254,7 @@ func (a *AnthropicProvider) CompleteStream(
 			if err != nil {
 				return nil, fmt.Errorf("marshal request body: %w", err)
 			}
-			return applyRequestBodyOverrides(hostedBody, overrides)
+			return applyRequestBodyOverridesWithStreamMode(hostedBody, overrides, true, true, false)
 		}
 
 		// Build system content blocks.
@@ -278,7 +291,7 @@ func (a *AnthropicProvider) CompleteStream(
 			System:    systemBlocks,
 			Messages:  apiMessages,
 			Tools:     apiTools,
-			Stream:    true,
+			Stream:    !nonStreaming,
 		}
 		for _, msg := range messages {
 			if msg.NativeTools != nil && msg.NativeTools.Container != "" {
@@ -327,7 +340,7 @@ func (a *AnthropicProvider) CompleteStream(
 		if err != nil {
 			return nil, fmt.Errorf("marshal request body: %w", err)
 		}
-		bodyBytes, err = applyRequestBodyOverrides(bodyBytes, overrides)
+		bodyBytes, err = applyRequestBodyOverridesWithStreamMode(bodyBytes, overrides, !nonStreaming, true, false)
 		if err != nil {
 			return nil, err
 		}
@@ -335,16 +348,13 @@ func (a *AnthropicProvider) CompleteStream(
 	}
 	var bodyBytes []byte
 	var bodyIdentity requestBodyIdentity
-	bodyCached := false
-	if tuning.HostedTool != nil || tuning.nativeTool != nil {
-		// Hosted sub-requests bypass the body-reuse cache: the cache identity
-		// deliberately ignores request tuning, and a hosted body differs from a
-		// plain body built from the same (system, messages, tools, maxTokens).
+	bodyCached := tuning.HostedTool == nil && tuning.nativeTool == nil
+	if !bodyCached {
 		bodyBytes, err = buildBody()
 	} else {
 		bodyIdentity = requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, strings.TrimSpace(tuning.SessionKey))
+		bodyIdentity.model = model
 		bodyBytes, err = a.bodyReuse.body(bodyIdentity, buildBody)
-		bodyCached = true
 	}
 	if err != nil {
 		return nil, err
@@ -355,10 +365,19 @@ func (a *AnthropicProvider) CompleteStream(
 		dumpRequestBody = append([]byte(nil), bodyBytes...)
 	}
 
-	// Build the HTTP request with a derived context for per-chunk timeout enforcement.
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, a.provider.APIURL(), bytes.NewReader(bodyBytes))
+	// Streaming requests use a cancellable context for chunk timeout enforcement;
+	// JSON requests use the configured non-stream request deadline.
+	requestCtx := ctx
+	var requestCancel context.CancelFunc
+	stopTimeoutObserver := func() {}
+	if nonStreaming {
+		requestCtx, requestCancel, stopTimeoutObserver = nonStreamRequestContext(ctx, a.provider, model)
+	} else {
+		requestCtx, requestCancel = context.WithCancel(ctx)
+	}
+	defer requestCancel()
+	defer stopTimeoutObserver()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, a.provider.APIURL(), bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -388,6 +407,9 @@ func (a *AnthropicProvider) CompleteStream(
 		req, _ = compressRequestBody(req, bodyBytes, a.provider.RequestCompression())
 	}
 	applyRequestHeaderOverrides(req.Header, overrides)
+	if nonStreaming {
+		req.Header.Set(headerAccept, headerValueApplicationJSON)
+	}
 	if err := applyHostedToolHeaders(req.Header, tuning.HostedTool); err != nil {
 		return nil, err
 	}
@@ -406,7 +428,11 @@ func (a *AnthropicProvider) CompleteStream(
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("anthropic request aborted: %w", err)
 	}
-	httpResp, err := doRequestUntilHeaders(nativeToolHTTPClient(a.client, tuning.nativeTool != nil), req, providerResponseHeaderTimeout(a.provider))
+	headerTimeout := providerResponseHeaderTimeout(a.provider)
+	if nonStreaming {
+		headerTimeout = nonStreamHeaderTimeout(a.provider)
+	}
+	httpResp, err := doRequestUntilHeaders(nativeToolHTTPClient(a.client, tuning.nativeTool != nil), req, headerTimeout)
 	if err != nil {
 		callErr := fmt.Errorf("send request: %w", err)
 		persistLLMTrace(traceWriter, traceCollector, 0, "http", start, nil, callErr)
@@ -421,6 +447,7 @@ func (a *AnthropicProvider) CompleteStream(
 			return nil, fmt.Errorf("create gzip reader: %w", err)
 		}
 		httpResp.Body = gr
+		defer gr.Close()
 	}
 
 	traceCB(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaWaitingHeaders}, Progress: &message.StreamProgressDelta{Bytes: responseHeaderBytes(httpResp)}})
@@ -456,12 +483,54 @@ func (a *AnthropicProvider) CompleteStream(
 		return nil, apiErr
 	}
 
+	if nonStreaming {
+		var wireResp anthropicNonStreamResponse
+		rawBody, parseErr := readNonStreamJSONResponse(httpResp.Body, &wireResp)
+		var resp *message.Response
+		if parseErr == nil {
+			switch {
+			case wireResp.Type == "error" || wireResp.Error.Message != "":
+				parseErr = parseHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, rawBody)
+			case wireResp.Content == nil || wireResp.Type != "" && wireResp.Type != "message":
+				parseErr = markNonRetriable(fmt.Errorf("expected a Messages response with content blocks"))
+			default:
+				resp = parseAnthropicNonStreamResponse(wireResp)
+			}
+		}
+		if dumpWriter != nil {
+			statusCode, headers := dumpHTTPResponseMetadata(httpResp)
+			bodyCopy := string(rawBody)
+			go func() {
+				dump := &LLMDump{
+					Timestamp:      start.Format(time.RFC3339Nano),
+					Provider:       "anthropic",
+					Model:          model,
+					RequestBody:    dumpRequestBody,
+					RequestHeaders: requestHeaders,
+					HTTPStatus:     statusCode,
+					HTTPHeaders:    headers,
+					HTTPBody:       bodyCopy,
+					Response:       DumpResponseFromResponse(resp),
+					DurationMS:     time.Since(start).Milliseconds(),
+				}
+				if parseErr != nil {
+					dump.Error = parseErr.Error()
+				}
+				if wErr := dumpWriter.Write(dump); wErr != nil {
+					log.Warnf("failed to write LLM dump error=%v", wErr)
+				}
+			}()
+		}
+		persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, resp, parseErr)
+		return resp, parseErr
+	}
+
 	// Parse the SSE stream, collecting chunks for dump if enabled.
 	var collector *SSECollector
 	if dumpWriter != nil {
 		collector = NewSSECollector()
 	}
-	cr := NewProviderChunkTimeoutReader(httpResp.Body, a.provider, DefaultChunkTimeout, streamCancel, func() { NotifyRequestTimedOut(ctx) })
+	cr := NewProviderChunkTimeoutReader(httpResp.Body, a.provider, DefaultChunkTimeout, requestCancel, func() { NotifyRequestTimedOut(ctx) })
 	defer cr.Stop()
 	// Event deltas are trace-only diagnostics: construct them only when a trace
 	// collector will observe them.
@@ -494,6 +563,36 @@ func (a *AnthropicProvider) CompleteStream(
 
 	persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, resp, parseErr)
 	return resp, parseErr
+}
+
+func parseAnthropicNonStreamResponse(wireResp anthropicNonStreamResponse) *message.Response {
+	resp := &message.Response{
+		ProviderResponseID: wireResp.ID,
+		ReportedModel:      wireResp.Model,
+		StopReason:         wireResp.StopReason,
+		Usage:              &message.TokenUsage{},
+	}
+	applyAnthropicSSEUsage(resp.Usage, wireResp.Usage, false)
+	for _, block := range wireResp.Content {
+		content := &contentBlock{blockType: block.Type}
+		switch block.Type {
+		case "text":
+			content.text.WriteString(block.Text)
+		case "thinking":
+			content.thinking.WriteString(block.Thinking)
+			content.signature = block.Signature
+		case "redacted_thinking":
+			content.redacted = block.Data
+		case "tool_use":
+			content.toolID = block.ID
+			content.toolName = block.Name
+			content.toolInput.Write(block.Input)
+		default:
+			continue
+		}
+		appendAnthropicStreamBlock(resp, content, false, nil)
+	}
+	return resp
 }
 
 // parseHTTPError converts a non-200 HTTP response into an APIError.

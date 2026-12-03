@@ -278,6 +278,8 @@ type ProviderConfig struct {
 	apiURL                       string
 	oauthProfile                 string
 	authScheme                   string // resolved request auth scheme; set once at construction, then read-only
+	stream                       bool
+	nonStreamTimeout             time.Duration
 	keyStates                    []*KeyState
 	// Keyless providers have no KeyState to carry cooldowns. Keep transport
 	// restart pacing separate from server-directed rate-limit pacing so a
@@ -421,12 +423,18 @@ func NewProviderConfig(name string, cfg config.ProviderConfig, keys []string) *P
 	polledRateLimitSucceededAt := make(map[int]time.Time)
 	polledRateLimitInFlight := make(map[int]bool)
 	codexLifecycleCtx, codexLifecycleCancel := context.WithCancel(context.Background())
+	nonStreamTimeout := defaultNonStreamTimeout
+	if cfg.NonStreamTimeout != nil {
+		nonStreamTimeout = nonStreamTimeoutDuration(*cfg.NonStreamTimeout)
+	}
 
 	return &ProviderConfig{
 		name:                         name,
 		typeName:                     cfg.Type,
 		apiURL:                       apiURL,
 		authScheme:                   config.EffectiveAuthScheme(cfg.Preset, cfg.Type, apiURL, cfg.AuthScheme),
+		stream:                       cfg.Stream == nil || *cfg.Stream,
+		nonStreamTimeout:             nonStreamTimeout,
 		oauthProfile:                 oauthProfile,
 		keyStates:                    keyStates,
 		models:                       models,
@@ -473,7 +481,7 @@ func NewProviderImpl(providerCfg *ProviderConfig, proxyURL string) (Provider, er
 	if providerCfg == nil {
 		return nil, fmt.Errorf("provider config is nil")
 	}
-	client, err := NewStreamingHTTPClientWithProxy(proxyURL, providerCfg.ResponseHeaderTimeout())
+	client, err := newModelHTTPClientWithProxy(proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP client for %s provider: %w", providerCfg.Type(), err)
 	}
@@ -1044,6 +1052,34 @@ func (p *ProviderConfig) Type() string {
 // its response headers arrive, including writing the request body.
 func (p *ProviderConfig) ResponseHeaderTimeout() time.Duration {
 	return p.responseHeaderTimeout
+}
+
+// IsStreaming resolves the transport mode for a model. Model settings override
+// the provider default; unset configuration preserves streaming behavior.
+func (p *ProviderConfig) IsStreaming(modelID string) bool {
+	if model, ok := p.GetModel(modelID); ok && model.Stream != nil {
+		return *model.Stream
+	}
+	return p.stream
+}
+
+const defaultNonStreamTimeout = 10 * time.Minute
+
+// NonStreamTimeout resolves the total deadline for one non-streaming HTTP
+// attempt. An explicit model or provider zero selects the built-in default.
+func (p *ProviderConfig) NonStreamTimeout(modelID string) time.Duration {
+	model, ok := p.GetModel(modelID)
+	if ok && model.NonStreamTimeout != nil {
+		return nonStreamTimeoutDuration(*model.NonStreamTimeout)
+	}
+	return p.nonStreamTimeout
+}
+
+func nonStreamTimeoutDuration(seconds int) time.Duration {
+	if seconds <= 0 {
+		return defaultNonStreamTimeout
+	}
+	return durationFromPositiveSecondsClamped(int64(seconds), 0)
 }
 
 // StreamIdleTimeout returns the provider-level stream idle timeout override.

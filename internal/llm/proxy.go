@@ -22,6 +22,7 @@ const (
 	defaultHTTPDialTimeout           = 15 * time.Second
 	defaultHTTPTLSHandshakeTimeout   = 10 * time.Second
 	defaultHTTPResponseHeaderTimeout = 25 * time.Second
+	noResponseHeaderTimeout          = -1
 )
 
 // NewHTTPClientWithProxyAndHeaderTimeout creates an *http.Client with proxy support,
@@ -81,11 +82,11 @@ func NewHTTPClientWithProxy(proxyURL string, totalTimeout time.Duration) (*http.
 	return NewHTTPClientWithProxyAndHeaderTimeout(proxyURL, totalTimeout, defaultHTTPResponseHeaderTimeout)
 }
 
-func NewStreamingHTTPClientWithProxy(proxyURL string, responseHeaderTimeout time.Duration) (*http.Client, error) {
-	if responseHeaderTimeout <= 0 {
-		responseHeaderTimeout = defaultHTTPResponseHeaderTimeout
-	}
-	return NewHTTPClientWithProxyAndHeaderTimeout(proxyURL, 0, responseHeaderTimeout)
+func newModelHTTPClientWithProxy(proxyURL string) (*http.Client, error) {
+	// Header deadlines are applied by doRequestUntilHeaders so each request
+	// can choose the streaming default or disable that cap for whole-response
+	// JSON requests without creating a second transport.
+	return NewHTTPClientWithProxyAndHeaderTimeout(proxyURL, 0, 0)
 }
 
 func providerResponseHeaderTimeout(provider *ProviderConfig) time.Duration {
@@ -117,7 +118,8 @@ func doRequestUntilHeaders(client *http.Client, req *http.Request, timeout time.
 		return &RequestRedirectError{}
 	}
 	markRequestSent(req.Context())
-	if timeout <= 0 {
+	headerTimeoutEnabled := timeout != noResponseHeaderTimeout
+	if timeout <= 0 && headerTimeoutEnabled {
 		timeout = defaultHTTPResponseHeaderTimeout
 	}
 
@@ -127,19 +129,24 @@ func doRequestUntilHeaders(client *http.Client, req *http.Request, timeout time.
 	var mu sync.Mutex
 	done := false
 	timedOut := false
-	timer := time.AfterFunc(timeout, func() {
-		mu.Lock()
-		if !done {
-			timedOut = true
-			cancel()
-		}
-		mu.Unlock()
-	})
+	var timer *time.Timer
+	if headerTimeoutEnabled {
+		timer = time.AfterFunc(timeout, func() {
+			mu.Lock()
+			if !done {
+				timedOut = true
+				cancel()
+			}
+			mu.Unlock()
+		})
+	}
 
 	resp, err := requestClient.Do(request)
 	mu.Lock()
 	done = true
-	timer.Stop()
+	if timer != nil {
+		timer.Stop()
+	}
 	requestTimedOut := timedOut
 	mu.Unlock()
 

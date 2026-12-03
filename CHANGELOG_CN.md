@@ -27,6 +27,7 @@
 
 ### 新功能
 
+- Provider 或模型可配置 `stream: false`，让普通 chat-completions、Messages、Responses 和 Gemini Generate Content 请求使用完整 JSON 响应。默认仍为流式；hosted tool 与原生工具请求保持现有行为。可按 provider 或模型设置 `non_stream_timeout`，限制每次非流式 HTTP 请求的耗时。
 - 子 Agent 可通过官方 ACP 接口运行 Google Antigravity CLI。Chord 按 worker 角色规则评估受支持的 ACP 权限请求；Antigravity 按自身 CLI 策略批准的调用可能不会经过 Chord 确认。
 - 新增 `on_task_start` 和 `on_task_complete` hook，在委派任务开始一次新尝试或结果落盘时执行后台命令，适用于通知或允许偶尔漏发的后续自动化。
 - 每个 MCP server 可用 `timeout_ms`（毫秒）限制单次工具调用的等待时长。不设置时，HTTP server 沿用 120 秒的传输默认值，stdio server 则无限等待；超时的调用按「结果未知」收口，结果会提示模型先核实外部状态再重试。`chord doctor mcp` 会显示每个 server 的生效超时及其来源。

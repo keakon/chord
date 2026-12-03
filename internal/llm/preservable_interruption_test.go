@@ -86,3 +86,22 @@ func TestVisibleStreamTrackerOnlyTextIsResumable(t *testing.T) {
 		}
 	})
 }
+
+func TestVisibleStreamTrackerRollsBackPreservedOutputWithoutNewDelta(t *testing.T) {
+	var deltas []message.StreamDelta
+	tracker := &visibleStreamTracker{
+		inner: func(delta message.StreamDelta) {
+			deltas = append(deltas, delta)
+		},
+		pendingRollback: "retrying with fallback",
+	}
+	if !tracker.emitPendingRollback() {
+		t.Fatal("EmitRollback() = false with pending preserved output")
+	}
+	if len(deltas) != 1 || deltas[0].Type != message.StreamDeltaRollback {
+		t.Fatalf("rollback deltas = %#v, want one rollback", deltas)
+	}
+	if tracker.pendingRollback != "" || !tracker.rollbackFired {
+		t.Fatalf("rollback state = pending %q fired %v, want cleared and fired", tracker.pendingRollback, tracker.rollbackFired)
+	}
+}

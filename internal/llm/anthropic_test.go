@@ -1908,3 +1908,320 @@ func TestAnthropicCompleteStreamOmitsToolChoiceWithoutTools(t *testing.T) {
 		t.Fatalf("tool_choice = %#v, want omitted without tools", captured.ToolChoice)
 	}
 }
+
+func TestParseAnthropicNonStreamResponsePreservesContentAndUsage(t *testing.T) {
+	var wireResp anthropicNonStreamResponse
+	if err := json.Unmarshal([]byte(`{
+		"id":"msg_sample",
+		"model":"sample/reported-model",
+		"content":[
+			{"type":"text","text":"first"},
+			{"type":"thinking","thinking":"reasoning","signature":"sig-1"},
+			{"type":"redacted_thinking","data":"encrypted"},
+			{"type":"text","text":"second"},
+			{"type":"tool_use","id":"call-1","name":"read","input":{"path":"README.md"}},
+			{"type":"thinking","thinking":"more reasoning","signature":"sig-2"}
+		],
+		"stop_reason":"tool_use",
+		"usage":{
+			"input_tokens":90,
+			"output_tokens":33,
+			"thinking_tokens":8,
+			"cache_read_input_tokens":4,
+			"cache_creation_input_tokens":5,
+			"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":3}
+		}
+	}`), &wireResp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+
+	got := parseAnthropicNonStreamResponse(wireResp)
+	if got.ProviderResponseID != "msg_sample" || got.ReportedModel != "sample/reported-model" {
+		t.Fatalf("response identity = id %q model %q", got.ProviderResponseID, got.ReportedModel)
+	}
+	if got.StopReason != "tool_use" {
+		t.Fatalf("StopReason = %q, want tool_use", got.StopReason)
+	}
+	if got.Content != "first\nsecond" {
+		t.Fatalf("Content = %q, want text blocks in order", got.Content)
+	}
+	if len(got.ThinkingBlocks) != 3 {
+		t.Fatalf("ThinkingBlocks = %#v, want thinking, redacted thinking, thinking", got.ThinkingBlocks)
+	}
+	if got.ThinkingBlocks[0] != (message.ThinkingBlock{Thinking: "reasoning", Signature: "sig-1"}) ||
+		got.ThinkingBlocks[1] != (message.ThinkingBlock{Data: "encrypted"}) ||
+		got.ThinkingBlocks[2] != (message.ThinkingBlock{Thinking: "more reasoning", Signature: "sig-2"}) {
+		t.Fatalf("ThinkingBlocks = %#v, want signatures and redacted payload preserved in order", got.ThinkingBlocks)
+	}
+	if len(got.ToolCalls) != 1 || got.ToolCalls[0].ID != "call-1" || got.ToolCalls[0].Name != "read" || string(got.ToolCalls[0].Args) != `{"path":"README.md"}` {
+		t.Fatalf("ToolCalls = %#v, want one read call with its JSON input", got.ToolCalls)
+	}
+	if got.Usage == nil || got.Usage.InputTokens != 90 || got.Usage.OutputTokens != 33 ||
+		got.Usage.ReasoningTokens != 8 || got.Usage.CacheReadTokens != 4 ||
+		got.Usage.CacheWriteTokens != 8 || got.Usage.CacheWrite1hTokens != 3 ||
+		!got.Usage.InputSemanticsKnown || got.Usage.InputIncludesCacheRead || got.Usage.InputIncludesCacheWrite {
+		t.Fatalf("Usage = %#v, want Anthropic input, output, thinking, and cache usage", got.Usage)
+	}
+}
+
+func TestParseAnthropicNonStreamResponseToolOnly(t *testing.T) {
+	got := parseAnthropicNonStreamResponse(anthropicNonStreamResponse{
+		Content: []anthropicContent{{Type: "tool_use", ID: "call-1", Name: "read"}},
+	})
+	if got.Content != "" || len(got.ToolCalls) != 1 {
+		t.Fatalf("response = %#v, want empty text and one tool call", got)
+	}
+	if string(got.ToolCalls[0].Args) != "{}" {
+		t.Fatalf("tool args = %s, want empty object for omitted input", got.ToolCalls[0].Args)
+	}
+}
+
+func TestAnthropicCompleteStreamUsesNonStreamingJSONWhenConfigured(t *testing.T) {
+	type received struct {
+		stream bool
+		err    error
+	}
+	requestReceived := make(chan received, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			requestReceived <- received{err: err}
+			return
+		}
+		var stream bool
+		err := json.Unmarshal(body["stream"], &stream)
+		requestReceived <- received{stream: stream, err: err}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_sample","model":"sample/reported-model","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`)
+	}))
+	defer srv.Close()
+
+	provider := NewProviderConfig("sample", config.ProviderConfig{
+		Type:   config.ProviderTypeMessages,
+		APIURL: srv.URL,
+		Stream: new(false),
+		Compat: &config.ProviderCompatConfig{RequestOverrides: &config.RequestOverridesConfig{
+			Body: map[string]any{"stream": true},
+		}},
+	}, []string{"test-key"})
+	impl, err := NewAnthropicProvider(provider, "")
+	if err != nil {
+		t.Fatalf("NewAnthropicProvider: %v", err)
+	}
+
+	var deltas []message.StreamDelta
+	resp, err := impl.CompleteStream(
+		context.Background(), "test-key", "sample/test-model", "",
+		[]message.Message{{Role: "user", Content: "hello"}}, nil, 128, RequestTuning{},
+		func(delta message.StreamDelta) { deltas = append(deltas, delta) },
+	)
+	if err != nil {
+		t.Fatalf("CompleteStream: %v", err)
+	}
+	request := <-requestReceived
+	if request.err != nil {
+		t.Fatalf("capture request body: %v", request.err)
+	}
+	if request.stream {
+		t.Fatal("request body stream = true, want configured non-streaming mode despite override")
+	}
+	if resp == nil || resp.ProviderResponseID != "msg_sample" || resp.Content != "hello" || resp.StopReason != "end_turn" {
+		t.Fatalf("response = %#v, want parsed non-stream JSON message", resp)
+	}
+	for _, delta := range deltas {
+		if delta.Text != "" || delta.ToolCall != nil || delta.Event != nil {
+			t.Fatalf("non-stream JSON response emitted a synthetic output delta: %+v", delta)
+		}
+	}
+}
+
+func TestAnthropicNonStreamingSettingDoesNotAffectSpecialRequests(t *testing.T) {
+	tests := []struct {
+		name   string
+		tuning RequestTuning
+	}{
+		{
+			name: "hosted tool",
+			tuning: RequestTuning{HostedTool: &HostedToolRequest{
+				Name:        "sample_tool",
+				Declaration: json.RawMessage(sampleAnthropicDeclaration),
+			}},
+		},
+		{
+			name: "native tool",
+			tuning: RequestTuning{nativeTool: &nativeToolRequest{
+				applyDeclaration: func(body []byte) ([]byte, error) { return body, nil },
+			}},
+		},
+	}
+	streamResponse := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_sample","role":"assistant","model":"sample/test-model","usage":{"input_tokens":1,"output_tokens":0}}}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hello"}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"type":"content_block_stop","index":0}`,
+		"",
+		"event: message_delta",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			type received struct {
+				stream bool
+				err    error
+			}
+			requestReceived := make(chan received, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer r.Body.Close()
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					requestReceived <- received{err: err}
+					return
+				}
+				var stream bool
+				err := json.Unmarshal(body["stream"], &stream)
+				requestReceived <- received{stream: stream, err: err}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, streamResponse)
+			}))
+			defer srv.Close()
+
+			provider := NewProviderConfig("sample", config.ProviderConfig{
+				Type:   config.ProviderTypeMessages,
+				APIURL: srv.URL,
+				Stream: new(false),
+				Compat: &config.ProviderCompatConfig{RequestOverrides: &config.RequestOverridesConfig{
+					Body: map[string]any{"stream": false},
+				}},
+			}, []string{"test-key"})
+			impl, err := NewAnthropicProvider(provider, "")
+			if err != nil {
+				t.Fatalf("NewAnthropicProvider: %v", err)
+			}
+
+			resp, err := impl.CompleteStream(
+				context.Background(), "test-key", "sample/test-model", "",
+				[]message.Message{{Role: "user", Content: "hello"}}, nil, 128, tc.tuning,
+				func(message.StreamDelta) {},
+			)
+			if err != nil {
+				t.Fatalf("CompleteStream: %v", err)
+			}
+			request := <-requestReceived
+			if request.err != nil {
+				t.Fatalf("capture request body: %v", request.err)
+			}
+			if !request.stream {
+				t.Fatal("special request body stream = false, want existing streaming mode")
+			}
+			if resp == nil || resp.Content != "hello" {
+				t.Fatalf("response = %#v, want parsed SSE response", resp)
+			}
+		})
+	}
+}
+
+func TestAnthropicCompleteStreamRejectsMalformedNonStreamingJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_sample","content":[]} trailing`)
+	}))
+	defer srv.Close()
+
+	provider := NewProviderConfig("sample", config.ProviderConfig{
+		Type:   config.ProviderTypeMessages,
+		APIURL: srv.URL,
+		Stream: new(false),
+	}, []string{"test-key"})
+	impl, err := NewAnthropicProvider(provider, "")
+	if err != nil {
+		t.Fatalf("NewAnthropicProvider: %v", err)
+	}
+
+	resp, err := impl.CompleteStream(
+		context.Background(), "test-key", "sample/test-model", "",
+		[]message.Message{{Role: "user", Content: "hello"}}, nil, 128, RequestTuning{},
+		func(message.StreamDelta) {},
+	)
+	if err == nil || !strings.Contains(err.Error(), "decode non-stream response") {
+		t.Fatalf("CompleteStream error = %v, want malformed JSON error", err)
+	}
+	if resp != nil {
+		t.Fatalf("response = %#v, want nil on malformed JSON", resp)
+	}
+}
+
+func TestAnthropicNonStreamingModeDoesNotReuseStreamingBody(t *testing.T) {
+	requestStreams := make(chan bool, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var body struct {
+			Stream bool `json:"stream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			requestStreams <- false
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		requestStreams <- body.Stream
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, strings.Join([]string{
+				"event: message_start",
+				`data: {"type":"message_start","message":{"id":"msg_stream","role":"assistant","model":"sample/stream","usage":{"input_tokens":1,"output_tokens":0}}}`,
+				"",
+				"event: message_stop",
+				`data: {"type":"message_stop"}`,
+				"",
+			}, "\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_json","model":"sample/json","content":[{"type":"text","text":"json response"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}`)
+	}))
+	defer srv.Close()
+
+	provider := NewProviderConfig("sample", config.ProviderConfig{
+		Type:   config.ProviderTypeMessages,
+		APIURL: srv.URL,
+		Models: map[string]config.ModelConfig{
+			"sample/stream": {Stream: new(true)},
+			"sample/json":   {Stream: new(false)},
+		},
+	}, []string{"test-key"})
+	impl, err := NewAnthropicProvider(provider, "")
+	if err != nil {
+		t.Fatalf("NewAnthropicProvider: %v", err)
+	}
+
+	messages := []message.Message{{Role: "user", Content: "hello"}}
+	streamResp, err := impl.CompleteStream(context.Background(), "test-key", "sample/stream", "", messages, nil, 128, RequestTuning{}, func(message.StreamDelta) {})
+	if err != nil {
+		t.Fatalf("streaming CompleteStream: %v", err)
+	}
+	streamingRequest := <-requestStreams
+	if !streamingRequest || streamResp == nil {
+		t.Fatalf("streaming request body or response incorrect: stream=%v response=%#v", streamingRequest, streamResp)
+	}
+
+	jsonResp, err := impl.CompleteStream(context.Background(), "test-key", "sample/json", "", messages, nil, 128, RequestTuning{}, func(message.StreamDelta) {})
+	if err != nil {
+		t.Fatalf("non-streaming CompleteStream: %v", err)
+	}
+	if <-requestStreams {
+		t.Fatal("non-streaming request reused a streaming body")
+	}
+	if jsonResp == nil || jsonResp.Content != "json response" || jsonResp.ProviderResponseID != "msg_json" {
+		t.Fatalf("non-streaming response = %#v, want JSON response", jsonResp)
+	}
+}

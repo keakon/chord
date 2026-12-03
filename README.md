@@ -14,6 +14,7 @@
 <p align="center">
   <a href="./docs/quickstart.md">Quickstart</a> ·
   <a href="./docs/model-choice.md#supported-accounts-and-apis">Model access</a> ·
+  <a href="./docs/configuration.md">Configuration</a> ·
   <a href="https://keakon.github.io/chord/">Docs site</a> ·
   <a href="./README_CN.md">中文 README</a>
 </p>

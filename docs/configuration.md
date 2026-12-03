@@ -1254,6 +1254,21 @@ reset authoritative.
 
 Project-level `.chord/config.yaml` can override these fields for one provider.
 
+## Request streaming mode
+
+Model requests stream by default. Set `stream: false` on a provider to use complete HTTP JSON responses for its ordinary model calls, or set it on an individual model to override the provider value. A model-level setting wins over the provider setting, and an unset model inherits it. Fallback targets use their own effective setting.
+
+```yaml
+providers:
+  sample:
+    stream: false
+    models:
+      test-model:
+        stream: true
+```
+
+The setting applies to chat-completions, Messages, Responses, and Gemini Generate Content requests. Request body overrides cannot change or rename the selected transport mode. Hosted-tool and server-native tool requests keep their existing streaming behavior. Responses requests configured as non-streaming use HTTP JSON instead of WebSocket; Gemini automatic continuation cannot be combined with non-streaming mode and returns an error. A provider endpoint that does not support the selected JSON response mode fails explicitly rather than silently switching back to streaming.
+
 ## Provider timeouts
 
 Provider-level timeout settings are optional and use seconds. Unset or `0` keeps the built-in defaults.
@@ -1265,8 +1280,13 @@ providers:
     stream_idle_timeout: 90
     stream_total_timeout: 1800
     websocket_handshake_timeout: 45
+    non_stream_timeout: 600
+    models:
+      test-model:
+        non_stream_timeout: 900
 ```
 
+- `non_stream_timeout`: maximum time for one non-streaming HTTP attempt, including connection, upload, response headers, and reading the complete response body. Retries and fallback targets get separate deadlines. The model value overrides the provider value; an unset provider setting defaults to 10 minutes. Explicit `0` selects that default, and negative values are ignored with a configuration diagnostic. A positive `response_header_timeout` remains an independent cap for receiving headers; when it is `0` or unset, non-streaming requests do not inherit the streaming header timeout default. Responses larger than 64 MiB after decompression are rejected.
 - `response_header_timeout`: timeout from starting a streaming HTTP request until response headers arrive, including connection setup and request-body upload. It stops once headers arrive and does not cap the total duration of a healthy stream; use `stream_idle_timeout` to bound gaps between streamed chunks. `0` keeps the built-in default.
 - `stream_idle_timeout`: maximum idle time between streamed model data. When set, it overrides both the normal SSE idle timeout and slow-phase idle timeout for that provider, and it also applies to Codex Responses WebSocket reads.
 - `stream_total_timeout`: wall-clock cap in seconds for one stream, counted from when the response body starts. When set, it also applies to Codex Responses WebSocket reads. `0` / omitted keeps the default of no cap: a stream that keeps producing data is slow, not broken, and is bounded by `stream_idle_timeout` alone. Set it to bound the one shape the idle timeout cannot catch: a stream that drips data often enough to reset the idle timer but never finishes. The read fails with a timeout error so the normal key/model retry path handles it.

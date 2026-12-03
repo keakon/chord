@@ -95,6 +95,8 @@ type ModelConfig struct {
 	Catalog               *ModelCatalogRef             `json:"catalog,omitzero" yaml:"catalog,omitempty"`
 	Modalities            *ModelModalities             `json:"modalities,omitzero" yaml:"modalities,omitempty"`
 	SupportedServiceTiers []ServiceTier                `json:"supported_service_tiers,omitempty" yaml:"supported_service_tiers,omitempty"` // explicit non-standard tiers supported by this model
+	Stream                *bool                        `json:"stream,omitzero" yaml:"stream,omitempty"`
+	NonStreamTimeout      *int                         `json:"non_stream_timeout,omitzero" yaml:"non_stream_timeout,omitempty"` // per-attempt timeout for non-streaming requests (seconds; 0 = built-in default)
 	Compaction            *ModelCompactionConfig       `json:"compaction,omitzero" yaml:"compaction,omitempty"`
 	Thinking              *ThinkingConfig              `json:"thinking,omitzero" yaml:"thinking,omitempty"`
 	Reasoning             *ReasoningConfig             `json:"reasoning,omitzero" yaml:"reasoning,omitempty"`
