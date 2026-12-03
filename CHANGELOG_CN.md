@@ -15,6 +15,7 @@
 
 ### 不兼容变更
 
+- `present` 不再默认拒绝交付 `.chord/` 下的文件。这些文件与其他文件一样按路径规则判断，匹配的通配允许规则也可放行。要继续阻止交付，请在较宽泛的允许规则之后为 `.chord/**` 添加 `present` 拒绝规则。
 - role 切换的默认键位从 `Alt+R` 改为 `Tab`。Insert 模式下，slash 命令补全和打开的 `@` mention 选择器优先处理 Tab；mention 选择器没有候选时，Tab 会关闭它。要保留原键位，可设置 `keymap.switch_role: ["alt+r"]`。
 - 会话接管要求源端和目标端使用同一移交协议。先完成现有移交，再配套升级 Chord 和网关；发起新的移交前须重启仍用旧版本的 Chord 进程。自建集成须传入 `--gateway-checkpoint-id`，收到[激活回执](./docs/headless_CN.md#网关管理的会话接管)后才开放路由。
 - 显式配置的 `retry_backoff` 或 `retry_delay_ms` 会覆盖 `Retry-After`；要遵循服务端的限流提示，请省略这两个字段。非 Codex provider 的 `retry_after_max_s` 默认值从 60 秒提高到 1 小时，要保留原上限可将它设为 `60`。Codex 仍默认 1 天。模型池中的其他模型只需等到自己的重试时间即可再试。

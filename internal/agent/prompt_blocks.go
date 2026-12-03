@@ -173,11 +173,9 @@ var subAgentResponseClosurePrompt = `## SubAgent Task Closure
 - Assistant text alongside that call is read by the human watching this task, not by the owner: keep it to what a reader needs beyond the call, and do not compose the report a second time there
 - ` + responseClosureStopLine + " to the owner agent"
 
-// fileDeliveryPrompt renders the File Delivery section. The .chord/ guidance
-// names the delivery route each audience actually has: the main agent shares
-// task notes and plan documents through the plan summary or handoff, while a
-// SubAgent never registers handoff, so its notes travel through the notify and
-// complete reports its coordination section describes (fileDeliveryShareRoute).
+// fileDeliveryPrompt renders the File Delivery section. The share route names
+// how each audience can communicate task notes and plan information when the
+// user does not need the files themselves.
 func fileDeliveryPrompt(audience capabilityPromptAudience) string {
 	return `## File Delivery
 - Describe repository edits in the response. Use present when the user needs the file itself, following the tool's delivery rules.
@@ -185,14 +183,11 @@ func fileDeliveryPrompt(audience capabilityPromptAudience) string {
 - Workspace deliveries show the current file at its original location. For existing child-task artifacts, use the exact artifact reference and digest; do not reinterpret child paths relative to your working directory.`
 }
 
-// fileDeliveryShareRoute names how each audience shares task notes and plan
-// documents instead of presenting the private .chord/ files themselves. The
-// main agent reaches the user through its plan summary or handoff; a SubAgent
-// never registers handoff, so its notes travel through the notify and
-// complete reports its coordination section describes.
+// fileDeliveryShareRoute names the coordination route each audience can use
+// when communicating task notes and plan information as text.
 func fileDeliveryShareRoute(audience capabilityPromptAudience) string {
 	if audience == capabilityPromptAudienceSub {
-		return "Share task notes and plan information through the notify and complete reports available in this role"
+		return "For task notes and plan information shared as text, use the notify and complete reports available in this role"
 	}
-	return "Share task notes and plan documents through the plan summary or handoff"
+	return "For task notes and plan documents shared as text, use the plan summary or handoff"
 }

@@ -671,16 +671,16 @@ func TestFileDeliveryPromptRejectsEditedRepositoryFiles(t *testing.T) {
 	}
 }
 
-// The .chord/ share route follows the audience: the main agent routes through
-// its plan summary or handoff, while a SubAgent never registers handoff and
-// reports through its notify and complete coordination path.
+// Text reports follow the audience: the main agent routes through its plan
+// summary or handoff, while a SubAgent never registers handoff and reports
+// through its notify and complete coordination path.
 func TestFileDeliveryPromptShareRouteFollowsAudience(t *testing.T) {
 	main := fileDeliveryPrompt(capabilityPromptAudienceMain)
-	if !strings.Contains(main, "Share task notes and plan documents through the plan summary or handoff") {
+	if !strings.Contains(main, "For task notes and plan documents shared as text, use the plan summary or handoff") {
 		t.Fatalf("main file delivery missing plan-summary/handoff route: %q", main)
 	}
 	sub := fileDeliveryPrompt(capabilityPromptAudienceSub)
-	if !strings.Contains(sub, "Share task notes and plan information through the notify and complete reports available in this role") {
+	if !strings.Contains(sub, "For task notes and plan information shared as text, use the notify and complete reports available in this role") {
 		t.Fatalf("sub file delivery missing notify/complete route: %q", sub)
 	}
 	if strings.Contains(sub, "handoff") {

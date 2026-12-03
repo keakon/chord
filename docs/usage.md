@@ -375,7 +375,7 @@ A workspace delivery points to the original file and shows its current contents,
 
 A “declared version” is a session artifact. Opening it requires the full content digest and size to match; overwritten or missing versions stay unavailable until the original bytes are restored. Delivery metadata survives session restore, compaction, and forks. JSON export includes metadata only, so an imported session also needs the artifact files to open those deliveries.
 
-Files under `.chord/` are private working state and are not delivered by default. To receive one, request that file explicitly and allow its path in your own `present` rule; see [Special permission semantics](./permissions-and-safety.md#special-permission-semantics).
+Files under `.chord/` use the same configured `present` path rules as other workspace files; Chord adds no directory-specific restriction.
 
 ### Open in an external application
 

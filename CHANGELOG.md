@@ -15,6 +15,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Breaking Changes
 
+- `present` no longer blocks `.chord/` files by default. They follow the same path rules as other files, so a matching wildcard allow can now permit delivery. Add a `present` deny rule for `.chord/**` after broader allows to keep that directory blocked.
 - The default role-switch key changes from `Alt+R` to `Tab`. In Insert mode, slash-command completion and an open `@`-mention picker take precedence; Tab closes the mention picker when it has no candidates. Set `keymap.switch_role: ["alt+r"]` to keep the previous binding.
 - Takeover requires the source and target to use the same transfer protocol. Finish pending transfers before upgrading Chord and the gateway together, and restart old Chord processes before starting another transfer. Custom integrations must pass `--gateway-checkpoint-id` and wait for the [activation acknowledgement](./docs/headless.md#gateway-managed-session-transfers) before opening the route.
 - Explicit provider retry settings (`retry_backoff` or `retry_delay_ms`) override `Retry-After`. To follow the server's rate-limit advice, omit both fields. The default `retry_after_max_s` for non-Codex providers rises from 60 seconds to one hour; set it to `60` to keep the previous cap. The Codex default remains one day. A model pool can retry another model as soon as its own wait ends.
