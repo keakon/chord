@@ -387,9 +387,15 @@ func (a *MainAgent) resetSessionRuntimeState() {
 	a.subs.resetStateEnteredTurns()
 }
 
+func (a *MainAgent) advanceSessionIdentity(sessionDir string) {
+	a.stateMu.Lock()
+	a.sessionEpoch++
+	a.sessionDir = sessionDir
+	a.stateMu.Unlock()
+}
+
 func (a *MainAgent) installSessionTarget(sessionDir string) {
 	a.contextDiagnostics.reset()
-	a.sessionEpoch++
 	// Session switch invalidates the batch-relative model-driven gates: the
 	// request-batch counter restarts in the new session, so the last apply /
 	// skip anchors from the old epoch are meaningless (and could otherwise
@@ -404,9 +410,7 @@ func (a *MainAgent) installSessionTarget(sessionDir string) {
 	a.compactionWindowGeneration = 0
 	a.clearCompactionGrace()
 	a.resetThinkingTranslationSeen()
-	a.stateMu.Lock()
-	a.sessionDir = sessionDir
-	a.stateMu.Unlock()
+	a.advanceSessionIdentity(sessionDir)
 	if a.workflowEngine != nil {
 		a.resetWorkflowSession(sessionDir)
 	}

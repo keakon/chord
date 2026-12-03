@@ -301,6 +301,8 @@ type SubAgent struct {
 	modelName     string
 	customPrompt  string // from agent YAML body; replaces built-in role instructions if non-empty
 
+	skillInvocationCache skillInvocationStatesCache
+
 	// workDirState is this SubAgent's active checkout; a checkout switch
 	// publishes a new generation here and never touches the parent's binding.
 	workDirState workDirBinding

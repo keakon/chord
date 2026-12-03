@@ -13,8 +13,27 @@ import (
 // evidence, but omits unrelated output, attachments and replay/file metadata.
 // Catalog, permission and body-age decisions remain with the caller.
 func (m *Manager) SkillHistorySnapshot() ([]message.Message, uint64) {
+	messages, maxBatch, _ := m.SkillHistorySnapshotSince(SkillHistoryVersion{})
+	return messages, maxBatch
+}
+
+// SkillHistoryVersion identifies an exact history. Appends change length;
+// drops, restores, orphan repair and prefix replacements change generation.
+type SkillHistoryVersion struct {
+	manager    *Manager
+	generation uint64
+	length     int
+}
+
+// SkillHistorySnapshotSince skips the projection and returns nil, 0, previous
+// if the history is unchanged. The zero version requests a full projection.
+func (m *Manager) SkillHistorySnapshotSince(previous SkillHistoryVersion) ([]message.Message, uint64, SkillHistoryVersion) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	version := SkillHistoryVersion{manager: m, generation: m.historyGeneration, length: len(m.messages)}
+	if previous == version {
+		return nil, 0, version
+	}
 
 	relevantCalls := make(map[string]struct{})
 	var maxBatch uint64
@@ -77,5 +96,5 @@ func (m *Manager) SkillHistorySnapshot() ([]message.Message, uint64) {
 		}
 		out = append(out, projected)
 	}
-	return out, maxBatch
+	return out, maxBatch, version
 }

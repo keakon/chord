@@ -35,8 +35,7 @@ func (a *MainAgent) loadProjectSkill(meta *skill.Meta) (*skill.Skill, error) {
 		for i, entry := range a.loadedSkills {
 			if entry.Name == meta.Name && entry.Location == meta.Location &&
 				skill.PathActivationDescriptor(entry).Revision == skill.PathActivationDescriptor(meta).Revision {
-				copyMeta := sk.Meta
-				a.loadedSkills[i] = &copyMeta
+				a.loadedSkills[i] = sk.Meta.Clone()
 				a.markRuntimeSurfaceDirty()
 				break
 			}

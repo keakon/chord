@@ -70,13 +70,19 @@ func (a *MainAgent) userSkillsSnapshot() []*skill.Meta {
 // agent. The catalog is the complete discovered set so the TUI selector can
 // explain a skill the role's ruleset denies instead of silently omitting it.
 func (a *MainAgent) skillInvocationStates() []skill.InvocationState {
-	messages, batch := a.skillHistorySnapshot()
-	return skillInvocationStatesFromVisibleBodies(messages, a.skillActivationView(), batch, a.contextReductionPolicy().StaleAgeTurns)
+	return a.skillInvocationCache.snapshot(a.ctxMgr, a.skillActivationView(), a.liveSkillRequestBatch(), a.contextReductionPolicy().StaleAgeTurns)
+}
+
+func (a *MainAgent) liveSkillRequestBatch() uint64 {
+	a.stateMu.RLock()
+	epoch := a.sessionEpoch
+	a.stateMu.RUnlock()
+	return a.requestBatches.current(epoch)
 }
 
 func (a *MainAgent) skillHistorySnapshot() ([]message.Message, uint64) {
 	messages, maxBatch := a.ctxMgr.SkillHistorySnapshot()
-	if batch := a.requestBatches.current(a.sessionEpoch); batch > 0 {
+	if batch := a.liveSkillRequestBatch(); batch > 0 {
 		return messages, batch
 	}
 	return messages, maxBatch

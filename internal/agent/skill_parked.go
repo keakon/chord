@@ -108,6 +108,7 @@ func (a *MainAgent) parkedTaskSkillInvocationStates(task *DurableTaskRecord) []s
 	for i := range states {
 		if states[i].Meta != nil {
 			_, states[i].LoadedEarlier = earlier[states[i].Meta.Name]
+			states[i].Meta = states[i].Meta.Clone()
 		}
 	}
 	return states

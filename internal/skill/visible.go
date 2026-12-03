@@ -1,8 +1,6 @@
 package skill
 
 import (
-	"slices"
-
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/toolname"
 )
@@ -57,11 +55,9 @@ func filterVisibleSkills(loaded []*Meta, allow func(*Meta) bool) []*Meta {
 		if !allow(meta) {
 			continue
 		}
-		copyMeta := *meta
-		copyMeta.Paths = slices.Clone(meta.Paths)
-		copyMeta.Resources = slices.Clone(meta.Resources)
+		copyMeta := meta.Clone()
 		copyMeta.Discovered = true
-		out = append(out, &copyMeta)
+		out = append(out, copyMeta)
 	}
 	return out
 }

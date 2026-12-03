@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -44,6 +45,23 @@ type Meta struct {
 	// it never enters the Available Skills block or the skill tool listing, and
 	// only the user's explicit /skill request can load it.
 	DisableModelInvocation bool
+}
+
+// Clone returns an ownership-isolated copy of the metadata, including cached
+// path descriptor data.
+func (m *Meta) Clone() *Meta {
+	if m == nil {
+		return nil
+	}
+	cloned := *m
+	cloned.Paths = slices.Clone(m.Paths)
+	cloned.Resources = slices.Clone(m.Resources)
+	if m.pathDescriptor != nil {
+		descriptor := *m.pathDescriptor
+		descriptor.Patterns = slices.Clone(m.pathDescriptor.Patterns)
+		cloned.pathDescriptor = &descriptor
+	}
+	return &cloned
 }
 
 // Skill represents a fully loaded skill definition.

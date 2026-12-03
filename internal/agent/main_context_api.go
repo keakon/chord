@@ -233,7 +233,7 @@ func (a *MainAgent) GetContextBytes() int {
 		}
 		return ctxmgr.MessagePayloadBytes(msgs)
 	}
-	return a.ctxMgr.ContextPayloadBytes() + toolDefinitionBytes(a.mainLLMToolDefinitions())
+	return a.ctxMgr.ContextPayloadBytes() + a.mainLLMToolDefinitionTextBytes()
 }
 
 func toolDefinitionBytes(defs []message.ToolDefinition) int {
@@ -242,6 +242,13 @@ func toolDefinitionBytes(defs []message.ToolDefinition) int {
 		total += len(def.Name) + len(def.Description)
 	}
 	return total
+}
+
+func (a *MainAgent) mainLLMToolDefinitionTextBytes() int {
+	if frozen := a.frozenToolDefs.Load(); frozen != nil {
+		return toolDefinitionBytes(*frozen)
+	}
+	return llmToolDefinitionTextBytesFromVisibleTools(a.stableVisibleLLMTools())
 }
 
 // GetResidentMemoryBreakdown attributes the focused agent's resident heap bytes

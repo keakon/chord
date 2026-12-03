@@ -69,6 +69,7 @@ type MainAgent struct {
 	skillsMu               sync.RWMutex
 	loadedSkills           []*skill.Meta
 	invokedSkills          map[string]*skill.Meta
+	skillInvocationCache   skillInvocationStatesCache
 	promptMetaMu           sync.RWMutex
 	sessionInitMu          sync.Mutex
 	stateMu                sync.RWMutex

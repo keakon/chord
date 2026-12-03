@@ -301,15 +301,27 @@ func llmToolDefinitionsFromVisibleTools(visibleTools []toolpkg.Tool) []message.T
 	visibleNames := visibleToolNamesIfNeeded(visibleTools)
 	defs := make([]message.ToolDefinition, len(visibleTools))
 	for i, tool := range visibleTools {
-		description := tool.Description()
-		if descriptive, ok := tool.(toolpkg.DescriptiveTool); ok {
-			description = descriptive.DescriptionForTools(visibleNames)
-		}
 		defs[i] = message.ToolDefinition{
 			Name:        toolpkg.NormalizeName(tool.Name()),
-			Description: description,
+			Description: llmToolDefinitionDescription(tool, visibleNames),
 			InputSchema: tool.Parameters(),
 		}
 	}
 	return defs
+}
+
+func llmToolDefinitionDescription(tool toolpkg.Tool, visibleNames map[string]struct{}) string {
+	if descriptive, ok := tool.(toolpkg.DescriptiveTool); ok {
+		return descriptive.DescriptionForTools(visibleNames)
+	}
+	return tool.Description()
+}
+
+func llmToolDefinitionTextBytesFromVisibleTools(visibleTools []toolpkg.Tool) int {
+	visibleNames := visibleToolNamesIfNeeded(visibleTools)
+	total := 0
+	for _, tool := range visibleTools {
+		total += len(toolpkg.NormalizeName(tool.Name())) + len(llmToolDefinitionDescription(tool, visibleNames))
+	}
+	return total
 }

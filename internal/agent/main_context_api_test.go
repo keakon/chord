@@ -6,6 +6,8 @@ import (
 
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/permission"
+	"github.com/keakon/chord/internal/tools"
 )
 
 func TestMainContextStatsMarkOnlyKnownModelSwitchAsStale(t *testing.T) {
@@ -69,5 +71,57 @@ func TestGetResidentMemoryBreakdownIgnoresParkedTaskHistory(t *testing.T) {
 	}
 	if got := a.GetContextBytes(); got == 0 {
 		t.Fatal("parked context bytes = 0, want the transcript readable from disk")
+	}
+}
+
+type contextBytesParameterCounter struct {
+	tools.Tool
+	calls int
+}
+
+func (t *contextBytesParameterCounter) Parameters() map[string]any {
+	t.calls++
+	return t.Tool.Parameters()
+}
+
+func TestGetContextBytesDoesNotBuildUnfrozenToolSchemas(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.ruleset = permission.Ruleset{{Permission: "*", Pattern: "*", Action: permission.ActionAllow}}
+	readTool := &contextBytesParameterCounter{Tool: tools.ReadTool{}}
+	a.tools.Register(readTool)
+
+	visible := a.stableVisibleLLMTools()
+	defs := llmToolDefinitionsFromVisibleTools(visible)
+	if readTool.calls == 0 {
+		t.Fatal("test setup did not build the read tool schema")
+	}
+	want := a.ctxMgr.ContextPayloadBytes() + toolDefinitionBytes(defs)
+	readTool.calls = 0
+
+	if got := a.GetContextBytes(); got != want {
+		t.Fatalf("context bytes = %d, want %d", got, want)
+	}
+	if readTool.calls != 0 {
+		t.Fatalf("GetContextBytes built %d tool schemas, want none", readTool.calls)
+	}
+}
+
+func TestGetContextBytesUsesFrozenToolDefinitionText(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.ruleset = permission.Ruleset{{Permission: "*", Pattern: "*", Action: permission.ActionAllow}}
+	readTool := &contextBytesParameterCounter{Tool: tools.ReadTool{}}
+	a.tools.Register(readTool)
+	a.freezeToolSurfaceFromDefinitions([]message.ToolDefinition{{
+		Name:        "frozen_tool",
+		Description: "frozen description",
+		InputSchema: map[string]any{"large": strings.Repeat("schema", 100)},
+	}})
+
+	want := a.ctxMgr.ContextPayloadBytes() + len("frozen_tool") + len("frozen description")
+	if got := a.GetContextBytes(); got != want {
+		t.Fatalf("context bytes = %d, want frozen definition text bytes %d", got, want)
+	}
+	if readTool.calls != 0 {
+		t.Fatalf("GetContextBytes built %d live tool schemas for frozen definitions, want none", readTool.calls)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/identity"
@@ -163,6 +164,59 @@ func TestSubAgentSkillStateSnapshotKeepsBodyWithoutBatchAging(t *testing.T) {
 	if state := s.skillInvocationStates()[0]; state.BodyPresent || !state.LoadedEarlier {
 		t.Fatalf("worker turn boundary lost: %+v", state)
 	}
+}
+
+func TestSkillStateCacheOwnsReturnedMetadata(t *testing.T) {
+	v := skillActivationFixture(t, 1)
+	v.Catalog[0].Resources = []string{"reference.txt"}
+	a := &MainAgent{ctxMgr: ctxmgr.NewManager(128000, 0), loadedSkills: skill.SnapshotCatalog(v.Catalog)}
+	s := &SubAgent{ctxMgr: a.ctxMgr, loadedSkills: a.loadedSkills}
+	for name, snapshot := range map[string]func() []skill.InvocationState{"main": a.FocusedSkillInvocationStates, "worker": s.skillInvocationStates} {
+		t.Run(name, func(t *testing.T) {
+			for range 3 {
+				got := snapshot()
+				if len(got) != 1 || !got[0].ModelCallable || !got[0].PathConditional {
+					t.Fatalf("state changed: %+v", got)
+				}
+				meta := got[0].Meta
+				d := skill.PathActivationDescriptor(meta)
+				if meta.Name != "sample-000" || meta.Paths[0] != "**/*.go" || meta.Resources[0] != "reference.txt" || d.Patterns[0] != "**/*.go" {
+					t.Fatalf("metadata changed: %+v, descriptor %+v", meta, d)
+				}
+				meta.Name, meta.Paths[0], meta.Resources[0], d.Patterns[0] = "edited", "tests/**", "other.txt", "*.md"
+				got[0] = skill.InvocationState{}
+			}
+		})
+	}
+}
+
+func TestSkillStateCacheConcurrentSessionChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := skillStateBenchAgent(1)
+		a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, RequestBatch: 100})
+		a.requestBatches.reserve(0, 1)
+		if !a.FocusedSkillInvocationStates()[0].BodyPresent {
+			t.Fatal("live batch should keep the body visible")
+		}
+		go func() {
+			for range 32 {
+				a.advanceSessionIdentity("sample-session")
+				a.requestBatches.reserve(a.sessionEpoch, 1)
+			}
+			a.advanceSessionIdentity("next-session")
+		}()
+		for range 64 {
+			got := a.FocusedSkillInvocationStates()
+			if len(got) != 1 || !got[0].LoadedEarlier {
+				t.Fatalf("lost invocation evidence: %+v", got)
+			}
+			got[0].Meta.Name = "edited"
+		}
+		synctest.Wait()
+		if got := a.FocusedSkillInvocationStates()[0]; got.BodyPresent || got.Meta.Name != "sample-skill" {
+			t.Fatalf("new session inherited old batch or mutated metadata: %+v", got)
+		}
+	})
 }
 
 func skillStateBenchAgent(rounds int) *MainAgent {

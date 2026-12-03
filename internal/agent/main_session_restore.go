@@ -917,11 +917,8 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 		a.clearRecoveryManagerIf(manager)
 		manager.Close()
 	}
-	a.sessionEpoch++
 	a.resetThinkingTranslationSeen()
-	a.stateMu.Lock()
-	a.sessionDir = loaded.SessionPath
-	a.stateMu.Unlock()
+	a.advanceSessionIdentity(loaded.SessionPath)
 	a.installPausedSession(loaded)
 	// The restored directory may have been compacted by another process since
 	// this snapshot was taken; see installSessionTarget.

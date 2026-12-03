@@ -104,3 +104,41 @@ func TestSkillHistorySnapshotConcurrentHistoryChanges(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+func TestSkillHistorySnapshotSinceTracksAppendsAndRewrites(t *testing.T) {
+	m := NewManager(128000, 0)
+	var previous SkillHistoryVersion
+	check := func() {
+		t.Helper()
+		want, wantBatch := m.SkillHistorySnapshot()
+		got, batch, version := m.SkillHistorySnapshotSince(previous)
+		if version == previous || batch != wantBatch || !reflect.DeepEqual(got, want) {
+			t.Fatalf("history change not reflected: got %v/%d, want %v/%d", got, batch, want, wantBatch)
+		}
+		if got, batch, next := m.SkillHistorySnapshotSince(version); got != nil || batch != 0 || next != version {
+			t.Fatal("unchanged history was projected again")
+		}
+		previous = version
+	}
+	original := message.Message{Role: message.RoleUser, Content: "First", RequestBatch: 1}
+	replacement := message.Message{Role: message.RoleUser, Content: "Second", RequestBatch: 2}
+	check()
+	m.Append(original)
+	check()
+	m.AppendResponse(message.Message{Role: message.RoleAssistant, RequestBatch: 3})
+	check()
+	m.DropLastMessages(1)
+	check()
+	m.RestoreMessages([]message.Message{replacement})
+	check()
+	if err := m.ReplacePrefixAtomic(1, []message.Message{original}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	m.Append(message.Message{Role: message.RoleTool, ToolCallID: "orphan", RequestBatch: 4})
+	check()
+	if n := m.RepairOrphanToolMessagesInPlace(); n != 1 {
+		t.Fatalf("removed %d messages, want 1", n)
+	}
+	check()
+}
