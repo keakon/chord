@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -299,18 +300,30 @@ func repairTaskRecordsFromSettlements(records map[string]*DurableTaskRecord, set
 		if key.Attempt != rec.Attempt {
 			continue
 		}
-		if !taskSettlementContentEqual(rec.LatestSettlement, settlement) || !rec.SettlementDurable {
-			rec.LatestSettlement = cloneTaskSettlement(settlement)
-			rec.SettlementDurable = true
-			rec.State = settlement.Outcome
-			rec.LastSummary = settlement.Summary
-			rec.LastCompletion = normalizeCompletionEnvelope(settlement.Completion)
-			rec.LastArtifactRefs = mergeArtifactRefs(rec.LastArtifactRefs, settlement.ArtifactRefs)
-			if rec.LifecycleRevision < settlement.TerminalRevision {
-				rec.LifecycleRevision = settlement.TerminalRevision
-			}
-			changed = true
+		state := SubAgentState(settlement.Outcome)
+		completion := normalizeCompletionEnvelope(settlement.Completion)
+		artifactRefs := mergeArtifactRefs(rec.LastArtifactRefs, settlement.ArtifactRefs)
+		if taskSettlementContentEqual(rec.LatestSettlement, settlement) &&
+			rec.SettlementDurable &&
+			rec.State == settlement.Outcome &&
+			rec.ResumePolicy == durableTaskResumePolicy(state) &&
+			rec.LastSummary == settlement.Summary &&
+			reflect.DeepEqual(normalizeCompletionEnvelope(rec.LastCompletion), completion) &&
+			reflect.DeepEqual(rec.LastArtifactRefs, artifactRefs) &&
+			rec.LifecycleRevision >= settlement.TerminalRevision {
+			continue
 		}
+		rec.LatestSettlement = cloneTaskSettlement(settlement)
+		rec.SettlementDurable = true
+		rec.State = settlement.Outcome
+		rec.ResumePolicy = durableTaskResumePolicy(state)
+		rec.LastSummary = settlement.Summary
+		rec.LastCompletion = completion
+		rec.LastArtifactRefs = artifactRefs
+		if rec.LifecycleRevision < settlement.TerminalRevision {
+			rec.LifecycleRevision = settlement.TerminalRevision
+		}
+		changed = true
 	}
 	return changed
 }

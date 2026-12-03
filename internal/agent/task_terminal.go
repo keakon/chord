@@ -30,13 +30,33 @@ func (a *MainAgent) terminalStatusAfterCommit(sub *SubAgent, requested SubAgentS
 	if sub != nil {
 		taskID = strings.TrimSpace(sub.taskID)
 	}
-	if rec := a.taskRecordByTaskID(taskID); rec != nil && isTerminalSubAgentState(SubAgentState(rec.State)) {
-		status := SubAgentState(rec.State)
+	rec := a.taskRecordByTaskID(taskID)
+	if rec != nil {
+		status := SubAgentState(strings.TrimSpace(rec.State))
+		summary := rec.LastSummary
+		if settlement := rec.LatestSettlement; settlement != nil &&
+			settlement.TaskID == taskID && rec.Attempt != 0 && settlement.Attempt == rec.Attempt {
+			settledState := SubAgentState(settlement.Outcome)
+			if isTerminalSubAgentState(settledState) {
+				status = settledState
+				summary = settlement.Summary
+			}
+		}
+		if !isTerminalSubAgentState(status) {
+			return requested
+		}
 		// A conflicting settlement returns before updating the runtime. Pin it
-		// to the immutable winner so terminal cleanup can still park it.
-		if sub != nil && !isTerminalSubAgentState(sub.State()) {
-			if !sub.setState(status, rec.LastSummary) {
+		// to the immutable winner, including when the registry's state
+		// projection is stale but its current-attempt settlement is present.
+		if sub != nil {
+			if sub.State() != status && !sub.setState(status, summary) {
 				log.Warnf("terminal winner could not be applied to runtime agent=%v task_id=%v state=%v", sub.instanceID, taskID, status)
+			}
+			if sub.State() == status &&
+				(rec.State != string(status) ||
+					rec.LastSummary != summary ||
+					rec.ResumePolicy != durableTaskResumePolicy(status)) {
+				a.syncTaskRecordFromSub(sub, rec.ClosedReason)
 			}
 		}
 		return status

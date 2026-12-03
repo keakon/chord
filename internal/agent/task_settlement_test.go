@@ -188,6 +188,39 @@ func TestRepairTaskRecordsUsesJournalContentAtSameRevision(t *testing.T) {
 	}
 }
 
+func TestRepairTaskRecordsProjectsMatchingSettlementOverStaleRunningState(t *testing.T) {
+	for _, state := range []SubAgentState{SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled} {
+		t.Run(string(state), func(t *testing.T) {
+			settlement := testSettlement("task-a", 1, 2)
+			settlement.Outcome = string(state)
+			record := &DurableTaskRecord{
+				TaskID:            "task-a",
+				Attempt:           1,
+				State:             string(SubAgentStateRunning),
+				ResumePolicy:      durableTaskResumePolicy(SubAgentStateRunning),
+				LifecycleRevision: settlement.TerminalRevision,
+				LastSummary:       "stale progress",
+				LastCompletion:    &CompletionEnvelope{Summary: "stale completion"},
+				LatestSettlement:  cloneTaskSettlement(settlement),
+				SettlementDurable: true,
+			}
+			records := map[string]*DurableTaskRecord{"task-a": record}
+
+			if !repairTaskRecordsFromSettlements(records, map[taskAttemptKey]*TaskSettlement{
+				{TaskID: "task-a", Attempt: 1}: settlement,
+			}) {
+				t.Fatal("repairTaskRecordsFromSettlements did not repair the stale running projection")
+			}
+			if record.State != string(state) || record.ResumePolicy != durableTaskResumePolicy(state) ||
+				record.LastSummary != settlement.Summary || record.LastCompletion != nil {
+				t.Fatalf("record projection = (%q, %q, %q, %#v), want (%q, %q, %q, nil)",
+					record.State, record.ResumePolicy, record.LastSummary, record.LastCompletion,
+					state, durableTaskResumePolicy(state), settlement.Summary)
+			}
+		})
+	}
+}
+
 func TestCommitTerminalTaskPublishesDurableSettlement(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
@@ -572,6 +605,46 @@ func TestTerminalStatusAfterCommitMirrorsSettledRecord(t *testing.T) {
 	}
 	if got := a.terminalStatusAfterCommit(sub, SubAgentStateCancelled, nil); got != SubAgentStateCancelled {
 		t.Fatalf("status after success = %v, want the requested state", got)
+	}
+}
+
+func TestTerminalStatusAfterCommitMirrorsMatchingSettlementWithStaleRunningRecord(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "task-stale-projection")
+	if !sub.setState(SubAgentStateRunning, "current progress") {
+		t.Fatal("failed to set runtime running")
+	}
+	settlement := &TaskSettlement{
+		TaskID:           sub.taskID,
+		Attempt:          1,
+		TerminalRevision: 2,
+		Outcome:          string(SubAgentStateCancelled),
+		Summary:          "stopped before this runtime resumed",
+		SettledAt:        time.Now(),
+	}
+	record := a.taskRecordByTaskID(sub.taskID)
+	record.State = string(SubAgentStateRunning)
+	record.ResumePolicy = durableTaskResumePolicy(SubAgentStateRunning)
+	record.LatestSettlement = cloneTaskSettlement(settlement)
+	record.SettlementDurable = true
+	a.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: record})
+	a.resetTaskCoordination(a.currentRecoveryOwnership().epoch, map[taskAttemptKey]*TaskSettlement{
+		{TaskID: sub.taskID, Attempt: 1}: settlement,
+	})
+
+	_, _, err := a.commitTerminalTask(sub, SubAgentStateFailed, "blocked", "subagent failed", nil)
+	if err == nil {
+		t.Fatal("expected a conflicting settlement error")
+	}
+	if got := a.terminalStatusAfterCommit(sub, SubAgentStateFailed, err); got != SubAgentStateCancelled {
+		t.Fatalf("status after conflict = %v, want cancelled from the matching settlement", got)
+	}
+	record = a.taskRecordByTaskID(sub.taskID)
+	if record == nil || record.State != string(SubAgentStateCancelled) ||
+		record.ResumePolicy != durableTaskResumePolicy(SubAgentStateCancelled) ||
+		record.LastSummary != settlement.Summary || sub.State() != SubAgentStateCancelled {
+		t.Fatalf("settled state was not restored from the matching settlement: record=%+v runtime=%v", record, sub.State())
 	}
 }
 
