@@ -90,6 +90,11 @@ func (a *MainAgent) handleTurnCancelled(evt Event) {
 	a.savePartialAssistantMsg()
 	if payload.KeepPendingUserMessagesQueued {
 		a.suspendPendingUserDrain()
+		if a.resumeNewerQueuedInputAfterCancel() {
+			if pending := a.delivery.request; pending != nil && pending.turnID == evt.TurnID {
+				a.delivery.request = nil
+			}
+		}
 	}
 
 	// A model-driven checkpoint armed by this turn must not outlive it: the

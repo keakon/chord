@@ -119,6 +119,27 @@ func (a *MainAgent) advanceInputDelivery() {
 	a.claimDeliveryInputs(ids, true)
 }
 
+// resumeNewerQueuedInputAfterCancel releases the cancel park only when a
+// committed next-request input was accepted after the cancel watermark. This
+// makes cancellation closeout commute with an edit whose durable commit
+// arrived first: the edit remains a new user intent even if closeout parks the
+// queue after the update handler already ran.
+func (a *MainAgent) resumeNewerQueuedInputAfterCancel() bool {
+	if a.sessionExecutionPaused() {
+		return false
+	}
+	watermark := a.cancelUpTo.Load()
+	for _, id := range a.runnableDeliveryInputs(false) {
+		if a.delivery.acceptedOrders[id] <= watermark {
+			continue
+		}
+		a.resumePendingUserDrain()
+		a.mailboxDeliveryPaused.Store(false)
+		return true
+	}
+	return false
+}
+
 func (a *MainAgent) claimDeliveryInputs(ids []string, newTurn bool) {
 	if a.retireCoveredDeliveryInputs(ids) {
 		return

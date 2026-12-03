@@ -152,10 +152,15 @@ func (a *MainAgent) SubmitUserInput(input SubmitInput) bool {
 }
 func (a *MainAgent) UpdateQueuedInput(input UpdateInput) bool {
 	input.Parts = cloneContentParts(input.Parts)
+	op := &deliveryOperation{update: &input}
 	if input.Content != nil {
 		input.Content = new(*input.Content)
+		// Saving edited content is a new user intent: it must outrank a cancel
+		// watermark raised while the row sat queued. A policy-only update keeps
+		// the row's existing intent.
+		op.acceptedOrder = a.acceptedRawMessages.Add(1)
 	}
-	return a.sendEvent(Event{Type: eventInputDeliveryOperation, Payload: &deliveryOperation{update: &input}})
+	return a.sendEvent(Event{Type: eventInputDeliveryOperation, Payload: op})
 }
 func (a *MainAgent) DeleteQueuedInput(input DeleteInput) bool {
 	return a.sendEvent(Event{Type: eventInputDeliveryOperation, Payload: &deliveryOperation{delete: &input}})

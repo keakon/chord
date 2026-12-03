@@ -40,6 +40,9 @@ func (a *MainAgent) retryDeliveryPermit() bool {
 	if !permit.resumePermitted() {
 		a.delivery.permit = nil
 		a.delivery.request = nil
+		if a.turn == nil && !a.pendingUserDrainSuspended {
+			a.queueLoopEvent(Event{Type: eventInputDeliveryAdvance})
+		}
 		return true
 	}
 	a.delivery.pending = append(a.delivery.pending, permit)

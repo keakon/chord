@@ -300,6 +300,48 @@ func (a *MainAgent) handleDeliveryCommitted(commit deliveryCommit) {
 					a.mailboxDeliveryPaused.Store(false)
 				}
 			}
+			if commit.op.update != nil && commit.op.acceptedOrder > 0 {
+				// Saving edited content is a new user intent: refresh the row's
+				// accepted order so an earlier cancel watermark cannot retire it,
+				// and release the drain that cancellation parked. A policy-only
+				// update carries no order and leaves both untouched.
+				if a.delivery.acceptedOrders == nil {
+					a.delivery.acceptedOrders = make(map[string]int64)
+				}
+				a.delivery.acceptedOrders[commit.op.inputID] = commit.op.acceptedOrder
+				a.delivery.restoredHeld = false
+				policy := recovery.InputDeliveryPolicy("")
+				for _, input := range commit.state.Inputs {
+					if input.InputID != commit.op.inputID {
+						continue
+					}
+					policy = input.DeliveryPolicy
+					break
+				}
+				if policy == recovery.InputDeliveryNextRequest && !a.cancelCoversAcceptedOrder(commit.op.acceptedOrder) && !a.sessionExecutionPaused() {
+					a.resumePendingUserDrain()
+					a.mailboxDeliveryPaused.Store(false)
+				}
+				if (a.turn == nil || a.turn.Ctx.Err() != nil) && policy == recovery.InputDeliveryNextRequest && !a.cancelCoversAcceptedOrder(commit.op.acceptedOrder) {
+					// A request or permit bound to the cancelled turn can no
+					// longer resume. Drop it and advance explicitly; otherwise
+					// resumeDeliveryRequest consumes the stale boundary without
+					// scheduling another attempt.
+					if request := a.delivery.request; request != nil && (a.turn == nil || request.turnID == a.turn.ID) {
+						a.delivery.request = nil
+					}
+					if permit := a.delivery.permit; permit != nil && !permit.resumePermitted() {
+						a.delivery.permit = nil
+					}
+					a.queueLoopEvent(Event{Type: eventInputDeliveryAdvance})
+				} else if policy == recovery.InputDeliveryNextRequest && !a.cancelCoversAcceptedOrder(commit.op.acceptedOrder) {
+					if a.turn == nil && !a.sessionExecutionPaused() && len(a.delivery.pending) == 0 && a.delivery.inflight == nil {
+						a.queueLoopEvent(Event{Type: eventInputDeliveryAdvance})
+					} else if a.turn != nil && a.turn.Ctx.Err() != nil {
+						a.queueLoopEvent(Event{Type: eventInputDeliveryAdvance})
+					}
+				}
+			}
 			// The TUI decides its notice from the snapshot it can read when this
 			// result arrives, so publish the settled queue before the result. A
 			// later publish would leave the reader racing the agent's event loop.

@@ -71,6 +71,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Editing a queued message after cancelling the active turn now sends it as a new request instead of leaving it stuck in the queue; messages left unedited stay cancelled.
 - Context-notice cards from a SubAgent now appear only in that agent's view, and a notice arriving after transcript rebuild no longer creates a duplicate card.
 - Cancelled SubAgents now leave an expanded `AGENT CANCELLED` card in their transcript. The durable card records the actor and reason, includes dropped queued inputs for external workers, and stays out of model requests.
 - Skill frontmatter and sidecar keys `context`, `model`, `effort`, and `allowed_tools` are no longer read. They never changed how a skill runs, although the tool reference listed skill `allowed_tools` as a place for tool names; skills that set them still load unchanged. Restrict tools with agent `permission:` rules instead.
