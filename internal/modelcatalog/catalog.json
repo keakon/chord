@@ -1,8 +1,8 @@
 {
-  "version": "2026-11-19.1",
+  "version": "2026-12-04.1",
   "source": {
     "repository": "https://github.com/keakon/chord-models",
-    "revision": "v2026-11-19.1"
+    "revision": "v2026-12-04.1"
   },
   "endpoints": [
     {
@@ -82,6 +82,7 @@
         }
       ],
       "context": 1000000,
+      "input": 983616,
       "output": 131072,
       "input_modalities": [
         "text",
@@ -92,12 +93,12 @@
         "input_per_million": 0.15,
         "output_per_million": 0.47,
         "currency": "USD",
-        "checked": "2026-11-05",
+        "checked": "2026-12-02",
         "source": {
           "url": "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash",
-          "checked": "2026-11-05"
+          "checked": "2026-12-02"
         },
-        "notes": "Standard uncached USD API rates for the Singapore International scope (tier 2). Tier 2 cache hits are $0.016/MTok and explicit cache creation $0.2/MTok. Tier 1 (China Beijing and Global scopes in Hong Kong, Frankfurt, Tokyo, Virginia) is $0.113 input / $0.014 cache hit / $0.382 output, with explicit cache creation at $0.177/MTok."
+        "notes": "Standard uncached USD API rates for the Singapore International scope (tier 2). Tier 2 cache hits are $0.016/MTok and explicit cache creation $0.2/MTok. Tier 1 (China Beijing and Global scopes in Hong Kong, Frankfurt, Tokyo, Virginia) is $0.113 input / $0.014 cache hit / $0.382 output, with explicit cache creation at $0.177/MTok. Eligible Singapore Model Studio accounts receive a 1M-token free quota for 90 days from the latest of activation, model release or approval; this account- and region-specific quota is separate from standard rates."
       },
       "sources": [
         {
@@ -107,6 +108,14 @@
         {
           "url": "https://models.dev/alibaba/qwen3.8-flash",
           "checked": "2026-10-04"
+        },
+        {
+          "url": "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+          "checked": "2026-12-02"
         }
       ]
     },
@@ -130,12 +139,12 @@
         "input_per_million": 1.65,
         "output_per_million": 4.951,
         "currency": "USD",
-        "checked": "2026-11-05",
+        "checked": "2026-12-02",
         "source": {
           "url": "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-max",
-          "checked": "2026-11-05"
+          "checked": "2026-12-02"
         },
-        "notes": "Standard uncached USD API rates for China (Beijing) and Global scopes. Singapore International and Virginia US scopes cost $2 input and $6 output per million tokens. Cache hits are $0.206/MTok in the China (Beijing) and Global scopes and $0.25/MTok in the Singapore International and US scopes; batch and promotional prices are separate."
+        "notes": "Standard uncached USD API rates for China (Beijing) and Global scopes. Singapore International and Virginia US scopes cost $2 input and $6 output per million tokens. Cache hits are $0.206/MTok in the China (Beijing) and Global scopes and $0.25/MTok in the Singapore International and US scopes; batch and promotional prices are separate. Eligible Singapore Model Studio accounts receive a 1M-token free quota for 90 days from the latest of activation, model release or approval; this account- and region-specific quota is separate from standard rates."
       },
       "sources": [
         {
@@ -149,6 +158,10 @@
         {
           "url": "https://models.dev/alibaba/qwen3.8-max",
           "checked": "2026-10-04"
+        },
+        {
+          "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+          "checked": "2026-12-02"
         }
       ]
     },
@@ -182,12 +195,12 @@
         "input_per_million": 1.5,
         "output_per_million": 4.5,
         "currency": "USD",
-        "checked": "2026-11-17",
+        "checked": "2026-12-02",
         "source": {
           "url": "https://www.alibabacloud.com/help/zh/model-studio/qwen4-max",
-          "checked": "2026-11-17"
+          "checked": "2026-12-02"
         },
-        "notes": "Singapore International scope USD rates for the single 0<Token≤1M tier; output billing includes the thinking chain and the final answer. Cache hits (implicit and explicit) are $0.075/MTok and explicit cache creation bills at 125% (5m TTL) and 200% (1h TTL) of the input rate. Hong Kong, Frankfurt, Virginia and Tokyo (Global scope) list $1.413 input and $4.24 output per million tokens. The China site bills Beijing in CNY: ¥10 input, ¥30 output, ¥0.5 cache hits and ¥12.5/¥20 explicit cache creation per million tokens."
+        "notes": "Singapore International scope USD rates for the single 0<Token≤1M tier; output billing includes the thinking chain and the final answer. Cache hits (implicit and explicit) are $0.075/MTok and explicit cache creation bills at 125% (5m TTL) and 200% (1h TTL) of the input rate. Hong Kong, Frankfurt, Virginia and Tokyo (Global scope) list $1.413 input and $4.24 output per million tokens. The China site bills Beijing in CNY: ¥10 input, ¥30 output, ¥0.5 cache hits and ¥12.5/¥20 explicit cache creation per million tokens. Eligible Singapore Model Studio accounts receive a 1M-token free quota for 90 days from the latest of activation, model release or approval; this account- and region-specific quota is separate from standard rates."
       },
       "sources": [
         {
@@ -201,6 +214,10 @@
         {
           "url": "https://help.aliyun.com/zh/model-studio/newly-released-models",
           "checked": "2026-11-17"
+        },
+        {
+          "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+          "checked": "2026-12-02"
         }
       ],
       "config_profile": {
@@ -220,6 +237,42 @@
           }
         ]
       }
+    },
+    {
+      "id": "amazon/ergo-1.0",
+      "released": "2026-12-01",
+      "coding_sources": [
+        {
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+          "checked": "2026-12-02"
+        }
+      ],
+      "context": 1000000,
+      "output": 131072,
+      "input_modalities": [
+        "text"
+      ],
+      "cost": {
+        "input_per_million": 1,
+        "output_per_million": 3,
+        "currency": "USD",
+        "checked": "2026-12-02",
+        "source": {
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+          "checked": "2026-12-02"
+        },
+        "notes": "Global cross-region inference rates are $1/$3 per million input/output tokens; cache reads/writes are $0.03/$1.25. US geo cross-region inference is $1.10/$3.30 with $0.033/$1.375 cache reads/writes. Bedrock cross-region inference is required; no region-neutral connection is recorded."
+      },
+      "sources": [
+        {
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://www.aboutamazon.com/amazon-ergo",
+          "checked": "2026-12-02"
+        }
+      ]
     },
     {
       "id": "anthropic/claude-fable-5-1",
@@ -769,12 +822,46 @@
       }
     },
     {
+      "id": "baidu/ernie-5.5-flash-preview",
+      "released": "2026-11-11",
+      "coding_sources": [
+        {
+          "url": "https://ernie.baidu.com/release/ernie-5-5-flash-preview",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview",
+          "checked": "2026-12-02"
+        }
+      ],
+      "context": 1048576,
+      "input": 1048576,
+      "output": 1048576,
+      "input_modalities": [
+        "text"
+      ],
+      "sources": [
+        {
+          "url": "https://ernie.baidu.com/release/ernie-5-5-flash-preview",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j",
+          "checked": "2026-12-02"
+        }
+      ]
+    },
+    {
       "id": "cohere/north-mini-code-1-0",
       "released": "2026-06-09",
       "coding_sources": [
         {
           "url": "https://docs.cohere.com/docs/north-mini-code-1.0",
-          "checked": "2026-10-04"
+          "checked": "2026-12-02"
         }
       ],
       "connection": {
@@ -791,7 +878,8 @@
       "context": 256000,
       "output": 64000,
       "input_modalities": [
-        "text"
+        "text",
+        "image"
       ],
       "reasoning_options": [
         "none",
@@ -800,7 +888,7 @@
       "sources": [
         {
           "url": "https://docs.cohere.com/docs/north-mini-code-1.0",
-          "checked": "2026-10-04"
+          "checked": "2026-12-02"
         },
         {
           "url": "https://cohere.com/blog/north-mini-code",
@@ -861,6 +949,11 @@
         "image",
         "pdf"
       ],
+      "reasoning_options": [
+        "low",
+        "high",
+        "max"
+      ],
       "cost": {
         "input_per_million": 0.3,
         "output_per_million": 1.2,
@@ -884,9 +977,18 @@
         {
           "url": "https://api-docs.deepseek.com/news/news261017",
           "checked": "2026-10-17"
+        },
+        {
+          "url": "https://api-docs.deepseek.com/api/list-models/",
+          "checked": "2026-12-02"
         }
       ],
       "config_profile": {
+        "model": {
+          "reasoning": {
+            "effort": "high"
+          }
+        },
         "compat": {
           "chat_completions": {
             "native_thinking": "thinking"
@@ -905,6 +1007,10 @@
           {
             "url": "https://api-docs.deepseek.com/quick_start/pricing/",
             "checked": "2026-10-17"
+          },
+          {
+            "url": "https://api-docs.deepseek.com/api/list-models/",
+            "checked": "2026-12-02"
           }
         ]
       }
@@ -934,6 +1040,11 @@
       "input_modalities": [
         "text"
       ],
+      "reasoning_options": [
+        "low",
+        "high",
+        "max"
+      ],
       "cost": {
         "input_per_million": 1.32,
         "output_per_million": 3.96,
@@ -951,11 +1062,20 @@
           "checked": "2026-10-04"
         },
         {
+          "url": "https://api-docs.deepseek.com/api/list-models/",
+          "checked": "2026-12-02"
+        },
+        {
           "url": "https://api-docs.deepseek.com/news/news260813/",
           "checked": "2026-10-04"
         }
       ],
       "config_profile": {
+        "model": {
+          "reasoning": {
+            "effort": "high"
+          }
+        },
         "compat": {
           "chat_completions": {
             "native_thinking": "thinking"
@@ -974,6 +1094,10 @@
           {
             "url": "https://api-docs.deepseek.com/quick_start/pricing/",
             "checked": "2026-10-05"
+          },
+          {
+            "url": "https://api-docs.deepseek.com/api/list-models/",
+            "checked": "2026-12-02"
           }
         ]
       }
@@ -1087,40 +1211,6 @@
         {
           "url": "https://aistudio.google.com/docs/pricing",
           "checked": "2026-11-13"
-        }
-      ]
-    },
-    {
-      "id": "google/gemini-3.7-flash",
-      "coding_sources": [
-        {
-          "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash",
-          "checked": "2026-10-04"
-        }
-      ],
-      "context": 1048576,
-      "input": 1048576,
-      "output": 65536,
-      "input_modalities": [
-        "text",
-        "image",
-        "video",
-        "audio",
-        "pdf"
-      ],
-      "reasoning_options": [
-        "low",
-        "medium",
-        "high"
-      ],
-      "sources": [
-        {
-          "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash",
-          "checked": "2026-10-04"
-        },
-        {
-          "url": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
-          "checked": "2026-10-04"
         }
       ]
     },
@@ -1625,6 +1715,82 @@
       }
     },
     {
+      "id": "meta/muse-ember-1.0",
+      "released": "2026-11-09",
+      "coding_sources": [
+        {
+          "url": "https://research.meta.ai/blog/muse-ember",
+          "checked": "2026-12-02"
+        }
+      ],
+      "connection": {
+        "request_url": "https://api.meta.ai/v1/responses",
+        "wire_model_id": "muse-ember-1.0",
+        "env_var": "MODEL_API_KEY",
+        "sources": [
+          {
+            "url": "https://dev.meta.ai/docs/muse-ember",
+            "checked": "2026-12-02"
+          }
+        ]
+      },
+      "context": 1048576,
+      "output": 524288,
+      "input_modalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "reasoning_options": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 0.1,
+        "output_per_million": 0.5,
+        "currency": "USD",
+        "checked": "2026-12-02",
+        "source": {
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "checked": "2026-12-02"
+        },
+        "notes": "Standard USD rates through 200K input tokens are $0.10/$0.50 per million uncached input/output tokens and $0.004/MTok cached input. Above 200K, the whole request uses $0.30/$1.50 input/output rates and $0.012/MTok cached input. No separate cache-write rate is published."
+      },
+      "sources": [
+        {
+          "url": "https://research.meta.ai/blog/muse-ember",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://dev.meta.ai/docs/muse-ember",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "checked": "2026-12-02"
+        }
+      ],
+      "config_profile": {
+        "compaction": {
+          "threshold": 0.35,
+          "reminder": 0.3,
+          "notes": "Chord starting heuristic to compact before the 200K input pricing tier; no separate long-context reliability window is documented. Tune for task quality, latency and cache reuse."
+        },
+        "sources": [
+          {
+            "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+            "checked": "2026-12-02"
+          }
+        ]
+      }
+    },
+    {
       "id": "meta/muse-spark-1.2",
       "coding_sources": [
         {
@@ -1745,6 +1911,227 @@
           "checked": "2026-10-04"
         }
       ]
+    },
+    {
+      "id": "minimax/MiniMax-M3",
+      "released": "2026-06-01",
+      "coding_sources": [
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/api-overview",
+          "checked": "2026-12-02"
+        }
+      ],
+      "context": 1000000,
+      "output": 524288,
+      "input_modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "cost": {
+        "input_per_million": 0.3,
+        "output_per_million": 1.2,
+        "currency": "USD",
+        "checked": "2026-12-02",
+        "source": {
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "checked": "2026-12-02"
+        },
+        "notes": "Standard rates after the published permanent 50% reduction are $0.30/$1.20 per million input/output tokens through 512K input tokens, with $0.06/MTok cached input. Above 512K input tokens, rates are $0.60/$2.40, with $0.12/MTok cached input. No separate cache-write rate is listed."
+      },
+      "sources": [
+        {
+          "url": "https://www.minimax.io/blog/minimax-m3",
+          "checked": "2026-10-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/api-overview",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "checked": "2026-12-02"
+        }
+      ],
+      "config_profile": {
+        "model": {
+          "thinking": {
+            "type": "adaptive"
+          }
+        },
+        "compaction": {
+          "threshold": 0.45,
+          "reminder": 0.4,
+          "notes": "Standard input pricing increases above 512K tokens. Compact before requests approach that billing tier."
+        },
+        "sources": [
+          {
+            "url": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+            "checked": "2026-12-02"
+          },
+          {
+            "url": "https://platform.minimax.io/docs/pricing/overview",
+            "checked": "2026-12-02"
+          }
+        ]
+      }
+    },
+    {
+      "id": "minimax/MiniMax-M3.1-Flash",
+      "coding_sources": [
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/api-overview",
+          "checked": "2026-12-02"
+        }
+      ],
+      "context": 1000000,
+      "output": 524288,
+      "input_modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "reasoning_options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 0.15,
+        "output_per_million": 0.6,
+        "currency": "USD",
+        "checked": "2026-12-02",
+        "source": {
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "checked": "2026-12-02"
+        },
+        "notes": "Standard USD rates; cached input is $0.015/MTok. No separate cache-write rate is listed. Thinking is always on; the default reasoning_effort is max."
+      },
+      "sources": [
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/api-overview",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "checked": "2026-12-02"
+        }
+      ],
+      "config_profile": {
+        "model": {
+          "thinking": {
+            "effort": "max",
+            "type": "adaptive"
+          }
+        },
+        "sources": [
+          {
+            "url": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+            "checked": "2026-12-02"
+          }
+        ]
+      }
+    },
+    {
+      "id": "minimax/MiniMax-M4",
+      "released": "2026-12-03",
+      "coding_sources": [
+        {
+          "url": "https://platform.minimax.io/docs/release-notes/models",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://www.minimax.io/blog/m4",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/guides/text-generation",
+          "checked": "2026-12-04"
+        }
+      ],
+      "context": 1000000,
+      "output": 262144,
+      "input_modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "reasoning_options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 0.8,
+        "output_per_million": 3.1,
+        "currency": "USD",
+        "checked": "2026-12-04",
+        "source": {
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "checked": "2026-12-04"
+        },
+        "notes": "Standard USD rates; cached input is $0.05/MTok. No separate cache-write rate is listed. Thinking is always on and its tokens count toward the output cap; the documented recommended output request is 131,072 tokens and the hard maximum is 262,144."
+      },
+      "sources": [
+        {
+          "url": "https://platform.minimax.io/docs/release-notes/models",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://www.minimax.io/blog/m4",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/guides/models-intro",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/guides/text-generation",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+          "checked": "2026-12-04"
+        },
+        {
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "checked": "2026-12-04"
+        }
+      ],
+      "config_profile": {
+        "model": {
+          "thinking": {
+            "effort": "max",
+            "type": "adaptive"
+          }
+        },
+        "sources": [
+          {
+            "url": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+            "checked": "2026-12-04"
+          },
+          {
+            "url": "https://platform.minimax.io/docs/guides/text-generation",
+            "checked": "2026-12-04"
+          }
+        ]
+      }
     },
     {
       "id": "moonshotai/kimi-k3",
@@ -2095,12 +2482,12 @@
         "input_per_million": 5,
         "output_per_million": 30,
         "currency": "USD",
-        "checked": "2026-11-05",
+        "checked": "2026-12-02",
         "source": {
           "url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-          "checked": "2026-11-05"
+          "checked": "2026-12-02"
         },
-        "notes": "Standard (non-promotional) USD API rates for uncached input and text output up to 272K input tokens. Cached input is $0.50/MTok; cache writes are $6.25/MTok (30-minute) and $12.50/MTok (12-hour). Above 272K, the entire request uses 2x input and cache rates and 1.5x output rates ($10 input / $1 cached / $45 output). Batch and Flex rates are 50% lower. Promotional windows are not recorded; the official pages currently display a time-limited rate below these standard prices."
+        "notes": "Standard (non-promotional) USD API rates for uncached input and text output up to 272K input tokens. Cached input is $0.50/MTok; cache writes are $6.25/MTok (30-minute) and $12.50/MTok (12-hour). Above 272K, the entire request uses 2x input and cache rates and 1.5x output rates ($10 input / $1 cached / $45 output). Batch and Flex rates are 50% lower."
       },
       "sources": [
         {
@@ -2766,6 +3153,66 @@
       }
     },
     {
+      "id": "stepfun/step-5",
+      "released": "2026-12-01",
+      "coding_sources": [
+        {
+          "url": "https://www.stepfun.com/step-5",
+          "checked": "2026-12-02"
+        }
+      ],
+      "connection": {
+        "request_url": "https://api.stepfun.ai/v1/chat/completions",
+        "wire_model_id": "step-5",
+        "env_var": "STEPFUN_API_KEY",
+        "sources": [
+          {
+            "url": "https://platform.stepfun.ai/docs/en/quickstart/overview",
+            "checked": "2026-12-02"
+          }
+        ]
+      },
+      "context": 1000000,
+      "output": 65536,
+      "input_modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "reasoning_options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 1,
+        "output_per_million": 2.7,
+        "currency": "USD",
+        "checked": "2026-12-02",
+        "source": {
+          "url": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+          "checked": "2026-12-02"
+        },
+        "notes": "Standard USD API rates. Cache hits are $0.10/MTok; cache-miss input includes writing new content to the cache, with no separate cache write fee. Output includes reasoning and final-answer tokens."
+      },
+      "sources": [
+        {
+          "url": "https://platform.stepfun.ai/docs/en/guides/models/step-5",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://www.stepfun.com/step-5",
+          "checked": "2026-12-02"
+        },
+        {
+          "url": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+          "checked": "2026-12-02"
+        }
+      ]
+    },
+    {
       "id": "stepfun/step-5-preview",
       "coding_sources": [
         {
@@ -3024,148 +3471,6 @@
           {
             "url": "https://www.tencentcloud.com/document/product/1300/81572",
             "checked": "2026-11-16"
-          }
-        ]
-      }
-    },
-    {
-      "id": "xai/grok-4.6",
-      "coding_sources": [
-        {
-          "url": "https://x.ai/news/grok-4-6",
-          "checked": "2026-10-08"
-        }
-      ],
-      "connection": {
-        "request_url": "https://api.x.ai/v1/chat/completions",
-        "wire_model_id": "grok-4.6",
-        "env_var": "XAI_API_KEY",
-        "sources": [
-          {
-            "url": "https://docs.x.ai/developers/grok-4-6",
-            "checked": "2026-10-04"
-          }
-        ]
-      },
-      "context": 500000,
-      "output": 500000,
-      "input_modalities": [
-        "text",
-        "image",
-        "pdf"
-      ],
-      "reasoning_options": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
-      "cost": {
-        "input_per_million": 2,
-        "output_per_million": 6,
-        "currency": "USD",
-        "checked": "2026-10-09",
-        "source": {
-          "url": "https://docs.x.ai/developers/pricing",
-          "checked": "2026-10-09"
-        },
-        "notes": "Standard global USD API rates for uncached input and text output below 200K prompt tokens. At 200K or more, the entire request costs $4 input and $12 output per million tokens. Cache hits are $0.50/MTok below 200K prompt tokens and $1.00/MTok at 200K or more; the Batch API takes 20% off standard rates for all token types. The US regional endpoint adds a 1.1x multiplier."
-      },
-      "sources": [
-        {
-          "url": "https://docs.x.ai/developers/grok-4-6",
-          "checked": "2026-10-04"
-        },
-        {
-          "url": "https://docs.x.ai/developers/models/grok-4.6",
-          "checked": "2026-10-04"
-        },
-        {
-          "url": "https://docs.x.ai/developers/pricing",
-          "checked": "2026-10-09"
-        }
-      ],
-      "config_profile": {
-        "compat": {
-          "chat_completions": {
-            "keep_reasoning_effort": true
-          }
-        },
-        "sources": [
-          {
-            "url": "https://docs.x.ai/developers/model-capabilities/text/reasoning",
-            "checked": "2026-10-09"
-          }
-        ]
-      }
-    },
-    {
-      "id": "xai/grok-4.7",
-      "coding_sources": [
-        {
-          "url": "https://x.ai/news/grok-4-7",
-          "checked": "2026-10-08"
-        }
-      ],
-      "connection": {
-        "request_url": "https://api.x.ai/v1/chat/completions",
-        "wire_model_id": "grok-4.7",
-        "env_var": "XAI_API_KEY",
-        "sources": [
-          {
-            "url": "https://docs.x.ai/developers/grok-4-7",
-            "checked": "2026-10-04"
-          }
-        ]
-      },
-      "context": 500000,
-      "output": 500000,
-      "input_modalities": [
-        "text",
-        "image",
-        "pdf"
-      ],
-      "reasoning_options": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
-      "cost": {
-        "input_per_million": 2,
-        "output_per_million": 6,
-        "currency": "USD",
-        "checked": "2026-10-09",
-        "source": {
-          "url": "https://docs.x.ai/developers/pricing",
-          "checked": "2026-10-09"
-        },
-        "notes": "Standard global USD API rates for uncached input and text output below 200K prompt tokens. At 200K or more, the entire request costs $4 input and $12 output per million tokens. Cache hits are $0.50/MTok below 200K prompt tokens and $1.00/MTok at 200K or more; the Batch API takes 20% off standard rates for all token types. The US regional endpoint adds a 1.1x multiplier."
-      },
-      "sources": [
-        {
-          "url": "https://x.ai/api",
-          "checked": "2026-10-04"
-        },
-        {
-          "url": "https://docs.x.ai/developers/pricing",
-          "checked": "2026-10-09"
-        },
-        {
-          "url": "https://models.dev/xai/grok-4.7",
-          "checked": "2026-10-04"
-        }
-      ],
-      "config_profile": {
-        "compat": {
-          "chat_completions": {
-            "keep_reasoning_effort": true
-          }
-        },
-        "sources": [
-          {
-            "url": "https://docs.x.ai/developers/grok-4-7",
-            "checked": "2026-10-05"
           }
         ]
       }
@@ -3733,11 +4038,6 @@
       "endpoint": "gemini",
       "wire_model_id": "gemini-3.6-flash",
       "model_id": "google/gemini-3.6-flash"
-    },
-    {
-      "endpoint": "gemini",
-      "wire_model_id": "gemini-3.7-flash",
-      "model_id": "google/gemini-3.7-flash"
     },
     {
       "endpoint": "gemini",
