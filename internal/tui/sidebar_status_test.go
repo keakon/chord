@@ -92,6 +92,37 @@ func TestSidebarSnapshotOverridesStatusCache(t *testing.T) {
 	}
 }
 
+func TestSidebarCompletedBeforeClarificationCancelUsesDisplayStatus(t *testing.T) {
+	s := NewSidebar(uitheme.Default())
+	info := agent.SubAgentInfo{
+		InstanceID:                         "worker",
+		State:                              string(agent.SubAgentStateCancelled),
+		CompletedBeforeClarificationCancel: true,
+	}
+	s.Update([]agent.SubAgentInfo{info}, "main", "orchestrator")
+
+	entry := s.Agents()[1]
+	if entry.Status != string(agent.SubAgentStateCancelled) {
+		t.Fatalf("cached status = %q, want underlying cancelled status", entry.Status)
+	}
+	if got := sidebarEntryText(entry, false, 40); !strings.HasPrefix(got, "  ✓ ") {
+		t.Fatalf("sidebar row = %q, want completed indicator", got)
+	}
+	if got := s.AgentsSummary(); got != "2/2" {
+		t.Fatalf("summary = %q, want completed task counted", got)
+	}
+
+	info.CompletedBeforeClarificationCancel = false
+	s.Update([]agent.SubAgentInfo{info}, "main", "orchestrator")
+	entry = s.Agents()[1]
+	if got := sidebarEntryText(entry, false, 40); !strings.HasPrefix(got, "  ⊘ ") {
+		t.Fatalf("ordinary cancellation row = %q, want cancelled indicator", got)
+	}
+	if got := s.AgentsSummary(); got != "1/2" {
+		t.Fatalf("summary after snapshot update = %q, want cancelled task excluded", got)
+	}
+}
+
 func TestSidebarWaitingMainRendersSingleRow(t *testing.T) {
 	s := NewSidebar(uitheme.Default())
 	s.Update([]agent.SubAgentInfo{{

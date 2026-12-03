@@ -293,6 +293,7 @@ func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIn
 		b.WriteString(e.AgentDefName)
 		b.WriteString(e.TaskDesc)
 		b.WriteString(e.Status)
+		appendBool(e.CompletedBeforeClarificationCancel)
 		b.WriteString(e.Color)
 		b.WriteString(e.SelectedRef)
 		b.WriteString(e.RunningRef)

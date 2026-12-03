@@ -249,6 +249,7 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.markBlockSettled(block)
 		return true, effects
 	case agent.SubAgentCancellationAppendedEvent:
+		effects.refreshSidebar = true
 		if evt.AgentID != m.focusedAgentID {
 			return true, effects
 		}

@@ -32,21 +32,22 @@ type FileEdit struct {
 
 // SidebarEntry represents a single agent in the sidebar listing.
 type SidebarEntry struct {
-	ID           string // instance ID (e.g. "agent-1") or "main"
-	TaskID       string
-	OwnerAgentID string
-	OwnerTaskID  string
-	TreeDepth    int
-	AgentDefName string     // SubAgent: agent config name (e.g. reviewer); empty for main
-	TaskDesc     string     // task description (truncated for display)
-	Status       string     // "running", "idle", "done", "error"
-	Color        string     // optional ANSI color code for TUI display
-	SelectedRef  string     // last known primary model ref (SubAgent only; may include @variant)
-	RunningRef   string     // last known effective running ref (SubAgent only)
-	EditedFiles  []FileEdit // recent file changes, oldest first
-	LastSummary  string
-	UrgentCount  int
-	LastArtifact tools.ArtifactRef
+	ID                                 string // instance ID (e.g. "agent-1") or "main"
+	TaskID                             string
+	OwnerAgentID                       string
+	OwnerTaskID                        string
+	TreeDepth                          int
+	AgentDefName                       string     // SubAgent: agent config name (e.g. reviewer); empty for main
+	TaskDesc                           string     // task description (truncated for display)
+	Status                             string     // "running", "idle", "done", "error"
+	Color                              string     // optional ANSI color code for TUI display
+	SelectedRef                        string     // last known primary model ref (SubAgent only; may include @variant)
+	RunningRef                         string     // last known effective running ref (SubAgent only)
+	EditedFiles                        []FileEdit // recent file changes, oldest first
+	LastSummary                        string
+	UrgentCount                        int
+	LastArtifact                       tools.ArtifactRef
+	CompletedBeforeClarificationCancel bool
 	// External marks a worker whose transcript and tool execution live in an
 	// external coding-agent process; it must not be labeled as a healthy Chord
 	// transcript.
@@ -149,20 +150,21 @@ func (s *Sidebar) Update(subAgents []agent.SubAgentInfo, focusedID, mainRole str
 			status, _ = s.findStatus(info.InstanceID)
 		}
 		entry := SidebarEntry{
-			ID:           info.InstanceID,
-			TaskID:       info.TaskID,
-			OwnerAgentID: info.OwnerAgentID,
-			OwnerTaskID:  info.OwnerTaskID,
-			AgentDefName: info.AgentDefName,
-			TaskDesc:     info.TaskDesc,
-			Status:       status,
-			Color:        info.Color,
-			SelectedRef:  info.SelectedRef,
-			RunningRef:   info.RunningRef,
-			LastSummary:  info.LastSummary,
-			UrgentCount:  info.UrgentInboxCount,
-			LastArtifact: info.LastArtifact,
-			External:     info.Backend != "",
+			ID:                                 info.InstanceID,
+			TaskID:                             info.TaskID,
+			OwnerAgentID:                       info.OwnerAgentID,
+			OwnerTaskID:                        info.OwnerTaskID,
+			AgentDefName:                       info.AgentDefName,
+			TaskDesc:                           info.TaskDesc,
+			Status:                             status,
+			Color:                              info.Color,
+			SelectedRef:                        info.SelectedRef,
+			RunningRef:                         info.RunningRef,
+			LastSummary:                        info.LastSummary,
+			UrgentCount:                        info.UrgentInboxCount,
+			LastArtifact:                       info.LastArtifact,
+			CompletedBeforeClarificationCancel: info.CompletedBeforeClarificationCancel,
+			External:                           info.Backend != "",
 		}
 		if existing, ok := existingByID[info.InstanceID]; ok {
 			entry.EditedFiles = existing.EditedFiles
@@ -182,7 +184,7 @@ func (s *Sidebar) Update(subAgents []agent.SubAgentInfo, focusedID, mainRole str
 func orderSidebarTaskTree(entries []SidebarEntry) []SidebarEntry {
 	sorted := append([]SidebarEntry(nil), entries...)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		left, right := sidebarStatusPriority(sorted[i].Status), sidebarStatusPriority(sorted[j].Status)
+		left, right := sidebarStatusPriority(sidebarDisplayStatus(sorted[i])), sidebarStatusPriority(sidebarDisplayStatus(sorted[j]))
 		if left != right {
 			return left < right
 		}

@@ -21,14 +21,7 @@ func NextInstanceID(agentType string) string {
 // and advances the global agentSeq so that future calls to NextInstanceID never
 // collide with restored IDs.
 func AdvancePastID(id string) {
-	_, after, ok := strings.CutLast(id, "-")
-	if !ok {
-		return
-	}
-	n, err := strconv.ParseUint(after, 10, 64)
-	if err != nil {
-		return
-	}
+	n := instanceSequence(id)
 	for {
 		cur := agentSeq.Load()
 		if cur >= n {
@@ -38,4 +31,16 @@ func AdvancePastID(id string) {
 			return
 		}
 	}
+}
+
+func instanceSequence(id string) uint64 {
+	_, suffix, ok := strings.CutLast(id, "-")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.ParseUint(suffix, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
 }

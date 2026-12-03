@@ -57,3 +57,47 @@ func TestSubAgentCancellationCardLiveAndRestored(t *testing.T) {
 		t.Fatalf("unfocused transcript received cancellation card: %#v", unfocused.viewport.blocks)
 	}
 }
+
+func TestSubAgentCancellationEventRefreshesSidebarSnapshot(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.subAgents = []agent.SubAgentInfo{{
+		InstanceID: "worker-1",
+		State:      string(agent.SubAgentStateCancelled),
+	}}
+	model := NewModelWithSize(backend, 100, 30)
+	model.refreshSidebar()
+	model.cachedInfoPanelFP = "stale"
+	model.cachedInfoPanelOut = "stale"
+
+	backend.subAgents[0].CompletedBeforeClarificationCancel = true
+	msg := message.Message{
+		Role: message.RoleUser,
+		Kind: message.KindSubAgentCancellation,
+		SubAgentCancellation: &message.SubAgentCancellationMetadata{
+			AgentID: "worker-1", TaskID: "task-1", Attempt: 2,
+			Actor: "stopped by main agent", Reason: "stop requested",
+		},
+	}
+	_ = model.handleAgentEvent(agentEventMsg{event: agent.SubAgentCancellationAppendedEvent{
+		Message: msg, MessageIndex: 0, AgentID: "worker-1",
+	}})
+
+	entry := model.sidebar.Agents()[1]
+	if !entry.CompletedBeforeClarificationCancel {
+		t.Fatal("sidebar did not refresh the updated SubAgent snapshot")
+	}
+	if entry.Status != string(agent.SubAgentStateCancelled) {
+		t.Fatalf("cached status = %q, want cancelled status preserved", entry.Status)
+	}
+	if got := model.sidebar.AgentsSummary(); got != "2/2" {
+		t.Fatalf("summary = %q, want completed task counted", got)
+	}
+	if model.cachedInfoPanelFP != "" || model.cachedInfoPanelOut != "" {
+		t.Fatal("sidebar refresh did not invalidate the cached info panel")
+	}
+	for _, block := range model.viewport.blocks {
+		if block.Type == BlockStatus && block.StatusTitle == subAgentCancellationCardTitle {
+			t.Fatal("unfocused cancellation event added a cancellation card")
+		}
+	}
+}

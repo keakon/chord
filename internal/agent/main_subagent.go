@@ -63,6 +63,8 @@ type SubAgentInfo struct {
 	UrgentInboxCount int
 	LastArtifact     tools.ArtifactRef
 	Usage            AgentUsage
+
+	CompletedBeforeClarificationCancel bool
 }
 
 type delegationCaller struct {

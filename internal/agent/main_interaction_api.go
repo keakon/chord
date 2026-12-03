@@ -144,6 +144,7 @@ func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 		if _, ok := runtime.(*externalWorker); ok {
 			backend = config.BackendKindClaudeCode
 		}
+		rec := a.subs.taskRecords[runtime.TaskID()]
 		infos = append(infos, SubAgentInfo{
 			InstanceID:       runtime.InstanceID(),
 			TaskID:           runtime.TaskID(),
@@ -163,6 +164,8 @@ func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 			UrgentInboxCount: a.subAgentUrgentInboxCountLocked(runtime.InstanceID()),
 			LastArtifact:     artifact,
 			Usage:            usage,
+
+			CompletedBeforeClarificationCancel: state == SubAgentStateCancelled && rec != nil && rec.completedBeforeClarificationCancel,
 		})
 		seenTasks[runtime.TaskID()] = struct{}{}
 	}
@@ -228,6 +231,8 @@ func (a *MainAgent) parkedSubAgentInfo(rec *DurableTaskRecord) SubAgentInfo {
 		UrgentInboxCount: a.subAgentUrgentInboxCountLocked(rec.LatestInstanceID),
 		LastArtifact:     artifact,
 		Usage:            usage,
+
+		CompletedBeforeClarificationCancel: rec.State == string(SubAgentStateCancelled) && rec.completedBeforeClarificationCancel,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 func (a *MainAgent) appendSubAgentCancellationNotice(agentID, taskID string, droppedInputs int) {
@@ -23,6 +24,10 @@ func (a *MainAgent) appendSubAgentCancellationNotice(agentID, taskID string, dro
 
 	a.subs.mu.RLock()
 	record := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
+	var previous *TaskSettlement
+	if record != nil && record.Attempt > 1 {
+		previous = a.subs.settlements[taskAttemptKey{TaskID: taskID, Attempt: record.Attempt - 1}]
+	}
 	a.subs.mu.RUnlock()
 	if record == nil || record.LatestInstanceID != agentID || record.State != string(SubAgentStateCancelled) ||
 		!record.SettlementDurable || record.LatestSettlement == nil ||
@@ -79,6 +84,14 @@ func (a *MainAgent) appendSubAgentCancellationNotice(agentID, taskID string, dro
 		log.Warnf("cannot rebuild SubAgent transcript index for cancellation notice task_id=%v agent_id=%v error=%v", taskID, agentID, err)
 	} else {
 		_, messageIndex, _ = findSubAgentCancellationMessage(history, taskID, record.Attempt)
+		if messageIndex >= 0 && msg.SubAgentCancellation.DroppedInputs == 0 &&
+			cancelledOnlyClarification(history[:messageIndex], previous, controlPlaneAgentID(record.OwnerAgentID)) {
+			a.subs.mu.Lock()
+			if current := a.subs.taskRecords[taskID]; current != nil && current.LatestInstanceID == agentID && current.Attempt == record.Attempt {
+				current.completedBeforeClarificationCancel = true
+			}
+			a.subs.mu.Unlock()
+		}
 	}
 	if messageIndex < 0 {
 		_, messageIndex, _ = findSubAgentCancellationMessage(messages, taskID, record.Attempt)
@@ -88,6 +101,42 @@ func (a *MainAgent) appendSubAgentCancellationNotice(agentID, taskID string, dro
 		MessageIndex: messageIndex,
 		AgentID:      agentID,
 	})
+}
+
+// Match the preceding settlement to its actual receipt: even a deferred
+// complete call has a successful tool status. A later clarification must
+// never hide an intervening correction or direct user request.
+func cancelledOnlyClarification(history []message.Message, previous *TaskSettlement, ownerID string) bool {
+	if previous == nil || previous.Outcome != string(SubAgentStateCompleted) || previous.Summary == "" {
+		return false
+	}
+	var completeID string
+	found, clarification := false, false
+	for i := range history {
+		msg := &history[i]
+		switch msg.Role {
+		case message.RoleAssistant:
+			for _, call := range msg.ToolCalls {
+				if call.Name == tools.NameComplete {
+					completeID = call.ID
+				}
+			}
+		case message.RoleTool:
+			if completeID != "" && msg.ToolCallID == completeID && msg.ToolStatus == string(message.ToolStatusSuccess) && msg.Content == previous.Summary {
+				found, clarification = true, false
+			}
+		case message.RoleUser:
+			if !found {
+				continue
+			}
+			if msg.Kind == message.KindSubAgentMailbox && msg.Mailbox != nil && msg.Mailbox.AgentID == ownerID && msg.Mailbox.Kind == "clarification" {
+				clarification = true
+			} else if msg.Kind == message.KindSubAgentMailbox || msg.IsCompactionSummary || message.IsUserAuthored(*msg) {
+				found, clarification = false, false
+			}
+		}
+	}
+	return found && clarification
 }
 
 func (a *MainAgent) restoreMissingSubAgentCancellationNotices() {

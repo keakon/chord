@@ -118,7 +118,9 @@ Enter `/context` to inspect the focused task’s latest request: input compositi
 
 Subagents can also use a supported [external coding-agent backend](external-agents.md), including Claude Code and Google Antigravity CLI. The main agent always uses Chord's internal runtime.
 
-Each child task shows its current state through the status icon: `○` running, `?` awaiting its owner (the coordinating agent), `⇣` awaiting its own child tasks, `✓` delivered, `✗` failed, `⊘` cancelled, `…` idle, or `◇` unknown. The header shows one plain count of child tasks and excludes the main agent; each row already carries its own icon. `✓` means that attempt has handed back its result; it does not mean the overall task has passed review.
+Each child task shows its current state through the status icon: `○` running, `?` awaiting its owner (the coordinating agent), `⇣` awaiting its own child tasks, `✓` delivered, `✗` failed, `⊘` cancelled, `…` idle, or `◇` unknown. The header shows completed agents over visible rows, including the main agent; the main agent counts as completed while idle. `✓` means that attempt has handed back its result; it does not mean the overall task has passed review.
+
+A completed task stays marked `✓` and counts as completed if its only later follow-up was an explicit clarification that was cancelled. Cancelling required rework or the task itself still shows `⊘`; cancellation history and scheduling are unchanged.
 
 Click any task row to open that agent's conversation. When a task awaits its owner (`?`), the coordination request also appears as an `AGENT MESSAGE` card in the owner's conversation.
 

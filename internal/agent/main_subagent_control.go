@@ -675,6 +675,7 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		next.LatestSettlement = nil
 		next.SettlementDurable = false
 		next.LastCompletion = nil
+		next.completedBeforeClarificationCancel = false
 		next.ClosedReason = ""
 		next.State = string(SubAgentStateIdle)
 		next.ResumePolicy = durableTaskResumePolicy(SubAgentStateIdle)
@@ -966,6 +967,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		rehydratedRecord.LatestSettlement = nil
 		rehydratedRecord.SettlementDurable = false
 		rehydratedRecord.LastCompletion = nil
+		rehydratedRecord.completedBeforeClarificationCancel = false
 	}
 	a.subs.mu.Unlock()
 	if a.rehydrateCommitHook != nil {

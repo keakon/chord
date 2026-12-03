@@ -495,6 +495,24 @@ func TestSidebarOrdersRunningAgentBeforeCompleted(t *testing.T) {
 	}
 }
 
+func TestSidebarOrdersClarificationCancelAsCompleted(t *testing.T) {
+	sidebar := NewSidebar(uitheme.Default())
+	sidebar.Update([]agent.SubAgentInfo{
+		{InstanceID: "agent-cancelled", State: string(agent.SubAgentStateCancelled)},
+		{
+			InstanceID:                         "agent-clarification",
+			State:                              string(agent.SubAgentStateCancelled),
+			CompletedBeforeClarificationCancel: true,
+		},
+		{InstanceID: "agent-waiting", State: string(agent.SubAgentStateWaitingMain)},
+	}, "main", "builder")
+
+	ids := sidebar.AgentIDs()
+	if got, want := strings.Join(ids, ","), "main,agent-waiting,agent-clarification,agent-cancelled"; got != want {
+		t.Fatalf("agent order = %q, want %q", got, want)
+	}
+}
+
 func TestStatusIndicatorCoversEveryProducibleStatus(t *testing.T) {
 	// Statuses reaching the sidebar are the sub-agent states plus the
 	// "done"/"error" names AgentStatusEvent carries for them.

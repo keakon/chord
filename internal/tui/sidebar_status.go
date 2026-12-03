@@ -19,12 +19,19 @@ func (s Sidebar) AgentsSummary() string {
 			}
 			continue
 		}
-		switch entry.Status {
+		switch sidebarDisplayStatus(entry) {
 		case "done", string(agent.SubAgentStateCompleted):
 			completed++
 		}
 	}
 	return fmt.Sprintf("%d/%d", completed, len(s.agents))
+}
+
+func sidebarDisplayStatus(entry SidebarEntry) string {
+	if entry.CompletedBeforeClarificationCancel {
+		return string(agent.SubAgentStateCompleted)
+	}
+	return entry.Status
 }
 
 func sidebarMainStatus(activity agent.ActivityType) string {
@@ -43,7 +50,7 @@ func sidebarEntryText(entry SidebarEntry, focused bool, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	indicator := sidebarIndicator(entry.Status, focused)
+	indicator := sidebarIndicator(sidebarDisplayStatus(entry), focused)
 	iw := lipgloss.Width(indicator)
 	if width <= iw {
 		return terminaltext.TruncateOneLine(indicator, width)

@@ -97,7 +97,9 @@ func cloneExternalTaskSession(session *ExternalTaskSession) *ExternalTaskSession
 
 type DurableTaskRecord struct {
 	// Immutable UI evidence rebuilt from canonical history; never serialized.
-	skillSnapshot        *parkedSkillSnapshot
+	skillSnapshot                      *parkedSkillSnapshot
+	completedBeforeClarificationCancel bool
+
 	TaskID               string              `json:"task_id"`
 	AgentDefName         string              `json:"agent_def_name,omitempty"`
 	TaskDesc             string              `json:"task_desc,omitempty"`
@@ -1024,6 +1026,16 @@ func taskInstanceHistoryIDs(rec *DurableTaskRecord) []string {
 	if len(historyIDs) == 0 && strings.TrimSpace(rec.LatestInstanceID) != "" {
 		return []string{strings.TrimSpace(rec.LatestInstanceID)}
 	}
+	// Restore can merge a snapshot containing only the newest instance before
+	// the registry history. Instance allocation order is the transcript order.
+	for _, id := range historyIDs {
+		if instanceSequence(id) == 0 {
+			return historyIDs
+		}
+	}
+	sort.SliceStable(historyIDs, func(i, j int) bool {
+		return instanceSequence(historyIDs[i]) < instanceSequence(historyIDs[j])
+	})
 	return historyIDs
 }
 
