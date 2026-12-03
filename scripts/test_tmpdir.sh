@@ -373,7 +373,7 @@ abandon_attached_disk() {
 # mount is left untouched rather than ejected or renamed: another process may
 # already use it, and its users would fail on a path that disappears mid-run.
 use_unique_ram_disk() {
-	local reason="$1" runner="$2" attempt name target dev volumes_root identity
+	local reason="$1" runner="$2" require_identity="${3:-0}" attempt name target dev volumes_root identity
 	volumes_root="$(dirname "${mount_point}")"
 	for attempt in 1 2 3 4 5; do
 		name="${volume_name}-$$-${RANDOM}"
@@ -387,17 +387,31 @@ use_unique_ram_disk() {
 			eject_created_device "${dev}" >/dev/null 2>&1 || true
 			return 1
 		fi
-		echo "warning: ${reason}; leaving ${mount_point} untouched and using ${target} instead" >&2
 		if [[ -n "${runner}" ]] && identity="$(private_ram_disk_identity "${target}")" &&
 			[[ "${identity##*$'\n'}" == "${dev##*/}" ]]; then
+			echo "warning: ${reason}; leaving ${mount_point} untouched and using ${target} instead" >&2
 			printf '%s\0%s\n' "${target}" "${identity}"
+		elif [[ "${require_identity}" == 1 ]]; then
+			echo "warning: ownership of private RAM disk at ${target} could not be verified; it was not selected and remains mounted" >&2
+			echo "warning: verify its users and identity before releasing it with scripts/test_tmpdir.sh --release ${target}" >&2
+			return 1
 		else
+			echo "warning: ${reason}; leaving ${mount_point} untouched and using ${target} instead" >&2
 			echo "warning: after its users exit, release ${target} with scripts/test_tmpdir.sh --release ${target}" >&2
 			printf '%s\n' "${target}"
 		fi
 		return 0
 	done
 	return 1
+}
+
+resolve_private_darwin_tmpdir() {
+	local runner="$1"
+	if use_unique_ram_disk "a private RAM disk was explicitly requested" "${runner}" 1; then
+		return 0
+	fi
+	echo "warning: could not create and verify a private APFS RAM disk; falling back to an independent disk temp directory" >&2
+	disk_tmpdir "${mount_point}" ""
 }
 
 private_ram_disk_identity() {
@@ -534,6 +548,11 @@ main() {
 			return 2
 			;;
 	esac
+
+	if [[ -n "${runner}" && "${CHORD_TEST_PRIVATE_RAMDISK:-}" == 1 && "$(uname -s)" == Darwin ]]; then
+		resolve_private_darwin_tmpdir "${runner}"
+		return $?
+	fi
 
 	if [[ -n "${CHORD_TEST_TMPDIR:-}" ]]; then
 		if usable "${CHORD_TEST_TMPDIR}"; then

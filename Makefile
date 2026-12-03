@@ -23,7 +23,7 @@ GOPLS ?= $(GOPLS_DIR)/gopls
 MODERNIZE_VERSION ?= v0.50.0
 MODERNIZE ?= $(GO) run golang.org/x/tools/go/analysis/passes/modernize/cmd/modernize@$(MODERNIZE_VERSION)
 
-.PHONY: ci preflight build fmt fmt-check deps-check test test-fast test-cover stress race race-fast vet staticcheck gopls-install gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check model-catalog-check bench-tui clean
+.PHONY: ci preflight build build-fast fmt fmt-check deps-check test test-fast test-cover stress race race-fast vet staticcheck gopls-install gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check model-catalog-check bench-tui clean
 
 ci: fmt-check deps-check test-cover stress race vet staticcheck gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check
 
@@ -37,6 +37,10 @@ preflight: override GO_TESTFLAGS :=
 # Release-style build: pure Go (no cgo), path-trimmed, and stripped.
 build:
 	CGO_ENABLED=0 $(RUN_GO) $(GO) build -trimpath -ldflags "-s -w" -o chord ./cmd/chord/
+
+# Same release-style build as `build`, with test-fast's temp-dir selection.
+build-fast:
+	CGO_ENABLED=0 CHORD_GO='$(GO)' bash scripts/run_tests.sh --isolated-build-temp $(GO) build -trimpath -ldflags "-s -w" -o chord ./cmd/chord/
 
 # fmt / fmt-check cover every Go file Git tracks or would add. Ignored private
 # trees (for example .chord/) must never block the gate or get rewritten by it.
@@ -78,7 +82,7 @@ race:
 # Local race gate: same script and checks as CI, with a memory-backed temp dir
 # when one is available. Use `make race` to reproduce the default-temp path.
 race-fast:
-	@CHORD_GO='$(GO)' bash scripts/run_tests.sh ./scripts/check_ci_race.sh $(PKGS)
+	@CHORD_GO='$(GO)' bash scripts/run_tests.sh --isolated-build-temp ./scripts/check_ci_race.sh $(PKGS)
 
 vet:
 	$(RUN_GO) $(GO) vet $(PKGS)
@@ -115,13 +119,14 @@ docs-examples-check:
 resource-scripts-check:
 	bash -n scripts/test_go_testflags.sh
 	bash scripts/test_go_testflags.sh
-	bash -n scripts/test_tmpdir.sh scripts/test_tmpdir_ownership.sh scripts/run_tests.sh
+	bash -n scripts/test_tmpdir.sh scripts/test_tmpdir_ownership.sh scripts/run_tests.sh scripts/test_run_tests_reclaim.sh
 	bash -n scripts/check_model_catalog_update.sh
 	bash -n scripts/test_model_catalog_check.sh
 	bash -n scripts/check_deadcode.sh scripts/test_check_deadcode.sh
 	bash -n scripts/check_ci_race.sh scripts/test_check_ci_race.sh
 	bash -n scripts/install.sh scripts/test_install.sh
 	bash scripts/test_tmpdir_ownership.sh
+	bash scripts/test_run_tests_reclaim.sh
 	bash scripts/test_model_catalog_check.sh
 	bash scripts/test_check_deadcode.sh
 	bash scripts/test_check_ci_race.sh

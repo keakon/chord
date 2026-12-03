@@ -191,6 +191,9 @@ func TestGlobHonorsCancellationBeforeWork(t *testing.T) {
 // treats as broad) with a tight visited threshold so the guard fires without
 // creating a huge directory tree.
 func TestGlobBroadSearchGuardAborts(t *testing.T) {
+	// t.TempDir honors GOTMPDIR; keep the fixture under os.TempDir(), which
+	// isBroadSearchRoot treats as a broad root.
+	t.Setenv("GOTMPDIR", os.TempDir())
 	dir := t.TempDir()
 	// Populate enough entries to exceed the tightened threshold. Only empty
 	// directories exist, so the file-matching candidates stay 0.
@@ -221,6 +224,9 @@ func TestGlobBroadSearchGuardAborts(t *testing.T) {
 // no files. doublestar.GlobWalk only calls its callback for matches, so the
 // guard must count real traversal entries instead of matched entries.
 func TestGlobBroadSearchGuardAbortsSparseMatches(t *testing.T) {
+	// t.TempDir honors GOTMPDIR; keep the fixture under os.TempDir(), which
+	// isBroadSearchRoot treats as a broad root.
+	t.Setenv("GOTMPDIR", os.TempDir())
 	dir := t.TempDir()
 	for i := range 32 {
 		if err := os.MkdirAll(filepath.Join(dir, "d"+strconv.Itoa(i)), 0o755); err != nil {
@@ -251,6 +257,9 @@ func TestGlobBroadSearchGuardAbortsSparseMatches(t *testing.T) {
 // TestGrepBroadSearchGuardAborts mirrors the glob guard test for Grep, using an
 // exact include on a broad temp root with a tight visited threshold.
 func TestGrepBroadSearchGuardAborts(t *testing.T) {
+	// t.TempDir honors GOTMPDIR; keep the fixture under os.TempDir(), which
+	// isBroadSearchRoot treats as a broad root.
+	t.Setenv("GOTMPDIR", os.TempDir())
 	dir := t.TempDir()
 	for i := range 32 {
 		if err := os.MkdirAll(filepath.Join(dir, "d"+strconv.Itoa(i)), 0o755); err != nil {

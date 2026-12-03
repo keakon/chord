@@ -24,6 +24,8 @@ make build
 ```
 
 `go build ./...` checks that every package compiles; `make build` writes `./chord` with cgo disabled, `-trimpath`, and stripped symbols.
+`make build-fast` uses the same build command and output, with the memory-backed
+temp directory selection used by `make test-fast` when one is available.
 
 ## Homebrew releases
 
@@ -129,10 +131,13 @@ parallelism. Running its temp dir on a memory-backed filesystem cuts that
 latency while keeping the same code paths and the same durability checks
 executing. `internal/agent`, the slowest package, drops from ~70s to ~20s.
 
-`make test-fast` uses such a filesystem when one is available and otherwise
-falls back to the default temp dir:
+`make build-fast`, `make test-fast`, and `make race-fast` use a memory-backed
+temp directory when one is available and otherwise fall back to the default
+temp dir. `make build-fast` produces the same release-style `chord` binary as
+`make build`:
 
 ```bash
+make build-fast
 make test-fast
 make test-fast PKGS=./internal/agent
 make test-fast PKGS=./internal/agent GO_TESTFLAGS="-run 'Compaction|Memory' -v"
@@ -170,16 +175,38 @@ return that memory to the system. Repeated writes and deletes can therefore
 leave `diskimages-helper` using much more memory than the remaining files.
 A small disk fails with `no space left on device` while building.
 
-On Unix, `make test-fast` and `make race-fast` create a `chord-test-runs/run-<id>`
-directory for each command; it holds only that run's supervision receipts and
-locks. The runner sets `TMPDIR`, `TMP`, `TEMP`, and `GOTMPDIR` to the shared work
-root `chord-test-runs/work` for the command and its children; the Go build cache
-stays separate. The work root is stable for the current boot; concurrent runs
-share it while keeping their own run directories. The last run to exit removes
-the shared work root when no other run directory remains. A later run recreates
-it at the same path. If the runner was killed, a later startup can reclaim the
-work after the supervisor has recorded proof of cleanup. A running command or
-one with missing cleanup evidence keeps the work root intact.
+On Unix, `make build-fast`, `make test-fast`, and `make race-fast` create a
+`chord-test-runs/run-<id>` directory for each command. The runner keeps that
+run's supervision receipts and locks there. It sets `TMPDIR`, `TMP`, and `TEMP`
+to the stable shared work root `chord-test-runs/work`. `make test-fast` also
+keeps `GOTMPDIR` there so Go test-result caching can reuse unchanged packages.
+`make build-fast` and `make race-fast` use
+`chord-test-runs/run-<id>/build` for `GOTMPDIR`, and the supervisor removes that
+directory after the process group exits and both output streams close. The Go
+build cache stays separate. Concurrent runs share the work root while keeping
+their own run directories. The last run to exit removes the shared work root
+when no other run directory remains. A later run recreates it at the same
+path. If the runner is killed, its supervisor attempts to remove the run's
+records as soon as it proves the process group exited and both output streams
+reached EOF. A busy lock or failed cleanup leaves the records for a later
+startup or an explicit reclamation command to retry. The shared work root
+remains until every run is recorded as exited or reclaimed.
+
+To reclaim runner-owned work explicitly without starting tests, run:
+
+```bash
+bash scripts/run_tests.sh --reclaim-work
+bash scripts/run_tests.sh --reclaim-work /absolute/path/to/test-temp-root
+```
+
+Without a path, the command uses an existing directory selected by
+`scripts/test_tmpdir.sh --existing`; if none exists, it reports that there is
+nothing to reclaim and exits successfully. An explicit path must be absolute.
+The command invokes the runner's existing reclamation logic only. It does not
+create or probe a RAM volume, eject a disk, start tests, or remove unowned or
+unverified work. Recheck free space with `df -h <test-temp-root>` when needed.
+It can reclaim proven orphan work from `build-fast`, `test-fast`, or
+`race-fast`; runs without cleanup proof remain untouched.
 
 The runner executable is built for the host and cached under
 `GOCACHE/chord-test-runner` before the test workspace is created.
@@ -196,7 +223,7 @@ On Unix, project build and test commands share a build cache at
 `${XDG_CACHE_HOME:-$HOME/.cache}/chord/build-cache/go-build` on Linux.
 This applies to `make test`, `test-fast`, `race`, `race-fast`, `test-cover`,
 `stress`, and `bench-tui`, including their directly invoked scripts, and to
-`make build`, `vet`, `staticcheck`, `gopls-install`, `gopls-check`,
+`make build`, `build-fast`, `vet`, `staticcheck`, `gopls-install`, `gopls-check`,
 `modernize-check`, and `deadcode-check`.
 They append `-trimpath` to the existing `GOFLAGS`, so identical sources and
 compiler settings reuse compiled packages across worktrees. Race and coverage
@@ -258,9 +285,10 @@ through the supervised group or those pipes. Files written outside the test
 workspace are the test's responsibility. Direct Go commands and non-Unix hosts
 do not use this supervisor; interruption can skip their test cleanup.
 
-The shared RAM disk stays mounted between runs. Files outside the runner's
-managed directories are left alone; remove them only after confirming that
-their users have exited. To release the macOS disk's backing
+The shared RAM disk stays mounted between runs. Automatic reclamation frees
+space used by managed work while leaving the shared disk mounted. Files outside
+the runner's managed directories are left alone; remove them only after
+confirming that their users have exited. To release the macOS disk's backing
 memory as well, stop all users of the disk and run
 `scripts/test_tmpdir.sh --destroy`; the next `make test-fast` or `make race-fast`
 creates it again. The ownership check verifies which disk the helper created,
@@ -271,7 +299,28 @@ To create one yourself:
 - **Linux**: `/dev/shm` is already a tmpfs, so `TMPDIR=/dev/shm` works — provided it allows executing files (Go runs the test binary from there) and has room; containers mount it `noexec` and only 64 MiB, so check with `findmnt /dev/shm` first. A dedicated tmpfs (`sudo mount -t tmpfs -o size=2g,exec tmpfs /mnt/ram`) is equivalent.
 - **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` when it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves the shared mount untouched and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk. It ejects the first disk it attached only if it can verify that the shared mount does not use it. Otherwise it leaves that disk attached and prints a manual `diskutil eject` command. If writing the owner record fails, the shared mount stays in use and the warning gives a manual command; `--destroy` refuses an unverified mount.
 
-  `make test-fast` and `make race-fast` automatically release only a private disk created and identified by that invocation, after confirming test cleanup and rechecking the disk identity. They do not eject a disk backing an inherited or fallback directory. If cleanup or identity cannot be confirmed, or the runner is killed, the private disk may stay mounted. Verify the disk and make sure its users have exited before running `scripts/test_tmpdir.sh --release <dir>`. This command never ejects the shared mount. To create a disk by hand:
+  `make build-fast`, `make test-fast`, and `make race-fast` automatically release only a private disk created and identified by that invocation, after confirming command cleanup and rechecking the disk identity. They do not eject a disk backing an inherited or fallback directory. If cleanup or identity cannot be confirmed, or the runner is killed, the private disk may stay mounted. Verify the disk and make sure its users have exited before running `scripts/test_tmpdir.sh --release <dir>`. This command never ejects the shared mount.
+
+  Set `CHORD_TEST_PRIVATE_RAMDISK=1` to make a managed `make build-fast`,
+  `make test-fast`, or `make race-fast` invocation create its own private APFS
+  RAM disk rather than reuse `CHORD_TEST_TMPDIR`, `.chord/test-tmpdir`, or the
+  shared mount. The mode applies only on macOS through the managed runner;
+  direct calls to `scripts/test_tmpdir.sh` keep their existing selection.
+  Creating a fresh disk for each invocation adds mount overhead and changes the
+  temp path, which can reduce Go test-result cache hits. If creation or
+  ownership verification fails, the runner selects a verified disk-backed
+  fallback instead of inheriting a configured RAM directory. Automatic eject
+  requires verified cleanup and disk identity; killing the foreground runner
+  with `SIGKILL` does not guarantee that a private disk is ejected.
+
+  For example, set the variable on a single command:
+
+  ```bash
+  CHORD_TEST_PRIVATE_RAMDISK=1 make build-fast
+  CHORD_TEST_PRIVATE_RAMDISK=1 make test-fast
+  ```
+
+  To create a disk by hand:
 
   ```bash
   dev=$(hdiutil attach -nomount ram://8388608 | awk '{print $1}')

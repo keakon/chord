@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -58,11 +59,17 @@ func supervise(args []string) int {
 	if err != nil {
 		return 1
 	}
-	cache, err := buildcache.Open(args[2])
-	if err != nil {
+	if !receipt.Cleanup.Proven {
 		return 1
 	}
-	if !receipt.Cleanup.Proven {
+	run := testRun{dir: dir, id: id}
+	// Only this run's build scratch is safe to remove before the runner
+	// consumes the receipt or while another run still uses shared work.
+	if err := run.removeBuildScratch(); err != nil {
+		fmt.Fprintln(diagnostics, "test-runner: build scratch cleanup deferred:", err)
+	}
+	cache, err := buildcache.Open(args[2])
+	if err != nil {
 		return 1
 	}
 	if err := cache.End(id); err != nil {
@@ -79,6 +86,9 @@ func supervise(args []string) int {
 	}
 	// The runner may already be dead. Keep reclamation with the process that
 	// proves cleanup; no operation below may recreate the run directory.
+	if err := run.reclaimOrphan(); err != nil {
+		fmt.Fprintf(diagnostics, retainedRunDiagnostic, dir, err)
+	}
 	trimBuildCache(cache, diagnostics)
 	return code
 }

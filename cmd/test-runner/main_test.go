@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 		case "runner-fixture":
 			signals := make(chan os.Signal, 2)
 			signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-			code, _, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], signals, os.Stdout, os.Stderr)
+			code, _, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], true, signals, os.Stdout, os.Stderr)
 			os.Exit(code)
 		case "trap-term-fixture":
 			terms := make(chan os.Signal, 1)
@@ -69,12 +69,26 @@ func childFixture(args []string) int {
 	if err := os.WriteFile(filepath.Join(work, "payload"), []byte("sample"), 0o600); err != nil {
 		panic(err)
 	}
-	for _, key := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
 		if os.Getenv(key) != work {
 			panic("temporary environment mismatch: " + key)
 		}
 	}
+	scratch := os.Getenv("GOTMPDIR")
+	if scratch == "" {
+		panic("missing GOTMPDIR")
+	}
+	if scratch != work {
+		if err := os.WriteFile(filepath.Join(scratch, "payload"), []byte("sample"), 0o600); err != nil {
+			panic(err)
+		}
+	}
 	switch args[0] {
+	case "check-build-temp":
+		if (scratch != work) != (args[1] == "isolated") {
+			panic("unexpected GOTMPDIR: " + scratch)
+		}
+		return 0
 	case "success":
 		fmt.Println("sample output")
 		fmt.Fprintln(os.Stderr, "sample error output")
@@ -136,6 +150,27 @@ func TestCommandCleanup(t *testing.T) {
 			if tc.mode == "success" && (!bytes.Contains(output, []byte("sample output")) || !bytes.Contains(output, []byte("sample error output"))) {
 				t.Fatalf("lost child output: %s", output)
 			}
+		})
+	}
+}
+
+func TestRunMainBuildTempModes(t *testing.T) {
+	for _, mode := range []string{"shared", "isolated"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			args := []string{"runner-main-fixture"}
+			if mode == "isolated" {
+				args = append(args, isolatedBuildTempFlag)
+			}
+			args = append(args, "--default-temp", os.Args[0], "child-fixture", "check-build-temp", mode)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			cmd.Env = append(os.Environ(), "TMPDIR="+base, "HOME="+base, "XDG_CACHE_HOME="+filepath.Join(base, "cache"))
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("unexpected exit: %v: %s", err, output)
+			}
+			assertNoRunFiles(t, base)
 		})
 	}
 }
@@ -922,7 +957,7 @@ func TestSignalsCleanDirectory(t *testing.T) {
 	}
 }
 
-func TestKilledRunnerRecoveredWithoutTouchingActiveRun(t *testing.T) {
+func TestKilledRunnerReclaimsWorkspaceWithoutTouchingActiveRun(t *testing.T) {
 	base := t.TempDir()
 	markers := t.TempDir()
 	first := runnerCommand(t, base, os.Args[0], "child-fixture", "hold", filepath.Join(markers, "first"))
@@ -938,17 +973,13 @@ func TestKilledRunnerRecoveredWithoutTouchingActiveRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = waitCommand(t, first)
-	awaitFile(t, filepath.Join(runDir, readyFile))
+	awaitPathRemoval(t, runDir)
 	assertCacheUsers(t, base, 1)
-	third := runnerCommand(t, base, os.Args[0], "child-fixture", "success")
-	if output, err := third.CombinedOutput(); err != nil {
-		t.Fatalf("recovery failed: %v: %s", err, output)
-	}
-	if _, err := os.Stat(runDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("killed run was not removed: %v", err)
-	}
 	if _, err := os.Stat(filepath.Join(secondWork, "payload")); err != nil {
 		t.Fatalf("active run was changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(onlyRunDir(t, base), buildDirectory, "payload")); err != nil {
+		t.Fatalf("active run lost its build scratch: %v", err)
 	}
 	_ = second.Process.Signal(syscall.SIGTERM)
 	_ = waitCommand(t, second)
@@ -997,6 +1028,9 @@ func TestEscapedWriterRetainsDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("unproven run removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, buildDirectory, "payload")); err != nil {
+		t.Fatalf("unproven writer lost its build scratch: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(base, runsDirectory, workDirectory, "payload")); err != nil {
 		t.Fatalf("unproven writer lost its work: %v", err)
@@ -1073,6 +1107,26 @@ func awaitFile(t *testing.T, path string) []byte {
 		select {
 		case <-timeout.C:
 			t.Fatalf("file did not appear: %s", path)
+		case <-ticker.C:
+		}
+	}
+}
+
+func awaitPathRemoval(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("path was not removed: %s", path)
 		case <-ticker.C:
 		}
 	}

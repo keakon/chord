@@ -1,6 +1,6 @@
 //go:build unix
 
-// test-runner owns temporary files for one local test command.
+// test-runner owns temporary files for one local build or test command.
 package main
 
 import (
@@ -20,9 +20,11 @@ import (
 )
 
 const (
-	cleanupGrace   = 2 * time.Second
-	releaseTimeout = 10 * time.Second
-	tempResolver   = "./scripts/test_tmpdir.sh"
+	cleanupGrace          = 2 * time.Second
+	releaseTimeout        = 10 * time.Second
+	tempResolver          = "./scripts/test_tmpdir.sh"
+	reclaimWorkCommand    = "--reclaim-work"
+	isolatedBuildTempFlag = "--isolated-build-temp"
 )
 
 func main() {
@@ -36,12 +38,12 @@ func main() {
 }
 
 func runMain(args []string, executable string) (code int) {
-	if len(args) > 0 && args[0] == "--reclaim-work" {
+	if len(args) > 0 && args[0] == reclaimWorkCommand {
 		if len(args) != 2 || !filepath.IsAbs(args[1]) {
-			fmt.Fprintln(os.Stderr, "usage: test-runner --reclaim-work <absolute-test-temp-root>")
+			fmt.Fprintf(os.Stderr, "usage: test-runner %s <absolute-test-temp-root>\n", reclaimWorkCommand)
 			return 2
 		}
-		if err := reclaimExistingWork(args[1], os.Stderr); err != nil {
+		if err := reclaimExistingWork(args[1], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "test-runner: reclaim test workspace:", err)
 			return 1
 		}
@@ -49,6 +51,10 @@ func runMain(args []string, executable string) (code int) {
 	}
 	if len(args) > 0 && (args[0] == cacheStatusCommand || args[0] == cacheTrimCommand) {
 		return runCacheCommand(args[0], args[1:], os.Stdout, os.Stderr)
+	}
+	isolatedBuildTemp := len(args) > 0 && args[0] == isolatedBuildTempFlag
+	if isolatedBuildTemp {
+		args = args[1:]
 	}
 	defaultTemp := len(args) > 0 && args[0] == "--default-temp"
 	if defaultTemp {
@@ -144,17 +150,28 @@ func runMain(args []string, executable string) (code int) {
 		fmt.Fprintln(os.Stderr, "test-runner: resolve cache directory:", err)
 		return 1
 	}
-	code, cleaned, interrupted = runCommand(base, filepath.Join(cacheBase, "chord", "build-cache"), executable, args, signals, os.Stdout, os.Stderr)
+	code, cleaned, interrupted = runCommand(base, filepath.Join(cacheBase, "chord", "build-cache"), executable, args, isolatedBuildTemp, signals, os.Stdout, os.Stderr)
 	return code
 }
 
-func runCommand(base, cacheRoot, executable string, args []string, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned, interrupted bool) {
+func runCommand(base, cacheRoot, executable string, args []string, isolatedBuildTemp bool, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned, interrupted bool) {
 	run, err := newRun(base, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, false, false
 	}
 	defer run.lock.Close()
+	work := run.work()
+	// Go's testing.TempDir reads GOTMPDIR. Changing it between runs
+	// invalidates cached test results even when TMPDIR stays constant.
+	goTemp := work
+	if isolatedBuildTemp {
+		goTemp = run.buildScratch()
+		if err := os.Mkdir(goTemp, 0o700); err != nil {
+			fmt.Fprintln(stderr, "test-runner: create build scratch:", err)
+			return 1, run.remove() == nil, false
+		}
+	}
 	cache, err := buildcache.Open(cacheRoot)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
@@ -201,12 +218,12 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 			return 1, remove(), false
 		}
 	}
-	fmt.Fprintf(stdout, "test-runner: TMPDIR=%s\n", run.work())
+	fmt.Fprintf(stdout, "test-runner: TMPDIR=%s\n", work)
 	sup, err := externalsupervisor.Start(externalsupervisor.Config{
 		Command: []string{executable, externalsupervisor.CommandName, run.dir, run.id, cacheRoot},
 		RunID:   run.id, ReceiptDir: run.dir, KillGrace: cleanupGrace,
 		Child: externalsupervisor.ChildSpec{
-			Command: args[0], Args: args[1:], Env: testEnvironment(run.work(), cache.Dir()),
+			Command: args[0], Args: args[1:], Env: testEnvironment(work, goTemp, cache.Dir()),
 		},
 	})
 	if err != nil {
@@ -303,15 +320,10 @@ func signalCode(sig os.Signal) int {
 	return 1
 }
 
-func testEnvironment(work, cacheDir string) []string {
+func testEnvironment(work, goTemp, cacheDir string) []string {
 	env := os.Environ()
-	for _, key := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
-		env = slices.DeleteFunc(env, func(entry string) bool {
-			return strings.HasPrefix(entry, key+"=")
-		})
-		env = append(env, key+"="+work)
-	}
 	for key, value := range map[string]string{
+		"TMPDIR": work, "TMP": work, "TEMP": work, "GOTMPDIR": goTemp,
 		"GOCACHE": cacheDir, "GOCACHEPROG": "", "CHORD_TEST_RUNNER_ACTIVE": "1",
 	} {
 		env = slices.DeleteFunc(env, func(entry string) bool {

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/keakon/chord/internal/externalsupervisor"
+	"github.com/keakon/chord/internal/jsonx"
 )
 
 func TestReadyReportsUnprovenCleanupBeforeMissingMarker(t *testing.T) {
@@ -109,7 +110,7 @@ func TestPressureReclaimRequiresOwnedWorkspace(t *testing.T) {
 	work := filepath.Join(root, workDirectory)
 	reclaim := func() {
 		t.Helper()
-		if code := runMain([]string{"--reclaim-work", base}, ""); code != 0 {
+		if code := runMain([]string{reclaimWorkCommand, base}, ""); code != 0 {
 			t.Fatalf("workspace reclaim exit = %d", code)
 		}
 	}
@@ -130,6 +131,64 @@ func TestPressureReclaimRequiresOwnedWorkspace(t *testing.T) {
 	reclaim()
 	if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("idle work root was not reclaimed: %v", err)
+	}
+}
+
+func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
+	base := t.TempDir()
+	newTestRun := func() *testRun {
+		t.Helper()
+		run, err := newRun(base, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	active, unknown, complete := newTestRun(), newTestRun(), newTestRun()
+	defer active.lock.Close()
+	for _, run := range []*testRun{active, unknown, complete} {
+		if err := os.Mkdir(run.buildScratch(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, run := range []*testRun{active, complete} {
+		receipt := externalsupervisor.Receipt{Version: 2, RunID: run.id, Cleanup: externalsupervisor.Cleanup{Proven: true}}
+		data, marshalErr := jsonx.Marshal(receipt)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if err := os.WriteFile(filepath.Join(run.dir, run.id+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(run.dir, readyFile), []byte(run.id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, run := range []*testRun{unknown, complete} {
+		if err := run.lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unrelated := filepath.Join(base, "unrelated")
+	if err := os.Mkdir(unrelated, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, diagnostics bytes.Buffer
+	if err := reclaimExistingWork(base, &stdout, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	if output := stdout.String(); !strings.Contains(output, "reclaimed 1 completed run") ||
+		!strings.Contains(output, "shared test work retained") {
+		t.Fatalf("unexpected reclamation summary: %s", output)
+	}
+	assertRetainedPreviousRun(t, diagnostics.String(), unknown.dir, "read process cleanup receipt")
+	if _, err := os.Stat(complete.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("completed run was not reclaimed: %v", err)
+	}
+	for _, path := range []string{active.buildScratch(), unknown.buildScratch(), active.work(), unrelated} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("reclamation touched %s: %v", path, err)
+		}
 	}
 }
 

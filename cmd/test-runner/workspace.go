@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	runsDirectory = "chord-test-runs"
-	workDirectory = "work"
-	registryLock  = ".lock"
-	activeLock    = "active.lock"
-	readyFile     = "reclaimable"
+	runsDirectory  = "chord-test-runs"
+	workDirectory  = "work"
+	buildDirectory = "build"
+	registryLock   = ".lock"
+	activeLock     = "active.lock"
+	readyFile      = "reclaimable"
 )
 
 // retainedRunDiagnostic reports a previous run directory kept in place while
@@ -33,12 +34,11 @@ type testRun struct {
 	lock *os.File
 }
 
-// work is the temporary root shared by every run: Go test result caching keys
-// on environment variables the test process reads, including the TMPDIR value
-// that t.TempDir and os.TempDir resolve, so a per-run directory value would
-// force uncached reruns of unchanged packages. Its path stays stable even
-// when its contents are reclaimed between runs.
+// work stays stable for Go's test result cache even when its contents are
+// reclaimed between runs.
 func (r *testRun) work() string { return filepath.Join(filepath.Dir(r.dir), workDirectory) }
+
+func (r *testRun) buildScratch() string { return filepath.Join(r.dir, buildDirectory) }
 
 func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 	root, err := filepath.Abs(filepath.Join(base, runsDirectory))
@@ -56,7 +56,7 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 		return nil, err
 	}
 	defer registry.Close()
-	if err = reclaimIdleWork(root, diagnostics); err != nil {
+	if _, _, err := reclaimIdleWork(root, diagnostics); err != nil {
 		return nil, err
 	}
 	id, err := externalsupervisor.NewRunID()
@@ -83,89 +83,130 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 
 // reclaimExistingWork is used before passing over a nearly full test volume.
 // An absent workspace or registry lock is not evidence that we own anything.
-func reclaimExistingWork(base string, diagnostics io.Writer) error {
+func reclaimExistingWork(base string, stdout, diagnostics io.Writer) error {
 	root := filepath.Join(base, runsDirectory)
-	if err := privateDirectory(root); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	err := privateDirectory(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	registry, err := openLock(filepath.Join(root, registryLock), syscall.O_RDWR, syscall.LOCK_EX)
+	var registry *os.File
+	if err == nil {
+		registry, err = openLock(filepath.Join(root, registryLock), syscall.O_RDWR, syscall.LOCK_EX)
+	}
 	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stdout, "test-runner: no registered workspace under %s\n", base)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	defer registry.Close()
-	return reclaimIdleWork(root, diagnostics)
-}
-
-func reclaimIdleWork(root string, diagnostics io.Writer) error {
-	if err := reapRuns(root, diagnostics); err != nil {
+	reaped, retained, err := reclaimIdleWork(root, diagnostics)
+	if err != nil {
 		return err
 	}
-	return sweepWorkRoot(root)
+	fmt.Fprintf(stdout, "test-runner: reclaimed %d completed run(s) under %s\n", reaped, root)
+	if retained {
+		fmt.Fprintln(stdout, "test-runner: shared test work retained because some runs are active or could not be reclaimed")
+	} else {
+		fmt.Fprintln(stdout, "test-runner: shared test work is clear")
+	}
+	return nil
+}
+
+func reclaimIdleWork(root string, diagnostics io.Writer) (reaped int, retained bool, err error) {
+	reaped, err = reapRuns(root, diagnostics)
+	if err != nil {
+		return reaped, false, err
+	}
+	retained, err = sweepWorkRoot(root)
+	return reaped, retained, err
 }
 
 // sweepWorkRoot reclaims the shared work root when no run directory survives:
 // run directories cover both live commands (held active locks) and unproven
 // cleanups, whose processes may still write into the root. A skipped sweep
 // only delays space reclaim; correctness never depends on it.
-func sweepWorkRoot(root string) error {
+func sweepWorkRoot(root string) (retained bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return fmt.Errorf("read test runs: %w", err)
+		return false, fmt.Errorf("read test runs: %w", err)
 	}
 	for _, entry := range entries {
 		id := strings.TrimPrefix(entry.Name(), "run-")
 		if strings.HasPrefix(entry.Name(), "run-") && externalsupervisor.ValidRunID(id) {
-			return nil
+			return true, nil
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(root, workDirectory)); err != nil {
-		return fmt.Errorf("sweep test work root: %w", err)
+		return false, fmt.Errorf("sweep test work root: %w", err)
 	}
-	return nil
+	return false, nil
 }
 
-func reapRuns(root string, diagnostics io.Writer) error {
+func reapRuns(root string, diagnostics io.Writer) (int, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return fmt.Errorf("read test runs: %w", err)
+		return 0, fmt.Errorf("read test runs: %w", err)
 	}
+	reaped := 0
 	for _, entry := range entries {
 		id := strings.TrimPrefix(entry.Name(), "run-")
 		if !strings.HasPrefix(entry.Name(), "run-") || !externalsupervisor.ValidRunID(id) {
 			continue
 		}
-		dir := filepath.Join(root, entry.Name())
-		if err := privateDirectory(dir); err != nil {
-			fmt.Fprintf(diagnostics, retainedRunDiagnostic, dir, err)
-			continue
+		run := testRun{dir: filepath.Join(root, entry.Name()), id: id}
+		if removed, err := run.reap(); err != nil {
+			fmt.Fprintf(diagnostics, retainedRunDiagnostic, run.dir, err)
+		} else if removed {
+			reaped++
 		}
-		// Do not create missing lock files: incomplete registration is not
-		// evidence that another process has stopped using the directory.
-		lock, err := openLock(filepath.Join(dir, activeLock), syscall.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			continue
-		}
-		if err != nil {
-			fmt.Fprintf(diagnostics, retainedRunDiagnostic, dir, err)
-			continue
-		}
-		run := testRun{dir: dir, id: id, lock: lock}
-		if err := run.ready(); err != nil {
-			fmt.Fprintf(diagnostics, retainedRunDiagnostic, dir, err)
-		} else if err := run.removeFiles(); err != nil {
-			// Recovery must not fail the new command: the stale directory is
-			// proven complete, so keeping it with a diagnostic lets the next
-			// run retry while this one proceeds.
-			fmt.Fprintf(diagnostics, retainedRunDiagnostic, dir, err)
-		}
-		_ = lock.Close()
 	}
-	return nil
+	return reaped, nil
+}
+
+// reap requires the workspace registry lock. An unlocked run alone does not
+// prove command cleanup, and a missing lock must never be recreated here.
+func (r *testRun) reap() (bool, error) {
+	if err := privateDirectory(r.dir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	lock, err := openLock(filepath.Join(r.dir, activeLock), syscall.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	if err := r.ready(); err != nil {
+		return false, err
+	}
+	if err := r.removeFiles(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reclaimOrphan never waits for the runner: it may be holding active.lock
+// while waiting for the supervisor to exit and still needs the receipt.
+func (r *testRun) reclaimOrphan() error {
+	root := filepath.Dir(r.dir)
+	registry, err := openLock(filepath.Join(root, registryLock), syscall.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer registry.Close()
+	if removed, err := r.reap(); err != nil || !removed {
+		return err
+	}
+	_, err = sweepWorkRoot(root)
+	return err
 }
 
 func (r *testRun) ready() error {
@@ -196,14 +237,22 @@ func (r *testRun) remove() error {
 	if err := r.removeFiles(); err != nil {
 		return err
 	}
-	return sweepWorkRoot(root)
+	_, err = sweepWorkRoot(root)
+	return err
+}
+
+func (r *testRun) removeBuildScratch() error {
+	if err := os.RemoveAll(r.buildScratch()); err != nil {
+		return fmt.Errorf("remove build scratch: %w", err)
+	}
+	return nil
 }
 
 func (r *testRun) removeFiles() error {
-	// Keep ownership and cleanup evidence if removal fails, so a later run
-	// can retry without guessing whether processes exited. The shared work
-	// root is intentionally left in place: concurrent runs write into it,
-	// and sweepWorkRoot reclaims its contents once no run directory remains.
+	// Retry scratch removal before touching any evidence a later run may need.
+	if err := r.removeBuildScratch(); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(r.dir); err != nil {
 		return fmt.Errorf("remove test run: %w", err)
 	}

@@ -100,6 +100,7 @@ if [[ "$*" == 'info -plist' ]]; then
 	printf 'mock image plist\n'
 	exit 0
 fi
+[[ "${MOCK_HDIUTIL_ATTACH_FAIL:-0}" != 1 ]] || exit 1
 printf 'attached\n' >>"$MOCK_HDIUTIL_LOG"
 printf '/dev/disk42\n'
 EOF
@@ -670,6 +671,11 @@ cmp -s "$tmp/private.out" <(printf '%s\0%s\n' "$private" "$proof") || {
 	exit 1
 }
 [[ -z "$(ls -A "$owner_dir")" ]] || { echo "private ownership was persisted" >&2; exit 1; }
+grep -qF "leaving ${mount_point} untouched and using ${private} instead" "$tmp/private.err" || {
+	echo "verified private selection did not report the mount it used" >&2
+	cat "$tmp/private.err" >&2
+	exit 1
+}
 
 before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
 if main --release-owned "$private" "" 2>"$tmp/refuse.err" ||
@@ -693,6 +699,125 @@ MOCK_EJECT_KEEPS_MOUNT=1 main --release-owned "$private" "$proof"
 [[ "$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$((before_eject + 2))" &&
 	"$(tail -n 1 "$MOCK_EJECT_LOG")" == "/dev/$MOCK_PHYSICAL_STORE" && -d "$mount_point" ]] || {
 	echo "automatic release did not eject exactly the owned private device" >&2
+	exit 1
+}
+
+printf 'keep shared mount\n' >"$mount_point/shared-file"
+before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
+before_attach="$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')"
+uname() { printf 'Darwin\n'; }
+if ! CHORD_TEST_PRIVATE_RAMDISK=1 CHORD_TEST_TMPDIR="$mount_point" main --runner "$tmp/bin/runner" \
+	>"$tmp/explicit-private.out" 2>"$tmp/explicit-private.err"; then
+	unset -f uname
+	echo "explicit private RAM disk selection failed" >&2
+	cat "$tmp/explicit-private.err" >&2
+	exit 1
+fi
+unset -f uname
+explicit_private=
+IFS= read -r -d '' explicit_private <"$tmp/explicit-private.out" || {
+	echo "explicit private mode did not return an ownership frame" >&2
+	cat "$tmp/explicit-private.err" >&2
+	exit 1
+}
+[[ "$explicit_private" == "$tmp/volumes/${volume_name}-"* && "$explicit_private" != "$mount_point" ]] || {
+	echo "explicit private mode reused the configured shared mount: $explicit_private" >&2
+	exit 1
+}
+cmp -s "$tmp/explicit-private.out" <(printf '%s\0%s\n' "$explicit_private" "$proof") || {
+	echo "explicit private mode returned incorrect ownership evidence" >&2
+	exit 1
+}
+[[ "$(cat "$mount_point/shared-file")" == "keep shared mount" &&
+	"$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$before_eject" &&
+	"$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')" == "$((before_attach + 1))" ]] || {
+	echo "explicit private mode changed or ejected the shared mount" >&2
+	exit 1
+}
+MOCK_EJECT_KEEPS_MOUNT=1 main --release-owned "$explicit_private" "$proof"
+[[ "$(cat "$mount_point/shared-file")" == "keep shared mount" ]] || {
+	echo "releasing the explicit private mount affected the shared mount" >&2
+	exit 1
+}
+
+before_attach="$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')"
+if ! CHORD_TEST_PRIVATE_RAMDISK=1 CHORD_TEST_TMPDIR="$mount_point" main >"$tmp/direct.out" 2>"$tmp/direct.err" ||
+	! cmp -s "$tmp/direct.out" <(printf '%s\n' "$mount_point"); then
+	echo "direct helper call did not preserve configured temp selection" >&2
+	cat "$tmp/direct.err" >&2
+	exit 1
+fi
+[[ "$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')" == "$before_attach" ]] || {
+	echo "direct helper call created a private RAM disk" >&2
+	exit 1
+}
+
+before_attach="$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')"
+uname() { printf 'Linux\n'; }
+if ! CHORD_TEST_PRIVATE_RAMDISK=1 CHORD_TEST_TMPDIR="$mount_point" main --runner "$tmp/bin/runner" \
+	>"$tmp/non-darwin.out" 2>"$tmp/non-darwin.err" ||
+	! cmp -s "$tmp/non-darwin.out" <(printf '%s\n' "$mount_point"); then
+	unset -f uname
+	echo "non-Darwin runner did not preserve configured temp selection" >&2
+	cat "$tmp/non-darwin.err" >&2
+	exit 1
+fi
+unset -f uname
+[[ "$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')" == "$before_attach" ]] || {
+	echo "non-Darwin runner created a private RAM disk" >&2
+	exit 1
+}
+
+before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
+if ! CHORD_TEST_PRIVATE_RAMDISK=1 CHORD_TEST_TMPDIR="$mount_point" MOCK_FAIL_FIELD=DeviceNode \
+	main --runner "$tmp/bin/runner" >"$tmp/private-unverified.out" 2>"$tmp/private-unverified.err" ||
+	[[ "$(cat "$tmp/private-unverified.out")" != /tmp ]]; then
+	echo "private mode did not fall back to an independently verified disk after identity failure" >&2
+	cat "$tmp/private-unverified.err" >&2
+	exit 1
+fi
+grep -qF 'could not create and verify a private APFS RAM disk' "$tmp/private-unverified.err" || {
+	echo "identity failure did not explain the disk fallback" >&2
+	cat "$tmp/private-unverified.err" >&2
+	exit 1
+}
+grep -qF 'ownership of private RAM disk' "$tmp/private-unverified.err" || {
+	echo "identity failure was treated as a successful private selection" >&2
+	cat "$tmp/private-unverified.err" >&2
+	exit 1
+}
+grep -qF 'it was not selected and remains mounted' "$tmp/private-unverified.err" || {
+	echo "identity failure did not say the unselected disk remains mounted" >&2
+	cat "$tmp/private-unverified.err" >&2
+	exit 1
+}
+if grep -qE "using [^[:space:]]*${volume_name}-[0-9]+-[0-9]+ instead" "$tmp/private-unverified.err"; then
+	echo "identity failure claimed to use a private disk it did not select" >&2
+	cat "$tmp/private-unverified.err" >&2
+	exit 1
+fi
+[[ "$(cat "$mount_point/shared-file")" == "keep shared mount" &&
+	"$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$before_eject" ]] || {
+	echo "identity failure modified or ejected the shared mount" >&2
+	exit 1
+}
+
+before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
+if ! CHORD_TEST_PRIVATE_RAMDISK=1 CHORD_TEST_TMPDIR="$mount_point" MOCK_HDIUTIL_ATTACH_FAIL=1 \
+	main --runner "$tmp/bin/runner" >"$tmp/private-create-failed.out" 2>"$tmp/private-create-failed.err" ||
+	[[ "$(cat "$tmp/private-create-failed.out")" != /tmp ]]; then
+	echo "private creation failure did not use a disk-backed fallback" >&2
+	cat "$tmp/private-create-failed.err" >&2
+	exit 1
+fi
+grep -qF 'could not create and verify a private APFS RAM disk' "$tmp/private-create-failed.err" || {
+	echo "private creation failure did not explain the disk fallback" >&2
+	cat "$tmp/private-create-failed.err" >&2
+	exit 1
+}
+[[ "$(cat "$mount_point/shared-file")" == "keep shared mount" &&
+	"$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == "$before_eject" ]] || {
+	echo "private creation failure modified or ejected the shared mount" >&2
 	exit 1
 }
 

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/keakon/chord/internal/buildcache"
 )
@@ -90,38 +89,26 @@ func TestKilledRunnerReclaimsCacheWithoutNextCommand(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	cmd := runnerCommand(t, base, os.Args[0], "child-fixture", "hold", marker)
 	startCommand(t, cmd)
-	_ = string(awaitFile(t, marker))
+	work := string(awaitFile(t, marker))
 	entry := largeCacheEntry(t, base)
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = waitCommand(t, cmd)
-	awaitFile(t, filepath.Join(onlyRunDir(t, base), readyFile))
-	timeout := time.NewTimer(10 * time.Second)
-	defer timeout.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if _, err := os.Stat(entry); os.IsNotExist(err) {
-			break
-		}
-		select {
-		case <-timeout.C:
-			t.Fatal("supervisor did not reclaim idle cache")
-		case <-ticker.C:
-		}
-	}
-	assertCacheUsers(t, base, 0)
+	awaitPathRemoval(t, entry)
+	awaitPathRemoval(t, work)
+	assertNoRuns(t, base)
 }
 
 func TestManagedEnvironmentOverridesOnlyOwnedVariables(t *testing.T) {
 	t.Setenv("GOCACHE", "/sample/unmanaged")
 	t.Setenv("GOCACHEPROG", "sample-helper")
 	t.Setenv("GOFLAGS", "-tags=sample -trimpath")
-	env := testEnvironment("/sample/work", "/sample/cache")
+	t.Setenv("GOTMPDIR", "/sample/unmanaged")
+	env := testEnvironment("/sample/work", "/sample/scratch", "/sample/cache")
 	for key, want := range map[string]string{
 		"GOCACHE": "/sample/cache", "GOCACHEPROG": "",
-		"TMPDIR": "/sample/work", "GOTMPDIR": "/sample/work",
+		"TMPDIR": "/sample/work", "TMP": "/sample/work", "TEMP": "/sample/work", "GOTMPDIR": "/sample/scratch",
 		"GOFLAGS": "-tags=sample -trimpath", "CHORD_TEST_RUNNER_ACTIVE": "1",
 	} {
 		var matches []string
