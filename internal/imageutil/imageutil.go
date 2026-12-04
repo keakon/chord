@@ -81,6 +81,65 @@ func NormalizeImageBytes(ctx context.Context, data []byte, declaredMime string) 
 	return out.Data, out.MimeType, nil
 }
 
+// ToPNG validates image bytes and returns PNG-encoded bytes at original
+// resolution. Valid PNG inputs are returned unchanged; JPEG inputs apply any
+// EXIF orientation before encoding, and other supported formats (WebP, GIF,
+// BMP, TIFF) are decoded and re-encoded as PNG.
+func ToPNG(ctx context.Context, data []byte, declaredMime string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("image data is empty")
+	}
+	if len(data) > MaxImageSourceBytes {
+		return nil, fmt.Errorf("image source too large (%.1f MB), max allowed %d MB",
+			float64(len(data))/1024/1024, MaxImageSourceBytes/1024/1024)
+	}
+
+	decoder, err := detectImageFormat(data, declaredMime)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := decoder.decodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s image: %w", decoder.name, err)
+	}
+	if err := CheckImageDimensions(cfg); err != nil {
+		return nil, err
+	}
+	if decoder.mimeType == "image/png" && HasVerifiedImage(data) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+
+	release, err := AcquireDecodeSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	img, err := decoder.decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode %s image: %w", decoder.name, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if decoder.mimeType == "image/png" {
+		rememberVerifiedImage(sha256.Sum256(data))
+		return data, nil
+	}
+	if decoder.mimeType == "image/jpeg" {
+		if orientation := jpegOrientation(data); orientation != 1 {
+			img = applyOrientation(img, orientation)
+		}
+	}
+	return encodePNG(img)
+}
+
 // NormalizeImage validates image bytes and converts them into a provider-ready
 // PNG or JPEG. The format is detected from the content; the declared MIME type
 // is only used for diagnostics in error messages.

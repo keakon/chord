@@ -272,12 +272,28 @@ func (m *Model) stepImageViewer(delta int) tea.Cmd {
 	return m.prepareImageViewer()
 }
 
+func (m *Model) copyCurrentViewerImage() tea.Cmd {
+	if !m.imageViewer.Open || len(m.imageViewer.Items) == 0 {
+		return nil
+	}
+	if m.imageViewer.Error != "" {
+		return m.enqueueToast("Image is unavailable to copy", "warn")
+	}
+	part := m.imageViewer.currentPart()
+	if len(part.Data) == 0 && strings.TrimSpace(part.ImagePath) == "" {
+		return m.enqueueToast("Image is unavailable to copy", "warn")
+	}
+	return copyImagePartToClipboardCmd(part)
+}
+
 func (m *Model) handleImageViewerKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "left", "h":
 		return m.stepImageViewer(-1)
 	case "right", "l":
 		return m.stepImageViewer(1)
+	case "y", "Y":
+		return m.copyCurrentViewerImage()
 	case "r":
 		return m.prepareImageViewer()
 	case "esc", "q", "enter", "o", " ", "space":
@@ -365,8 +381,16 @@ func (m *Model) renderImageViewerOverlay() string {
 	for range imageViewerInnerPadY {
 		lines = append(lines, "")
 	}
+	var footerChips []hintChip
 	if len(m.imageViewer.Items) > 1 {
-		lines = append(lines, currentStyles.DimStyle.Render(fmt.Sprintf("%d / %d", m.imageViewer.Index+1, len(m.imageViewer.Items))))
+		footerChips = append(footerChips, hint("←/→", "switch"))
+	}
+	footerChips = append(footerChips, hint("y", "copy"))
+	if len(m.imageViewer.Items) > 1 {
+		footerChips = append(footerChips, hintText(fmt.Sprintf("%d / %d", m.imageViewer.Index+1, len(m.imageViewer.Items))))
+	}
+	if footerLines := packHintChips(splitHintChips([]string{hintLine(footerChips...)}), contentWidth, 1); len(footerLines) > 0 {
+		lines = append(lines, footerLines[0])
 	}
 	body := strings.Join(lines, "\n")
 	body = preserveDialogBackground(body)

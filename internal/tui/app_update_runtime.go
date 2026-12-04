@@ -211,7 +211,11 @@ func (m *Model) handleClipboardWriteResult(msg clipboardWriteResultMsg) tea.Cmd 
 		return m.enqueueToast(msg.success, "info")
 	}
 	if msg.err != nil {
-		return m.enqueueToast("Failed to copy to clipboard", "warn")
+		failure := strings.TrimSpace(msg.failure)
+		if failure == "" {
+			failure = "Failed to copy to clipboard"
+		}
+		return m.enqueueToast(failure, "warn")
 	}
 	return nil
 }

@@ -28,7 +28,7 @@ const (
 	imageViewerMaxScale         = 2.0
 	imageViewerInnerPadX        = 2
 	imageViewerInnerPadY        = 1
-	imageViewerMinReservedLines = 3
+	imageViewerMinReservedLines = 4
 )
 
 func imageRenderSize(part BlockImagePart, width int, caps TerminalImageCapabilities, label string) (cols, rows int, err error) {

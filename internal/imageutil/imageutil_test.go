@@ -792,3 +792,91 @@ func TestNormalizeImageSharesFullDecodeValidation(t *testing.T) {
 		t.Fatal("normalization did not share original validation")
 	}
 }
+
+func TestToPNGPassesThroughPNGAndConvertsOtherFormats(t *testing.T) {
+	largePNG := encodeTestPNG(t, gradientImage(2200, 12))
+	gotPNG, err := ToPNG(t.Context(), largePNG, "image/png")
+	if err != nil {
+		t.Fatalf("ToPNG(png): %v", err)
+	}
+	if !bytes.Equal(gotPNG, largePNG) {
+		t.Fatal("valid PNG should be returned verbatim without scaling or re-encoding")
+	}
+
+	img := gradientImage(8, 4)
+	var bmpBuf bytes.Buffer
+	if err := bmp.Encode(&bmpBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	var gifBuf bytes.Buffer
+	if err := gif.Encode(&gifBuf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	var tiffBuf bytes.Buffer
+	if err := tiff.Encode(&tiffBuf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	webpData, err := base64.StdEncoding.DecodeString(tinyWebPBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, data := range map[string][]byte{
+		"jpeg": encodeTestJPEG(t, img),
+		"bmp":  bmpBuf.Bytes(),
+		"gif":  gifBuf.Bytes(),
+		"tiff": tiffBuf.Bytes(),
+		"webp": webpData,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := ToPNG(t.Context(), data, "")
+			if err != nil {
+				t.Fatalf("ToPNG(%s): %v", name, err)
+			}
+			decoded, format, err := image.Decode(bytes.NewReader(out))
+			if err != nil {
+				t.Fatalf("decode converted PNG (%s): %v", name, err)
+			}
+			if format != "png" {
+				t.Fatalf("output format = %q, want png", format)
+			}
+			if decoded.Bounds().Dx() <= 0 || decoded.Bounds().Dy() <= 0 {
+				t.Fatalf("invalid decoded bounds: %v", decoded.Bounds())
+			}
+		})
+	}
+}
+
+func TestToPNGAppliesJPEGEXIFOrientationAndRejectsInvalid(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 6, 3))
+	base := encodeTestJPEG(t, img)
+	rotated := insertExifOrientation(base, binary.LittleEndian, 6)
+
+	out, err := ToPNG(t.Context(), rotated, "image/jpeg")
+	if err != nil {
+		t.Fatalf("ToPNG(rotated jpeg): %v", err)
+	}
+	decoded, format, err := image.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode rotated PNG: %v", err)
+	}
+	if format != "png" {
+		t.Fatalf("format = %q, want png", format)
+	}
+	if decoded.Bounds().Dx() != 3 || decoded.Bounds().Dy() != 6 {
+		t.Fatalf("oriented bounds = %v, want 3x6", decoded.Bounds())
+	}
+
+	if _, err := ToPNG(t.Context(), nil, "image/png"); err == nil {
+		t.Fatal("ToPNG accepted empty bytes")
+	}
+	if _, err := ToPNG(t.Context(), largePNGTruncated(t), "image/png"); err == nil {
+		t.Fatal("ToPNG accepted truncated PNG")
+	}
+}
+
+func largePNGTruncated(t *testing.T) []byte {
+	t.Helper()
+	data := encodeTestPNG(t, gradientImage(16, 16))
+	return data[:len(data)-8]
+}

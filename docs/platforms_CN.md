@@ -104,6 +104,8 @@ Chord 通过各平台自己的后端读取剪贴板：Linux 和 Windows 用原�
 
 macOS 上的探测在短生命周期的 `osascript` 进程里完成，剪贴板框架不会载入 Chord 进程本身，读取结束内存即回收。不需要额外安装任何东西：读取逻辑内置于 `chord`。
 
+在全屏图片查看器中按 `y` 复制图片时也使用相同的平台后端（macOS 走 `osascript`，Linux 与 Windows 走原生剪贴板库），按原始分辨率写入 PNG 字节。
+
 剪贴板附件不可用时，你仍可给 `insert_attach_file` 绑定快捷键，再通过输入框里的路径附加图片/PDF。
 
 ### 终端图片渲染

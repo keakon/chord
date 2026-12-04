@@ -146,6 +146,17 @@ Done confirmation dialogs and Handoff plan selectors can open a read-only Markdo
 
 Handoff plan views include the plan path at the top so it can be selected and copied with the same controls.
 
+### Image viewer
+
+Press `Enter`, `o`, or `Space` on a focused user or tool-result image card in Normal mode (or double-click an inline image placeholder in the composer) to open the fullscreen image viewer.
+
+| Key / Mouse | Action |
+| --- | --- |
+| `←` / `→`, `h` / `l` | Switch between images in the opened message or composer |
+| `y` / `Cmd+C` | Copy the current image to the system clipboard as PNG |
+| `r` | Reload / retry loading the current image |
+| `Esc` / `q` / `Enter` / `o` / `Space`, or click outside | Close the viewer |
+
 ### Questions and selectors
 
 Questions open automatically and share a queue with permission, completion, and Handoff dialogs. Automatic display keeps the timer running. Editing or navigating a question requests permanent timer cancellation; cancellation takes effect after acknowledgment.

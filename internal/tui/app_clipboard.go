@@ -9,14 +9,17 @@ import (
 
 	"github.com/atotto/clipboard"
 	tea "github.com/keakon/bubbletea/v2"
+	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/clipboardread"
+	"github.com/keakon/chord/internal/clipboardwrite"
 	"github.com/keakon/chord/internal/imageutil"
 	"github.com/keakon/chord/internal/tui/composer"
 )
 
 type clipboardWriteResultMsg struct {
 	success string
+	failure string
 	err     error
 }
 
@@ -35,10 +38,41 @@ var (
 	clipboardWriteAll = clipboard.WriteAll
 )
 
-// readAttachmentFromClipboard is a variable so tests can replace the native
-// clipboard boundary without touching global OS clipboard state. macOS reads
-// the pasteboard through osascript; the other platforms read in-process.
-var readAttachmentFromClipboard = clipboardread.Read
+// readAttachmentFromClipboard and writeImageToClipboard are variables so tests
+// can replace the native clipboard boundaries without touching global OS
+// clipboard state. macOS accesses the pasteboard through osascript; the other
+// platforms access it in-process.
+var (
+	readAttachmentFromClipboard = clipboardread.Read
+	writeImageToClipboard       = clipboardwrite.WritePNG
+)
+
+func copyImagePartToClipboardCmd(part BlockImagePart) tea.Cmd {
+	return func() tea.Msg {
+		entry, err := imageCache.Lookup(imageSource(part), false)
+		if err != nil {
+			log.Warnf("copy viewer image lookup failed file=%q error=%v", part.FileName, err)
+			return clipboardWriteResultMsg{err: err, failure: "Failed to copy image to clipboard"}
+		}
+		defer imageCache.EnforceBudget()
+
+		data, err := entry.Raw(imageSource(part))
+		if err != nil {
+			log.Warnf("copy viewer image read failed file=%q error=%v", part.FileName, err)
+			return clipboardWriteResultMsg{err: err, failure: "Failed to copy image to clipboard"}
+		}
+		pngData, err := imageutil.ToPNG(context.Background(), data, part.MimeType)
+		if err != nil {
+			log.Warnf("copy viewer image encode failed file=%q error=%v", part.FileName, err)
+			return clipboardWriteResultMsg{err: err, failure: "Failed to copy image to clipboard"}
+		}
+		if err := writeImageToClipboard(pngData); err != nil {
+			log.Warnf("copy viewer image clipboard write failed file=%q error=%v", part.FileName, err)
+			return clipboardWriteResultMsg{err: err, failure: "Failed to copy image to clipboard"}
+		}
+		return clipboardWriteResultMsg{success: "Image copied to clipboard"}
+	}
+}
 
 func writeClipboardCmd(text, success string) tea.Cmd {
 	return tea.Sequence(

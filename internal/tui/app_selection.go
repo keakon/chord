@@ -724,6 +724,9 @@ func longestBacktickRun(s string) int {
 }
 
 func (m *Model) handleSuperCopy() tea.Cmd {
+	if m.mode == ModeImageViewer {
+		return m.copyCurrentViewerImage()
+	}
 	if m.mode == ModeErrorPanel {
 		return m.copyErrorPanelAll()
 	}

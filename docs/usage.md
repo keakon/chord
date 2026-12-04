@@ -672,6 +672,7 @@ Common actions:
 - `Enter` / `o` / `Space`: open the image in the current user message or tool result in Normal mode
 - In the composer, click a real image placeholder once to select the whole attachment, then delete or type to replace it; `Ctrl+Z` restores the edit. Double-click the same placeholder to preview it before sending. Typed placeholder text and PDFs do not open image previews.
 - In image preview, use `Left` / `Right` to browse the images present when it opened. Press `Esc` or click outside the preview to close it; composer previews return to the same draft in Insert mode, with the cursor restored and the selection cleared. Reading and preparing images happens in the background. If loading fails, press `r` to retry or close the preview to continue editing.
+- In image preview, press `y` (or `Cmd+C` in terminals that forward it) to copy the current image to the system clipboard as PNG at its original resolution (JPEG EXIF orientation is applied; animated WebP, GIF, and multi-page TIFF copy the first frame). Copying keeps the preview open.
 - Image preview requires a terminal with fullscreen image support; other terminals show a short notice and keep the selected attachment available for editing.
 - Transcript thumbnails load in the background and use previews of at most 1024px on the longest edge. Opening the fullscreen viewer uses the stored image at its original resolution; thumbnail preparation does not change attachments or saved images.
 

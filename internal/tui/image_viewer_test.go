@@ -1,12 +1,20 @@
 package tui
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	tea "github.com/keakon/bubbletea/v2"
+	"github.com/keakon/lipgloss/v2"
 
 	"github.com/keakon/chord/internal/tui/imageprotocol"
 	"github.com/keakon/chord/internal/tui/terminaltext"
@@ -411,5 +419,219 @@ func finishImageViewerLoad(t *testing.T, m *Model) {
 	run(cmd)
 	if m.imageViewer.Loading || m.imageViewer.Prepared == nil {
 		t.Fatal("viewer preparation did not finish")
+	}
+}
+
+func makeTestJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, color.RGBA{R: 20, G: 120, B: 220, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestImageViewerYankCopiesInlineAndPathImagesAsPNG(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	resetImageRuntimeCache()
+
+	origWriteImage := writeImageToClipboard
+	origWriteText := clipboardWriteAll
+	t.Cleanup(func() {
+		writeImageToClipboard = origWriteImage
+		clipboardWriteAll = origWriteText
+	})
+
+	var copiedImages [][]byte
+	writeImageToClipboard = func(data []byte) error {
+		copiedImages = append(copiedImages, append([]byte(nil), data...))
+		return nil
+	}
+	textWrites := 0
+	clipboardWriteAll = func(string) error {
+		textWrites++
+		return nil
+	}
+
+	jpegPath := filepath.Join(t.TempDir(), "photo.jpg")
+	if err := os.WriteFile(jpegPath, makeTestJPEG(t, 6, 4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inlinePNG := makeTestPNG(t)
+
+	m := NewModelWithSize(nil, 80, 24)
+	m.input.SetValue("keep draft out of clipboard")
+	block := &Block{
+		ID:         77,
+		Type:       BlockUser,
+		Content:    "user text should not be copied",
+		ImageCount: 2,
+		ImageParts: []BlockImagePart{
+			{FileName: "inline.png", MimeType: "image/png", Data: inlinePNG, RenderStartLine: -1, RenderEndLine: -1},
+			{FileName: "photo.jpg", MimeType: "image/jpeg", ImagePath: jpegPath, RenderStartLine: -1, RenderEndLine: -1},
+		},
+	}
+	m.viewport.AppendBlock(block)
+	m.focusedBlockID = block.ID
+	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
+	m.kittyMetrics = kittyTerminalMetrics{CellWidthPx: 8, CellHeightPx: 16, WindowWidthPx: 640, WindowHeightPx: 384, Valid: true}
+	m.layout = m.generateLayout(m.width, m.height)
+
+	m.openImageViewer(block.ID, 0)
+	finishImageViewerLoad(t, &m)
+
+	// Press 'y' on inline PNG: passes PNG bytes verbatim and shows success toast.
+	cmd := m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
+	if cmd == nil {
+		t.Fatal("y in image viewer returned nil cmd")
+	}
+	msg := cmd()
+	updated, _ := m.Update(msg)
+	m = *updated.(*Model)
+	if len(copiedImages) != 1 || !bytes.Equal(copiedImages[0], inlinePNG) {
+		t.Fatalf("y copied %d images, first len=%d (want inline PNG len=%d)", len(copiedImages), len(copiedImages[0]), len(inlinePNG))
+	}
+	if m.activeToast == nil || m.activeToast.Message != "Image copied to clipboard" || m.activeToast.Level != "info" {
+		t.Fatalf("activeToast = %+v, want info toast %q", m.activeToast, "Image copied to clipboard")
+	}
+	if !m.imageViewer.Open || m.mode != ModeImageViewer {
+		t.Fatal("copying image should keep the image viewer open")
+	}
+
+	// Switch to second (path-backed JPEG) image and copy via Cmd+C and 'Y'.
+	m.handleImageViewerKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight}))
+	finishImageViewerLoad(t, &m)
+
+	for _, keyMsg := range []tea.KeyPressMsg{
+		tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModSuper}),
+		tea.KeyPressMsg(tea.Key{Text: "Y", Code: 'y', Mod: tea.ModShift}),
+	} {
+		copyCmd := m.handleKeyMsg(keyMsg)
+		if copyCmd == nil {
+			t.Fatalf("%q in image viewer returned nil cmd", keyMsg.String())
+		}
+		res := copyCmd()
+		resMsg, ok := res.(clipboardWriteResultMsg)
+		if !ok || resMsg.err != nil || resMsg.success != "Image copied to clipboard" {
+			t.Fatalf("%q clipboard result = %#v", keyMsg.String(), res)
+		}
+	}
+	if textWrites != 0 {
+		t.Fatalf("Cmd+C in image viewer leaked to text clipboard (%d writes)", textWrites)
+	}
+	if len(copiedImages) != 3 {
+		t.Fatalf("copiedImages len = %d, want 3", len(copiedImages))
+	}
+	for i := 1; i < len(copiedImages); i++ {
+		decoded, format, err := image.Decode(bytes.NewReader(copiedImages[i]))
+		if err != nil {
+			t.Fatalf("copied JPEG->PNG #%d is invalid: %v", i, err)
+		}
+		if format != "png" || decoded.Bounds().Dx() != 6 || decoded.Bounds().Dy() != 4 {
+			t.Fatalf("copied JPEG->PNG #%d = %s %v, want png 6x4", i, format, decoded.Bounds())
+		}
+	}
+}
+
+func TestImageViewerYankHandlesWriteFailureAndBrokenImage(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	resetImageRuntimeCache()
+
+	origWriteImage := writeImageToClipboard
+	t.Cleanup(func() { writeImageToClipboard = origWriteImage })
+
+	writeCalls := 0
+	writeImageToClipboard = func([]byte) error {
+		writeCalls++
+		return errors.New("clipboard backend unavailable")
+	}
+
+	m := NewModelWithSize(nil, 80, 24)
+	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
+	m.openImageViewerItems([]BlockImagePart{{FileName: "img.png", MimeType: "image/png", Data: makeTestPNG(t)}}, 0, ModeNormal)
+	finishImageViewerLoad(t, &m)
+
+	cmd := m.handleImageViewerKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
+	if cmd == nil {
+		t.Fatal("y returned nil cmd")
+	}
+	res := cmd()
+	resMsg, ok := res.(clipboardWriteResultMsg)
+	if !ok || resMsg.err == nil || resMsg.success != "" {
+		t.Fatalf("failed copy result = %#v, want empty success and non-nil err", res)
+	}
+	updated, _ := m.Update(resMsg)
+	m = *updated.(*Model)
+	if m.activeToast == nil || m.activeToast.Message != "Failed to copy image to clipboard" || m.activeToast.Level != "warn" {
+		t.Fatalf("failure toast = %+v, want warn %q", m.activeToast, "Failed to copy image to clipboard")
+	}
+
+	// Broken viewer state must fail fast without touching clipboard writer.
+	beforeCalls := writeCalls
+	m.imageViewer.Error = "read image file: not found"
+	m.activeToast = nil
+	if cmd := m.handleImageViewerKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'})); cmd == nil {
+		t.Fatal("y on error viewer should return toast cmd")
+	}
+	if writeCalls != beforeCalls {
+		t.Fatalf("writeImageToClipboard called %d times on broken viewer, want 0", writeCalls-beforeCalls)
+	}
+	if m.activeToast == nil || m.activeToast.Message != "Image is unavailable to copy" || m.activeToast.Level != "warn" {
+		t.Fatalf("broken viewer toast = %+v, want warn %q", m.activeToast, "Image is unavailable to copy")
+	}
+}
+
+func TestImageViewerOverlayShowsCopyHintAndFitsSmallTerminals(t *testing.T) {
+	wantBg := dialogBgColor(t)
+	m := NewModelWithSize(nil, 80, 24)
+	pngData := makeTestPNG(t)
+	block := &Block{
+		ID:         31,
+		Type:       BlockUser,
+		ImageCount: 2,
+		ImageParts: []BlockImagePart{
+			{FileName: "first.png", MimeType: "image/png", Data: pngData},
+			{FileName: "second.png", MimeType: "image/png", Data: pngData},
+		},
+	}
+	m.viewport.AppendBlock(block)
+	m.focusedBlockID = block.ID
+	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
+	m.kittyMetrics = kittyTerminalMetrics{CellWidthPx: 8, CellHeightPx: 16, WindowWidthPx: 640, WindowHeightPx: 384, Valid: true}
+	m.layout = m.generateLayout(m.width, m.height)
+
+	m.openImageViewer(block.ID, 0)
+	finishImageViewerLoad(t, &m)
+	overlay := m.renderImageViewerOverlay()
+	plain := terminaltext.StripANSI(overlay)
+	for _, want := range []string{"[←/→] switch", "[y] copy", "1 / 2", "[Esc/q]"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("multi-image overlay missing %q:\n%s", want, plain)
+		}
+	}
+	hintRow := findRenderedLineContaining(overlay, "[y] copy")
+	if hintRow == "" {
+		t.Fatalf("missing hint row in overlay:\n%s", plain)
+	}
+	requireCellBg(t, hintRow, "[y] copy", "c", wantBg)
+
+	// Single image shows [y] copy without switch hint, and fits in a small 30x12 terminal.
+	mSmall := NewModelWithSize(nil, 30, 12)
+	mSmall.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
+	mSmall.openImageViewerItems([]BlockImagePart{{FileName: "solo.png", MimeType: "image/png", Data: pngData}}, 0, ModeNormal)
+	finishImageViewerLoad(t, &mSmall)
+	smallOverlay := mSmall.renderImageViewerOverlay()
+	smallPlain := terminaltext.StripANSI(smallOverlay)
+	if !strings.Contains(smallPlain, "[y] copy") || strings.Contains(smallPlain, "switch") {
+		t.Fatalf("single-image overlay footer unexpected:\n%s", smallPlain)
+	}
+	if lipgloss.Width(smallOverlay) > mSmall.width || lipgloss.Height(smallOverlay) > mSmall.height {
+		t.Fatalf("small overlay %dx%d exceeds terminal %dx%d", lipgloss.Width(smallOverlay), lipgloss.Height(smallOverlay), mSmall.width, mSmall.height)
 	}
 }

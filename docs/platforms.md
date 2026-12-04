@@ -104,6 +104,8 @@ Common cases:
 
 On macOS the probe runs in a short-lived `osascript` process, so the clipboard framework never loads in Chord itself and its memory is reclaimed as soon as the read finishes. Nothing extra needs to be installed: the read is built into `chord`.
 
+Copying an image from the fullscreen image viewer (`y`) uses the same platform backends (`osascript` on macOS, the native clipboard library on Linux and Windows) and writes PNG bytes at the image's original resolution.
+
 When clipboard attachment access is unavailable, you can still bind `insert_attach_file` and attach images/PDFs by path from the composer.
 
 ### Terminal-rendered images
