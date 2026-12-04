@@ -19,6 +19,7 @@ func cloneBlockForDeferredSource(src *Block) *Block {
 	clone := *src
 	clone.Audit = src.Audit.Clone()
 	clone.codeHL = nil
+	clone.diffSectionHL = nil
 	clone.previewHL = nil
 	clone.patchPreviewLen = 0
 	clone.patchPreviewText = ""
@@ -471,6 +472,7 @@ func (b *Block) ReleaseDerivedRenderCaches() {
 	b.mdCacheSyntheticPrefixWidths = nil
 	b.mdCacheSoftWrapContinuations = nil
 	b.codeHL = nil
+	b.diffSectionHL = nil
 	b.previewHL = nil
 	b.richMarkdownHL = nil
 	b.compactionSectionHL = nil

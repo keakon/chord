@@ -176,6 +176,64 @@ func TestApplyPatchToolCardGroupsMultiFileDiffByFile(t *testing.T) {
 	}
 }
 
+func TestApplyPatchMultiFileDiffReusesSectionHighlighters(t *testing.T) {
+	args, _ := json.Marshal(map[string]string{"patch": strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: src/first.go",
+		"@@",
+		"-const first = 1",
+		"+const first = 2",
+		"*** Update File: docs/second.md",
+		"@@",
+		"-# Old",
+		"+# New",
+		"*** End Patch",
+	}, "\n")})
+	block := &Block{
+		ID:       1,
+		Type:     BlockToolCall,
+		ToolName: tools.NameApplyPatch,
+		Content:  applyPatchToolDisplayArgs(string(args)),
+		RawArgs:  string(args),
+		Diff: strings.Join([]string{
+			"--- src/first.go",
+			"+++ src/first.go",
+			"@@ -1,1 +1,1 @@",
+			"-const first = 1",
+			"+const first = 2",
+			"--- docs/second.md",
+			"+++ docs/second.md",
+			"@@ -1,1 +1,1 @@",
+			"-# Old",
+			"+# New",
+		}, "\n"),
+	}
+
+	firstRender := block.Render(120, "")
+	if block.codeHL == nil || len(block.diffSectionHL) != 1 || block.diffSectionHL[0] == nil {
+		t.Fatalf("expected codeHL and 1 diffSectionHL slot, got codeHL=%v diffSectionHL=%v", block.codeHL, block.diffSectionHL)
+	}
+	firstHL := block.codeHL
+	secondHL := block.diffSectionHL[0]
+	if firstHL == secondHL {
+		t.Fatal("expected distinct highlighters for distinct file sections")
+	}
+
+	block.InvalidateCache()
+	secondRender := block.Render(120, "")
+	if block.codeHL != firstHL || len(block.diffSectionHL) != 1 || block.diffSectionHL[0] != secondHL {
+		t.Fatal("expected re-render to reuse existing section highlighters")
+	}
+	if strings.Join(firstRender, "\n") != strings.Join(secondRender, "\n") {
+		t.Fatal("re-render output changed")
+	}
+
+	block.ReleaseDerivedRenderCaches()
+	if block.codeHL != nil || block.diffSectionHL != nil {
+		t.Fatalf("expected ReleaseDerivedRenderCaches to clear diff highlighters, got codeHL=%v diffSectionHL=%v", block.codeHL, block.diffSectionHL)
+	}
+}
+
 func TestApplyPatchToolCardSummarizesDeleteAndKeepsMoveUpdateDiff(t *testing.T) {
 	args, _ := json.Marshal(map[string]string{"patch": strings.Join([]string{
 		"*** Begin Patch",

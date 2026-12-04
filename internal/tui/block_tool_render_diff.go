@@ -350,7 +350,15 @@ func (b *Block) renderFileDiffCall(width int, spinnerFrame string) []string {
 					result = append(result, applyPatchDiffSectionPrefix(mark, marker)+currentStyles.DimStyle.Render(strings.TrimPrefix(fileLine, filePrefix)))
 					seenHunk = false
 					oldLineNum, newLineNum = 0, 0
-					hl = syntax.New(syntaxPath, diffSample, "")
+					if renderedDiffFileCount == 0 {
+						hl = syntax.Ensure(&b.codeHL, syntaxPath, diffSample, "")
+					} else {
+						idx := renderedDiffFileCount - 1
+						for len(b.diffSectionHL) <= idx {
+							b.diffSectionHL = append(b.diffSectionHL, nil)
+						}
+						hl = syntax.Ensure(&b.diffSectionHL[idx], syntaxPath, diffSample, "")
+					}
 					renderedDiffFileCount++
 					i++
 				}

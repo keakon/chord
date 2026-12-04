@@ -137,6 +137,7 @@ func TestSpillBlockClearsAllSyntaxHighlighterCaches(t *testing.T) {
 	block := &Block{ID: 1, Type: BlockAssistant, Content: "body"}
 	v.AppendBlock(block)
 	block.codeHL = syntax.New("", "", "go")
+	block.diffSectionHL = []*syntax.Highlighter{syntax.New("", "", "go")}
 	block.previewHL = syntax.New("", "", "go")
 	block.richMarkdownHL = syntax.New("", "", "go")
 	block.compactionSectionHL = []*syntax.Highlighter{syntax.New("", "", "go")}
@@ -144,7 +145,7 @@ func TestSpillBlockClearsAllSyntaxHighlighterCaches(t *testing.T) {
 	if !v.spillBlock(block) {
 		t.Fatal("expected spillBlock to succeed")
 	}
-	if block.codeHL != nil || block.previewHL != nil || block.richMarkdownHL != nil || block.compactionSectionHL != nil {
+	if block.codeHL != nil || block.diffSectionHL != nil || block.previewHL != nil || block.richMarkdownHL != nil || block.compactionSectionHL != nil {
 		t.Fatal("spill left syntax highlighter caches resident")
 	}
 }

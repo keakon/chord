@@ -154,6 +154,12 @@ type Block struct {
 	// caches lexer detection and rendered snippets across renders of the same block.
 	codeHL *syntax.Highlighter
 
+	// diffSectionHL holds one highlighter slot per additional file section in a
+	// multi-file apply_patch diff (the first section reuses codeHL). Sharing one
+	// slot across files would reset the lexer and snippet cache on every file
+	// boundary during re-renders.
+	diffSectionHL []*syntax.Highlighter
+
 	// previewHL is the syntax highlighter for the live apply_patch patch
 	// preview. It is separate from codeHL because the two render different
 	// samples of the same block during streaming.

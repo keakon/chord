@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -672,6 +673,99 @@ func BenchmarkRenderEditDiffLargeUnevenBlock(b *testing.B) {
 	for b.Loop() {
 		block.InvalidateCache()
 		_ = block.Render(100, "")
+	}
+}
+
+// BenchmarkRenderApplyPatchMultiFileDiff measures repeated renders of a
+// two-file apply_patch card (Go + Markdown sections). The warm-up render
+// resolves the per-file syntax highlighters. Each timed iteration then drops
+// the rendered-line cache so Render re-enters renderFileDiffCall instead of
+// returning packedRenderAt, while the highlighter state is kept: the measured
+// work is the card render reusing lexer and per-line highlight state across
+// files.
+func BenchmarkRenderApplyPatchMultiFileDiff(b *testing.B) {
+	ApplyTheme(uitheme.Default())
+	patch := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: internal/tui/block_tool_render_diff.go",
+		"@@",
+		" \t// A multi-file patch groups its diff per target file; each section",
+		" \t// needs its own highlighter so lexer state does not leak across files.",
+		" \tgroupedApplyPatchDiff := b.ToolName == tools.NameApplyPatch &&",
+		"-\t\t(diffFileCount > 1 || hasOperationSummaries && diffFileCount > 0)",
+		"+\t\t(diffFileCount > 1 || hasOperationSummaries && diffFileCount > 0 ||",
+		"+\t\t\tapplyPatchError && diffFileCount > 0)",
+		" \tif b.ToolName == tools.NameApplyPatch {",
+		" \t\t// A failed patch shows only the groups that already landed.",
+		" \t\tresult = append(result, applyPatchDiffSectionPrefix(\"\", \"M\")+path)",
+		" \t}",
+		"*** Update File: docs/usage.md",
+		"@@",
+		" ## Tool cards",
+		" ",
+		"-The apply_patch card renders every target in a single list.",
+		"+The apply_patch card groups every target into its own diff section:",
+		"+",
+		"+- the file header names the operation and path",
+		"+- the body keeps syntax highlighting per language",
+		"+",
+		"+Press `ctrl+o` to expand or collapse a long card.",
+		" ",
+		" ## Keyboard shortcuts",
+		"*** End Patch",
+	}, "\n")
+	args, err := json.Marshal(map[string]string{"patch": patch})
+	if err != nil {
+		b.Fatalf("marshal apply_patch args: %v", err)
+	}
+	content := applyPatchToolDisplayArgs(string(args))
+	if content == "" {
+		b.Fatal("apply_patch fixture did not parse into display targets")
+	}
+	block := &Block{
+		ID:            1,
+		Type:          BlockToolCall,
+		ToolName:      tools.NameApplyPatch,
+		Content:       content,
+		RawArgs:       string(args),
+		ResultContent: "Applied patch:\nM internal/tui/block_tool_render_diff.go\nM docs/usage.md",
+		ResultDone:    true,
+		Diff: strings.Join([]string{
+			"--- internal/tui/block_tool_render_diff.go",
+			"+++ internal/tui/block_tool_render_diff.go",
+			"@@ -193,9 +193,10 @@",
+			" \t// A multi-file patch groups its diff per target file; each section",
+			" \t// needs its own highlighter so lexer state does not leak across files.",
+			" \tgroupedApplyPatchDiff := b.ToolName == tools.NameApplyPatch &&",
+			"-\t\t(diffFileCount > 1 || hasOperationSummaries && diffFileCount > 0)",
+			"+\t\t(diffFileCount > 1 || hasOperationSummaries && diffFileCount > 0 ||",
+			"+\t\t\tapplyPatchError && diffFileCount > 0)",
+			" \tif b.ToolName == tools.NameApplyPatch {",
+			" \t\t// A failed patch shows only the groups that already landed.",
+			" \t\tresult = append(result, applyPatchDiffSectionPrefix(\"\", \"M\")+path)",
+			" \t}",
+			"--- docs/usage.md",
+			"+++ docs/usage.md",
+			"@@ -24,9 +24,13 @@",
+			" ## Tool cards",
+			" ",
+			"-The apply_patch card renders every target in a single list.",
+			"+The apply_patch card groups every target into its own diff section:",
+			"+",
+			"+- the file header names the operation and path",
+			"+- the body keeps syntax highlighting per language",
+			"+",
+			"+Press `ctrl+o` to expand or collapse a long card.",
+			" ",
+			" ## Keyboard shortcuts",
+		}, "\n") + "\n",
+	}
+	_ = block.Render(120, "") // resolve the per-file highlighters before timing
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		block.InvalidateCache()
+		_ = block.Render(120, "")
 	}
 }
 

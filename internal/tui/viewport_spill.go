@@ -345,6 +345,9 @@ func (b *Block) estimatedHotBytes() int64 {
 		total += int(b.virtualAssistant.hotBytes())
 	}
 	total += b.codeHL.RenderCacheBytes()
+	for _, hl := range b.diffSectionHL {
+		total += hl.RenderCacheBytes()
+	}
 	total += b.previewHL.RenderCacheBytes()
 	total += b.richMarkdownHL.RenderCacheBytes()
 	for _, hl := range b.compactionSectionHL {
@@ -551,6 +554,7 @@ func spillBlockPayload(block *Block, store *ViewportSpillStore, width int, measu
 	block.viewportCache = nil
 	block.viewportCacheWidth = 0
 	block.codeHL = nil
+	block.diffSectionHL = nil
 	block.previewHL = nil
 	block.richMarkdownHL = nil
 	block.compactionSectionHL = nil
