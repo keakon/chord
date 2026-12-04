@@ -184,7 +184,7 @@ func TestTrimAtStartupScansOnlyForLowSpaceWithoutOldRecords(t *testing.T) {
 				return spaceStats{available: available, total: 8 << 30}, true, nil
 			}
 
-			result, err := c.trimAtStartupWithProbe("current-boot", probe)
+			result, err := c.trimAtStartupWithOwnerProbe("current-boot", probe, nil)
 			if err != nil || result.Scanned != tc.wantScans || result.Removed != tc.wantRemove || result.Users != 0 || result.Reaped != 0 {
 				t.Fatalf("startup trim: %+v, %v", result, err)
 			}
@@ -204,7 +204,7 @@ func TestTrimAtStartupDoesNotScanWhenSpaceMeasurementFails(t *testing.T) {
 		return spaceStats{}, true, fmt.Errorf("space query failed")
 	}
 
-	result, err := c.trimAtStartupWithProbe("current-boot", probe)
+	result, err := c.trimAtStartupWithOwnerProbe("current-boot", probe, nil)
 	if err == nil || err.Error() != "space query failed" || result.Scanned || result.Removed != 0 {
 		t.Fatalf("startup measurement failure: %+v, %v", result, err)
 	}
@@ -221,7 +221,7 @@ func TestTrimAtStartupScansWhenReapingPreviousBootEvenIfSpaceIsHealthy(t *testin
 		return spaceStats{available: 2 << 30, total: 8 << 30}, true, nil
 	}
 
-	result, err := c.trimAtStartupWithProbe("current-boot", probe)
+	result, err := c.trimAtStartupWithOwnerProbe("current-boot", probe, nil)
 	if err != nil || !result.Scanned || result.Reaped != 1 || result.Removed != 1 {
 		t.Fatalf("stale startup trim: %+v, %v", result, err)
 	}
@@ -238,7 +238,7 @@ func TestTrimAtStartupUsesCacheFilesystemPathForSpaceProbe(t *testing.T) {
 		seen = path
 		return spaceStats{available: 2 << 30, total: 8 << 30}, true, nil
 	}
-	if _, err := c.trimAtStartupWithProbe("current-boot", probe); err != nil {
+	if _, err := c.trimAtStartupWithOwnerProbe("current-boot", probe, nil); err != nil {
 		t.Fatal(err)
 	}
 	if seen != want {

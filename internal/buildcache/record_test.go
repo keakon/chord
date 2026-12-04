@@ -74,7 +74,7 @@ func TestReapCurrentBootOwnerDoesNotTrustCleanupReceipt(t *testing.T) {
 		RunID:   id,
 		Cleanup: externalsupervisor.Cleanup{Proven: true},
 	})
-	live, reaped, err := c.reapUsers(bootID)
+	live, reaped, err := c.reapUsersWithProbe(bootID, nil)
 	if err != nil || live != 1 || reaped != 0 {
 		t.Fatalf("same-boot record with cleanup receipt: live=%d reaped=%d err=%v", live, reaped, err)
 	}
@@ -154,6 +154,24 @@ func TestBeginWriteFailureRemovesRecord(t *testing.T) {
 	}
 }
 
+func TestReapUsersProbeReclaimsProvenCurrentBootOwner(t *testing.T) {
+	c := newCache(t)
+	reclaimedID := strings.Repeat("a", 32)
+	liveID := strings.Repeat("b", 32)
+	writeRecord(t, c, reclaimedID, userRecord{BootID: "current-boot"})
+	writeRecord(t, c, liveID, userRecord{BootID: "current-boot"})
+
+	probe := func(id string, _ time.Duration) bool { return id == reclaimedID }
+	live, reaped, err := c.reapUsersWithProbe("current-boot", probe)
+	if err != nil || live != 1 || reaped != 1 {
+		t.Fatalf("live=%d reaped=%d err=%v", live, reaped, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(c.root, "users"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != liveID {
+		t.Fatalf("remaining users=%v err=%v", entries, err)
+	}
+}
+
 func TestReapUsersRequiresDifferentKnownBoot(t *testing.T) {
 	for _, currentBoot := range []string{"current-boot", ""} {
 		t.Run("boot="+currentBoot, func(t *testing.T) {
@@ -173,7 +191,7 @@ func TestReapUsersRequiresDifferentKnownBoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			live, reaped, err := c.reapUsers(currentBoot)
+			live, reaped, err := c.reapUsersWithProbe(currentBoot, nil)
 			wantReaped := 0
 			if currentBoot != "" {
 				wantReaped = 1
@@ -238,9 +256,9 @@ func TestTrimAtStartupScansOnlyAfterReapingARecord(t *testing.T) {
 			for i, record := range tc.records {
 				writeRecord(t, c, strings.Repeat(string(rune('a'+i)), 32), record)
 			}
-			result, err := c.trimAtStartupWithProbe(tc.bootID, func(string) (spaceStats, bool, error) {
+			result, err := c.trimAtStartupWithOwnerProbe(tc.bootID, func(string) (spaceStats, bool, error) {
 				return spaceStats{}, false, nil
-			})
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -215,7 +215,10 @@ func (r *testRun) ready() error {
 		return fmt.Errorf("read process cleanup receipt: %w", err)
 	}
 	if !receipt.Cleanup.Proven {
-		return fmt.Errorf("process group cleanup is unproven: %s", receipt.Cleanup.Note)
+		proven, err := externalsupervisor.ProveGroupGone(receipt)
+		if err != nil || !proven {
+			return fmt.Errorf("process group cleanup is unproven: %s", receipt.Cleanup.Note)
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(r.dir, readyFile))
 	if err != nil {

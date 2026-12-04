@@ -177,7 +177,7 @@ func runCommand(base, cacheRoot, executable string, args []string, isolatedBuild
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, run.remove() == nil, false
 	}
-	result, err := cache.TrimAtStartup()
+	result, err := cache.TrimAtStartupWithOwnerProbe(reclaimableOwner(base))
 	if err != nil || result.Scanned || result.Reaped > 0 {
 		reportCacheTrimResult(result, err, stderr)
 	}

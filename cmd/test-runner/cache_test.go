@@ -8,14 +8,151 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/buildcache"
+	"github.com/keakon/chord/internal/externalsupervisor"
+	"github.com/keakon/chord/internal/jsonx"
 )
+
+func TestCacheOwnerGoneRechecksUnprovenReceipt(t *testing.T) {
+	cmd := exec.Command("sh", "-c", ":")
+	externalsupervisor.ConfigureProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid, pgid, token, err := externalsupervisor.ProcessIdentity(cmd)
+	if err != nil {
+		cmd.Wait()
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	base := t.TempDir()
+	id := fmt.Sprintf("%032x", time.Now().UnixNano())
+	dir := filepath.Join(base, runsDirectory, "run-"+id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipt := externalsupervisor.Receipt{
+		Version:        2,
+		RunID:          id,
+		ProcessStarted: true,
+		PID:            pid,
+		PGID:           pgid,
+		StartToken:     token,
+		Cleanup:        externalsupervisor.Cleanup{Note: "sample identity lookup failed"},
+	}
+	data, err := jsonx.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cacheOwnerGone(base, id, time.Hour) {
+		t.Fatal("fresh unproven receipt must stay protected")
+	}
+	if !cacheOwnerGone(base, id, orphanProofRetention+time.Hour) {
+		t.Fatal("aged unproven receipt with a gone group must release the cache owner")
+	}
+}
+
+func TestCacheOwnerGoneRequiresAgeForMissingReceipt(t *testing.T) {
+	base := t.TempDir()
+	id := fmt.Sprintf("%032x", time.Now().UnixNano())
+	dir := filepath.Join(base, runsDirectory, "run-"+id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cacheOwnerGone(base, id, 10*time.Minute) {
+		t.Fatal("fresh record without a receipt must stay protected")
+	}
+	if !cacheOwnerGone(base, id, orphanProofRetention+time.Hour) {
+		t.Fatal("aged record without a receipt must release the cache owner")
+	}
+}
+
+func TestReclaimableOwnerRequiresRunDirectory(t *testing.T) {
+	base := t.TempDir()
+	id := fmt.Sprintf("%032x", time.Now().UnixNano())
+	probe := reclaimableOwner(base)
+	for _, age := range []time.Duration{10 * time.Minute, 2 * time.Hour, orphanProofRetention + time.Hour} {
+		if probe(id, age) {
+			t.Fatalf("record without a known run directory must stay protected at age %s", age)
+		}
+	}
+}
+
+func TestCacheTrimPreservesActiveOwnerAcrossRunRoots(t *testing.T) {
+	for _, mode := range []string{"startup", "explicit"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			otherBase := t.TempDir()
+			cacheRoot := filepath.Join(base, "cache")
+			cache, err := buildcache.Open(cacheRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := newRun(base, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer run.lock.Close()
+			if err := cache.Begin(run.id); err != nil {
+				t.Fatal(err)
+			}
+			defer cache.End(run.id)
+			record := filepath.Join(cacheRoot, "users", run.id)
+			age := orphanProofRetention + time.Hour
+			old := time.Now().Add(-age)
+			if err := os.Chtimes(record, old, old); err != nil {
+				t.Fatal(err)
+			}
+			entry := largeCacheEntry(t, base)
+			if cacheOwnerGone(base, run.id, age) {
+				t.Fatal("active owner must stay protected when its run directory is known")
+			}
+
+			if mode == "startup" {
+				result, err := cache.TrimAtStartupWithOwnerProbe(reclaimableOwner(otherBase))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.Users != 1 || result.Reaped != 0 || result.Scanned || result.Removed != 0 {
+					t.Errorf("startup trim did not preserve the active owner: %+v", result)
+				}
+			} else {
+				var output bytes.Buffer
+				if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, otherBase, &output, &output); code != 0 {
+					t.Fatalf("cache trim exit = %d: %s", code, output.String())
+				}
+				if !strings.Contains(output.String(), "may still have live owners") {
+					t.Errorf("missing safe-skip diagnostic: %s", output.String())
+				}
+			}
+			for _, path := range []string{record, entry} {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("trim removed active cache state %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
 
 func assertCacheUsers(t *testing.T, base string, want int) {
 	t.Helper()

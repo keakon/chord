@@ -50,6 +50,11 @@ func probeGroup(_, _ int, _ string) (GroupState, error) {
 	return GroupUnknown, ErrUnsupportedProcessGroup
 }
 
+// ProveGroupGone has no process groups to recheck on this platform.
+func ProveGroupGone(Receipt) (bool, error) {
+	return false, nil
+}
+
 func TerminateGroup(pid, pgid int, _ string, _ time.Duration) (Cleanup, error) {
 	return Cleanup{}, fmt.Errorf("%w: process group %d of pid %d is %s",
 		ErrUnsupportedProcessGroup, pgid, pid, GroupUnknown)

@@ -8,23 +8,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type userRecord struct {
 	BootID string `json:"boot_id,omitempty"`
 }
 
-// reapUsers removes records that provably describe dead owners. A previous
-// boot proves its owners are gone. Current, unknown, or malformed records
-// remain protected because a command may have left descendants in another
-// session. It returns how many records may still belong to live owners and how
-// many stale records were removed.
-func (c *Cache) reapUsers(bootID string) (live, reaped int, err error) {
+// ownerProbe reports whether a current-boot usage record has no live owner.
+// It receives the run id and the record age so callers with access to supervisor
+// evidence can apply a conservative retention window.
+type ownerProbe func(id string, age time.Duration) bool
+
+func (c *Cache) reapUsersWithProbe(bootID string, probe ownerProbe) (live, reaped int, err error) {
 	dir := filepath.Join(c.root, "users")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read build cache users: %w", err)
 	}
+	now := time.Now()
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
 		record, ok := readUserRecord(path)
@@ -33,6 +35,18 @@ func (c *Cache) reapUsers(bootID string) (live, reaped int, err error) {
 			continue
 		}
 		if record.BootID == bootID {
+			info, statErr := entry.Info()
+			age := time.Duration(0)
+			if statErr == nil {
+				age = now.Sub(info.ModTime())
+			}
+			if probe != nil && age > 0 && probe(entry.Name(), age) {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return live, reaped, fmt.Errorf("remove reclaimed build cache user: %w", err)
+				}
+				reaped++
+				continue
+			}
 			live++
 			continue
 		}

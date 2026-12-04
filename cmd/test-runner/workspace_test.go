@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,47 @@ import (
 	"github.com/keakon/chord/internal/externalsupervisor"
 	"github.com/keakon/chord/internal/jsonx"
 )
+
+func TestReadyRechecksUnprovenCleanupAgainstBoundIdentity(t *testing.T) {
+	cmd := exec.Command("sh", "-c", ":")
+	externalsupervisor.ConfigureProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid, pgid, token, err := externalsupervisor.ProcessIdentity(cmd)
+	if err != nil {
+		cmd.Wait()
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	run := testRun{dir: t.TempDir(), id: strings.Repeat("a", 32)}
+	receipt := externalsupervisor.Receipt{
+		Version:        2,
+		RunID:          run.id,
+		Command:        "sh",
+		ProcessStarted: true,
+		PID:            pid,
+		PGID:           pgid,
+		StartToken:     token,
+		Cleanup:        externalsupervisor.Cleanup{Note: "sample identity lookup failed"},
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.dir, run.id+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.dir, readyFile), []byte(run.id), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.ready(); err != nil {
+		t.Fatalf("ready() after group exit = %v, want the stale receipt re-proved", err)
+	}
+}
 
 func TestReadyReportsUnprovenCleanupBeforeMissingMarker(t *testing.T) {
 	run := testRun{dir: t.TempDir(), id: strings.Repeat("a", 32)}

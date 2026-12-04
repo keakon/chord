@@ -21,6 +21,10 @@ const (
 	cacheStatusCommand = "--cache-status"
 	cacheTrimCommand   = "--cache-trim"
 	cacheVolumeLow     = "Cache volume is still low on space after cleanup."
+
+	runStateReclaimable  = "reclaimable"
+	runStateNotFound     = "run directory not found"
+	orphanProofRetention = 72 * time.Hour
 )
 
 func runCacheCommand(command string, args []string, stdout, stderr io.Writer) int {
@@ -54,7 +58,7 @@ func runCacheCommandAt(command, cacheRoot, runBase string, stdout, stderr io.Wri
 	case cacheStatusCommand:
 		return reportCacheStatus(cache, runBase, stdout, stderr)
 	case cacheTrimCommand:
-		return reportCacheTrim(cache, stdout, stderr)
+		return reportCacheTrim(cache, runBase, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "usage: test-runner %s|%s [test-temp-root]\n", cacheStatusCommand, cacheTrimCommand)
 		return 2
@@ -98,8 +102,8 @@ func reportCacheStatus(cache *buildcache.Cache, runBase string, stdout, stderr i
 	return 0
 }
 
-func reportCacheTrim(cache *buildcache.Cache, stdout, stderr io.Writer) int {
-	result, err := cache.Trim()
+func reportCacheTrim(cache *buildcache.Cache, runBase string, stdout, stderr io.Writer) int {
+	result, err := cache.TrimWithOwnerProbe(reclaimableOwner(runBase))
 	if result.RegistryBusy {
 		fmt.Fprintln(stdout, "Cache trim deferred: its usage registry is busy.")
 		return 0
@@ -128,7 +132,67 @@ func reportCacheTrim(cache *buildcache.Cache, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func inspectRunState(base, id string) string {
+// reclaimableOwner requires a known run directory before reclaiming a current-boot
+// usage record. A missing directory can belong to a run in another temporary root.
+func reclaimableOwner(base string) func(string, time.Duration) bool {
+	return func(id string, age time.Duration) bool {
+		return cacheOwnerGone(base, id, age)
+	}
+}
+
+func cacheOwnerGone(base, id string, age time.Duration) bool {
+	if !externalsupervisor.ValidRunID(id) {
+		return false
+	}
+	for _, candidate := range candidateRunBases(base) {
+		root, err := filepath.Abs(filepath.Join(candidate, runsDirectory))
+		if err != nil {
+			return false
+		}
+		if err := privateDirectory(root); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			continue
+		}
+		dir := filepath.Join(root, "run-"+id)
+		if err := privateDirectory(dir); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			continue
+		}
+		lock, err := openLock(filepath.Join(dir, activeLock), syscall.O_RDONLY, syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false
+		}
+		if err != nil {
+			return false
+		}
+		lock.Close()
+		receipt, err := externalsupervisor.LoadReceipt(dir, id)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			// No receipt means the supervisor never recorded this run, so no
+			// process identity can be probed at all. Only an aged record whose
+			// active lock is free is released, and never a fresh one.
+			return age > orphanProofRetention
+		}
+		if err := (&testRun{dir: dir, id: id}).ready(); err == nil {
+			return true
+		}
+		if age <= orphanProofRetention {
+			return false
+		}
+		proven, err := externalsupervisor.ProveGroupGone(receipt)
+		return err == nil && proven
+	}
+	return false
+}
+
+func candidateRunBases(base string) []string {
 	// The read-only resolver reports the RAM candidate even when this run
 	// used a disk fallback. Inspect those locations without probing for writes.
 	bases := []string{base}
@@ -148,13 +212,17 @@ func inspectRunState(base, id string) string {
 			}
 		}
 	}
-	for _, candidate := range bases {
+	return bases
+}
+
+func inspectRunState(base, id string) string {
+	for _, candidate := range candidateRunBases(base) {
 		state, found := inspectRunAtBase(candidate, id)
 		if found {
 			return state
 		}
 	}
-	return "run directory not found"
+	return runStateNotFound
 }
 
 func inspectRunAtBase(base, id string) (string, bool) {
@@ -201,5 +269,5 @@ func inspectRunAtBase(base, id string) (string, bool) {
 	if err := (&testRun{dir: dir, id: id}).ready(); err != nil {
 		return "cleanup unproven: " + err.Error(), true
 	}
-	return "reclaimable", true
+	return runStateReclaimable, true
 }

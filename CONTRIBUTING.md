@@ -257,6 +257,9 @@ On macOS and Linux, usage records include the system boot identifier. Cleanup
 removes records from a different boot before checking whether the cache is idle.
 Records with a missing or unreadable boot identifier remain protected regardless
 of their age.
+Current-boot records also remain protected when their run directory cannot be
+found, regardless of age: the run may use another temporary root. Set
+`CHORD_TEST_TMPDIR` to that root when inspecting or trimming its cache records.
 Run `bash scripts/run_tests.sh --cache-status` to inspect logical cache size,
 record boot state and age, and associated run cleanup evidence. The size is
 approximate while registered or unverified users may still be writing. This

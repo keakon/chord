@@ -122,6 +122,20 @@ func resolveGroupProbe(pgid int, signalErr error, withoutSignal func(int) (Group
 	return GroupUnknown, fmt.Errorf("%w: probe process group %d: %w", ErrIdentityMismatch, pgid, signalErr)
 }
 
+// ProveGroupGone rechecks a previously unproven cleanup receipt against the
+// bound process identity. It succeeds only when that identity resolves to no
+// live members; a live pid with an unreadable group stays unproven.
+func ProveGroupGone(receipt Receipt) (bool, error) {
+	if !receipt.ProcessStarted || receipt.PID <= 0 || receipt.PGID <= 0 || receipt.StartToken == "" {
+		return false, nil
+	}
+	state, err := probeGroup(receipt.PID, receipt.PGID, receipt.StartToken)
+	if err != nil {
+		return false, err
+	}
+	return state == GroupGone, nil
+}
+
 // TerminateGroup tears the bound process group down: SIGTERM first, SIGKILL
 // after grace if members remain, and a final proof that the group is gone.
 // It refuses to signal an identity that no longer matches.

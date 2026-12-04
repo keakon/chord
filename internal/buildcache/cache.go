@@ -144,6 +144,12 @@ func (c *Cache) lock(nonblocking bool) (*os.File, error) {
 // evidence can be reaped; uncertain owners prevent eviction because Go may
 // reopen a cached path any time before the command exits.
 func (c *Cache) Trim() (Result, error) {
+	return c.TrimWithOwnerProbe(nil)
+}
+
+// TrimWithOwnerProbe applies the same idle budget as Trim, additionally
+// reaping current-boot records that the supplied evidence proves ownerless.
+func (c *Cache) TrimWithOwnerProbe(probe ownerProbe) (Result, error) {
 	lock, err := c.lock(true)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return Result{RegistryBusy: true}, nil
@@ -152,7 +158,7 @@ func (c *Cache) Trim() (Result, error) {
 		return Result{}, err
 	}
 	defer lock.Close()
-	live, reaped, err := c.reapUsers(systemBootID())
+	live, reaped, err := c.reapUsersWithProbe(systemBootID(), probe)
 	if err != nil {
 		return Result{}, err
 	}
@@ -164,17 +170,14 @@ func (c *Cache) Trim() (Result, error) {
 	return result, err
 }
 
-// TrimAtStartup reaps provably stale usage records and scans the cache only
-// when one was found or filesystem space is below the recovery margin.
-func (c *Cache) TrimAtStartup() (Result, error) {
-	return c.trimAtStartup(systemBootID())
+// TrimAtStartupWithOwnerProbe reaps provably stale usage records before an
+// idle scan, including current-boot records that the supplied evidence proves
+// ownerless.
+func (c *Cache) TrimAtStartupWithOwnerProbe(owner ownerProbe) (Result, error) {
+	return c.trimAtStartupWithOwnerProbe(systemBootID(), readFilesystemSpace, owner)
 }
 
-func (c *Cache) trimAtStartup(bootID string) (Result, error) {
-	return c.trimAtStartupWithProbe(bootID, readFilesystemSpace)
-}
-
-func (c *Cache) trimAtStartupWithProbe(bootID string, probe spaceProbe) (Result, error) {
+func (c *Cache) trimAtStartupWithOwnerProbe(bootID string, probe spaceProbe, owner ownerProbe) (Result, error) {
 	lock, err := c.lock(true)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return Result{RegistryBusy: true}, nil
@@ -183,7 +186,7 @@ func (c *Cache) trimAtStartupWithProbe(bootID string, probe spaceProbe) (Result,
 		return Result{}, err
 	}
 	defer lock.Close()
-	live, reaped, err := c.reapUsers(bootID)
+	live, reaped, err := c.reapUsersWithProbe(bootID, owner)
 	result := Result{Users: live, Reaped: reaped}
 	if err != nil || live > 0 {
 		return result, err
