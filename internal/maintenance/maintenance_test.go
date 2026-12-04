@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/recovery"
 )
 
@@ -313,6 +315,56 @@ func TestCleanupSessionsAgeFollowsTranscriptNotDirMtime(t *testing.T) {
 	}
 	if _, err := os.Stat(staleTranscriptDir); !os.IsNotExist(err) {
 		t.Fatalf("session with stale transcript must be deleted despite fresh dir mtime err=%v", err)
+	}
+}
+
+func TestCleanupSessionsIgnoresRebuiltSummaryTimestamp(t *testing.T) {
+	loc := testLocator(t)
+	project := t.TempDir()
+	pl, err := loc.EnsureProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-72 * time.Hour)
+	sessionDir := filepath.Join(pl.ProjectSessionsDir, "20260427153042125")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, identity.MainSessionLogFilename), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(sessionDir, identity.MainSessionLogFilename), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger := analytics.NewUsageLedger(sessionDir, project)
+	event := analytics.UsageEvent{
+		AgentID:          "main",
+		Purpose:          "chat",
+		SelectedModelRef: "sample/test-model",
+		RunningModelRef:  "sample/test-model",
+		UsageRaw:         analytics.UsageSnapshot{InputTokens: 100},
+	}
+	if err := ledger.AppendEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	summaryPath := filepath.Join(sessionDir, analytics.SessionUsageSummaryFileName)
+	if err := os.Chtimes(summaryPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.AppendEvent(event); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := CleanupSessions(loc, CleanupOptions{Yes: true, OlderThan: 24 * time.Hour, Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Deleted) != 1 || res.Deleted[0].Path != sessionDir {
+		t.Fatalf("cleanup result = %#v", res)
+	}
+	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
+		t.Fatalf("session with old transcript must be deleted after summary rebuild err=%v", err)
 	}
 }
 

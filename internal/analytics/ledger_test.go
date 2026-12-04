@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 )
 
@@ -951,6 +952,70 @@ func TestLoadSessionUsageSummaryRebuildsWhenSummaryStale(t *testing.T) {
 	}
 	if rebuilt.LastEventID == staleSummary.LastEventID {
 		t.Fatalf("summary was not rebuilt; LastEventID still %q", rebuilt.LastEventID)
+	}
+}
+
+func TestUsageLedgerSummaryRebuildKeepsTimestampWithTranscript(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, identity.MainSessionLogFilename), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := NewUsageLedger(dir, "/tmp/project")
+	if err := ledger.AppendEvent(UsageEvent{
+		AgentID:          "main",
+		Purpose:          "chat",
+		SelectedModelRef: "provider-a/model-1",
+		RunningModelRef:  "provider-a/model-1",
+		UsageRaw:         UsageSnapshot{InputTokens: 100},
+	}); err != nil {
+		t.Fatalf("AppendEvent(first): %v", err)
+	}
+	before, err := ledger.Summary()
+	if err != nil {
+		t.Fatalf("Summary(first): %v", err)
+	}
+	oldTime := time.Now().Add(-72 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(dir, SessionUsageSummaryFileName), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	second := UsageEvent{
+		EventID:          "event-2",
+		AgentID:          "worker-1",
+		AgentKind:        "sub",
+		Purpose:          "chat",
+		SelectedModelRef: "provider-b/model-2",
+		UsageRaw:         UsageSnapshot{InputTokens: 200},
+	}
+	data, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "usage.jsonl"), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rebuilt, err := LoadSessionUsageSummary(dir)
+	if err != nil {
+		t.Fatalf("LoadSessionUsageSummary: %v", err)
+	}
+	if rebuilt.LastEventID == before.LastEventID {
+		t.Fatalf("summary was not rebuilt; LastEventID still %q", rebuilt.LastEventID)
+	}
+	info, err := os.Stat(filepath.Join(dir, SessionUsageSummaryFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(oldTime) {
+		t.Fatalf("summary mtime = %s, want preserved %s", info.ModTime(), oldTime)
 	}
 }
 

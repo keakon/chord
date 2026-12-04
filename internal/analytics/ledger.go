@@ -1086,10 +1086,46 @@ func (l *UsageLedger) writeSummaryLocked(summary *SessionUsageSummary) error {
 	if err := privatefs.WriteFile(l.sessionDir, tmpPath, data); err != nil {
 		return fmt.Errorf("write temp usage summary: %w", err)
 	}
+	modTime, preserve, err := l.summaryModTimeToPreserve()
+	if err != nil {
+		return fmt.Errorf("read usage summary timestamp: %w", err)
+	}
+	if preserve {
+		if err := os.Chtimes(tmpPath, modTime, modTime); err != nil {
+			return fmt.Errorf("restore usage summary timestamp: %w", err)
+		}
+	}
 	if err := os.Rename(tmpPath, l.summaryPath()); err != nil {
 		return fmt.Errorf("rename usage summary: %w", err)
 	}
 	return nil
+}
+
+// summaryModTimeToPreserve reports the existing summary timestamp when a
+// rewrite must not extend a session's activity window. A non-empty transcript
+// is the authoritative activity signal: keeping the derived summary's old mtime
+// then prevents a rebuild from making an old session look recently active.
+// Without a transcript, the summary remains the fallback activity signal and
+// its mtime must advance with the rewrite.
+func (l *UsageLedger) summaryModTimeToPreserve() (time.Time, bool, error) {
+	main, err := os.Stat(filepath.Join(l.sessionDir, identity.MainSessionLogFilename))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return time.Time{}, false, nil
+		}
+		return time.Time{}, false, err
+	}
+	if main.Size() == 0 {
+		return time.Time{}, false, nil
+	}
+	summary, err := os.Lstat(l.summaryPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return time.Time{}, false, nil
+		}
+		return time.Time{}, false, err
+	}
+	return summary.ModTime(), true, nil
 }
 
 func applyUsageEvent(summary *SessionUsageSummary, event UsageEvent) {
