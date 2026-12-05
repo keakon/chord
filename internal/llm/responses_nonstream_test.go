@@ -234,7 +234,7 @@ func TestResponsesProvider_CodexNonStreamBypassesDefaultWebSocket(t *testing.T) 
 		map[string]OAuthKeySetup{"oauth-key": {CredentialIndex: 0, AccountID: "account-test", Expires: 32503680000000}},
 		"",
 	)
-	if !provider.EffectiveResponsesWebsocket() {
+	if !provider.EffectiveResponsesWebsocket(true) {
 		t.Fatal("Codex preset should enable WebSocket by default")
 	}
 	responses, err := NewResponsesProviderWithClient(provider, server.Client(), "")

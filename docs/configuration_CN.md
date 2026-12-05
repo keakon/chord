@@ -767,8 +767,8 @@ providers:
 
 Provider 级 `compat` 是默认值；模型级 `compat` 可以覆盖单个模型。
 
-请求 override 会在 Chord 构造完协议请求后应用于 HTTP 传输。如果 Codex
-Responses provider 配置了 override，该请求会停用 WebSocket 传输并改走
+请求 override 会在 Chord 构造完协议请求后应用于 HTTP 传输。如果 Responses
+provider 配置了 override，该请求会停用 WebSocket 传输并改走
 HTTP，确保最终 JSON patch 生效。
 
 ## 项目级配置
@@ -967,6 +967,27 @@ providers:
 
 该设置适用于 chat-completions、Messages、Responses 和 Gemini Generate Content 请求。请求体 override 不能更改或重命名已选定的传输模式。hosted tool 和服务端原生工具请求保持现有流式行为。Responses 非流式请求使用 HTTP JSON，不走 WebSocket；Gemini 自动续传不能与非流式模式同时使用，组合时会报错。端点不支持所选 JSON 响应模式时会明确失败，不会静默切回流式。
 
+## Responses WebSocket 传输
+
+Codex OAuth provider（`preset: codex` 且使用 ChatGPT 登录）默认通过 WebSocket 发送流式 Responses 请求。其他 Responses provider 默认走 HTTP，需要显式开启：
+
+```yaml
+providers:
+  sample:
+    api_url: "https://example.invalid/v1/responses"
+    responses_websocket: true
+    models:
+      test-model: {}
+```
+
+Chord 会把同一 URL 的 `http`/`https` 换成 `ws`/`wss` 建立连接，并通过 `OpenAI-Beta: responses_websockets=2026-02-06` 声明使用 OpenAI 的 Responses WebSocket 模式。只对明确支持该模式的端点开启。只提供该模式的网关会用传输错误拒绝 `/v1/responses` 上的 HTTP 请求，这个开关就是用来解决这种情况的。
+
+对 API-key provider，每个 WebSocket 请求都携带与 HTTP 相同的完整请求：不使用 Codex 专用的缓存预热和 `previous_response_id` 增量链。端点接受握手后，它的应答就是最终结果：WebSocket 上返回的错误会原样上报，不会再改走 HTTP 重试。握手被 `400`、`401` 或 `403` 拒绝时请求同样直接结束；端点根本不提供升级时（例如返回 `404`），请求会改走 HTTP 重发，因此不支持 WebSocket 的端点仍可正常使用。
+
+连接会跨回合保留。端点在空闲期间关闭连接时，Chord 会重连并重发一次该请求。
+
+非流式请求、配置了 `compat.request_overrides.*` 的请求，以及 hosted tool 和服务端原生工具请求始终使用 HTTP。
+
 ## Provider 超时
 
 Provider 级超时配置都是可选项，单位为秒。省略或设为 `0` 会保持内置默认行为。
@@ -986,9 +1007,9 @@ providers:
 
 - `non_stream_timeout`：单次非流式 HTTP 请求的最长耗时，包括连接、上传、响应头和完整响应体读取。每次 retry 或 fallback 都使用独立期限。模型值覆盖 provider 值；provider 未设置时默认 10 分钟。显式 `0` 使用该默认值；负值会被忽略并产生配置诊断。正数 `response_header_timeout` 仍独立限制响应头等待；设为 `0` 或省略时，非流式请求不继承流式 header timeout 默认值。解压后超过 64 MiB 的响应会被拒绝。
 - `response_header_timeout`：从发起 HTTP 请求到收到响应头的时限，包括建连和上传。省略或设为 `0` 时，流式 HTTP 默认等 25 秒，非流式 HTTP 不额外限制。有些网关在生成结束时才发响应头；显式设置较短的值，可能让非流式长请求在 `non_stream_timeout` 之前就超时。
-- `stream_idle_timeout`：流式模型数据的最大空闲等待时间。设置后会覆盖该 provider 的普通 SSE idle timeout 和慢阶段 idle timeout，也会用于 Codex Responses WebSocket 读等待。
-- `stream_total_timeout`：单条流的墙钟上限，单位秒，从响应体开始读取时计时。设置后也用于 Codex Responses WebSocket 读等待。`0` / 省略表示不设上限（默认）：持续产出数据的流只是慢、并非故障，只由 `stream_idle_timeout` 约束。设置它可以覆盖 idle 超时兜不住的那种形态：持续以足够频率滴数据从而不断重置 idle 计时器、但永不结束的流。超时后读取以超时错误结束，走正常的 key/model 重试路径。
-- `websocket_handshake_timeout`：Responses WebSocket 握手超时，主要用于启用了该 transport 的 provider，例如 `preset: codex` 且 `responses_websocket` 生效时。
+- `stream_idle_timeout`：流式模型数据的最大空闲等待时间。设置后会覆盖该 provider 的普通 SSE idle timeout 和慢阶段 idle timeout，也会用于 Responses WebSocket 读等待。
+- `stream_total_timeout`：单条流的墙钟上限，单位秒，从响应体开始读取时计时。设置后也用于 Responses WebSocket 读等待。`0` / 省略表示不设上限（默认）：持续产出数据的流只是慢、并非故障，只由 `stream_idle_timeout` 约束。设置它可以覆盖 idle 超时兜不住的那种形态：持续以足够频率滴数据从而不断重置 idle 计时器、但永不结束的流。超时后读取以超时错误结束，走正常的 key/model 重试路径。
+- `websocket_handshake_timeout`：Responses WebSocket 握手超时，适用于使用该 transport 的 provider：`preset: codex`，或开启了 `responses_websocket` 的 provider。
 
 这些配置按 provider 生效，因此项目级 `.chord/config.yaml` 可以只覆盖某一个 provider 的超时，不影响其他 provider。它们不会改变底层固定连接默认值，例如 TCP dial 或 TLS handshake timeout。
 
@@ -1839,8 +1860,9 @@ Gemini 在 Chord 当前的 `generateContent` transport 中没有简单的逐请�
 | `proxy`       | string | 三态 — 省略（默认）继承全局 `proxy`；`""`（空字符串）强制直连并绕过代理环境变量；`http://...` / `https://...` / `socks5://...` 使用指定代理。见 [网络代理](./environment_CN.md#网络代理)。 |
 | `response_header_timeout` | int | 从开始该 provider 的流式 HTTP 请求到收到响应头的超时，单位秒，包括连接建立与请求体上传。`0` / 省略表示使用内置默认值；健康流由 `stream_idle_timeout` 约束，而不是总请求计时器。 |
 | `stream_idle_timeout` | int | 该 provider 的流式空闲超时，单位秒。`0` / 省略表示使用内置 SSE/WebSocket idle 默认值。 |
-| `stream_total_timeout` | int | 单条流的墙钟上限，单位秒，也包括 Codex Responses WebSocket 读等待。`0` / 省略表示不设上限——持续产出数据的流不会仅因耗时被截断。 |
+| `stream_total_timeout` | int | 单条流的墙钟上限，单位秒，也包括 Responses WebSocket 读等待。`0` / 省略表示不设上限——持续产出数据的流不会仅因耗时被截断。 |
 | `websocket_handshake_timeout` | int | Responses WebSocket 握手超时，单位秒。`0` / 省略表示使用内置默认值。 |
+| `responses_websocket` | bool | 通过 WebSocket 发送流式 Responses 请求。`preset: codex` 默认开启；其他 provider 仅在设为 `true` 时启用。见 [Responses WebSocket 传输](#responses-websocket-传输)。 |
 | `parallel_tool_calls` | bool | `true` — provider 级 Responses / Chat Completions 工具并行默认值；模型和变体配置会覆盖它。 |
 | `compat.responses.*` | object | 协议默认值 — provider 级 Responses 可选字段开关：`send_store`、`send_reasoning_include`、`send_tool_choice`、`send_prompt_cache_key`、`send_prompt_cache_options`、`send_prompt_cache_breakpoint`、`send_max_output_tokens`、`mcp_additional_tools`。 |
 | `compat.responses.send_prompt_cache_options` | bool | `false` — 在开启 `send_prompt_cache_breakpoint` 时允许顶层 `prompt_cache_options` 策略字段。Chord 只在需要 explicit 模式的请求中发送它；implicit 请求会省略，因为 implicit 就是 API 默认值。要与断点开关一起开启才能使用显式缓存。对接受标记但拒绝顶层字段的网关保持 `false`。 |

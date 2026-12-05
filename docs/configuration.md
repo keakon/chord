@@ -857,7 +857,7 @@ Provider-level `compat` values are defaults. A model-level `compat` block can
 override them for one model.
 
 Request overrides apply to HTTP transports after Chord has constructed the
-protocol request. Configuring them on a Codex Responses provider disables its
+protocol request. Configuring them on a Responses provider disables its
 WebSocket transport for that request so the final JSON patch can be honored.
 
 ## Project-level config
@@ -1269,6 +1269,27 @@ providers:
 
 The setting applies to chat-completions, Messages, Responses, and Gemini Generate Content requests. Request body overrides cannot change or rename the selected transport mode. Hosted-tool and server-native tool requests keep their existing streaming behavior. Responses requests configured as non-streaming use HTTP JSON instead of WebSocket; Gemini automatic continuation cannot be combined with non-streaming mode and returns an error. A provider endpoint that does not support the selected JSON response mode fails explicitly rather than silently switching back to streaming.
 
+## Responses WebSocket transport
+
+Codex OAuth providers (`preset: codex` signed in with ChatGPT) send streaming Responses requests over a WebSocket by default. Every other Responses provider stays on HTTP unless it opts in:
+
+```yaml
+providers:
+  sample:
+    api_url: "https://example.invalid/v1/responses"
+    responses_websocket: true
+    models:
+      test-model: {}
+```
+
+Chord connects to the same URL with `http`/`https` changed to `ws`/`wss` and announces OpenAI's Responses WebSocket mode with `OpenAI-Beta: responses_websockets=2026-02-06`. Enable it only for an endpoint that documents support for that mode. A gateway serving the mode exclusively rejects HTTP requests on `/v1/responses` with a transport error, which is what this setting resolves.
+
+For an API-key provider, each WebSocket request carries the full request, the same as HTTP: the Codex-only cache prewarm and `previous_response_id` chaining are not used. Once the endpoint accepts the handshake its answer is final, so an error delivered over the WebSocket is reported as is instead of being retried over HTTP. A handshake rejected with `400`, `401`, or `403` also ends the request; when the endpoint does not offer the upgrade at all (for example `404`), the request is resent over HTTP, so an endpoint without WebSocket support keeps working.
+
+The connection is kept between turns. When the endpoint closes it while idle, Chord reconnects and resends the request once.
+
+Non-streaming requests, requests with `compat.request_overrides.*`, and hosted-tool or server-native tool requests always use HTTP.
+
 ## Provider timeouts
 
 Provider-level timeout settings are optional and use seconds. Unset or `0` keeps the built-in defaults.
@@ -1288,9 +1309,9 @@ providers:
 
 - `non_stream_timeout`: maximum time for one non-streaming HTTP attempt, including connection, upload, response headers, and reading the complete response body. Retries and fallback targets get separate deadlines. The model value overrides the provider value; an unset provider setting defaults to 10 minutes. Explicit `0` selects that default, and negative values are ignored with a configuration diagnostic. A positive `response_header_timeout` remains an independent cap for receiving headers; when it is `0` or unset, non-streaming requests do not inherit the streaming header timeout default. Responses larger than 64 MiB after decompression are rejected.
 - `response_header_timeout`: time from starting an HTTP request until its response headers arrive, including connection setup and upload. Unset or `0` uses 25 seconds for streaming HTTP and adds no header deadline for non-streaming HTTP. Some gateways send headers only when generation finishes; a short explicit value can cut off a long non-streaming response before `non_stream_timeout`.
-- `stream_idle_timeout`: maximum idle time between streamed model data. When set, it overrides both the normal SSE idle timeout and slow-phase idle timeout for that provider, and it also applies to Codex Responses WebSocket reads.
-- `stream_total_timeout`: wall-clock cap in seconds for one stream, counted from when the response body starts. When set, it also applies to Codex Responses WebSocket reads. `0` / omitted keeps the default of no cap: a stream that keeps producing data is slow, not broken, and is bounded by `stream_idle_timeout` alone. Set it to bound the one shape the idle timeout cannot catch: a stream that drips data often enough to reset the idle timer but never finishes. The read fails with a timeout error so the normal key/model retry path handles it.
-- `websocket_handshake_timeout`: Responses WebSocket handshake timeout for providers using that transport, mainly `preset: codex` with `responses_websocket` enabled.
+- `stream_idle_timeout`: maximum idle time between streamed model data. When set, it overrides both the normal SSE idle timeout and slow-phase idle timeout for that provider, and it also applies to Responses WebSocket reads.
+- `stream_total_timeout`: wall-clock cap in seconds for one stream, counted from when the response body starts. When set, it also applies to Responses WebSocket reads. `0` / omitted keeps the default of no cap: a stream that keeps producing data is slow, not broken, and is bounded by `stream_idle_timeout` alone. Set it to bound the one shape the idle timeout cannot catch: a stream that drips data often enough to reset the idle timer but never finishes. The read fails with a timeout error so the normal key/model retry path handles it.
+- `websocket_handshake_timeout`: Responses WebSocket handshake timeout for providers using that transport: `preset: codex`, or a provider that enables `responses_websocket`.
 
 These settings are provider-scoped, so project-level `.chord/config.yaml` can override them for one provider without changing other providers. They do not change fixed low-level connection defaults such as dial or TLS handshake timeouts.
 
@@ -2238,8 +2259,9 @@ cached-content APIs/usage fields, not from a Chord session id header.
 | `proxy`        | string | Three-state — omitted (default) inherits the global `proxy`; `""` (empty string) forces direct connections and bypasses proxy environment variables; `http://...` / `https://...` / `socks5://...` uses that proxy. See [Network proxy](./environment.md#network-proxy). |
 | `response_header_timeout` | int | Timeout in seconds from starting a streaming HTTP request until response headers arrive, including connection setup and request-body upload. `0` / omitted uses the built-in default; healthy streams are bounded by `stream_idle_timeout`, not a total request timer. |
 | `stream_idle_timeout` | int | Stream idle timeout in seconds for this provider. `0` / omitted uses built-in SSE/WebSocket idle defaults. |
-| `stream_total_timeout` | int | Wall-clock cap in seconds for one stream, including Codex Responses WebSocket reads. `0` / omitted applies no cap — a stream that keeps producing data is never cut off by elapsed time alone. |
+| `stream_total_timeout` | int | Wall-clock cap in seconds for one stream, including Responses WebSocket reads. `0` / omitted applies no cap — a stream that keeps producing data is never cut off by elapsed time alone. |
 | `websocket_handshake_timeout` | int | Responses WebSocket handshake timeout in seconds. `0` / omitted uses the built-in default. |
+| `responses_websocket` | bool | Send streaming Responses requests over a WebSocket. On by default for `preset: codex`; any other provider uses it only when set to `true`. See [Responses WebSocket transport](#responses-websocket-transport). |
 | `supported_service_tiers` | list | Provider-level default accepted non-standard tiers for its models, e.g. `[fast, slow]` or `[fast]`. Model entries can override it. |
 | `parallel_tool_calls` | bool | `true` — Provider-level default for Responses / Chat Completions tool parallelism; model and variant values override it. |
 | `compat.responses.*` | object | protocol defaults — Provider-level optional Responses fields: `send_store`, `send_reasoning_include`, `send_tool_choice`, `send_prompt_cache_key`, `send_prompt_cache_options`, `send_prompt_cache_breakpoint`, `send_max_output_tokens`, and `mcp_additional_tools`. |

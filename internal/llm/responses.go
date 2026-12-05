@@ -440,8 +440,10 @@ func (r *ResponsesProvider) CompleteStream(
 	sessionKey := wire.sessionID
 	streaming := r.provider.IsStreaming(model) || tuning.HostedTool != nil || tuning.nativeTool != nil
 	// The WebSocket transport takes the live request struct and mutates it for
-	// incremental sends, so cached bodies only serve the plain HTTP path.
-	wsEligible := streaming && useOpenAIOAuth && r.provider != nil && r.provider.IsCodexOAuthTransport() && r.provider.EffectiveResponsesWebsocket() && requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
+	// incremental sends, so cached bodies only serve the plain HTTP path. Codex
+	// OAuth keys use it by default; an API-key provider only when it opts in with
+	// responses_websocket, and then every request carries the full input.
+	wsEligible := streaming && r.provider.EffectiveResponsesWebsocket(useOpenAIOAuth) && requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
 
 	// buildResponsesRequest converts the history and marshals the body. It is
 	// cached per target across key-rotation attempts (requestBodyReuse): the
@@ -705,7 +707,8 @@ func (r *ResponsesProvider) CompleteStream(
 		if wsComplete == nil {
 			wsComplete = r.completeStreamCodexWebSocket
 		}
-		wsResp, wsUsedIncremental, wsErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, codexWSCompleteOptions{SessionKey: sessionKey, TurnState: turnState, TurnStateIdentity: turnStateIdentity})
+		wsOpts := codexWSCompleteOptions{FullInput: !useOpenAIOAuth, SessionKey: sessionKey, TurnState: turnState, TurnStateIdentity: turnStateIdentity}
+		wsResp, wsUsedIncremental, wsErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, wsOpts)
 		if wsErr == nil {
 			r.lastTransportUsed.Store("websocket")
 			persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, wsResp, nil)
@@ -720,11 +723,22 @@ func (r *ResponsesProvider) CompleteStream(
 		if executiongate.IsPaused(wsErr) {
 			return nil, wsErr
 		}
+		// An API-key endpoint that accepted the handshake has answered: HTTP would
+		// only restate that answer, or fail with a transport error on an endpoint
+		// that serves WebSocket exclusively.
+		if isCodexWSSessionError(wsErr) && !useOpenAIOAuth {
+			log.Warnf("responses: WebSocket session failed for an API-key provider, skipping HTTP fallback error=%v model=%v", wsErr, model)
+			r.resetCodexWebSocketChain("ws_session_error")
+			persistLLMTrace(traceWriter, traceCollector, apiErrorStatusCode(wsErr), "websocket", start, nil, wsErr)
+			return nil, wsErr
+		}
 		if isCodexWSChainStateMismatch(wsErr) {
 			log.Warnf("responses: Codex WebSocket chain-state mismatch, retrying full request without previous_response_id error=%v model=%v", wsErr, model)
 			r.resetCodexWebSocketChain("ws_chain_state_mismatch")
 			restartResponseTiming(ctx)
-			retryResp, retryUsedIncremental, retryErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, codexWSCompleteOptions{SkipPrewarm: true, SessionKey: sessionKey, TurnState: turnState, TurnStateIdentity: turnStateIdentity})
+			retryOpts := wsOpts
+			retryOpts.SkipPrewarm = true
+			retryResp, retryUsedIncremental, retryErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, retryOpts)
 			if retryErr == nil {
 				r.lastTransportUsed.Store("websocket")
 				persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, retryResp, nil)
@@ -749,7 +763,9 @@ func (r *ResponsesProvider) CompleteStream(
 			log.Warnf("responses: Codex WebSocket incremental failed, retrying full request on websocket error=%v model=%v", wsErr, model)
 			r.resetCodexWebSocketChain("error_fallback")
 			restartResponseTiming(ctx)
-			wsResp, _, retryErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, codexWSCompleteOptions{SkipPrewarm: true, SessionKey: sessionKey, TurnState: turnState, TurnStateIdentity: turnStateIdentity})
+			retryOpts := wsOpts
+			retryOpts.SkipPrewarm = true
+			wsResp, _, retryErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, retryOpts)
 			if retryErr == nil {
 				r.lastTransportUsed.Store("websocket")
 				persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, wsResp, nil)
@@ -901,6 +917,14 @@ func isCodexWSChainStateMismatch(err error) bool {
 		return false
 	}
 	return apiErrMessageContainsAny(apiErr, "no tool call found for function call output", "no tool call found for custom tool call output", "previous_response_id")
+}
+
+// isCodexWSSessionError reports whether the WebSocket error comes from a session
+// the endpoint had already accepted, as opposed to a handshake that never
+// completed.
+func isCodexWSSessionError(err error) bool {
+	_, ok := errors.AsType[*codexWSSessionError](err)
+	return ok
 }
 
 // sendAndParse sends a Responses API request and parses the SSE stream.

@@ -663,10 +663,15 @@ func compatBool(v *bool, fallback bool) bool {
 }
 
 // EffectiveResponsesWebsocket returns whether the Responses WebSocket transport should be attempted
-// for this provider (preset default + provider override).
-func (p *ProviderConfig) EffectiveResponsesWebsocket() bool {
+// for a request on this provider. Codex OAuth keys follow the effective setting (preset default +
+// provider override); any other key must opt in explicitly with responses_websocket: true, because
+// third-party Responses endpoints are not assumed to support WebSocket mode.
+func (p *ProviderConfig) EffectiveResponsesWebsocket(codexOAuthKey bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !codexOAuthKey {
+		return p.responsesWebsocket != nil && *p.responsesWebsocket
+	}
 	return config.EffectiveResponsesWebsocket(p.preset, p.responsesWebsocket)
 }
 

@@ -44,6 +44,7 @@
 - 新增 Linux 与 macOS 安装脚本：`curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash` 会下载最新发布版二进制、按发布页的 SHA256SUMS 校验，并安装到 `/usr/local/bin`；校验和不一致即中止安装。脚本仅在需要写入安装目录时请求 `sudo`，且不会改动你的 shell 配置文件；`--version` 可固定版本，`--install-dir` 可指定安装目录。
 - stdio MCP server 可在恢复时懒连接：设置 `startup: deferred`（默认 `eager`）后，空闲回收或会话切换恢复时 Chord 不再立即拉起进程，而是让其带着进程内缓存的工具目录休眠——缓存工具保持注册可用，首次实际调用才连接 server（并发首调共用一次连接）后执行。缓存有效期 30 分钟，且仅在 `command`、`args`、`env`、`allowed_tools` 完全一致时有效；缓存缺失、过期或不一致、冷启动、手动启用以及非 stdio server 始终立即连接。唤醒失败时该工具调用按「请求未发送」收口。休眠期间真实目录发生变化时，唤醒后会刷新 schema，基于过期 schema 的调用会以可恢复的目录变更错误失败。`chord doctor mcp` 显示每个 server 的实际 startup 模式。
 - 全屏图片查看器新增复制功能：按 `y`（或在支持转发该按键的终端中按 `Cmd+C`）可将当前图片按原始分辨率以 PNG 格式复制到系统剪贴板，复制后保持查看器打开。
+- 使用 API key 鉴权的 Responses provider 可通过 WebSocket 发送流式请求：在 provider 上设置 `responses_websocket: true`。Chord 会通过 `ws`/`wss` 连接同一 URL 并声明使用 OpenAI 的 Responses WebSocket 模式，只提供该模式的网关因此可用。每个请求携带与 HTTP 相同的完整请求；端点接受握手后，其应答即为最终结果。端点在空闲期间关闭连接时，Chord 会重连并重发一次请求。`preset: codex` 的行为不变。
 
 ### 改进
 
