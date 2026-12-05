@@ -23,12 +23,18 @@ func TestResponsesProvider_WebsocketFollowsCodexDefaultOrAPIKeyOptIn(t *testing.
 		name         string
 		preset       string
 		optIn        *bool
+		compat       *config.ResponsesCompatConfig
+		official     bool
 		wantWS       bool
 		wantFullCall bool
+		wantPrewarm  bool
 	}{
 		{name: "api key unset"},
 		{name: "api key disabled", optIn: new(false)},
 		{name: "api key opted in", optIn: new(true), wantWS: true, wantFullCall: true},
+		{name: "official api key opted in", optIn: new(true), official: true, wantWS: true},
+		{name: "official api key disables incremental", optIn: new(true), official: true, compat: &config.ResponsesCompatConfig{WebsocketIncremental: new(false)}, wantWS: true, wantFullCall: true},
+		{name: "gateway explicitly supports incremental and prewarm", optIn: new(true), compat: &config.ResponsesCompatConfig{WebsocketIncremental: new(true), WebsocketPrewarm: new(true)}, wantWS: true, wantPrewarm: true},
 		{name: "codex preset api key unset", preset: config.ProviderPresetCodex},
 		{name: "codex preset api key opted in", preset: config.ProviderPresetCodex, optIn: new(true), wantWS: true, wantFullCall: true},
 	} {
@@ -42,10 +48,15 @@ func TestResponsesProvider_WebsocketFollowsCodexDefaultOrAPIKeyOptIn(t *testing.
 			}))
 			defer server.Close()
 
+			apiURL := server.URL + "/v1/responses"
+			if tc.official {
+				apiURL = "https://api.openai.com/v1/responses" // The WebSocket test seam does not dial this URL.
+			}
 			provider := NewProviderConfig("relay", config.ProviderConfig{
 				Type:               config.ProviderTypeResponses,
 				Preset:             tc.preset,
-				APIURL:             server.URL + "/v1/responses",
+				APIURL:             apiURL,
+				Compat:             &config.ProviderCompatConfig{Responses: tc.compat},
 				ResponsesWebsocket: tc.optIn,
 				Models:             map[string]config.ModelConfig{"sample/test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}}},
 			}, []string{"relay-key"})
@@ -76,6 +87,9 @@ func TestResponsesProvider_WebsocketFollowsCodexDefaultOrAPIKeyOptIn(t *testing.
 			}
 			if gotOpts.FullInput != tc.wantFullCall {
 				t.Fatalf("FullInput = %v, want %v", gotOpts.FullInput, tc.wantFullCall)
+			}
+			if tc.wantWS && gotOpts.SkipPrewarm == tc.wantPrewarm {
+				t.Fatalf("SkipPrewarm = %v, want %v", gotOpts.SkipPrewarm, !tc.wantPrewarm)
 			}
 		})
 	}
@@ -304,50 +318,35 @@ func TestResponsesProvider_APIKeyWebsocketEndpointOutcomes(t *testing.T) {
 	}
 }
 
-func TestCompleteStreamCodexWebSocketReusedConnectionUnanswered(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		fullInput   bool
-		wantConns   int32
-		wantID      string
-		wantSession bool
-	}{
-		{name: "full input reconnects", fullInput: true, wantConns: 2, wantID: "resp-2"},
-		{name: "chained requests keep the failure", wantConns: 1, wantSession: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestResponsesWebSocketReconnectsAfterObservedIdleClose(t *testing.T) {
+	for _, fullInput := range []bool{true, false} {
+		t.Run(fmt.Sprintf("full_input_%t", fullInput), func(t *testing.T) {
 			var conns atomic.Int32
 			requests := make(chan map[string]any, 4)
+			pong := make(chan string, 1)
 			upgrader := websocket.Upgrader{}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := upgrader.Upgrade(w, r, nil)
 				if err != nil {
 					return
 				}
-				if conns.Add(1) > 1 {
-					defer conn.Close()
-					for {
-						_, raw, err := conn.ReadMessage()
-						if err != nil {
-							return
-						}
-						requests <- decodeAPIKeyWSRequest(t, raw)
-						if conn.WriteMessage(websocket.TextMessage, []byte(apiKeyWSCompleted("resp-2"))) != nil {
-							return
-						}
-					}
-				}
-				// The first connection answers one request, then the peer drops it
-				// without a close frame, as a proxy's idle timeout does.
+				defer conn.Close()
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				n := conns.Add(1)
 				_, raw, err := conn.ReadMessage()
 				if err != nil {
 					return
 				}
 				requests <- decodeAPIKeyWSRequest(t, raw)
-				if conn.WriteMessage(websocket.TextMessage, []byte(apiKeyWSCompleted("resp-1"))) != nil {
+				if conn.WriteMessage(websocket.TextMessage, []byte(apiKeyWSCompleted(fmt.Sprintf("resp-%d", n)))) != nil || n != 1 {
 					return
 				}
-				_ = conn.UnderlyingConn().Close()
+				conn.SetPongHandler(func(data string) error {
+					pong <- data
+					return conn.UnderlyingConn().Close()
+				})
+				_ = conn.WriteControl(websocket.PingMessage, []byte("idle"), time.Now().Add(time.Second))
+				_, _, _ = conn.ReadMessage()
 			}))
 			defer srv.Close()
 
@@ -362,37 +361,37 @@ func TestCompleteStreamCodexWebSocketReusedConnectionUnanswered(t *testing.T) {
 					connecting++
 				}
 			}
-			opts := codexWSCompleteOptions{SkipPrewarm: true, FullInput: tc.fullInput}
+			opts := codexWSCompleteOptions{SkipPrewarm: true, FullInput: fullInput}
 			if _, _, err := r.completeStreamCodexWebSocket(ctx, srv.URL+"/v1/responses", "relay-key", "sample/test-model",
 				testCodexWSResponsesRequest("sample/test-model", input), input, cb, time.Now(), opts); err != nil {
 				t.Fatalf("first completeStreamCodexWebSocket: %v", err)
 			}
+			select {
+			case data := <-pong:
+				if data != "idle" {
+					t.Fatalf("pong = %q, want idle", data)
+				}
+			case <-ctx.Done():
+				t.Fatal("no pong on the idle connection")
+			}
+			select {
+			case <-r.codexWSConn.done:
+			case <-ctx.Done():
+				t.Fatal("read loop did not observe the idle close")
+			}
 			resp, incremental, err := r.completeStreamCodexWebSocket(ctx, srv.URL+"/v1/responses", "relay-key", "sample/test-model",
 				testCodexWSResponsesRequest("sample/test-model", input), input, cb, time.Now(), opts)
-
-			if isCodexWSSessionError(err) != tc.wantSession {
-				t.Fatalf("session error = %v (err = %v), want %v", isCodexWSSessionError(err), err, tc.wantSession)
-			}
-			if conns.Load() != tc.wantConns {
-				t.Fatalf("connections = %d, want %d", conns.Load(), tc.wantConns)
-			}
-			if tc.wantSession {
-				if r.codexWSConn != nil {
-					t.Fatalf("connection kept after the failure, want it closed without a retry")
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("second completeStreamCodexWebSocket: %v", err)
 			}
-			if resp.ProviderResponseID != tc.wantID || incremental || r.codexWSConn == nil {
-				t.Fatalf("response = %q, incremental = %v, live connection = %v; want %q on the reconnected socket", resp.ProviderResponseID, incremental, r.codexWSConn != nil, tc.wantID)
+			if resp.ProviderResponseID != "resp-2" || incremental || conns.Load() != 2 {
+				t.Fatalf("response = %q, incremental = %v, connections = %d; want a full request on a new connection", resp.ProviderResponseID, incremental, conns.Load())
 			}
 			if connecting != 2 {
 				t.Fatalf("connecting statuses = %d, want 2: one per dial", connecting)
 			}
 			if len(requests) != 2 {
-				t.Fatalf("captured %d requests, want the dropped request and its resend", len(requests))
+				t.Fatalf("captured %d requests, want one per completion", len(requests))
 			}
 			for range 2 {
 				assertCodexWSFullInputWithoutPreviousResponseID(t, <-requests, 1)

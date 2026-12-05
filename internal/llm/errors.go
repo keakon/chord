@@ -731,6 +731,9 @@ func isInterruptedStreamError(err error) bool {
 	if _, ok := errors.AsType[*InterruptedResponseError](err); ok {
 		return true
 	}
+	if _, unknown := errors.AsType[*codexWSOutcomeUnknownError](err); unknown {
+		return true
+	}
 	if IsContextLengthExceeded(err) || isReasoningReplayRejection(err) {
 		return false
 	}

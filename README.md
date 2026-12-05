@@ -121,7 +121,7 @@ Press <kbd>Esc</kbd> to enter Normal mode, then press <kbd>q</kbd> twice within 
 
 - [Quickstart](./docs/quickstart.md): install, connect a model, and complete your first task
 - [Usage](./docs/usage.md): everyday controls, session recovery and takeover, long tasks, and parallel work
-- [Model configuration](./docs/model-configs.md) · [Configuration examples](./docs/examples/index.md): connect models or custom gateways
+- [Model configuration](./docs/model-configs.md) · [Configuration examples](./docs/examples/index.md): connect models or custom gateways, including [Responses over WebSocket](./docs/configuration.md#responses-websocket-transport)
 - [Model diagnostics](./docs/cli.md#chord-doctor-models): test model connections and compare configured names with those reported by the endpoint
 - [Permissions & Safety](./docs/permissions-and-safety.md): choose which actions need approval and review project configuration changes
 - [Customization](./docs/customization.md): configure multiple agents, [load edited skills](./docs/customization.md#explicit-loads), set up [code diagnostics and Python environment discovery](./docs/customization.md#lsp), and connect external tools

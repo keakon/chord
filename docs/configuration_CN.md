@@ -982,9 +982,17 @@ providers:
 
 Chord 会把同一 URL 的 `http`/`https` 换成 `ws`/`wss` 建立连接，并通过 `OpenAI-Beta: responses_websockets=2026-02-06` 声明使用 OpenAI 的 Responses WebSocket 模式。只对明确支持该模式的端点开启。只提供该模式的网关会用传输错误拒绝 `/v1/responses` 上的 HTTP 请求，这个开关就是用来解决这种情况的。
 
-对 API-key provider，每个 WebSocket 请求都携带与 HTTP 相同的完整请求：不使用 Codex 专用的缓存预热和 `previous_response_id` 增量链。端点接受握手后，它的应答就是最终结果：WebSocket 上返回的错误会原样上报，不会再改走 HTTP 重试。握手被 `400`、`401` 或 `403` 拒绝时请求同样直接结束；端点根本不提供升级时（例如返回 `404`），请求会改走 HTTP 重发，因此不支持 WebSocket 的端点仍可正常使用。
+启用 WebSocket 后，Codex OAuth 和使用 API key 直连 `https://api.openai.com` 时默认用 `previous_response_id` 续链。其他 API-key 端点默认发送完整输入；确认网关会在连接内保留响应并处理 `previous_response_id` 后，可设置 `compat.responses.websocket_incremental: true`。如果网关静默忽略这个字段，仅凭新条目无法还原对话。将此项设为 `false` 可始终发送完整输入。
 
-连接会跨回合保留。端点在空闲期间关闭连接时，Chord 会重连并重发一次该请求。
+当前输入延续上次的请求和输出，且其他请求参数仍匹配时，Chord 只发送新增条目。请求级剪裁照常运行；如果剪裁改写了前缀，Chord 会省略 `previous_response_id`，发送剪裁后的完整输入。服务端明确拒绝上一个响应 ID 时，Chord 会在新连接上尝试一次完整输入。如果端点明确表示不支持 `previous_response_id`，该 provider 会在本次运行中对相同端点和模型改用完整输入。
+
+`compat.responses.websocket_prewarm` 控制是否在新建的增量连接上先发送一次 `generate: false`。Codex OAuth 默认开启，API-key provider 默认关闭。请只对确认会处理 `generate: false` 的端点开启；关闭增量时此项无效。这两个兼容设置都可以写在 provider 下，也可以由单个模型覆盖。
+
+如果断连、超时或无明确拒绝信号的服务端错误导致预热结果未知，Chord 会重新建连，跳过预热并发送真实请求的完整输入。这会用掉本次请求唯一一次恢复机会；取消请求会停止恢复。
+
+Chord 会跨回合保留连接，在发送前发现空闲连接已断开时重新建连。如果服务端明确因连接到期拒绝请求，Chord 会在新连接上尝试一次完整输入。真实请求开始发送后发生断流或超时时，请求结果可能未知；Chord 会报告失败，不会原样重发或改走 HTTP。
+
+端点不提供升级（例如返回 `404`），或请求超过握手声明的消息大小上限时，Chord 可以在未提交 WebSocket 请求的情况下改走 HTTP。握手返回 `400`、`401`、`403` 等错误时不会改走 HTTP 重试。
 
 非流式请求、配置了 `compat.request_overrides.*` 的请求，以及 hosted tool 和服务端原生工具请求始终使用 HTTP。
 

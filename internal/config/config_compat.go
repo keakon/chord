@@ -146,6 +146,13 @@ type ResponsesCompatConfig struct {
 	// input[type="additional_tools"] at their conversation anchor instead of
 	// the top-level tools array. Default false: compatible gateways must opt in.
 	MCPAdditionalTools *bool `json:"mcp_additional_tools,omitzero" yaml:"mcp_additional_tools,omitempty"`
+	// WebsocketPrewarm sends generate=false on a fresh connection with
+	// incremental input enabled. Only Codex OAuth defaults to prewarming.
+	WebsocketPrewarm *bool `json:"websocket_prewarm,omitzero" yaml:"websocket_prewarm,omitempty"`
+	// WebsocketIncremental sends only new input when it extends the previous
+	// response on this connection. Codex OAuth and the official OpenAI API
+	// default to incremental input; other API-key endpoints must opt in.
+	WebsocketIncremental *bool `json:"websocket_incremental,omitzero" yaml:"websocket_incremental,omitempty"`
 }
 
 // HostedToolConfig is one entry in the top-level hosted_tools catalog: the

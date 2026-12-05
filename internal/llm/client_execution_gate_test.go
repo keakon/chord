@@ -229,10 +229,10 @@ func TestWebSocketFreezePreservesResponseAndRejectsNextWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	r := &ResponsesProvider{codexWSConn: conn}
+	r := &ResponsesProvider{codexWSConn: newCodexWSConnection(conn, 0)}
+	defer r.resetCodexWebSocketChain("test_finished")
 	ctx := executiongate.WithContext(t.Context(), &gate, "task")
-	env := codexWSResponseCreate{Type: "response.create", Model: "test-model"}
+	env := responsesRequest{Type: codexWSCreateEvent, Model: "test-model"}
 	resp, _, err := r.codexWSExecuteRequestLocked(ctx, "key", "test-model", env, nil, false, time.Now(), true, nil, "", false)
 	if err != nil || resp == nil || resp.ProviderResponseID != "response-1" || resp.ReportedModel != "sample/reported" {
 		t.Fatalf("resp=%+v err=%v", resp, err)

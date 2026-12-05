@@ -121,7 +121,7 @@ chord
 
 - [快速开始](./docs/quickstart_CN.md)：安装、接入模型，完成第一个任务
 - [使用指南](./docs/usage_CN.md)：日常操作、恢复和接管会话、长任务和并行工作
-- [模型配置](./docs/model-configs_CN.md) · [配置示例](./docs/examples/index_CN.md)：接入模型或自定义网关
+- [模型配置](./docs/model-configs_CN.md) · [配置示例](./docs/examples/index_CN.md)：接入模型或自定义网关，包括 [Responses WebSocket 传输](./docs/configuration_CN.md#responses-websocket-传输)
 - [模型诊断](./docs/cli_CN.md#chord-doctor-models)：测试模型连接，对照配置的模型名和服务端返回的模型名
 - [权限与安全](./docs/permissions-and-safety_CN.md)：决定哪些操作需要确认，审查项目配置改动
 - [扩展与定制](./docs/customization_CN.md)：配置多 Agent、[加载改过的技能](./docs/customization_CN.md#自己加载-skill)、设置[代码诊断和 Python 环境发现](./docs/customization_CN.md#lsp)及接入外部工具

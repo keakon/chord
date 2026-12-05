@@ -418,6 +418,8 @@ providers:
         send_reasoning_include: false
         send_max_output_tokens: true
         mcp_additional_tools: true
+        websocket_prewarm: false
+        websocket_incremental: false
       chat_completions:
         send_stream_options: false
         infer_finish_reason: true
@@ -434,6 +436,7 @@ providers:
         compat:
           responses:
             mcp_additional_tools: false
+            websocket_incremental: true
           chat_completions:
             mcp_system_tools_message: false
 `
@@ -501,6 +504,13 @@ providers:
 	}
 	if model.Compat.ChatCompletions == nil || model.Compat.ChatCompletions.MCPSystemToolsMessage == nil || *model.Compat.ChatCompletions.MCPSystemToolsMessage {
 		t.Fatalf("model chat compat = %#v, want explicit false", model.Compat)
+	}
+	merged, sources := ResolveResponsesCompat("", "gpt-5.5", model, prov.Compat)
+	if merged.WebsocketPrewarm == nil || *merged.WebsocketPrewarm || sources["websocket_prewarm"] != "provider" {
+		t.Fatalf("websocket_prewarm = %v from %q, want false from provider", merged.WebsocketPrewarm, sources["websocket_prewarm"])
+	}
+	if merged.WebsocketIncremental == nil || !*merged.WebsocketIncremental || sources["websocket_incremental"] != "model" {
+		t.Fatalf("websocket_incremental = %v from %q, want true from model", merged.WebsocketIncremental, sources["websocket_incremental"])
 	}
 }
 

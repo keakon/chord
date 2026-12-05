@@ -1,15 +1,16 @@
 package llm
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/keakon/golog/log"
 	"golang.org/x/net/proxy"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/executiongate"
 	"github.com/keakon/chord/internal/httpheader"
 	"github.com/keakon/chord/internal/jsonx"
@@ -24,25 +26,26 @@ import (
 	"github.com/keakon/chord/internal/ratelimit"
 )
 
-const codexResponsesWebsocketsBeta = "responses_websockets=2026-02-06"
-
 const (
-	codexWSRouteIdentityChanged = "route_identity_changed"
-	codexWSIdleTimeout          = 90 * time.Second
-	codexWSHandshakeTimeout     = 45 * time.Second
+	codexResponsesWebsocketsBeta = "responses_websockets=2026-02-06"
+	codexWSMaxMessageBytesHeader = "X-Codex-Websocket-Max-Message-Bytes"
+	codexWSConnectionLimitCode   = "websocket_connection_limit_reached"
+	codexWSMissingResponseCode   = "previous_response_not_found"
+	codexWSPreviousResponseParam = "previous_response_id"
+	codexWSGenerateParam         = "generate"
+	codexWSCreateEvent           = "response.create"
+	codexWSRouteIdentityChanged  = "route_identity_changed"
+	codexWSIdleTimeout           = 90 * time.Second
+	codexWSHandshakeTimeout      = 45 * time.Second
 )
 
 var errCodexWSInvalidEventJSON = errors.New("codex ws invalid event json")
+var errCodexWSMessageTooLarge = errors.New("responses WebSocket request exceeds the endpoint's message size limit")
 
-// errCodexWSNoConnection reports a read attempt without an active WebSocket.
-// The connection field is cleared by codexWSCloseConnUnlocked (cancel, idle
-// timeout, reset from another goroutine), so a reader must never assume it is
-// still set when it starts.
 var errCodexWSNoConnection = errors.New("codex ws: no active connection")
 
 // codexWSSessionError marks a failure raised after the endpoint accepted the
-// WebSocket handshake. Its message is the wrapped error's own; callers use the
-// type to tell an answered session from a handshake that never completed.
+// WebSocket handshake, after which the provider must not fall back to HTTP.
 type codexWSSessionError struct {
 	err error
 }
@@ -51,26 +54,52 @@ func (e *codexWSSessionError) Error() string { return e.err.Error() }
 
 func (e *codexWSSessionError) Unwrap() error { return e.err }
 
-// codexWSUnansweredError marks a request whose connection failed before the
-// endpoint delivered any frame for it, so a retry cannot duplicate output.
-type codexWSUnansweredError struct {
+// codexWSOutcomeUnknownError prevents automatic replay when a create might
+// have reached the endpoint but the client did not get a conclusive result.
+type codexWSOutcomeUnknownError struct {
 	err error
 }
 
-func (e *codexWSUnansweredError) Error() string { return e.err.Error() }
+func (e *codexWSOutcomeUnknownError) Error() string {
+	return "Responses WebSocket request outcome unknown: " + e.err.Error()
+}
 
-func (e *codexWSUnansweredError) Unwrap() error { return e.err }
+func (e *codexWSOutcomeUnknownError) Unwrap() error { return e.err }
+
+type codexWSRecoveryExhaustedError struct {
+	err error
+}
+
+func (e *codexWSRecoveryExhaustedError) Error() string {
+	return "Responses WebSocket recovery exhausted: " + e.err.Error()
+}
+
+func (e *codexWSRecoveryExhaustedError) Unwrap() error { return e.err }
+
+// IsTerminalResponsesWebSocketError reports that automatic replay must stop
+// because the request outcome is unknown or the recovery was already tried.
+func IsTerminalResponsesWebSocketError(err error) bool {
+	if _, unknown := errors.AsType[*codexWSOutcomeUnknownError](err); unknown {
+		return true
+	}
+	_, exhausted := errors.AsType[*codexWSRecoveryExhaustedError](err)
+	return exhausted
+}
+
+type codexWSModelRoute struct {
+	apiURL string
+	model  string
+}
 
 // parseCodexWebSocketErrorJSON extracts an APIError (and optional Codex rate-limit headers) from a
 // WebSocket text frame with type "error", matching ChatGPT/Codex Responses WebSocket payloads.
 // Returns nil, nil when the body is not a structured API error.
 func parseCodexWebSocketErrorJSON(msg []byte) (*APIError, http.Header) {
 	var frame struct {
-		Status int `json:"status"`
-		Error  struct {
-			Code            string `json:"code"`
-			Type            string `json:"type"`
-			Message         string `json:"message"`
+		Status     int `json:"status"`
+		StatusCode int `json:"status_code"`
+		Error      struct {
+			responsesProviderError
 			ResetsInSeconds *int64 `json:"resets_in_seconds"`
 		} `json:"error"`
 		Headers json.RawMessage `json:"headers"`
@@ -79,21 +108,23 @@ func parseCodexWebSocketErrorJSON(msg []byte) (*APIError, http.Header) {
 		return nil, nil
 	}
 	msgText := strings.TrimSpace(frame.Error.Message)
-	if msgText == "" {
+	if msgText == "" && frame.Error.Code == "" && frame.Error.Type == "" {
 		return nil, nil
 	}
+	status := cmp.Or(frame.Status, frame.StatusCode)
 	apiErr := &APIError{
-		StatusCode: frame.Status,
+		StatusCode: status,
 		Origin:     APIErrorOriginWebSocketEvent,
 		Message:    msgText,
 		Code:       cmp.Or(frame.Error.Code, frame.Error.Type),
 		Type:       frame.Error.Type,
+		Param:      frame.Error.Param,
 	}
-	if frame.Status == http.StatusTooManyRequests && frame.Error.ResetsInSeconds != nil && *frame.Error.ResetsInSeconds > 0 {
+	if status == http.StatusTooManyRequests && frame.Error.ResetsInSeconds != nil && *frame.Error.ResetsInSeconds > 0 {
 		apiErr.RetryAfter = durationFromPositiveSecondsClamped(*frame.Error.ResetsInSeconds, 0)
 	}
 	h := responseErrorHeaders(frame.Headers)
-	if delay, ok := httpheader.ParseRetryAfter(h.Get("Retry-After")); ok {
+	if delay, ok := httpheader.ParseRetryAfter(cmp.Or(h.Get("Retry-After"), responseErrorHeaders(frame.Error.Headers).Get("Retry-After"))); ok {
 		apiErr.RetryAfter = delay
 	}
 	if len(h) == 0 {
@@ -102,37 +133,84 @@ func parseCodexWebSocketErrorJSON(msg []byte) (*APIError, http.Header) {
 	return apiErr, h
 }
 
-// codexWSResponseCreate is the flat JSON envelope sent as the first WebSocket
-// text frame. It reuses the same Responses request fields as HTTP; the Codex
-// preset difference here is the WebSocket transport and incremental state, not
-// a different base request shape.
-type codexWSResponseCreate struct {
-	Type              string               `json:"type"`
-	Model             string               `json:"model"`
-	Input             []responsesInputItem `json:"input"`
-	Tools             []responsesTool      `json:"tools"`
-	ToolChoice        string               `json:"tool_choice,omitempty"`
-	ParallelToolCalls *bool                `json:"parallel_tool_calls,omitzero"`
-	Store             bool                 `json:"store"`
-	Generate          *bool                `json:"generate,omitzero"`
-	Stream            bool                 `json:"stream"`
-	// Responses clients always send include as an array; encrypted reasoning is
-	// requested only when the request carries a reasoning block.
-	Include            []string               `json:"include"`
-	PromptCacheOptions *responsesCacheControl `json:"prompt_cache_options,omitzero"`
-	PromptCacheKey     string                 `json:"prompt_cache_key,omitempty"`
-	PreviousResponseID string                 `json:"previous_response_id,omitempty"`
-	Reasoning          *reasoningConfig       `json:"reasoning,omitzero"`
-	Text               *textConfig            `json:"text,omitzero"`
-	ClientMetadata     map[string]string      `json:"client_metadata,omitempty"`
+func isOfficialOpenAIResponsesURL(apiURL string) bool {
+	u, err := url.Parse(apiURL)
+	return err == nil && u.Scheme == "https" && u.User == nil && strings.EqualFold(u.Hostname(), "api.openai.com") &&
+		(u.Port() == "" || u.Port() == "443")
 }
 
-func (e codexWSResponseCreate) MarshalJSON() ([]byte, error) {
-	type alias codexWSResponseCreate
-	e.Input = normalizeResponsesInput(e.Input)
-	e.Tools = normalizeResponsesTools(e.Tools)
-	e.Include = normalizeResponsesInclude(e.Include)
-	return jsonx.Marshal(alias(e))
+func codexWSParameterUnsupported(err *APIError, param string) bool {
+	return err.Param == param && apiErrorSignalEquals(err, "unsupported_parameter", "unknown_parameter")
+}
+
+func codexWSCreateError(err *APIError, accepted bool) error {
+	// These structured errors describe request rejection, not an interrupted
+	// response, even when a relay emitted response.created first.
+	if IsContextLengthExceeded(err) || isReasoningReplayRejection(err) ||
+		hasStructuredRequestShapeSignal(err) ||
+		(err.StatusCode < http.StatusInternalServerError && isRequestOrParamError(err)) {
+		return err
+	}
+	if !accepted {
+		// A generic server error can arrive after generation even when the
+		// gateway did not forward response.created, so require a refusal signal
+		// before treating it as a routine error. Only structured capacity
+		// rejections prove the request was not accepted.
+		if apiErrorSignalEquals(err, codexWSConnectionLimitCode) ||
+			codexWSParameterUnsupported(err, codexWSPreviousResponseParam) ||
+			codexWSParameterUnsupported(err, codexWSGenerateParam) ||
+			isCodexWSChainStateMismatch(err) || confirmedCodexUsageLimitError(err) ||
+			codexWSStructuredCapacityRejection(err) {
+			return err
+		}
+		switch err.StatusCode {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+			return err
+		}
+	}
+	return &codexWSOutcomeUnknownError{err: err}
+}
+
+func codexWSStructuredCapacityRejection(err *APIError) bool {
+	if apiErrorSignalEquals(err,
+		"overloaded",
+		"temporarily_unavailable",
+		"server_busy",
+		"service_unavailable",
+		"concurrency_limit",
+		"concurrency_limit_reached",
+		"too_many_requests",
+		"too_many_requests_error",
+		"rate_limit",
+		"rate_limit_exceeded",
+		"resource_exhausted",
+	) {
+		return true
+	}
+	return apiErrMessageContains(err, "every provider key", "cooling down or rate limited")
+}
+
+func codexWSRecovery(err error, incremental bool) (reason string, unsupported bool) {
+	if errors.Is(err, errCodexWSNoConnection) {
+		return "peer_closed", false
+	}
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok {
+		return "", false
+	}
+	if _, unknown := errors.AsType[*codexWSOutcomeUnknownError](err); unknown {
+		return "", false
+	}
+	switch {
+	case apiErrorSignalEquals(apiErr, codexWSConnectionLimitCode):
+		return codexWSConnectionLimitCode, false
+	case incremental && codexWSParameterUnsupported(apiErr, codexWSPreviousResponseParam):
+		return "incremental_unsupported", true
+	case incremental && isCodexWSChainStateMismatch(err):
+		return "chain_state_mismatch", false
+	default:
+		return "", false
+	}
 }
 
 func responsesHTTPSBaseToWSS(httpsBase string) (string, error) {
@@ -202,7 +280,11 @@ func newResponsesWebsocketDialer(proxyURL string, handshakeTimeout time.Duration
 }
 
 func applyCodexWebSocketHeaders(h http.Header, provider *ProviderConfig, model, apiKey, sessionID string) {
-	h.Set("Authorization", "Bearer "+apiKey)
+	scheme := config.AuthSchemeBearer
+	if provider != nil && !provider.isOpenAIOAuthKey(apiKey) {
+		scheme = provider.AuthScheme()
+	}
+	applyProviderAuthHeader(h, scheme, apiKey)
 	h.Set(headerOpenAIBeta, codexResponsesWebsocketsBeta)
 	setProviderLLMUserAgent(h, provider, model)
 	h.Set(headerOriginator, codexOriginator(provider, model))
@@ -217,7 +299,7 @@ func applyCodexWebSocketHeaders(h http.Header, provider *ProviderConfig, model, 
 func (r *ResponsesProvider) codexWSCloseConnUnlocked(reason string) bool {
 	hadConn := r.codexWSConn != nil
 	if hadConn {
-		_ = r.codexWSConn.Close()
+		r.codexWSConn.close()
 		r.codexWSConn = nil
 		log.Debugf("responses codex ws: connection closed reason=%v", reason)
 	}
@@ -384,7 +466,7 @@ func (r *ResponsesProvider) codexWSExecuteRequestLocked(
 	ctx context.Context,
 	apiKey string,
 	model string,
-	env codexWSResponseCreate,
+	env responsesRequest,
 	cb StreamCallback,
 	collectDump bool,
 	start time.Time,
@@ -393,9 +475,19 @@ func (r *ResponsesProvider) codexWSExecuteRequestLocked(
 	turnStateIdentity string,
 	freeform bool,
 ) (*message.Response, codexWSOutput, error) {
+	if err := executiongate.Check(ctx); err != nil {
+		return nil, codexWSOutput{}, err
+	}
 	payload, err := jsonx.Marshal(env)
 	if err != nil {
 		return nil, codexWSOutput{}, fmt.Errorf("codex ws marshal: %w", err)
+	}
+	conn := r.codexWSConn
+	if conn == nil || conn.closed() {
+		return nil, codexWSOutput{}, errCodexWSNoConnection
+	}
+	if limit := conn.maxMessageBytes; limit > 0 && len(payload) > limit {
+		return nil, codexWSOutput{}, fmt.Errorf("%w (%d bytes, limit %d)", errCodexWSMessageTooLarge, len(payload), limit)
 	}
 	dumpWriter := r.dumpWriter.Load()
 
@@ -418,10 +510,6 @@ func (r *ResponsesProvider) codexWSExecuteRequestLocked(
 		cb(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaConnecting}})
 	}
 
-	if err := r.codexWSConn.SetWriteDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		r.codexWSCloseConnUnlocked("write_deadline")
-		return nil, codexWSOutput{}, fmt.Errorf("codex ws write deadline: %w", err)
-	}
 	if env.PreviousResponseID != "" {
 		diagnosticServerContextReuse(ctx)
 	}
@@ -432,10 +520,27 @@ func (r *ResponsesProvider) codexWSExecuteRequestLocked(
 		return nil, codexWSOutput{}, err
 	}
 	defer lease.Finish()
+	if err := streamCtx.Err(); err != nil {
+		return nil, codexWSOutput{}, websocketStreamContextError(streamCtx)
+	}
+	if conn.closed() {
+		return nil, codexWSOutput{}, errCodexWSNoConnection
+	}
+	_ = conn.conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
+	stopWriteOnCancel := context.AfterFunc(streamCtx, func() { _ = conn.conn.Close() })
+	if collectDump {
+		recordToolChoiceRequest(ctx, payload)
+		log.Debugf("responses websocket request model=%v request_bytes=%v incremental=%v", model, len(payload), env.PreviousResponseID != "")
+	}
 	markRequestSent(ctx)
-	if err := r.codexWSConn.WriteMessage(websocket.TextMessage, payload); err != nil {
+	writeErr := conn.conn.WriteMessage(websocket.TextMessage, payload)
+	stopWriteOnCancel()
+	if writeErr != nil {
 		r.codexWSCloseConnUnlocked("write_failed")
-		return nil, codexWSOutput{}, &codexWSUnansweredError{err: fmt.Errorf("codex ws write: %w", err)}
+		if streamCtx.Err() != nil {
+			writeErr = websocketStreamContextError(streamCtx)
+		}
+		return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: fmt.Errorf("codex ws write: %w", writeErr)}
 	}
 
 	waitingHeaderBytes := responseHeaderBytes(&http.Response{Header: http.Header{"Upgrade": []string{"websocket"}}})
@@ -497,6 +602,7 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 		truncated       bool
 		output          codexWSOutput
 		gotData         bool
+		accepted        bool
 	)
 
 	// Codex WS streams do not reliably emit codex.rate_limits frames for long periods.
@@ -533,20 +639,12 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 	for {
 		select {
 		case <-streamCtx.Done():
-			return nil, codexWSOutput{}, websocketStreamContextError(streamCtx)
+			return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: websocketStreamContextError(streamCtx)}
 		default:
 		}
 		msg, err := r.codexWSReadMessageWithIdleTimeoutLocked(streamCtx)
 		if err != nil {
-			if timeout, ok := errors.AsType[*StreamTotalTimeoutError](err); ok {
-				err = timeout
-			} else {
-				err = fmt.Errorf("reading websocket stream: %w", err)
-			}
-			if !gotData {
-				return nil, codexWSOutput{}, &codexWSUnansweredError{err: err}
-			}
-			return nil, codexWSOutput{}, err
+			return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: fmt.Errorf("reading websocket stream: %w", err)}
 		}
 		if cb != nil {
 			snap := progress.addMessageFrame(msg)
@@ -561,12 +659,12 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 		// Reuse the envelope's event type instead of decoding it separately.
 		eventType, eventData, err := parseResponsesEvent(msg, "", streamDiag)
 		if err != nil {
-			return nil, codexWSOutput{}, fmt.Errorf("%w: %v", errCodexWSInvalidEventJSON, err)
+			return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: fmt.Errorf("%w: %w", errCodexWSInvalidEventJSON, err)}
 		}
 		// Non-JSON frames never carried a type and were rejected before any
 		// processing; keep rejecting them instead of treating them as events.
-		if len(msg) == 0 || msg[0] != '{' {
-			return nil, codexWSOutput{}, fmt.Errorf("%w: event is not a JSON object", errCodexWSInvalidEventJSON)
+		if obj := bytes.TrimSpace(msg); len(obj) == 0 || obj[0] != '{' {
+			return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: fmt.Errorf("%w: event is not a JSON object", errCodexWSInvalidEventJSON)}
 		}
 		now := time.Now()
 		if eventType == "error" {
@@ -581,9 +679,14 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 						}
 					}
 				}
-				return nil, codexWSOutput{}, apiErr
+				return nil, codexWSOutput{}, codexWSCreateError(apiErr, accepted)
 			}
-			return nil, codexWSOutput{}, fmt.Errorf("codex ws api error: %s", string(msg))
+			apiErr, parseErr := parseResponsesProviderErrorEvent(eventType, eventData)
+			if parseErr != nil {
+				return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: fmt.Errorf("codex ws error event: %w", parseErr)}
+			}
+			apiErr.Origin = APIErrorOriginWebSocketEvent
+			return nil, codexWSOutput{}, codexWSCreateError(apiErr, accepted)
 		}
 		if eventType == "codex.rate_limits" {
 			snap := ratelimit.ParseCodexRateLimitWebSocketEvent(msg)
@@ -624,6 +727,11 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 			}
 			continue
 		}
+		if strings.HasPrefix(eventType, "response.") &&
+			eventType != "response.metadata" &&
+			eventType != "response.failed" {
+			accepted = true
+		}
 		state := responsesEventState{
 			resp:              &resp,
 			textItems:         &textItems,
@@ -641,7 +749,11 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 		}
 		outResp, _, done, err := processResponsesEventPayload(state, eventType, eventData, flushContent)
 		if err != nil {
-			return nil, codexWSOutput{}, err
+			if apiErr, ok := errors.AsType[*APIError](err); ok {
+				apiErr.Origin = APIErrorOriginWebSocketEvent
+				return nil, codexWSOutput{}, codexWSCreateError(apiErr, accepted)
+			}
+			return nil, codexWSOutput{}, &codexWSOutcomeUnknownError{err: err}
 		}
 		if done {
 			return outResp, output, nil
@@ -651,25 +763,10 @@ func (r *ResponsesProvider) codexWSReadResponseLocked(
 }
 
 func (r *ResponsesProvider) codexWSReadMessageWithIdleTimeoutLocked(streamCtx context.Context) ([]byte, error) {
-	// Capture the connection before spawning the reader: the field is cleared by
-	// codexWSCloseConnUnlocked as soon as this call returns (cancel, idle
-	// timeout) or by a reset from another goroutine, and the goroutine may not be
-	// scheduled until after that. Reading r.codexWSConn inside the goroutine
-	// would then dereference a nil *websocket.Conn (SIGSEGV in NextReader).
 	conn := r.codexWSConn
 	if conn == nil {
 		return nil, errCodexWSNoConnection
 	}
-	type readResult struct {
-		msg []byte
-		err error
-	}
-	resultCh := make(chan readResult, 1)
-	go func() {
-		_, msg, err := conn.ReadMessage()
-		resultCh <- readResult{msg: msg, err: err}
-	}()
-
 	idleTimeout := codexWSIdleTimeout
 	if r.provider != nil {
 		if d := r.provider.StreamIdleTimeout(); d > 0 {
@@ -681,13 +778,14 @@ func (r *ResponsesProvider) codexWSReadMessageWithIdleTimeoutLocked(streamCtx co
 
 	select {
 	case <-streamCtx.Done():
-		_ = conn.SetReadDeadline(time.Now())
 		return nil, websocketStreamContextError(streamCtx)
 	case <-timer.C:
-		_ = conn.SetReadDeadline(time.Now())
 		return nil, fmt.Errorf("idle timeout waiting for websocket message: no data from model for %s", idleTimeout)
-	case result := <-resultCh:
-		return result.msg, result.err
+	case frame, ok := <-conn.frames:
+		if !ok {
+			return nil, conn.readErr
+		}
+		return frame, nil
 	}
 }
 
@@ -706,9 +804,7 @@ func websocketStreamContextError(streamCtx context.Context) error {
 
 type codexWSCompleteOptions struct {
 	SkipPrewarm bool
-	// FullInput sends every request with the complete input: no prewarm and no
-	// previous_response_id chaining. Both follow Codex behavior that other
-	// endpoints are not known to support, so the request stays shaped like HTTP.
+	// FullInput disables response chaining, including the use of a warmup as a baseline.
 	FullInput         bool
 	SessionKey        string // per-request prompt-cache identity (RequestTuning.SessionKey)
 	TurnState         *ResponsesTurnState
@@ -750,12 +846,18 @@ func (r *ResponsesProvider) completeStreamCodexWebSocket(
 	// The handshake identity belongs to the connection, even when the next
 	// request sends a full input instead of extending the incremental chain.
 	sessionKey := strings.TrimSpace(opts.SessionKey)
+	route := codexWSModelRoute{apiURL: httpsURL, model: model}
+	_, incrementalUnsupported := r.codexWSNoIncremental[route]
+	fullOnly := opts.FullInput || incrementalUnsupported
 	if r.codexWSConn != nil && !r.codexWSRouteIdentityMatchesLocked(apiKey, httpsURL, model, sessionKey) {
 		r.codexWSCloseConnUnlocked(codexWSRouteIdentityChanged)
 		r.codexWSClearChainStateLocked()
 	}
 
-	reqSig := responsesRequestSignature(req)
+	var reqSig string
+	if !fullOnly {
+		reqSig = responsesRequestSignature(req)
+	}
 	freeform := shouldEmitFreeformApplyPatch(r.provider, model)
 
 	// dial opens the connection for this request. "connecting" is emitted before
@@ -785,11 +887,12 @@ func (r *ResponsesProvider) completeStreamCodexWebSocket(
 		}
 		if dialErr != nil {
 			if httpResp != nil && httpResp.StatusCode >= 400 {
-				errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPErrorBodyBytes))
-				return &APIError{
-					StatusCode: httpResp.StatusCode,
-					Message:    strings.TrimSpace(string(errBody)),
+				body, readErr := readHTTPErrorResponseBody(httpResp)
+				apiErr := parseOpenAIHTTPErrorFromBytes(httpResp.StatusCode, httpResp.Header, body)
+				if readErr != nil {
+					return httpErrorResponseReadFailure("Responses WebSocket handshake", httpResp.StatusCode, apiErr, readErr)
 				}
+				return apiErr
 			}
 			return fmt.Errorf("codex ws dial: %w", dialErr)
 		}
@@ -802,139 +905,106 @@ func (r *ResponsesProvider) completeStreamCodexWebSocket(
 				}
 			}
 		}
-		r.codexWSConn = conn
+		var maxMessageBytes int
+		if httpResp != nil {
+			if limit, err := strconv.Atoi(strings.TrimSpace(httpResp.Header.Get(codexWSMaxMessageBytesHeader))); err == nil {
+				maxMessageBytes = limit
+			}
+		}
+		r.codexWSConn = newCodexWSConnection(conn, maxMessageBytes)
+		r.codexWSStoreChainStateLocked(apiKey, httpsURL, model, sessionKey, "", 0, "", "")
 		return nil
 	}
 
-	newConnection := false
-	if r.codexWSConn == nil {
-		if err := dial(); err != nil {
-			return nil, false, err
-		}
-		newConnection = true
-	}
-
-	// keepRouteIdentity remembers who owns the connection without an incremental
-	// baseline, so the next request reuses the connection with full input.
-	keepRouteIdentity := func() {
-		r.codexWSStoreChainStateLocked(apiKey, httpsURL, model, sessionKey, "", 0, "", "")
-	}
 	advanceChain := func(resp *message.Response, output codexWSOutput) {
-		if opts.FullInput {
-			keepRouteIdentity()
-			return
-		}
-		if output.chainConflict {
-			// Keep the handshake identity so full replay can reuse the connection.
-			keepRouteIdentity()
-			log.Debug("responses codex ws baseline discarded: conflicting truncated output")
+		if fullOnly || output.chainConflict || resp.ProviderResponseID == "" {
+			r.codexWSStoreChainStateLocked(apiKey, httpsURL, model, sessionKey, "", 0, "", "")
 			return
 		}
 		_, baselineLen, baselineSig := codexWSBuildBaseline(fullInput, output.items, req.Store)
-		respID := ""
-		if resp != nil {
-			respID = resp.ProviderResponseID
-		}
-		r.codexWSStoreChainStateLocked(apiKey, httpsURL, model, sessionKey, reqSig, baselineLen, baselineSig, respID)
-		if respID == "" {
-			log.Debugf("responses: codex ws completed without response id; incremental chain not advanced model=%v", model)
-		}
+		r.codexWSStoreChainStateLocked(apiKey, httpsURL, model, sessionKey, reqSig, baselineLen, baselineSig, resp.ProviderResponseID)
 		log.Debugf("responses codex ws baseline updated model=%v baseline_len=%v output_items=%v request_signature_set=%v", model, baselineLen, len(output.items), reqSig != "")
 	}
 
-	// Match Codex behavior: prewarm the first request on a fresh websocket so the
-	// following real request can reuse previous_response_id with an empty delta.
-	if newConnection && !opts.SkipPrewarm && !opts.FullInput {
-		generate := false
-		prewarmEnv := codexWSResponseCreate{
-			Type:               "response.create",
-			Model:              req.Model,
-			Input:              fullInput,
-			Tools:              req.Tools,
-			ToolChoice:         req.ToolChoice,
-			ParallelToolCalls:  req.ParallelToolCalls,
-			Store:              req.Store,
-			Generate:           &generate,
-			Stream:             true,
-			Include:            req.Include,
-			PromptCacheKey:     req.PromptCacheKey,
-			Reasoning:          req.Reasoning,
-			Text:               req.Text,
-			ClientMetadata:     req.ClientMetadata,
-			PromptCacheOptions: req.PromptCacheOptions,
+	for retried := false; ; retried = true {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
 		}
-		prewarmResp, prewarmOutput, prewarmErr := r.codexWSExecuteRequestLocked(
-			withoutRequestDiagnostics(ctx), apiKey, model, prewarmEnv, nil, false, start, false, opts.TurnState, opts.TurnStateIdentity, freeform,
-		)
-		if prewarmErr != nil {
-			return nil, false, &codexWSSessionError{err: prewarmErr}
+		if r.codexWSConn != nil && r.codexWSConn.closed() {
+			r.codexWSCloseConnUnlocked("peer_closed")
 		}
-		advanceChain(prewarmResp, prewarmOutput)
-	}
+		env := *req
+		env.Type = codexWSCreateEvent
+		env.Input = fullInput
+		env.Stream = true
+		if r.codexWSConn == nil {
+			r.codexWSClearChainStateLocked()
+			if err := dial(); err != nil {
+				return nil, false, err
+			}
+			if !fullOnly && !opts.SkipPrewarm && !retried {
+				warmup := env
+				warmup.Generate = new(false)
+				resp, output, err := r.codexWSExecuteRequestLocked(withoutRequestDiagnostics(ctx), apiKey, model, warmup, nil, false, start, false, opts.TurnState, opts.TurnStateIdentity, freeform)
+				if err == nil {
+					advanceChain(resp, output)
+				} else if !errors.Is(err, errCodexWSMessageTooLarge) {
+					reason, _ := codexWSRecovery(err, false)
+					// The warmup disables generation; the real request has not
+					// been submitted and cannot be duplicated by this recovery.
+					if _, unknown := errors.AsType[*codexWSOutcomeUnknownError](err); unknown && ctx.Err() == nil {
+						reason = "prewarm_outcome_unknown"
+					}
+					if apiErr, ok := errors.AsType[*APIError](err); ok && !IsTerminalResponsesWebSocketError(err) &&
+						codexWSParameterUnsupported(apiErr, codexWSGenerateParam) {
+						reason = "prewarm_unsupported"
+					}
+					if reason != "" {
+						r.codexWSCloseConnUnlocked(reason)
+						continue
+					}
+					return nil, false, &codexWSSessionError{err: err}
+				}
+			}
+		}
 
-	useIncremental := false
-	var wireInput []responsesInputItem
-	var prevID string
-	ok, baselineLen, reason := false, 0, "full_input_only"
-	if !opts.FullInput {
-		ok, baselineLen, reason = r.codexWSCanUseIncrementalLocked(apiKey, httpsURL, model, sessionKey, reqSig, fullInput, true)
-	}
-	if ok {
-		useIncremental = true
-		wireInput = fullInput[baselineLen:]
-		prevID = r.codexWSLastRespID
-		log.Debugf("responses codex ws incremental decision result=%v reason=%v baseline_len=%v delta_len=%v model=%v", "hit", reason, baselineLen, len(wireInput), model)
-	} else {
-		wireInput = fullInput
-		log.Debugf("responses codex ws incremental decision result=%v reason=%v input_len=%v model=%v", "miss", reason, len(fullInput), model)
-	}
-
-	env := codexWSResponseCreate{
-		Type:               "response.create",
-		Model:              req.Model,
-		Input:              wireInput,
-		Tools:              req.Tools,
-		ToolChoice:         req.ToolChoice,
-		ParallelToolCalls:  req.ParallelToolCalls,
-		Store:              req.Store,
-		Stream:             true,
-		Include:            req.Include,
-		PromptCacheKey:     req.PromptCacheKey,
-		PreviousResponseID: prevID,
-		Reasoning:          req.Reasoning,
-		Text:               req.Text,
-		ClientMetadata:     req.ClientMetadata,
-		PromptCacheOptions: req.PromptCacheOptions,
-	}
-	// reusingConn is always true here: if we just dialed+prewarmed, the WS
-	// connection is already established; if we reused an existing connection,
-	// it was already live. Either way, "connecting" has already been emitted
-	// (either above for new connections, or was emitted on the original dial).
-	resp, output, reqErr := r.codexWSExecuteRequestLocked(
-		ctx, apiKey, model, env, cb, true, start, true, opts.TurnState, opts.TurnStateIdentity, freeform,
-	)
-	if _, unanswered := errors.AsType[*codexWSUnansweredError](reqErr); unanswered && opts.FullInput && !newConnection {
-		// A connection kept across turns can be closed while idle, and then this
-		// request never reaches the endpoint. A fresh connection carries it
-		// unchanged; without this retry the failure would end the request,
-		// because full-input requests have no HTTP fallback after the handshake.
-		log.Debugf("responses codex ws: reused connection unanswered, reconnecting error=%v model=%v", reqErr, model)
+		incremental, prefix, reason := false, 0, "full_input_only"
+		if !fullOnly && !retried {
+			incremental, prefix, reason = r.codexWSCanUseIncrementalLocked(apiKey, httpsURL, model, sessionKey, reqSig, fullInput, true)
+		}
+		if incremental {
+			env.Input = fullInput[prefix:]
+			env.PreviousResponseID = r.codexWSLastRespID
+		}
+		log.Debugf("responses websocket incremental decision used=%v reason=%v wire_items=%v full_items=%v model=%v", incremental, reason, len(env.Input), len(fullInput), model)
+		resp, output, reqErr := r.codexWSExecuteRequestLocked(ctx, apiKey, model, env, cb, true, start, true, opts.TurnState, opts.TurnStateIdentity, freeform)
+		if reqErr == nil {
+			advanceChain(resp, output)
+			return resp, incremental, nil
+		}
 		finishDiagnosticAttempt(ctx, nil, reqErr, "")
-		r.codexWSCloseConnUnlocked("reused_connection_unanswered")
-		restartResponseTiming(ctx)
-		if dialErr := dial(); dialErr != nil {
-			return nil, useIncremental, dialErr
+		if errors.Is(reqErr, errCodexWSMessageTooLarge) {
+			r.codexWSCloseConnUnlocked("message_too_large")
+			r.codexWSClearChainStateLocked()
+			return nil, incremental, reqErr
 		}
-		resp, output, reqErr = r.codexWSExecuteRequestLocked(
-			ctx, apiKey, model, env, cb, true, start, true, opts.TurnState, opts.TurnStateIdentity, freeform,
-		)
+		recovery, unsupported := codexWSRecovery(reqErr, incremental)
+		if unsupported {
+			if r.codexWSNoIncremental == nil {
+				r.codexWSNoIncremental = make(map[codexWSModelRoute]struct{})
+			}
+			r.codexWSNoIncremental[route] = struct{}{}
+			fullOnly = true
+		}
+		if recovery != "" {
+			if !retried && ctx.Err() == nil {
+				log.Debugf("responses websocket retrying with full input reason=%v model=%v", recovery, model)
+				r.codexWSCloseConnUnlocked(recovery)
+				restartResponseTiming(ctx)
+				continue
+			}
+			reqErr = &codexWSRecoveryExhaustedError{err: reqErr}
+		}
+		return nil, incremental, &codexWSSessionError{err: reqErr}
 	}
-	if reqErr != nil {
-		finishDiagnosticAttempt(ctx, resp, reqErr, "")
-		return nil, useIncremental, &codexWSSessionError{err: reqErr}
-	}
-
-	advanceChain(resp, output)
-
-	return resp, useIncremental, nil
 }

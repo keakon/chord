@@ -5,10 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -27,8 +25,8 @@ import (
 func TestCodexWSResponseCreateAlwaysSerializesIncludeArray(t *testing.T) {
 	// Codex's ResponseCreateWsRequest.include has no skip_serializing, so the field
 	// must always be present as a JSON array on the wire (empty or populated).
-	nilInclude := codexWSResponseCreate{Type: "response.create", Model: "gpt-5.5"}
-	nilJSON, err := json.Marshal(nilInclude)
+	nilInclude := responsesRequest{Type: codexWSCreateEvent, Model: "gpt-5.5"}
+	nilJSON, err := jsonx.Marshal(nilInclude)
 	if err != nil {
 		t.Fatalf("marshal nil include: %v", err)
 	}
@@ -42,8 +40,8 @@ func TestCodexWSResponseCreateAlwaysSerializesIncludeArray(t *testing.T) {
 		t.Fatalf("nil tools not serialized as []: %s", nilJSON)
 	}
 
-	empty := codexWSResponseCreate{Type: "response.create", Model: "gpt-5.5", Include: []string{}}
-	emptyJSON, err := json.Marshal(empty)
+	empty := responsesRequest{Type: codexWSCreateEvent, Model: "gpt-5.5", Include: []string{}}
+	emptyJSON, err := jsonx.Marshal(empty)
 	if err != nil {
 		t.Fatalf("marshal empty: %v", err)
 	}
@@ -51,8 +49,8 @@ func TestCodexWSResponseCreateAlwaysSerializesIncludeArray(t *testing.T) {
 		t.Fatalf("empty include not serialized as []: %s", emptyJSON)
 	}
 
-	withReasoning := codexWSResponseCreate{Type: "response.create", Model: "gpt-5.5", Include: []string{"reasoning.encrypted_content"}}
-	rJSON, err := json.Marshal(withReasoning)
+	withReasoning := responsesRequest{Type: codexWSCreateEvent, Model: "gpt-5.5", Include: []string{"reasoning.encrypted_content"}}
+	rJSON, err := jsonx.Marshal(withReasoning)
 	if err != nil {
 		t.Fatalf("marshal with reasoning: %v", err)
 	}
@@ -60,8 +58,8 @@ func TestCodexWSResponseCreateAlwaysSerializesIncludeArray(t *testing.T) {
 		t.Fatalf("include not serialized with encrypted content: %s", rJSON)
 	}
 
-	withStore := codexWSResponseCreate{Type: "response.create", Model: "gpt-5.5", Store: true}
-	storeJSON, err := json.Marshal(withStore)
+	withStore := responsesRequest{Type: codexWSCreateEvent, Model: "gpt-5.5", Store: true}
+	storeJSON, err := jsonx.Marshal(withStore)
 	if err != nil {
 		t.Fatalf("marshal with store: %v", err)
 	}
@@ -69,15 +67,15 @@ func TestCodexWSResponseCreateAlwaysSerializesIncludeArray(t *testing.T) {
 		t.Fatalf("store=true not serialized: %s", storeJSON)
 	}
 
-	withMetadata := codexWSResponseCreate{
-		Type:  "response.create",
+	withMetadata := responsesRequest{
+		Type:  codexWSCreateEvent,
 		Model: "sample/test-model",
 		ClientMetadata: map[string]string{
 			responsesClientMetadataInstallationID: "installation-123",
 			responsesClientMetadataWindowID:       "session-123:0",
 		},
 	}
-	metadataJSON, err := json.Marshal(withMetadata)
+	metadataJSON, err := jsonx.Marshal(withMetadata)
 	if err != nil {
 		t.Fatalf("marshal with client metadata: %v", err)
 	}
@@ -142,16 +140,15 @@ func TestCodexWSExecuteRequestUsesProviderTotalTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer wsConn.Close()
-
 	provider := NewProviderConfig("test", config.ProviderConfig{
 		Type: config.ProviderTypeResponses,
 	}, nil)
 	provider.streamIdleTimeout = time.Second
 	provider.streamTotalTimeout = 120 * time.Millisecond
-	r := &ResponsesProvider{provider: provider, codexWSConn: wsConn}
-	env := codexWSResponseCreate{
-		Type:   "response.create",
+	r := &ResponsesProvider{provider: provider, codexWSConn: newCodexWSConnection(wsConn, 0)}
+	defer r.resetCodexWebSocketChain("test_finished")
+	env := responsesRequest{
+		Type:   codexWSCreateEvent,
 		Model:  "sample/test-model",
 		Stream: true,
 		Input:  []responsesInputItem{{Type: "message", Role: "user", Content: "hi"}},
@@ -164,7 +161,7 @@ func TestCodexWSExecuteRequestUsesProviderTotalTimeout(t *testing.T) {
 		t.Fatalf("codexWSExecuteRequestLocked err = %v, want *StreamTotalTimeoutError", err)
 	}
 	if !timeout.Timeout() {
-		t.Fatal("StreamTotalTimeoutError must be a net.Error timeout so retry classification rotates keys")
+		t.Fatal("StreamTotalTimeoutError must remain a net.Error timeout through the outcome error")
 	}
 }
 
@@ -190,15 +187,14 @@ func TestCodexWSReadMessageUsesProviderIdleTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer wsConn.Close()
-
 	provider := NewProviderConfig("test", config.ProviderConfig{
 		Type: config.ProviderTypeResponses,
 	}, nil)
 	// The public setting is whole seconds; set the resolved deadline directly so
 	// the test exercises the read path without waiting a full second.
 	provider.streamIdleTimeout = 100 * time.Millisecond
-	r := &ResponsesProvider{provider: provider, codexWSConn: wsConn}
+	r := &ResponsesProvider{provider: provider, codexWSConn: newCodexWSConnection(wsConn, 0)}
+	defer r.resetCodexWebSocketChain("test_finished")
 	_, err = r.codexWSReadMessageWithIdleTimeoutLocked(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "no data from model for 100ms") {
 		t.Fatalf("codexWSReadMessageWithIdleTimeoutLocked err = %v, want 100ms idle timeout", err)
@@ -212,74 +208,6 @@ func TestCodexWSReadMessageWithoutConnectionReturnsError(t *testing.T) {
 	_, err := r.codexWSReadMessageWithIdleTimeoutLocked(context.Background())
 	if !errors.Is(err, errCodexWSNoConnection) {
 		t.Fatalf("codexWSReadMessageWithIdleTimeoutLocked err = %v, want %v", err, errCodexWSNoConnection)
-	}
-}
-
-type codexWSReadCompletionConn struct {
-	net.Conn
-	readDone chan struct{}
-}
-
-func (c *codexWSReadCompletionConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if c.readDone != nil {
-		close(c.readDone)
-	}
-	return n, err
-}
-
-func TestCodexWSReadMessageKeepsCapturedConnection(t *testing.T) {
-	// Keep this test serial because GOMAXPROCS changes process-wide scheduling.
-	// A cancelled context and one P favor returning before the reader starts.
-	upgrader := websocket.Upgrader{}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, _, _ = conn.ReadMessage()
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-
-	var readConn *codexWSReadCompletionConn
-	dialer := *websocket.DefaultDialer
-	dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		readConn = &codexWSReadCompletionConn{Conn: conn}
-		return readConn, nil
-	}
-	wsConn, _, err := dialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer wsConn.Close()
-	readConn.readDone = make(chan struct{})
-
-	r := &ResponsesProvider{codexWSConn: wsConn}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	_, err = r.codexWSReadMessageWithIdleTimeoutLocked(ctx)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("codexWSReadMessageWithIdleTimeoutLocked err = %v, want context.Canceled", err)
-	}
-
-	// Simulate the connection field being cleared before the reader goroutine
-	// gets scheduled; the captured connection keeps the read panic-free.
-	r.codexWSConn = nil
-	select {
-	case <-readConn.readDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("websocket reader did not finish after cancellation")
 	}
 }
 
@@ -327,7 +255,7 @@ func TestInvalidateRoutingResetsCodexWebSocketChain(t *testing.T) {
 
 func TestCodexWSCanUseIncrementalLockedRequiresMatchingRequestSignature(t *testing.T) {
 	r := &ResponsesProvider{
-		codexWSConn:       &websocket.Conn{},
+		codexWSConn:       &codexWSConnection{},
 		codexWSLastKey:    "k1",
 		codexWSLastAPIURL: "https://example.com/v1/responses",
 		codexWSLastModel:  "m1",
@@ -354,7 +282,7 @@ func TestCodexWSCanUseIncrementalLockedAllowEmptyDelta(t *testing.T) {
 		{Type: "message", Role: "user", Content: "hello"},
 	}
 	r := &ResponsesProvider{
-		codexWSConn:       &websocket.Conn{},
+		codexWSConn:       &codexWSConnection{},
 		codexWSLastKey:    "k1",
 		codexWSLastAPIURL: "https://example.com/v1/responses",
 		codexWSLastModel:  "m1",
@@ -446,7 +374,7 @@ func TestCodexWSState_KeyOrModelChangeRequiresFull(t *testing.T) {
 	}
 	newProvider := func() *ResponsesProvider {
 		r := &ResponsesProvider{
-			codexWSConn:       &websocket.Conn{},
+			codexWSConn:       &codexWSConnection{},
 			codexWSLastKey:    "k1",
 			codexWSLastAPIURL: "https://example.com/v1/responses",
 			codexWSLastModel:  "m1",
@@ -472,7 +400,7 @@ func TestCodexWSState_EndpointChangeRequiresFull(t *testing.T) {
 		{Type: "message", Role: "user", Content: "next"},
 	}
 	r := &ResponsesProvider{
-		codexWSConn:       &websocket.Conn{},
+		codexWSConn:       &codexWSConnection{},
 		codexWSLastKey:    "k1",
 		codexWSLastAPIURL: "https://example.com/v1/responses",
 		codexWSLastModel:  "m1",
@@ -489,7 +417,7 @@ func TestCodexWSState_EndpointChangeRequiresFull(t *testing.T) {
 
 func TestCodexWSState_PrefixMismatchRequiresFull(t *testing.T) {
 	r := &ResponsesProvider{
-		codexWSConn:       &websocket.Conn{},
+		codexWSConn:       &codexWSConnection{},
 		codexWSLastKey:    "k1",
 		codexWSLastAPIURL: "https://example.com/v1/responses",
 		codexWSLastModel:  "m1",
@@ -568,6 +496,42 @@ func TestParseCodexWebSocketErrorJSONPreservesUnknownStatus(t *testing.T) {
 	}
 	if !isRetriable(apiErr) {
 		t.Fatalf("status-less WebSocket provider error should remain retryable: %v", apiErr)
+	}
+}
+
+func TestCodexWSCreateErrorCapacityRejection(t *testing.T) {
+	const coolingWire = `{"type":"error","status":503,"error":{"code":"rate_limit_exceeded","message":"Every provider key this API key can reach for model \"gpt-5\" is cooling down or rate limited. Try again later."}}`
+	for _, tc := range []struct {
+		name        string
+		wire        string
+		accepted    bool
+		wantUnknown bool
+	}{
+		{"capacity rejection before acceptance", coolingWire, false, false},
+		{"generic 503 before acceptance", `{"type":"error","status":503,"error":{"message":"internal server error"}}`, false, true},
+		{"ambiguous retry advice before acceptance", `{"type":"error","status":503,"error":{"code":"server_error","message":"The upstream response was lost. Try again later."}}`, false, true},
+		{"misleading capacity substring before acceptance", `{"type":"error","status":503,"error":{"code":"not_a_rate_limit","message":"retryable"}}`, false, true},
+		{"capacity rejection after acceptance", coolingWire, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr, _ := parseCodexWebSocketErrorJSON([]byte(tc.wire))
+			if apiErr == nil || apiErr.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("parse error frame = %+v", apiErr)
+			}
+			// The HTTP path must stay retryable for these errors; the WS path
+			// only exempts an explicit capacity rejection before acceptance.
+			if !isRetriable(apiErr) {
+				t.Fatalf("isRetriable(%v) = false, want true", apiErr)
+			}
+			got := codexWSCreateError(apiErr, tc.accepted)
+			_, unknown := errors.AsType[*codexWSOutcomeUnknownError](got)
+			if unknown != tc.wantUnknown {
+				t.Fatalf("codexWSCreateError(accepted=%v) = %v, want outcome_unknown=%v", tc.accepted, got, tc.wantUnknown)
+			}
+			if !unknown && got != apiErr {
+				t.Fatalf("capacity rejection should return the original APIError, got %T", got)
+			}
+		})
 	}
 }
 
@@ -991,36 +955,21 @@ func TestCodexWSExecuteRequestLocked_StatusConnectingSkippedOnReusedConn(t *test
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
-	// Dial a real WebSocket connection.
-	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer wsConn.Close()
-
-	// The server expects one WS message then sends response.completed.
-	// We need to consume the server's upgrade first — the httptest server
-	// already handled that, but we need a fresh connection per call below
-	// since the echo server closes after one response.
-	//
-	// Instead, test both paths by dialing separate connections.
-
 	// --- Case 1: reusingConn=false → "connecting" should be emitted ---
 	wsConn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
 		t.Fatalf("dial 1: %v", err)
 	}
-	defer wsConn1.Close()
-
-	r := &ResponsesProvider{codexWSConn: wsConn1}
+	r := &ResponsesProvider{codexWSConn: newCodexWSConnection(wsConn1, 0)}
+	defer r.resetCodexWebSocketChain("test_finished")
 	var statuses1 []string
 	cb1 := func(delta message.StreamDelta) {
 		if delta.Type == "status" && delta.Status != nil {
 			statuses1 = append(statuses1, delta.Status.Type)
 		}
 	}
-	env := codexWSResponseCreate{
-		Type:   "response.create",
+	env := responsesRequest{
+		Type:   codexWSCreateEvent,
 		Model:  "sample/test-model",
 		Stream: true,
 		Input:  []responsesInputItem{{Type: "message", Role: "user", Content: "hi"}},
@@ -1049,9 +998,8 @@ func TestCodexWSExecuteRequestLocked_StatusConnectingSkippedOnReusedConn(t *test
 	if err != nil {
 		t.Fatalf("dial 2: %v", err)
 	}
-	defer wsConn2.Close()
-
-	r2 := &ResponsesProvider{codexWSConn: wsConn2}
+	r2 := &ResponsesProvider{codexWSConn: newCodexWSConnection(wsConn2, 0)}
+	defer r2.resetCodexWebSocketChain("test_finished")
 	var statuses2 []string
 	cb2 := func(delta message.StreamDelta) {
 		if delta.Type == "status" && delta.Status != nil {
@@ -1084,8 +1032,8 @@ func TestCodexWSExecuteRequestLocked_StatusConnectingSkippedOnReusedConn(t *test
 	if err != nil {
 		t.Fatalf("dial 3: %v", err)
 	}
-	defer wsConn3.Close()
-	r3 := &ResponsesProvider{codexWSConn: wsConn3}
+	r3 := &ResponsesProvider{codexWSConn: newCodexWSConnection(wsConn3, 0)}
+	defer r3.resetCodexWebSocketChain("test_finished")
 	_, _, err = r3.codexWSExecuteRequestLocked(
 		context.Background(), "test-key", "sample/test-model", env, nil, false, time.Now(), true, nil, "", false,
 	)
@@ -1103,11 +1051,10 @@ func TestCodexWSExecuteRequestLockedEmitsWaitingHeadersProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer wsConn.Close()
-
-	r := &ResponsesProvider{codexWSConn: wsConn}
-	env := codexWSResponseCreate{
-		Type:   "response.create",
+	r := &ResponsesProvider{codexWSConn: newCodexWSConnection(wsConn, 0)}
+	defer r.resetCodexWebSocketChain("test_finished")
+	env := responsesRequest{
+		Type:   codexWSCreateEvent,
 		Model:  "sample/test-model",
 		Stream: true,
 		Input:  []responsesInputItem{{Type: "message", Role: "user", Content: "hi"}},
@@ -1162,11 +1109,10 @@ func TestCodexWSExecuteRequestLockedEmitsStreamingProgressAcrossWSFrames(t *test
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer wsConn.Close()
-
-	r := &ResponsesProvider{codexWSConn: wsConn}
-	env := codexWSResponseCreate{
-		Type:   "response.create",
+	r := &ResponsesProvider{codexWSConn: newCodexWSConnection(wsConn, 0)}
+	defer r.resetCodexWebSocketChain("test_finished")
+	env := responsesRequest{
+		Type:   codexWSCreateEvent,
 		Model:  "sample/test-model",
 		Stream: true,
 		Input:  []responsesInputItem{{Type: "message", Role: "user", Content: "hi"}},
@@ -1199,113 +1145,45 @@ func TestCodexWSExecuteRequestLockedEmitsStreamingProgressAcrossWSFrames(t *test
 	}
 }
 
-// TestCompleteStreamCodexWebSocket_ConnectingBeforeDial verifies the key
-// contract fixed in the "connecting before dial" change: when
-// completeStreamCodexWebSocket needs to establish a new WS connection, it
-// must emit the "connecting" status BEFORE the potentially slow DialContext
-// call. Since completeStreamCodexWebSocket is hard to call in isolation (it
-// holds codexWSMu and does URL/proxy setup), we verify the equivalent
-// lower-level sequence using two separate WS connections for prewarm and
-// real-request (the echo server only handles one message per connection).
 func TestCompleteStreamCodexWebSocket_ConnectingBeforeDial(t *testing.T) {
-	srv := codexWSEchoServer(t)
+	connectingCount := 0
+	connecting := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-connecting:
+		default:
+			t.Error("dial started before the connecting status")
+		}
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err == nil {
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(apiKeyWSCompleted("resp-test")))
+		}
+	}))
 	defer srv.Close()
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-
 	r := &ResponsesProvider{}
-
-	// Track status events and whether "connecting" was emitted before dial.
-	var statuses []string
-	connectingBeforeDial := false
-	dialDone := false
-
-	cb := func(delta message.StreamDelta) {
-		if delta.Type == message.StreamDeltaStatus && delta.Status != nil {
-			statuses = append(statuses, delta.Status.Type)
-			if delta.Status.Type == "connecting" && !dialDone {
-				connectingBeforeDial = true
+	defer r.resetCodexWebSocketChain("test_finished")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	input := []responsesInputItem{{Type: "message", Role: "user", Content: "hello"}}
+	req := testCodexWSResponsesRequest("sample/test-model", input)
+	_, _, err := r.completeStreamCodexWebSocket(ctx, srv.URL+"/v1/responses", "test-key", req.Model, req, input, func(delta message.StreamDelta) {
+		if delta.Status != nil && delta.Status.Type == message.StatusDeltaConnecting {
+			connectingCount++
+			if connectingCount == 1 {
+				close(connecting)
 			}
 		}
-	}
-
-	// Simulate the sequence completeStreamCodexWebSocket now performs:
-	//
-	// Step 1: Emit "connecting" BEFORE dial (the fix).
-	cb(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: "connecting"}})
-
-	// Step 2: Dial (simulates DialContext in completeStreamCodexWebSocket).
-	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	}, time.Now(), codexWSCompleteOptions{FullInput: true})
 	if err != nil {
-		t.Fatalf("dial 1: %v", err)
-	}
-	dialDone = true
-	defer conn1.Close()
-
-	// Step 3: Prewarm (cb=nil, reusingConn doesn't matter).
-	r.codexWSConn = conn1
-	prewarmEnv := codexWSResponseCreate{
-		Type:   "response.create",
-		Model:  "sample/test-model",
-		Stream: true,
-		Input:  []responsesInputItem{{Type: "message", Role: "user", Content: "hi"}},
-	}
-	_, _, err = r.codexWSExecuteRequestLocked(
-		context.Background(), "test-key", "sample/test-model", prewarmEnv, nil, false, time.Now(), false, nil, "", false,
-	)
-	if err != nil {
-		t.Fatalf("prewarm: %v", err)
-	}
-
-	// Step 4: Real request on a fresh connection (echo server is
-	// one-shot, so we dial a new one — this matches the reusingConn=true
-	// contract since the connection is established before the call).
-	conn2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial 2: %v", err)
-	}
-	defer conn2.Close()
-	r.codexWSConn = conn2
-
-	env := codexWSResponseCreate{
-		Type:   "response.create",
-		Model:  "sample/test-model",
-		Stream: true,
-		Input:  []responsesInputItem{{Type: "message", Role: "user", Content: "hi"}},
-	}
-	_, _, err = r.codexWSExecuteRequestLocked(
-		context.Background(), "test-key", "sample/test-model", env, cb, false, time.Now(), true, nil, "", false,
-	)
-	if err != nil {
-		t.Fatalf("real request: %v", err)
-	}
-
-	// Verify: "connecting" was emitted before dial.
-	if !connectingBeforeDial {
-		t.Fatal("expected 'connecting' to be emitted before WS dial completed")
-	}
-
-	// Verify: "connecting" appears exactly once (the pre-dial emission).
-	// The real-request call used reusingConn=true, so it should not emit
-	// a duplicate "connecting".
-	connectingCount := 0
-	for _, s := range statuses {
-		if s == "connecting" {
-			connectingCount++
-		}
+		t.Fatal(err)
 	}
 	if connectingCount != 1 {
-		t.Fatalf("expected exactly 1 'connecting', got %d (statuses: %v)", connectingCount, statuses)
-	}
-
-	// Verify: "waiting_headers" is still emitted for the real request.
-	foundWaiting := false
-	for _, s := range statuses {
-		if s == "waiting_headers" {
-			foundWaiting = true
-		}
-	}
-	if !foundWaiting {
-		t.Fatalf("expected 'waiting_headers' in statuses, got %v", statuses)
+		t.Fatalf("connecting statuses = %d, want one", connectingCount)
 	}
 }
 

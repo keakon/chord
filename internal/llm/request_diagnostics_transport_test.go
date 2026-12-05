@@ -2,8 +2,6 @@ package llm
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -18,19 +16,14 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-func TestDiagnosticWebSocketRetryThenHTTP(t *testing.T) {
+func TestDiagnosticWebSocketChainRejectionThenFullRequest(t *testing.T) {
 	var wsCalls, httpCalls atomic.Int32
 	collector, store := diagnosticTestCollector()
 	upgrader := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !websocket.IsWebSocketUpgrade(r) {
 			httpCalls.Add(1)
-			snapshot, ok := store.Latest()
-			if !ok || snapshot.Transport != contextdiag.HTTP || snapshot.ID.Attempt != 3 || snapshot.Usage.State != contextdiag.Missing {
-				t.Errorf("HTTP submission=%+v", snapshot)
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			io.WriteString(w, `data: {"type":"response.completed","response":{"id":"http-final","status":"completed","output":[],"usage":{"input_tokens":23,"output_tokens":7}}}`+"\n\n")
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -55,13 +48,12 @@ func TestDiagnosticWebSocketRetryThenHTTP(t *testing.T) {
 				if n == 4 && request["previous_response_id"] != nil {
 					t.Error("expected full retry")
 				}
-				if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":500,"error":{"code":"server_error","message":"sample unavailable"}}`)); err != nil {
+				if n == 3 {
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status_code":503,"error":{"code":"previous_response_not_found","message":"response unavailable"}}`))
 					return
 				}
-				continue
 			}
-			response := fmt.Sprintf(`{"type":"response.completed","response":{"id":"response-%d","status":"completed","output":[],"usage":{"input_tokens":5,"output_tokens":2}}}`, n)
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(response)); err != nil {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(apiKeyWSCompleted("resp-ws"))); err != nil {
 				return
 			}
 		}
@@ -92,11 +84,11 @@ func TestDiagnosticWebSocketRetryThenHTTP(t *testing.T) {
 				t.Fatalf("prewarm counted as request: %+v", snapshot)
 			}
 			messages = append(messages, message.Message{Role: message.RoleUser, Content: "Second request"})
-		} else if snapshot.ID.Attempt != 3 || snapshot.Usage.FullInput != 23 || snapshot.Usage.Output != 7 || resp.ProviderResponseID != "http-final" {
+		} else if snapshot.ID.Attempt != 2 || snapshot.Transport != contextdiag.WebSocket || snapshot.Usage.FullInput != 5 || snapshot.Usage.Output != 2 || resp.ProviderResponseID != "resp-ws" {
 			t.Fatalf("final usage=%+v", snapshot)
 		}
 	}
-	if wsCalls.Load() != 4 || httpCalls.Load() != 1 {
+	if wsCalls.Load() != 4 || httpCalls.Load() != 0 {
 		t.Fatalf("WS=%d HTTP=%d", wsCalls.Load(), httpCalls.Load())
 	}
 }
@@ -118,8 +110,9 @@ func TestDiagnosticWebSocketWriteFailure(t *testing.T) {
 	collector, store := diagnosticTestCollector()
 	scope := &diagnosticScope{request: collector.BeginRequest(0, 0), provider: cfg, baseline: diagnosticEmptyBaseline(), snapshot: contextdiag.Snapshot{Usage: contextdiag.Usage{State: contextdiag.Missing}}}
 	ctx := context.WithValue(t.Context(), diagnosticScopeContextKey{}, scope)
-	provider := &ResponsesProvider{codexWSConn: conn}
-	_, _, err = provider.codexWSExecuteRequestLocked(ctx, "sample-key", "test-model", codexWSResponseCreate{Type: "response.create", Model: "test-model"}, nil, false, time.Now(), true, nil, "", false)
+	provider := &ResponsesProvider{codexWSConn: newCodexWSConnection(conn, 0)}
+	defer provider.resetCodexWebSocketChain("test_finished")
+	_, _, err = provider.codexWSExecuteRequestLocked(ctx, "sample-key", "test-model", responsesRequest{Type: codexWSCreateEvent, Model: "test-model"}, nil, false, time.Now(), true, nil, "", false)
 	scope.finish(ctx, nil, err, "")
 	snapshot, ok := store.Latest()
 	if err == nil || !ok || snapshot.State != contextdiag.Failed || snapshot.ID.Attempt != 1 || snapshot.Usage.State != contextdiag.Missing {

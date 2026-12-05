@@ -219,50 +219,6 @@ func TestResponsesProvider_RequestOverridesDisableCodexWebSocket(t *testing.T) {
 	}
 }
 
-func TestResponsesProvider_CodexWSIncrementalRetryUsageLimitSkipsHTTPFallback(t *testing.T) {
-	var httpCalls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httpCalls++
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	responsesWSOn := true
-	providerCfg := NewProviderConfig("codex", config.ProviderConfig{
-		Type:               config.ProviderTypeResponses,
-		Preset:             config.ProviderPresetCodex,
-		APIURL:             server.URL + "/v1/responses",
-		ResponsesWebsocket: &responsesWSOn,
-		Models:             map[string]config.ModelConfig{"gpt-5": {Limit: config.ModelLimit{Context: 8192, Output: 1024}}},
-	}, []string{"oauth-key"})
-	providerCfg.SetOAuthRefresher(config.OpenAIOAuthTokenURL, config.OpenAIOAuthClientID, "", "", &config.AuthConfig{}, &sync.Mutex{}, map[string]OAuthKeySetup{"oauth-key": {CredentialIndex: 0, AccountID: "acc-test", Expires: 32503680000000}}, "")
-
-	var wsCalls int
-	r := &ResponsesProvider{provider: providerCfg, client: server.Client()}
-	r.codexWSCompleteFn = func(_ context.Context, _ string, _ string, _ string, _ *responsesRequest, _ []responsesInputItem, _ StreamCallback, _ time.Time, _ codexWSCompleteOptions) (*message.Response, bool, error) {
-		wsCalls++
-		if wsCalls == 1 {
-			return nil, true, fmt.Errorf("previous_response_not_found")
-		}
-		return nil, false, &APIError{StatusCode: http.StatusInternalServerError, Message: "The usage limit has been reached"}
-	}
-
-	_, err := r.CompleteStream(
-		context.Background(), "oauth-key", "gpt-5", "system",
-		[]message.Message{{Role: "user", Content: "hello"}},
-		nil, 128, RequestTuning{}, func(message.StreamDelta) {},
-	)
-	if err == nil || !strings.Contains(err.Error(), "usage limit") {
-		t.Fatalf("CompleteStream error = %v, want usage limit error", err)
-	}
-	if wsCalls != 2 {
-		t.Fatalf("ws calls = %d, want 2", wsCalls)
-	}
-	if httpCalls != 0 {
-		t.Fatalf("http calls = %d, want 0 after terminal Codex WebSocket retry error", httpCalls)
-	}
-}
-
 func TestResponsesProvider_CodexWSUsageLimitCodeStillSkipsHTTPFallback(t *testing.T) {
 	var httpCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -383,60 +339,7 @@ func TestMarkKeyCooldownCodexWSMessageOnlyQuotaUsesResetWindow(t *testing.T) {
 	}
 }
 
-func TestResponsesProvider_CodexWSIncrementalFailureRetriesWSFullThenHTTPFallback(t *testing.T) {
-	var httpCalls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httpCalls++
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-http","status":"completed","output":[],"usage":{"input_tokens":5,"output_tokens":2}}}`+"\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	defer server.Close()
-
-	responsesWSOn := true
-	providerCfg := NewProviderConfig("openai", config.ProviderConfig{
-		Type:               config.ProviderTypeChatCompletions,
-		Preset:             config.ProviderPresetCodex,
-		APIURL:             server.URL + "/v1/responses",
-		ResponsesWebsocket: &responsesWSOn,
-		Models:             map[string]config.ModelConfig{"gpt-5": {Limit: config.ModelLimit{Context: 8192, Output: 1024}}},
-	}, []string{"oauth-key"})
-	providerCfg.SetOAuthRefresher(config.OpenAIOAuthTokenURL, config.OpenAIOAuthClientID, "", "", &config.AuthConfig{}, &sync.Mutex{}, map[string]OAuthKeySetup{"oauth-key": {CredentialIndex: 0, AccountID: "acc-test", Expires: 32503680000000}}, "")
-
-	var wsCalls []bool
-	r := &ResponsesProvider{provider: providerCfg, client: server.Client()}
-	r.codexWSCompleteFn = func(_ context.Context, _ string, _ string, _ string, _ *responsesRequest, _ []responsesInputItem, _ StreamCallback, _ time.Time, _ codexWSCompleteOptions) (*message.Response, bool, error) {
-		call := len(wsCalls)
-		wsCalls = append(wsCalls, call == 0)
-		if call == 0 {
-			return nil, true, fmt.Errorf("previous_response_not_found")
-		}
-		return nil, false, fmt.Errorf("ws still unavailable")
-	}
-
-	resp, err := r.CompleteStream(
-		context.Background(), "oauth-key", "gpt-5", "system",
-		[]message.Message{{Role: "user", Content: "hello"}},
-		nil, 128, RequestTuning{}, func(message.StreamDelta) {},
-	)
-	if err != nil {
-		t.Fatalf("CompleteStream: %v", err)
-	}
-	if resp == nil || resp.ProviderResponseID != "resp-http" {
-		t.Fatalf("unexpected response after fallback: %#v", resp)
-	}
-	if len(wsCalls) != 2 {
-		t.Fatalf("ws calls = %d, want 2 (incremental then full)", len(wsCalls))
-	}
-	if !wsCalls[0] || wsCalls[1] {
-		t.Fatalf("ws retry sequence = %#v, want [incremental, full]", wsCalls)
-	}
-	if httpCalls != 1 {
-		t.Fatalf("http calls = %d, want 1 after ws retries", httpCalls)
-	}
-}
-
-func TestResponsesProvider_CodexWSChainStateMismatchRetriesWSFullThenStops(t *testing.T) {
+func TestResponsesProvider_CodexWSFullInputMismatchDoesNotRetryOrFallback(t *testing.T) {
 	var httpCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		httpCalls++
@@ -455,14 +358,10 @@ func TestResponsesProvider_CodexWSChainStateMismatchRetriesWSFullThenStops(t *te
 	providerCfg.SetOAuthRefresher(config.OpenAIOAuthTokenURL, config.OpenAIOAuthClientID, "", "", &config.AuthConfig{}, &sync.Mutex{}, map[string]OAuthKeySetup{"oauth-key": {CredentialIndex: 0, AccountID: "acc-test", Expires: 32503680000000}}, "")
 
 	var wsCalls int
-	var retryOpts codexWSCompleteOptions
 	r := &ResponsesProvider{provider: providerCfg, client: server.Client()}
-	r.codexWSCompleteFn = func(_ context.Context, _ string, _ string, _ string, _ *responsesRequest, _ []responsesInputItem, _ StreamCallback, _ time.Time, opts codexWSCompleteOptions) (*message.Response, bool, error) {
+	r.codexWSCompleteFn = func(_ context.Context, _ string, _ string, _ string, _ *responsesRequest, _ []responsesInputItem, _ StreamCallback, _ time.Time, _ codexWSCompleteOptions) (*message.Response, bool, error) {
 		wsCalls++
-		if wsCalls == 2 {
-			retryOpts = opts
-		}
-		return nil, false, &APIError{StatusCode: http.StatusBadRequest, Message: "No tool call found for function call output with call_id call_abc."}
+		return nil, false, &codexWSSessionError{err: &APIError{StatusCode: http.StatusBadRequest, Message: "No tool call found for function call output with call_id call_abc."}}
 	}
 
 	_, err := r.CompleteStream(
@@ -473,61 +372,11 @@ func TestResponsesProvider_CodexWSChainStateMismatchRetriesWSFullThenStops(t *te
 	if err == nil || !strings.Contains(err.Error(), "No tool call found") {
 		t.Fatalf("CompleteStream error = %v, want chain-state mismatch error", err)
 	}
-	if wsCalls != 2 {
-		t.Fatalf("ws calls = %d, want 2 (initial + chain-reset retry)", wsCalls)
-	}
-	if !retryOpts.SkipPrewarm {
-		t.Fatal("chain-state mismatch retry must skip prewarm so it sends the full input without previous_response_id")
+	if wsCalls != 1 {
+		t.Fatalf("ws calls = %d, want one full request", wsCalls)
 	}
 	if httpCalls != 0 {
 		t.Fatalf("http calls = %d, want 0 (chain-mismatch does not fall back to HTTP)", httpCalls)
-	}
-}
-
-func TestResponsesProvider_CodexWSChainStateMismatchRecoversAfterReset(t *testing.T) {
-	var httpCalls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httpCalls++
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	responsesWSOn := true
-	providerCfg := NewProviderConfig("codex", config.ProviderConfig{
-		Type:               config.ProviderTypeResponses,
-		Preset:             config.ProviderPresetCodex,
-		APIURL:             server.URL + "/v1/responses",
-		ResponsesWebsocket: &responsesWSOn,
-		Models:             map[string]config.ModelConfig{"gpt-5": {Limit: config.ModelLimit{Context: 8192, Output: 1024}}},
-	}, []string{"oauth-key"})
-	providerCfg.SetOAuthRefresher(config.OpenAIOAuthTokenURL, config.OpenAIOAuthClientID, "", "", &config.AuthConfig{}, &sync.Mutex{}, map[string]OAuthKeySetup{"oauth-key": {CredentialIndex: 0, AccountID: "acc-test", Expires: 32503680000000}}, "")
-
-	var wsCalls int
-	r := &ResponsesProvider{provider: providerCfg, client: server.Client()}
-	r.codexWSCompleteFn = func(_ context.Context, _ string, _ string, _ string, _ *responsesRequest, _ []responsesInputItem, _ StreamCallback, _ time.Time, _ codexWSCompleteOptions) (*message.Response, bool, error) {
-		wsCalls++
-		if wsCalls == 1 {
-			return nil, false, &APIError{StatusCode: http.StatusBadRequest, Message: "No tool call found for function call output with call_id call_abc."}
-		}
-		return &message.Response{ProviderResponseID: "resp-ws-recovered"}, false, nil
-	}
-
-	resp, err := r.CompleteStream(
-		context.Background(), "oauth-key", "gpt-5", "system",
-		[]message.Message{{Role: "user", Content: "hello"}},
-		nil, 128, RequestTuning{}, func(message.StreamDelta) {},
-	)
-	if err != nil {
-		t.Fatalf("CompleteStream: %v", err)
-	}
-	if resp == nil || resp.ProviderResponseID != "resp-ws-recovered" {
-		t.Fatalf("unexpected response after chain-mismatch retry: %#v", resp)
-	}
-	if wsCalls != 2 {
-		t.Fatalf("ws calls = %d, want 2", wsCalls)
-	}
-	if httpCalls != 0 {
-		t.Fatalf("http calls = %d, want 0 when ws retry succeeds", httpCalls)
 	}
 }
 

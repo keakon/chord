@@ -166,13 +166,10 @@ func TestResponsesHTTPReusesCompressedBody(t *testing.T) {
 	if !impl.bodyReuse.compValid || len(impl.bodyReuse.compBytes) == 0 {
 		t.Fatal("first HTTP request did not memoize compressed body")
 	}
-	built := impl.bodyReuse.extra.(responsesBuiltBody)
-	if built.fullInput != nil {
-		t.Fatal("HTTP cache retained converted input")
-	}
-	metadata := built.reqBody.ClientMetadata
-	built.reqBody.ClientMetadata = nil
-	if !reflect.DeepEqual(built.reqBody, responsesRequest{}) {
+	built := impl.bodyReuse.extra.(responsesRequest)
+	metadata := built.ClientMetadata
+	built.ClientMetadata = nil
+	if !reflect.DeepEqual(built, responsesRequest{}) {
 		t.Fatal("HTTP cache retained request fields other than client metadata")
 	}
 	var wire struct {

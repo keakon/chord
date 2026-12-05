@@ -16,8 +16,6 @@ import (
 
 	"github.com/keakon/golog/log"
 
-	"github.com/gorilla/websocket"
-
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/executiongate"
 	"github.com/keakon/chord/internal/jsonx"
@@ -47,7 +45,8 @@ type ResponsesProvider struct {
 	codexWSCompleteFn func(context.Context, string, string, string, *responsesRequest, []responsesInputItem, StreamCallback, time.Time, codexWSCompleteOptions) (*message.Response, bool, error)
 
 	codexWSMu             sync.Mutex
-	codexWSConn           *websocket.Conn
+	codexWSConn           *codexWSConnection
+	codexWSNoIncremental  map[codexWSModelRoute]struct{}
 	codexWSLastKey        string
 	codexWSLastAPIURL     string
 	codexWSLastModel      string
@@ -118,10 +117,11 @@ func (r *ResponsesProvider) LastTransportUsed() string {
 // inspect bodies incrementally. Fields Chord sends that Codex does not sit next
 // to the closest Codex field.
 type responsesRequest struct {
+	Type               string                 `json:"type,omitempty"`
 	Model              string                 `json:"model"`
-	PreviousResponseID string                 `json:"previous_response_id,omitempty"`
 	Stream             bool                   `json:"stream"`
 	ServiceTier        string                 `json:"service_tier,omitempty"`
+	PreviousResponseID string                 `json:"previous_response_id,omitempty"`
 	Input              []responsesInputItem   `json:"input"`
 	Tools              []responsesTool        `json:"tools"`
 	ToolChoice         string                 `json:"tool_choice,omitempty"`
@@ -134,6 +134,7 @@ type responsesRequest struct {
 	PromptCacheOptions *responsesCacheControl `json:"prompt_cache_options,omitzero"`
 	Text               *textConfig            `json:"text,omitzero"`
 	ClientMetadata     map[string]string      `json:"client_metadata,omitempty"`
+	Generate           *bool                  `json:"generate,omitzero"`
 	omitStore          bool
 	omitInclude        bool
 }
@@ -378,14 +379,6 @@ func resolveResponsesReasoningFields(effort, summary string) (string, string) {
 	return effort, summary
 }
 
-// responsesBuiltBody carries the build artifacts a CompleteStream call needs
-// alongside the marshaled body. HTTP only retains ClientMetadata; the converted
-// input and full request struct are needed only by the WebSocket transport.
-type responsesBuiltBody struct {
-	fullInput []responsesInputItem
-	reqBody   responsesRequest
-}
-
 func (r *ResponsesProvider) CompleteStream(
 	ctx context.Context,
 	apiKey string,
@@ -439,11 +432,8 @@ func (r *ResponsesProvider) CompleteStream(
 	wire := deriveResponsesWireIdentity(localSessionKey, tuning.WindowNumber, tuning.SubAgentSession)
 	sessionKey := wire.sessionID
 	streaming := r.provider.IsStreaming(model) || tuning.HostedTool != nil || tuning.nativeTool != nil
-	// The WebSocket transport takes the live request struct and mutates it for
-	// incremental sends, so cached bodies only serve the plain HTTP path. Codex
-	// OAuth keys use it by default; an API-key provider only when it opts in with
-	// responses_websocket, and then every request carries the full input.
 	wsEligible := streaming && r.provider.EffectiveResponsesWebsocket(useOpenAIOAuth) && requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
+	rc := r.provider.ResponsesCompat(model)
 
 	// buildResponsesRequest converts the history and marshals the body. It is
 	// cached per target across key-rotation attempts (requestBodyReuse): the
@@ -453,10 +443,6 @@ func (r *ResponsesProvider) CompleteStream(
 	// identity instead of minting a fresh one per attempt.
 	buildResponsesRequest := func() ([]byte, any, error) {
 		if ht := tuning.HostedTool; ht != nil {
-			rc := (*config.ResponsesCompatConfig)(nil)
-			if r.provider != nil {
-				rc = r.provider.ResponsesCompat(model)
-			}
 			reqBody, err := newResponsesHostedRequest(model, systemPrompt, hostedSubRequestText(messages), sessionKey, ht, maxTokens, store, rc)
 			if err != nil {
 				return nil, nil, err
@@ -476,7 +462,7 @@ func (r *ResponsesProvider) CompleteStream(
 			if err != nil {
 				return nil, nil, err
 			}
-			return bodyBytes, responsesBuiltBody{reqBody: responsesRequest{ClientMetadata: reqBody.ClientMetadata}}, nil
+			return bodyBytes, responsesRequest{ClientMetadata: reqBody.ClientMetadata}, nil
 		}
 
 		// Convert messages to Responses API format. The system prompt is not part of the
@@ -494,10 +480,6 @@ func (r *ResponsesProvider) CompleteStream(
 		// these fields as the Responses client contract and reject narrower OpenAI
 		// samples that omit them. Provider compat.responses toggles can drop
 		// individual fields for gateways that reject them instead.
-		rc := (*config.ResponsesCompatConfig)(nil)
-		if r.provider != nil {
-			rc = r.provider.ResponsesCompat(model)
-		}
 		// Mimicking the Codex client's own body layout is an explicit opt-in
 		// (emulate: codex) on top of the transport the codex preset selects: the
 		// tool fields stay in the body even when a request declares no tools.
@@ -650,6 +632,9 @@ func (r *ResponsesProvider) CompleteStream(
 		if !reqBody.omitInclude {
 			reqBody.Include = responsesReasoningIncludes()
 		}
+		if wsEligible {
+			return nil, reqBody, nil
+		}
 		bodyBytes, err := jsonx.Marshal(reqBody)
 		if err != nil {
 			return nil, nil, fmt.Errorf("marshal request body: %w", err)
@@ -664,11 +649,7 @@ func (r *ResponsesProvider) CompleteStream(
 		if err != nil {
 			return nil, nil, err
 		}
-		built := responsesBuiltBody{reqBody: responsesRequest{ClientMetadata: reqBody.ClientMetadata}}
-		if wsEligible {
-			built.fullInput, built.reqBody = fullInput, reqBody
-		}
-		return bodyBytes, built, nil
+		return bodyBytes, responsesRequest{ClientMetadata: reqBody.ClientMetadata}, nil
 	}
 
 	var bodyBytes []byte
@@ -688,34 +669,31 @@ func (r *ResponsesProvider) CompleteStream(
 	if err != nil {
 		return nil, err
 	}
-	built := builtAny.(responsesBuiltBody)
-	fullInput := built.fullInput
-	reqBody := built.reqBody
-
-	// Copy the body only when a dump will actually read it.
-	var dumpRequestBody []byte
-	recordToolChoiceRequest(ctx, bodyBytes)
-	if dumpWriter != nil {
-		dumpRequestBody = append([]byte(nil), bodyBytes...)
-	}
+	reqBody := builtAny.(responsesRequest)
 
 	turnState := ResponsesTurnStateFromContext(ctx)
 	turnStateIdentity := responsesTurnStateIdentity(r.provider, apiKey)
 	start := time.Now()
+	var wsSizeErr error
 	if wsEligible {
 		wsComplete := r.codexWSCompleteFn
 		if wsComplete == nil {
 			wsComplete = r.completeStreamCodexWebSocket
 		}
-		wsOpts := codexWSCompleteOptions{FullInput: !useOpenAIOAuth, SessionKey: sessionKey, TurnState: turnState, TurnStateIdentity: turnStateIdentity}
-		wsResp, wsUsedIncremental, wsErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, wsOpts)
+		incremental := useOpenAIOAuth || isOfficialOpenAIResponsesURL(url)
+		prewarm := useOpenAIOAuth
+		if rc != nil {
+			incremental = compatBool(rc.WebsocketIncremental, incremental)
+			prewarm = compatBool(rc.WebsocketPrewarm, prewarm)
+		}
+		wsOpts := codexWSCompleteOptions{FullInput: !incremental, SkipPrewarm: !prewarm, SessionKey: sessionKey, TurnState: turnState, TurnStateIdentity: turnStateIdentity}
+		wsResp, _, wsErr := wsComplete(ctx, url, apiKey, model, &reqBody, reqBody.Input, traceCB, start, wsOpts)
 		if wsErr == nil {
 			r.lastTransportUsed.Store("websocket")
 			persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, wsResp, nil)
 			return wsResp, nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			r.resetCodexWebSocketChain("context_cancel")
 			callErr := fmt.Errorf("responses websocket aborted: %w", ctxErr)
 			persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, nil, callErr)
 			return nil, callErr
@@ -723,83 +701,33 @@ func (r *ResponsesProvider) CompleteStream(
 		if executiongate.IsPaused(wsErr) {
 			return nil, wsErr
 		}
-		// An API-key endpoint that accepted the handshake has answered: HTTP would
-		// only restate that answer, or fail with a transport error on an endpoint
-		// that serves WebSocket exclusively.
-		if isCodexWSSessionError(wsErr) && !useOpenAIOAuth {
-			log.Warnf("responses: WebSocket session failed for an API-key provider, skipping HTTP fallback error=%v model=%v", wsErr, model)
-			r.resetCodexWebSocketChain("ws_session_error")
+		// Do not use HTTP to repeat a submitted request or mask an in-band
+		// refusal from a WebSocket-only endpoint.
+		if isCodexWSSessionError(wsErr) || shouldStopCodexWSHTTPFallback(wsErr) {
 			persistLLMTrace(traceWriter, traceCollector, apiErrorStatusCode(wsErr), "websocket", start, nil, wsErr)
 			return nil, wsErr
 		}
-		if isCodexWSChainStateMismatch(wsErr) {
-			log.Warnf("responses: Codex WebSocket chain-state mismatch, retrying full request without previous_response_id error=%v model=%v", wsErr, model)
-			r.resetCodexWebSocketChain("ws_chain_state_mismatch")
-			restartResponseTiming(ctx)
-			retryOpts := wsOpts
-			retryOpts.SkipPrewarm = true
-			retryResp, retryUsedIncremental, retryErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, retryOpts)
-			if retryErr == nil {
-				r.lastTransportUsed.Store("websocket")
-				persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, retryResp, nil)
-				return retryResp, nil
-			}
-			wsErr = retryErr
-			wsUsedIncremental = retryUsedIncremental
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				r.resetCodexWebSocketChain("context_cancel")
-				callErr := fmt.Errorf("responses websocket aborted: %w", ctxErr)
-				persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, nil, callErr)
-				return nil, callErr
-			}
+		log.Warnf("responses WebSocket unavailable for this request, falling back to HTTP error=%v", wsErr)
+		if errors.Is(wsErr, errCodexWSMessageTooLarge) {
+			wsSizeErr = wsErr
 		}
-		if shouldStopCodexWSHTTPFallback(wsErr) {
-			log.Warnf("responses: Codex WebSocket returned terminal API error, skipping HTTP fallback error=%v", wsErr)
-			r.resetCodexWebSocketChain("ws_terminal_api_error")
-			persistLLMTrace(traceWriter, traceCollector, apiErrorStatusCode(wsErr), "websocket", start, nil, wsErr)
-			return nil, wsErr
-		}
-		if wsUsedIncremental {
-			log.Warnf("responses: Codex WebSocket incremental failed, retrying full request on websocket error=%v model=%v", wsErr, model)
-			r.resetCodexWebSocketChain("error_fallback")
-			restartResponseTiming(ctx)
-			retryOpts := wsOpts
-			retryOpts.SkipPrewarm = true
-			wsResp, _, retryErr := wsComplete(ctx, url, apiKey, model, &reqBody, fullInput, traceCB, start, retryOpts)
-			if retryErr == nil {
-				r.lastTransportUsed.Store("websocket")
-				persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, wsResp, nil)
-				return wsResp, nil
-			}
-			wsErr = retryErr
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				r.resetCodexWebSocketChain("context_cancel")
-				callErr := fmt.Errorf("responses websocket aborted: %w", ctxErr)
-				persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, nil, callErr)
-				return nil, callErr
-			}
-			if shouldStopCodexWSHTTPFallback(wsErr) {
-				log.Warnf("responses: Codex WebSocket retry returned terminal API error, skipping HTTP fallback error=%v", wsErr)
-				r.resetCodexWebSocketChain("ws_terminal_api_error")
-				persistLLMTrace(traceWriter, traceCollector, apiErrorStatusCode(wsErr), "websocket", start, nil, wsErr)
-				return nil, wsErr
-			}
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			r.resetCodexWebSocketChain("context_cancel")
-			callErr := fmt.Errorf("responses websocket aborted: %w", ctxErr)
-			persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, nil, callErr)
-			return nil, callErr
-		}
-		log.Warnf("responses: Codex WebSocket failed, falling back to HTTP error=%v", wsErr)
-		r.resetCodexWebSocketChain("ws_fallback_http")
 		restartResponseTiming(ctx)
+		bodyBytes, err = jsonx.Marshal(reqBody)
+		if err != nil {
+			return nil, fmt.Errorf("marshal request body: %w", err)
+		}
 	}
 
+	recordToolChoiceRequest(ctx, bodyBytes)
+	var dumpRequestBody []byte
+	if dumpWriter != nil {
+		dumpRequestBody = append([]byte(nil), bodyBytes...)
+	}
 	r.lastTransportUsed.Store("http")
 	resp, httpStatus, parseErr := r.sendAndParse(ctx, url, bodyBytes, bodyIdentity, bodyCached, dumpRequestBody, dumpWriter, model, apiKey, useOpenAIOAuth, sessionKey, reqBody.ClientMetadata, overrides, tuning.HostedTool, tuning.nativeTool != nil, streaming, traceCB)
-
-	// HTTP full-input path: no previous_response_id retry/rollback handling required.
+	if wsSizeErr != nil && parseErr != nil {
+		parseErr = fmt.Errorf("%w; HTTP fallback: %w", wsSizeErr, parseErr)
+	}
 
 	persistLLMTrace(traceWriter, traceCollector, httpStatus, "http", start, resp, parseErr)
 	return resp, parseErr
@@ -884,7 +812,7 @@ func shouldStopCodexWSHTTPFallback(err error) bool {
 
 	code := strings.ToLower(strings.TrimSpace(apiErr.Code))
 	typ := strings.ToLower(strings.TrimSpace(apiErr.Type))
-	if code == "websocket_connection_limit_reached" || typ == "websocket_connection_limit_reached" {
+	if apiErrorSignalEquals(apiErr, codexWSConnectionLimitCode) {
 		return false
 	}
 	if code == "rate_limit_exceeded" || typ == "rate_limit_exceeded" {
@@ -903,20 +831,16 @@ func shouldStopCodexWSHTTPFallback(err error) bool {
 	return false
 }
 
-// isCodexWSChainStateMismatch reports whether a 400 indicates the server-side
-// incremental conversation state (keyed by previous_response_id) has diverged
-// from the input we sent. Recovering only requires clearing previous_response_id
-// and re-sending the full input over the same WebSocket; if that also fails,
-// the input itself is malformed and HTTP would fail identically.
+// isCodexWSChainStateMismatch identifies a missing previous response or a
+// tool output the server cannot match against the referenced history.
 func isCodexWSChainStateMismatch(err error) bool {
 	apiErr, ok := errors.AsType[*APIError](err)
 	if !ok || apiErr == nil {
 		return false
 	}
-	if apiErr.StatusCode != http.StatusBadRequest {
-		return false
-	}
-	return apiErrMessageContainsAny(apiErr, "no tool call found for function call output", "no tool call found for custom tool call output", "previous_response_id")
+	return apiErrorSignalEquals(apiErr, codexWSMissingResponseCode) ||
+		(apiErr.StatusCode == http.StatusBadRequest &&
+			apiErrMessageContainsAny(apiErr, "no tool call found for function call output", "no tool call found for custom tool call output"))
 }
 
 // isCodexWSSessionError reports whether the WebSocket error comes from a session

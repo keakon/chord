@@ -513,7 +513,10 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			break
 		}
 
-		if err := abortIfCancelled(); err != nil {
+		stopWebSocketReplay := IsTerminalResponsesWebSocketError(err)
+		// Cancelling still wins, but routing invalidation must not turn an
+		// uncertain submission into a request on another model.
+		if err := abortIfCancelled(); err != nil && (!stopWebSocketReplay || !IsRoutingInvalidated(err)) {
 			return result, lastInputTokens, err
 		}
 
@@ -530,7 +533,7 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 		// that already streamed a tool call, and failures that carry no usable
 		// output (bad request shape, context length, replay rejections), still
 		// roll back immediately.
-		if !isInterruptedStreamError(err) || !tracker.MarkInterruptedVisibleOutput() {
+		if !isInterruptedStreamError(err) || (stopWebSocketReplay && !tracker.HadTextDelta()) || !tracker.MarkInterruptedVisibleOutput() {
 			if tracker.EmitRollback(err.Error()) {
 				pendingRollback = ""
 			}
@@ -542,7 +545,15 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			preservablePartial = tracker.HadTextDelta()
 			pendingRollback = err.Error()
 		}
-		if err := abortIfCancelled(); err != nil {
+		if err := abortIfCancelled(); err != nil && (!stopWebSocketReplay || !IsRoutingInvalidated(err)) {
+			return result, lastInputTokens, err
+		}
+		if stopWebSocketReplay {
+			if preservablePartial {
+				t.provider.MarkTransportCooldown(apiKey, preservedInterruptionCooldownBase, preservedInterruptionCooldownMax)
+				pendingRollback = ""
+			}
+			emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
 			return result, lastInputTokens, err
 		}
 		// Context length is independent of replay compatibility. Handle it before

@@ -153,7 +153,7 @@ func TestResponsesIncompleteBaselineMatchesHistoryWithMissingArguments(t *testin
 			for _, store := range []bool{false, true} {
 				input := convertMessagesToResponsesWithItemIDs("", history[:1], store, tc.freeform, false)
 				_, baselineLen, sig := codexWSBuildBaseline(input, items, store)
-				r := &ResponsesProvider{codexWSConn: &websocket.Conn{}}
+				r := &ResponsesProvider{codexWSConn: &codexWSConnection{}}
 				const url, model, reqSig = "https://example.invalid/v1/responses", "test-model", "request"
 				r.codexWSStoreChainStateLocked("key", url, model, "", reqSig, baselineLen, sig, resp.ProviderResponseID)
 				next := convertMessagesToResponsesWithItemIDs("", history, store, tc.freeform, false)
@@ -367,13 +367,13 @@ func TestCodexWSToolCompletionEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
 			provider := NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeResponses}, nil)
-			r := &ResponsesProvider{provider: provider, codexWSConn: conn}
+			r := &ResponsesProvider{provider: provider, codexWSConn: newCodexWSConnection(conn, 0)}
+			defer r.resetCodexWebSocketChain("test_finished")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			resp, _, err := r.codexWSExecuteRequestLocked(ctx, "test-key", "sample/test-model", codexWSResponseCreate{
-				Type: "response.create", Model: "sample/test-model", Stream: true,
+			resp, _, err := r.codexWSExecuteRequestLocked(ctx, "test-key", "sample/test-model", responsesRequest{
+				Type: codexWSCreateEvent, Model: "sample/test-model", Stream: true,
 			}, nil, false, time.Now(), true, nil, "", false)
 			if err != nil {
 				t.Fatal(err)

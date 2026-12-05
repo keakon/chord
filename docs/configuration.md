@@ -1284,9 +1284,17 @@ providers:
 
 Chord connects to the same URL with `http`/`https` changed to `ws`/`wss` and announces OpenAI's Responses WebSocket mode with `OpenAI-Beta: responses_websockets=2026-02-06`. Enable it only for an endpoint that documents support for that mode. A gateway serving the mode exclusively rejects HTTP requests on `/v1/responses` with a transport error, which is what this setting resolves.
 
-For an API-key provider, each WebSocket request carries the full request, the same as HTTP: the Codex-only cache prewarm and `previous_response_id` chaining are not used. Once the endpoint accepts the handshake its answer is final, so an error delivered over the WebSocket is reported as is instead of being retried over HTTP. A handshake rejected with `400`, `401`, or `403` also ends the request; when the endpoint does not offer the upgrade at all (for example `404`), the request is resent over HTTP, so an endpoint without WebSocket support keeps working.
+With WebSocket enabled, Codex OAuth and API-key connections to `https://api.openai.com` use `previous_response_id` by default. Other API-key endpoints send full input unless you set `compat.responses.websocket_incremental: true`. Enable it only if the gateway retains responses on the connection and honors `previous_response_id`; a gateway that silently ignores the field cannot reconstruct the conversation from the new items alone. Set it to `false` to always send full input.
 
-The connection is kept between turns. When the endpoint closes it while idle, Chord reconnects and resends the request once.
+Incremental requests send only new items when the current input extends the previous request and its output, and the other request parameters still match. Request trimming stays enabled. If it changes the prefix, Chord sends the full trimmed input without `previous_response_id`. A rejected previous response ID prompts one full-input attempt on a new connection. If the endpoint explicitly reports that it does not support the field, Chord uses full input for that endpoint and model for the rest of the provider's lifetime in the process.
+
+`compat.responses.websocket_prewarm` controls whether a new incremental connection sends a `generate: false` request before the first real request. It defaults to `true` for Codex OAuth and `false` for API-key providers. Set it to `true` only if the endpoint honors `generate: false`; it has no effect when incremental input is disabled. Both compatibility settings can be set on the provider or overridden on individual models.
+
+If a disconnect, timeout, or unexplained server error leaves the warmup result unknown, Chord opens a new connection and sends the real request with full input, skipping the warmup. This uses the request's single recovery attempt; cancelling the request stops recovery.
+
+Chord keeps the connection between turns and opens a new one if it detects an idle disconnect before sending. If the server explicitly rejects a request because the connection expired, Chord tries once on a new connection with full input. A disconnect or timeout after transmission of the real request starts can leave the outcome unknown; Chord reports the failure instead of resending the same request or switching it to HTTP.
+
+When the endpoint does not offer the upgrade (for example `404`), or the request exceeds the message size advertised in the handshake, Chord can send it over HTTP without first submitting a WebSocket request. Handshake errors such as `400`, `401`, and `403` do not trigger an HTTP retry.
 
 Non-streaming requests, requests with `compat.request_overrides.*`, and hosted-tool or server-native tool requests always use HTTP.
 

@@ -54,7 +54,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			s.sendEvent(Event{Type: EventAgentError, Payload: result.err})
 			return
 		}
-		if s.recoverFromContextLength(result.err) {
+		if !llm.IsTerminalResponsesWebSocketError(result.err) && s.recoverFromContextLength(result.err) {
 			return
 		}
 		if llm.IsRoutingInvalidated(result.err) {
@@ -689,6 +689,12 @@ func (s *SubAgent) recoverTerminalResponse(instruction string, cause error) bool
 		return false
 	}
 	if cause != nil && !isTransientSubAgentTransportError(cause) {
+		return false
+	}
+	// The previous request may already have run. Only a continuation from
+	// saved text, not a recovery request starting from scratch, is safe here.
+	if llm.IsTerminalResponsesWebSocketError(cause) &&
+		(!llm.IsPreservableStreamInterruption(cause) || strings.TrimSpace(s.turn.peekPartialText()) == "") {
 		return false
 	}
 	// A transport interruption and a reply that stopped at plain text are

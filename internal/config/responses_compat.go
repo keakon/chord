@@ -41,6 +41,8 @@ func mergeResponsesCompat(dst, src *ResponsesCompatConfig, sources map[string]st
 		{"send_prompt_cache_breakpoint", &dst.SendPromptCacheBreakpoint, src.SendPromptCacheBreakpoint},
 		{"send_max_output_tokens", &dst.SendMaxOutputTokens, src.SendMaxOutputTokens},
 		{"mcp_additional_tools", &dst.MCPAdditionalTools, src.MCPAdditionalTools},
+		{"websocket_prewarm", &dst.WebsocketPrewarm, src.WebsocketPrewarm},
+		{"websocket_incremental", &dst.WebsocketIncremental, src.WebsocketIncremental},
 	} {
 		if field.value != nil {
 			*field.dst = new(*field.value)
