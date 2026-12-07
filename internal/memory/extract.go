@@ -58,7 +58,7 @@ type PromotionTarget string
 
 const (
 	// PromotionProjectInstructions is the project's mandatory guidance file, for
-	// rules that must always apply rather than be recalled as background.
+	// rules that must be enforced whenever their conditions apply.
 	PromotionProjectInstructions PromotionTarget = "project_instructions"
 	// PromotionProjectDocs is the project's own documentation, for material that
 	// stays useful but triggers rarely and should not spend reminder budget every
@@ -89,6 +89,11 @@ type Promotion struct {
 	SuggestedLocation string `json:"suggested_location,omitempty"`
 	DraftText         string `json:"draft_text"`
 	Reason            string `json:"reason"`
+	Scope             string `json:"scope"`
+	RegressionRisk    string `json:"regression_risk"`
+	// Evidence is attributed support from the extraction input, not runtime
+	// verification: tool calls and results are absent from that input.
+	Evidence string `json:"evidence"`
 }
 
 // ExtractionOutput is the parsed, validated result of one extraction run.
@@ -298,7 +303,8 @@ func ParseExtractionOutput(data []byte, maxRetire int) (*ExtractionOutput, error
 			out.Dropped = append(out.Dropped, fmt.Sprintf("promotion %d dropped: over per-run limit (%d)", i, maxPromotionsPerRun))
 			continue
 		}
-		if HighRisk(p.DraftText) || HighRisk(p.Reason) || HighRisk(p.SuggestedLocation) || HighRisk(p.Summary) {
+		if HighRisk(p.DraftText) || HighRisk(p.Reason) || HighRisk(p.SuggestedLocation) || HighRisk(p.Summary) ||
+			HighRisk(p.Scope) || HighRisk(p.RegressionRisk) || HighRisk(p.Evidence) {
 			out.Dropped = append(out.Dropped, fmt.Sprintf("promotion %d dropped: high-risk secret pattern", i))
 			continue
 		}
@@ -306,6 +312,9 @@ func ParseExtractionOutput(data []byte, maxRetire int) (*ExtractionOutput, error
 		p.Reason = SanitizeText(p.Reason)
 		p.SuggestedLocation = SanitizeText(p.SuggestedLocation)
 		p.Summary = SanitizeText(p.Summary)
+		p.Scope = SanitizeText(p.Scope)
+		p.RegressionRisk = SanitizeText(p.RegressionRisk)
+		p.Evidence = SanitizeText(p.Evidence)
 		if p.SourceID != "" {
 			sourceRemovals++
 		}
@@ -340,9 +349,6 @@ func validatePromotionDroppable(p Promotion) error {
 	if p.SourceID != "" && !ValidateRecordID(p.SourceID) {
 		return fmt.Errorf("invalid source id %q", p.SourceID)
 	}
-	if strings.TrimSpace(p.DraftText) == "" {
-		return errors.New("empty draft_text")
-	}
 	if strings.TrimSpace(p.Summary) == "" {
 		return errors.New("empty summary")
 	}
@@ -351,9 +357,6 @@ func validatePromotionDroppable(p Promotion) error {
 	}
 	if !summaryUsable(p.Summary) {
 		return errors.New("summary must be a single line without managed markers")
-	}
-	if len(p.DraftText) > maxPromotionDraftLen {
-		return fmt.Errorf("draft_text too long (%d > %d)", len(p.DraftText), maxPromotionDraftLen)
 	}
 	if strings.TrimSpace(p.Reason) == "" {
 		return errors.New("empty reason")
@@ -367,13 +370,27 @@ func validatePromotionDroppable(p Promotion) error {
 	if !summaryUsable(p.SuggestedLocation) {
 		return errors.New("suggested_location must be a single line without managed markers")
 	}
-	// draft_text may be multi-line guidance, so only carriage returns and the
-	// markers that would break MEMORY.md parsing are rejected.
-	if strings.ContainsRune(p.DraftText, '\r') {
-		return errors.New("draft_text must not contain carriage returns")
-	}
-	if strings.Contains(p.DraftText, managedStartMarker) || strings.Contains(p.DraftText, managedEndMarker) {
-		return errors.New("draft_text must not contain managed markers")
+	for _, field := range []struct {
+		name string
+		text string
+	}{
+		{"draft_text", p.DraftText},
+		{"scope", p.Scope},
+		{"regression_risk", p.RegressionRisk},
+		{"evidence", p.Evidence},
+	} {
+		if strings.TrimSpace(field.text) == "" {
+			return fmt.Errorf("empty %s", field.name)
+		}
+		if len(field.text) > maxPromotionTextLen {
+			return fmt.Errorf("%s too long (%d > %d)", field.name, len(field.text), maxPromotionTextLen)
+		}
+		if strings.ContainsRune(field.text, '\r') {
+			return fmt.Errorf("%s must not contain carriage returns", field.name)
+		}
+		if strings.Contains(field.text, managedStartMarker) || strings.Contains(field.text, managedEndMarker) {
+			return fmt.Errorf("%s must not contain managed markers", field.name)
+		}
 	}
 	return nil
 }

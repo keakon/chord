@@ -2,7 +2,9 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,10 +46,10 @@ func TestParseExtractionRetireAndPromotionBounds(t *testing.T) {
 	// An unknown promotion target is an enum violation: a whole-batch failure,
 	// consistent with the other enums.
 	badTarget := `{"candidates":[],"promotions":[{"target":"somewhere_else","summary":"s","draft_text":"d","reason":"r"}]}`
-	if _, err := ParseExtractionOutput([]byte(badTarget), MaxRetirePerSessionRun); err == nil {
+	if _, err = ParseExtractionOutput([]byte(badTarget), MaxRetirePerSessionRun); err == nil {
 		t.Fatal("expected failure for unknown promotion target")
 	}
-	ok := `{"candidates":[],"promotions":[{"target":"project_docs","summary":"Rarely triggered LSP detail","draft_text":"Root discovery and file-type gating are orthogonal.","reason":"useful but rarely triggered"}]}`
+	ok := `{"candidates":[],"promotions":[{"target":"project_docs","summary":"Rarely triggered LSP detail","draft_text":"Root discovery and file-type gating are orthogonal.","reason":"useful but rarely triggered","scope":"When diagnosing LSP startup.","regression_risk":"Do not bypass file-type gating; check unsupported file types.","evidence":"Assistant reported separate root and file-type checks; not independently verified."}]}`
 	out, err = ParseExtractionOutput([]byte(ok), MaxRetirePerSessionRun)
 	if err != nil {
 		t.Fatalf("ParseExtractionOutput promotion: %v", err)
@@ -81,7 +83,7 @@ func TestCommitRetireOnlyRewritesIndexAndKeepsRecordFile(t *testing.T) {
 	}
 	id := res.Added[0]
 	recordPath := filepath.Join(root, ".chord/memory/records", id+".md")
-	if _, err := os.Stat(recordPath); err != nil {
+	if _, err = os.Stat(recordPath); err != nil {
 		t.Fatalf("seed record missing: %v", err)
 	}
 
@@ -218,6 +220,9 @@ func TestCommitPromotionWritesSuggestionAndUnindexes(t *testing.T) {
 			SuggestedLocation: "Commit rules",
 			DraftText:         "Commits must be authored by the project owner.",
 			Reason:            "mandatory and repo-wide",
+			Scope:             "When creating commits.",
+			RegressionRisk:    "May affect imported commits; review their author attribution.",
+			Evidence:          "Source record reports the author rule; original execution evidence is unavailable.",
 		}},
 	})
 	if err != nil {
@@ -265,21 +270,21 @@ func TestPendingPromotionSummariesNewestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	if pending, err := m.PendingPromotionSummaries(10); err != nil || len(pending) != 0 {
-		t.Fatalf("empty promotions dir = %v, %v", pending, err)
+	if pending, pendingErr := m.PendingPromotionSummaries(10); pendingErr != nil || len(pending) != 0 {
+		t.Fatalf("empty promotions dir = %v, %v", pending, pendingErr)
 	}
 	dir := filepath.Join(root, ".chord/memory/promotions")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err = os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir promotions: %v", err)
 	}
 	write := func(name, title string, mod time.Time) {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("# Pending promotion: "+title+"\n\ndraft body\n"), 0o644); err != nil {
-			t.Fatalf("write %s: %v", name, err)
+		if writeErr := os.WriteFile(path, []byte("# Pending promotion: "+title+"\n\ndraft body\n"), 0o644); writeErr != nil {
+			t.Fatalf("write %s: %v", name, writeErr)
 		}
-		if err := os.Chtimes(path, mod, mod); err != nil {
-			t.Fatalf("chtimes %s: %v", name, err)
+		if timeErr := os.Chtimes(path, mod, mod); timeErr != nil {
+			t.Fatalf("chtimes %s: %v", name, timeErr)
 		}
 	}
 	older := time.Now().Add(-2 * time.Hour)
@@ -287,10 +292,10 @@ func TestPendingPromotionSummariesNewestFirst(t *testing.T) {
 	write("older--1111111111111111.md", "Older suggestion", older)
 	write("newer--2222222222222222.md", "Newer suggestion", newer)
 	bad := filepath.Join(dir, "bad--3333333333333333.md")
-	if err := os.WriteFile(bad, []byte("# Not a promotion: ignored\n"), 0o644); err != nil {
+	if err = os.WriteFile(bad, []byte("# Not a promotion: ignored\n"), 0o644); err != nil {
 		t.Fatalf("write bad: %v", err)
 	}
-	if err := os.Chtimes(bad, newer, newer); err != nil {
+	if err = os.Chtimes(bad, newer, newer); err != nil {
 		t.Fatalf("chtimes bad: %v", err)
 	}
 	pending, err := m.PendingPromotionSummaries(10)
@@ -300,11 +305,11 @@ func TestPendingPromotionSummariesNewestFirst(t *testing.T) {
 	if len(pending) != 2 || pending[0] != "Newer suggestion" || pending[1] != "Older suggestion" {
 		t.Fatalf("pending = %+v, want newest first with the malformed file skipped", pending)
 	}
-	if capped, err := m.PendingPromotionSummaries(1); err != nil || len(capped) != 1 || capped[0] != "Newer suggestion" {
-		t.Fatalf("capped = %v, %v", capped, err)
+	if capped, pendingErr := m.PendingPromotionSummaries(1); pendingErr != nil || len(capped) != 1 || capped[0] != "Newer suggestion" {
+		t.Fatalf("capped = %v, %v", capped, pendingErr)
 	}
-	if none, err := m.PendingPromotionSummaries(0); err != nil || len(none) != 0 {
-		t.Fatalf("zero cap = %v, %v", none, err)
+	if none, pendingErr := m.PendingPromotionSummaries(0); pendingErr != nil || len(none) != 0 {
+		t.Fatalf("zero cap = %v, %v", none, pendingErr)
 	}
 }
 
@@ -327,11 +332,14 @@ func TestCommitPromotionKeepsUserStatedSourceIndexed(t *testing.T) {
 
 	res, err = m.CommitExtractionCtx(context.Background(), "s2", "fp2", 1, 0, &ExtractionOutput{
 		Promotions: []Promotion{{
-			SourceID:  id,
-			Target:    PromotionProjectInstructions,
-			Summary:   "Answer language rule belongs in project instructions",
-			DraftText: "Always answer in the reviewer's language.",
-			Reason:    "stated as a lasting preference",
+			SourceID:       id,
+			Target:         PromotionProjectInstructions,
+			Summary:        "Answer language rule belongs in project instructions",
+			DraftText:      "Always answer in the reviewer's language.",
+			Reason:         "stated as a lasting preference",
+			Scope:          "All user-facing answers.",
+			RegressionRisk: "Keep technical identifiers unchanged; review translated samples.",
+			Evidence:       "Source record attributes this preference to the user; original session unavailable.",
 		}},
 	})
 	if err != nil {
@@ -371,10 +379,13 @@ func TestWritePromotionFilesIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	l := &Layout{PromotionsDir: filepath.Join(dir, ".chord/memory/promotions")}
 	promos := []Promotion{{
-		Target:    PromotionProjectInstructions,
-		Summary:   "Keep localized docs in sync",
-		DraftText: "Apply wording changes to every language variant at once.",
-		Reason:    "docs drift when only one is edited",
+		Target:         PromotionProjectInstructions,
+		Summary:        "Keep localized docs in sync",
+		DraftText:      "Apply wording changes to every language variant at once.",
+		Reason:         "docs drift when only one is edited",
+		Scope:          "When editing localized documentation.",
+		RegressionRisk: "Translations may change meaning; compare language variants.",
+		Evidence:       "User requested synchronized documentation; not independently verified.",
 	}}
 	if err := writePromotionFiles(l, "s1", promos); err != nil {
 		t.Fatalf("first write: %v", err)
@@ -401,5 +412,139 @@ func TestWritePromotionFilesIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "- Session: s1") {
 		t.Fatalf("suggestion should carry the first writing session: %s", data)
+	}
+	path := filepath.Join(l.PromotionsDir, entries[0].Name())
+	edited := append(data, []byte("\nHuman review in progress.\n")...)
+	if err = os.WriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err = writePromotionFiles(l, "s3", promos); err != nil {
+		t.Fatal(err)
+	}
+	if got, readErr := os.ReadFile(path); readErr != nil || string(got) != string(edited) {
+		t.Fatalf("retry overwrote human edits: %q, %v", got, readErr)
+	}
+}
+
+func TestPromotionReviewFieldsValidation(t *testing.T) {
+	valid := map[string]string{
+		"target": "project_docs", "summary": "File-type gating",
+		"draft_text": "Check file-type support before starting the language server.",
+		"reason":     "A focused diagnostic reference.", "scope": "When diagnosing language server startup.",
+		"regression_risk": "May exclude supported files; check language mappings.",
+		"evidence":        "Assistant reported an unsupported file type; not independently verified.",
+	}
+	for _, field := range []string{"scope", "regression_risk", "evidence"} {
+		for _, tc := range []struct {
+			name  string
+			value string
+			want  string
+		}{
+			{"missing", "", "empty " + field},
+			{"whitespace", " \n\t", "empty " + field},
+			{"too long", strings.Repeat("x", maxPromotionTextLen+1), field + " too long"},
+			{"carriage return", "line\rreturn", field + " must not contain carriage returns"},
+			{"managed start", managedStartMarker, field + " must not contain managed markers"},
+			{"managed end", managedEndMarker, field + " must not contain managed markers"},
+			{"secret", "password=sample-secret-value", "high-risk secret pattern"},
+			{"URL credentials", "https://sample:credential@example.invalid", "high-risk secret pattern"},
+		} {
+			t.Run(field+"/"+tc.name, func(t *testing.T) {
+				invalid := maps.Clone(valid)
+				if tc.name == "missing" {
+					delete(invalid, field)
+				} else {
+					invalid[field] = tc.value
+				}
+				data, err := json.Marshal(map[string]any{"promotions": []map[string]string{invalid, valid}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := ParseExtractionOutput(data, MaxRetirePerSessionRun)
+				if err != nil || len(out.Promotions) != 1 || len(out.Dropped) != 1 || !strings.Contains(out.Dropped[0], tc.want) {
+					t.Fatalf("parse = %+v, %v; want one survivor and drop %q", out, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestPromotionReviewFieldsSanitizedAndVisible(t *testing.T) {
+	data := []byte(`{"promotions":[{"target":"project_instructions","summary":"Check sample endpoint","draft_text":"Check the endpoint when configuring the client.","reason":"User requires a configuration check.","scope":"When using Authorization: Bearer sample-credential.","regression_risk":"Check Authorization: Bearer sample-credential with a local fixture.","evidence":"User referenced Authorization: Bearer sample-credential.\nNo tool evidence is available."}]}`)
+	out, err := ParseExtractionOutput(data, MaxRetirePerSessionRun)
+	if err != nil || len(out.Promotions) != 1 {
+		t.Fatalf("parse = %+v, %v", out, err)
+	}
+	p := out.Promotions[0]
+	for _, text := range []string{p.Scope, p.RegressionRisk, p.Evidence} {
+		if strings.Contains(text, "sample-credential") || !strings.Contains(text, "[REDACTED]") {
+			t.Fatalf("review field not sanitized: %q", text)
+		}
+	}
+	m := manualTestManager(t)
+	if _, err = m.CommitExtractionCtx(context.Background(), "session-review", "review-context", 1, 0, out); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := m.Review(context.Background())
+	if err != nil || len(snap.Suggestions) != 1 {
+		t.Fatalf("review = %+v, %v", snap, err)
+	}
+	suggestion := snap.Suggestions[0]
+	if suggestion.Title != p.Summary {
+		t.Fatalf("title = %q, want %q", suggestion.Title, p.Summary)
+	}
+	for _, want := range []string{
+		"have not been independently verified", "## Scope\n\n" + p.Scope,
+		"## Regression risk\n\n" + p.RegressionRisk, "## Evidence (reported)\n\n" + p.Evidence,
+		"## Reason\n\n" + p.Reason, "## Draft\n\n" + p.DraftText,
+	} {
+		if !strings.Contains(suggestion.Content, want) {
+			t.Errorf("review content missing %q", want)
+		}
+	}
+}
+
+func TestPromotionReviewChangesCreateDistinctFiles(t *testing.T) {
+	base := Promotion{
+		Target: PromotionProjectDocs, Summary: "Check file types", DraftText: "Check the language mapping.",
+		Reason: "A diagnostic reference.", Scope: "When a language server does not start.",
+		RegressionRisk: "Check supported extensions.", Evidence: "Assistant reported an unsupported extension.",
+	}
+	l := &Layout{PromotionsDir: t.TempDir()}
+	if err := writePromotionFiles(l, "s1", []Promotion{base}); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"scope", "regression_risk", "evidence"} {
+		t.Run(field, func(t *testing.T) {
+			changed := base
+			switch field {
+			case "scope":
+				changed.Scope = "Only when a language mapping is configured."
+			case "regression_risk":
+				changed.RegressionRisk = "Check supported and unsupported extensions."
+			case "evidence":
+				changed.Evidence = "User reported the mapping was absent."
+			}
+			if promotionFileName(changed) == promotionFileName(base) {
+				t.Fatal("review revision collides with the existing suggestion")
+			}
+			if err := writePromotionFiles(l, "s2", []Promotion{changed}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(l.PromotionsDir, promotionFileName(changed)))
+			if err != nil || string(got) != string(promotionFileBody("s2", changed)) {
+				t.Fatalf("revision lost: %q, %v", got, err)
+			}
+		})
+	}
+	got, err := os.ReadFile(filepath.Join(l.PromotionsDir, promotionFileName(base)))
+	if err != nil || string(got) != string(promotionFileBody("s1", base)) {
+		t.Fatalf("original suggestion changed: %q, %v", got, err)
+	}
+	other := base
+	base.Scope, base.RegressionRisk = "scope\nregression_risk=extra", "risk"
+	other.Scope, other.RegressionRisk = "scope", "extra\nregression_risk=risk"
+	if promotionFileName(base) == promotionFileName(other) {
+		t.Fatal("multiline fields must not create ambiguous content identities")
 	}
 }

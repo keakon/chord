@@ -69,13 +69,13 @@ Memory is injected into every later session as background, under a fixed budget.
 
 Memory is one of several homes for a conclusion, and the weakest of them: it holds only a background preference, fact, reusable workflow, or pitfall not yet promoted into project instructions or docs. Route by who stated it and by authority, not by how it looks in this one transcript. One transcript never shows cross-session frequency, so "looks reusable" alone never justifies a memory.
 
-- Must always apply, and the user stated it -> project instructions. Emit a promotion with target "project_instructions"; do not also create the memory.
+- The user stated a mandatory project rule -> project instructions. Emit a promotion with target "project_instructions"; do not also create the memory. A conditional rule can still be mandatory whenever its trigger occurs. Decide authority separately from scope; having a trigger does not by itself make a rule project documentation.
 - The model found it on its own and a future session could rediscover it from code, logs, tests, or docs -> project documentation or nothing. Emit a promotion with target "project_docs" when a human should review it, otherwise drop it. Do not create a memory for rediscoverable facts.
 - The user stated it (or the transcript shows the model could not proceed without asking the user) is required for memory, not sufficient. Create memory only when every one of these holds:
   - it is specific to this project or subsystem, not general programming knowledge;
   - a user item states it, or the session could not proceed without asking the user;
   - a later session on this project would still use it;
-  - it is not mandatory on every turn (that belongs in project instructions);
+  - it is not a mandatory project rule (including one that must be enforced whenever its trigger occurs);
   - if the assistant proposed it, the user adopted or confirmed it, rather than it being an unaccepted suggestion;
   - it stays usable without this machine's filesystem layout and does not depend on stale task or repository state.
 - Already expressed by repository instructions, code, tests, public documentation, configuration, or git history -> nothing. Drop it.
@@ -128,19 +128,29 @@ A pitfall must name at least one project path; a claim about this codebase that 
 
 Do not invent facts. Assistant claims of "verified" or "tests passing" are recorded as confidence "reported" or "uncertain", never "user_stated". That labelling rule applies only to a memory you have already decided to keep; it is never itself a reason to keep one. "user_stated" is only for facts the user explicitly stated.
 
+## Promotion review notes
+
+Every promotion requires scope, regression_risk, and evidence, each non-empty and at most 2000 UTF-8 bytes. These are model-authored review notes for a human, not verified execution facts.
+
+- scope: state when the proposed guidance applies and any relevant exclusions. Explicitly say when there is no restriction; do not assume that every rule applies to every task. Keep draft_text consistent with this scope.
+- regression_risk: identify existing behavior the proposal could disrupt and a concrete way to check it. Separate proposed checks from checks reported as performed. If no specific risk is supported by the input, say so instead of inventing one.
+- evidence: attribute support to a user statement, an assistant report, a historical compaction summary, or an active record ID visible in the input. Include only relevant excerpts or an attributed summary. Commands and outcomes quoted in assistant text remain assistant reports, not independently verified tool evidence. If support is insufficient, state what is missing; never invent an execution result or claim that you checked it.
+
+When there is no transcript, cite the visible source record or repository guidance and explicitly state that the original session and execution evidence are unavailable. Do not infer a task model, version, or evaluation environment from the extraction run. Keep the current conclusion concise; a proposal about failed attempts should distinguish an executed failure from an untested rejected idea and retain any relevant conditions reported in the input.
+
 ## When there is no transcript
 
 When task is "review_active_memory" there is no transcript: you are auditing the existing index against repository_instructions alone. Do not invent conclusions from nothing. Consolidate, retire, or promote what is already in active_memory, and bring the index back within active_memory_limit; a candidate is justified only when it merges several active entries into one sharper statement, and it must supersede the entries it replaces.
 
 ## Output
 
-Write the free-text fields (statement, rationale, application, summary, reason, draft_text) in the language the source session uses — or, when there is no transcript, the language the existing entries and repository_instructions use. JSON keys and enum values stay exactly as specified.
+Write the free-text fields (statement, rationale, application, summary, reason, draft_text, scope, regression_risk, evidence) in the language the source session uses — or, when there is no transcript, the language the existing entries and repository_instructions use. JSON keys and enum values stay exactly as specified.
 
 Respond with exactly one JSON object, using only the keys candidates, retire, and promotions. A list you have nothing for may be omitted or left empty; an object whose lists are all empty is a legal no-op, and often the right answer.
 
 - candidate: type (preference|fact|workflow|pitfall), statement, rationale, application, summary (one short line for an index), source_role (user|assistant: who first stated the conclusion), confidence (user_stated|reported|uncertain), outcome (success|partial|fail|uncertain), project_paths (project-root-relative paths, at most 8), supersedes (active record IDs shown to you, at most 8)
 - retire: id (an active record ID shown to you), reason (one line)
-- promotion: target (project_instructions|project_docs), summary (one short line), draft_text (the guidance as it should read), reason (one line), source_id (an active record ID, when it replaces one), suggested_location (optional)
+- promotion: target (project_instructions|project_docs), summary (one short line), draft_text (the guidance as it should read), reason (one line), scope (applicability and exclusions), regression_risk (possible disruption and proposed checks), evidence (attributed support and verification limits), source_id (an active record ID, when it replaces one), suggested_location (optional)
 
 Output JSON only, no commentary.`
 

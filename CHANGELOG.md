@@ -48,6 +48,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- Memory promotion drafts include applicability, regression risks, proposed checks, and attributed supporting information to help you review them. The drafts explicitly distinguish reported outcomes from independent verification.
 - Pasted images keep numbered references such as `[image1]` in the text sent to vision models. The transcript pairs each reference with its preview, so you can tell which image a passage refers to when you reopen a conversation.
 - `chord doctor models` uses the target's configured timeouts instead of stopping every probe after 30 seconds. Pass `--timeout 30s` to keep that limit for each target, including retries.
 - Context-usage estimates now stay display-only and no longer trigger threshold compaction or pressure notices. The sidebar marks estimates and readings retained across model switches with `≈`; estimates use only the same model's latest reported usage, and a real provider context-length error still follows oversize recovery when automatic compaction is enabled.

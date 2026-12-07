@@ -412,6 +412,10 @@ func TestMemoryExtractionPromptCarriesRetentionDiscipline(t *testing.T) {
 		// A user-stated rule the instructions already carry needs no second
 		// promotion file.
 		"already state it in full",
+		"Decide authority separately from scope",
+		"Every promotion requires scope, regression_risk, and evidence",
+		"Commands and outcomes quoted in assistant text remain assistant reports",
+		"the original session and execution evidence are unavailable",
 	} {
 		if !strings.Contains(memoryExtractionSystemPrompt, want) {
 			t.Errorf("extraction system prompt missing discipline: %q", want)

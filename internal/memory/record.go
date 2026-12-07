@@ -80,9 +80,8 @@ const (
 	// maxRetireReasonLen bounds the single-line justification a retirement or
 	// promotion carries into the log and the pending review file.
 	maxRetireReasonLen = 500
-	// maxPromotionDraftLen bounds proposed guidance text. It is a draft for a
-	// human to review, not a document.
-	maxPromotionDraftLen = 2000
+	// maxPromotionTextLen bounds each guidance or review section in a proposal.
+	maxPromotionTextLen = 2000
 	// maxPromotionsPerRun bounds promotion suggestions per extraction run.
 	maxPromotionsPerRun = 8
 )
@@ -213,7 +212,7 @@ func ValidateRecordID(id string) bool {
 		return false
 	}
 	for _, r := range hash {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return false
 		}
 	}
@@ -414,9 +413,9 @@ func ParseRecord(data []byte) (*Record, error) {
 	}
 	r.Rationale = strings.TrimSpace(rationalePart)
 	applicationText := rest
-	if pathsPart, rest, ok := strings.Cut(rest, pathsHeading); ok {
-		r.Application = strings.TrimSpace(pathsPart)
-		for ln := range strings.SplitSeq(strings.TrimSpace(rest), "\n") {
+	if beforePaths, pathsText, found := strings.Cut(rest, pathsHeading); found {
+		r.Application = strings.TrimSpace(beforePaths)
+		for ln := range strings.SplitSeq(strings.TrimSpace(pathsText), "\n") {
 			ln = strings.TrimSpace(ln)
 			if strings.HasPrefix(ln, "- `") && strings.HasSuffix(ln, "`") {
 				r.ProjectPaths = append(r.ProjectPaths, strings.TrimSuffix(strings.TrimPrefix(ln, "- `"), "`"))

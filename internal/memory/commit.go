@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/privatefs"
 )
 
@@ -713,20 +714,11 @@ func writePromotionFiles(l *Layout, sessionID string, promotions []Promotion) er
 // promotion suggestion: a slug of the summary plus the content hash that makes
 // identical suggestions collide onto the same idempotent file.
 func promotionFileName(p Promotion) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "target=%s\n", p.Target)
-	b.WriteString("summary=")
-	b.WriteString(p.Summary)
-	b.WriteString("\nlocation=")
-	b.WriteString(p.SuggestedLocation)
-	b.WriteString("\nsource=")
-	b.WriteString(p.SourceID)
-	b.WriteString("\nreason=")
-	b.WriteString(p.Reason)
-	b.WriteString("\ndraft=")
-	b.WriteString(strings.TrimSpace(p.DraftText))
-	b.WriteString("\n")
-	sum := sha256.Sum256([]byte(b.String()))
+	// Encoding field boundaries prevents multiline evidence from colliding
+	// with another proposal's scope or risk. All fields are strings.
+	p.DraftText = strings.TrimSpace(p.DraftText)
+	data, _ := jsonx.Marshal(p)
+	sum := sha256.Sum256(data)
 	return RecordID(p.Summary, hex.EncodeToString(sum[:])[:hashHexLen]) + ".md"
 }
 
@@ -737,9 +729,10 @@ func promotionFileBody(sessionID string, p Promotion) []byte {
 	b.WriteString("# Pending promotion: ")
 	b.WriteString(p.Summary)
 	b.WriteString("\n\n")
-	b.WriteString("Chord judged this conclusion to belong in project instructions or project docs\n")
-	b.WriteString("rather than in per-turn memory. Chord only writes suggestions here; move what\n")
-	b.WriteString("you agree with into the authoritative file yourself, then delete this one.\n\n")
+	b.WriteString("Review this suggestion before moving it into project instructions or docs,\n")
+	b.WriteString("then delete this file. Chord does not apply it automatically.\n\n")
+	b.WriteString("The review notes below are model-authored and have not been independently verified.\n")
+	b.WriteString("Extraction has no access to tool calls or results; quoted outcomes remain reports.\n\n")
 	b.WriteString("- Target: ")
 	b.WriteString(string(p.Target))
 	if p.SuggestedLocation != "" {
@@ -752,9 +745,15 @@ func promotionFileBody(sessionID string, p Promotion) []byte {
 	}
 	b.WriteString("\n- Session: ")
 	b.WriteString(sessionID)
-	b.WriteString("\n- Reason: ")
+	b.WriteString("\n\n## Scope\n\n")
+	b.WriteString(p.Scope)
+	b.WriteString("\n\n## Regression risk\n\n")
+	b.WriteString(p.RegressionRisk)
+	b.WriteString("\n\n## Evidence (reported)\n\n")
+	b.WriteString(p.Evidence)
+	b.WriteString("\n\n## Reason\n\n")
 	b.WriteString(p.Reason)
-	b.WriteString("\n\n")
+	b.WriteString("\n\n## Draft\n\n")
 	b.WriteString(p.DraftText)
 	b.WriteString("\n")
 	return []byte(b.String())
