@@ -32,7 +32,7 @@ func TestCompletionReportAfterWriteWithoutChecks(t *testing.T) {
 		!reflect.DeepEqual(result.Envelope.ActualFilesChanged, []string{"sample.go"}) {
 		t.Fatalf("completion = %#v, want report and observed path", result)
 	}
-	if sub.llmRequestInFlight.Load() || sub.turn.SubAgentCompletionRecoveryCount != 0 {
+	if sub.llmRequestInFlight.Load() || sub.completionRepairCountSnapshot() != 0 {
 		t.Fatal("completion without checks started a repair request")
 	}
 	if got := toolResultForCall(t, sub, "complete-report"); got.Content != summary || got.ToolStatus != message.ToolStatusSuccess {

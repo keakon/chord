@@ -658,6 +658,19 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 	if taskID == "" {
 		return nil
 	}
+	a.subs.mu.RLock()
+	settled := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
+	a.subs.mu.RUnlock()
+	if taskAlreadySettled(settled, sub) {
+		// A pending repair belongs to the attempt that is about to end, and its
+		// transcript writes must be durable before the bump clears the pending
+		// record and prunes the snapshot ref. The settle path takes
+		// settlementJournalMu through the registry clear, so it has to run
+		// before this function locks that journal.
+		if err := sub.ensureCompletionRejectionSettled(); err != nil {
+			return fmt.Errorf("settle pending Complete rejection before starting a new attempt for task %s: %w", taskID, err)
+		}
+	}
 	a.settlementJournalMu.Lock()
 	defer a.settlementJournalMu.Unlock()
 	sessionDir := a.SessionDir()
@@ -666,6 +679,12 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 	a.subs.mu.RUnlock()
 	if !taskAlreadySettled(previous, sub) {
 		return nil
+	}
+	if previous != nil && previous.PendingRejection != nil {
+		// The settle found nothing to carry or lost a race with a newer
+		// pending. The bump would discard that unrepaired rejection, so keep
+		// the settled attempt instead.
+		return fmt.Errorf("task %s still has an unsettled Complete rejection; refusing to start a new attempt", taskID)
 	}
 	bumped := false
 	var next *DurableTaskRecord
@@ -682,6 +701,11 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		next.LifecycleRevision = previous.LifecycleRevision + 1
 		next.LastUpdatedTurn = a.explicitUserTurnCount.Load()
 		next.UpdatedAt = time.Now()
+		// A new attempt starts with a fresh Complete repair budget; the
+		// previous attempt's rejection snapshots are no longer actionable.
+		next.CompletionRecoveryCount = 0
+		next.PendingRejection = nil
+		next.LastArtifactRefs = pruneCompletionRejectionRefs(next.LastArtifactRefs)
 		// Persist before publishing: a failed write must not leave memory
 		// claiming an attempt the journal never saw.
 		if err := a.persistTaskRegistryRecord(sessionDir, taskID, next); err != nil {
@@ -707,6 +731,7 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		a.noteSubAgentStateTransition(sub, SubAgentStateIdle)
 	}
 	if bumped {
+		sub.resetCompletionRecovery()
 		// The new attempt is durably committed and the runtime is ready for it:
 		// announce the attempt start like a fresh admission.
 		a.fireTaskStartHook(sessionDir, next, false)
@@ -795,6 +820,43 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		return nil, "", false, fmt.Errorf("restore native task receipts: %w", err)
 	}
 
+	a.subs.mu.RLock()
+	restoredBaseRecord := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
+	a.subs.mu.RUnlock()
+	if restoredBaseRecord == nil {
+		restoredBaseRecord = cloneDurableTaskRecord(record)
+	}
+	var restoredRejection *completionRejectionContext
+	terminalAttempt := isTerminalSubAgentState(SubAgentState(strings.TrimSpace(restoredBaseRecord.State)))
+	if restoredBaseRecord.PendingRejection != nil {
+		// A pending repair means a crash landed between the durable record and
+		// its transcript writes, or between those writes and the clear. Repair
+		// the owning instance log, verify a compaction archive when the call is
+		// gone, and clear the pending record before the runtime starts. A
+		// terminal attempt needs the same settle before its bookkeeping (which
+		// clears the pending and prunes the snapshot ref) may run, but its
+		// rejection belongs to the attempt being closed: the context must not
+		// be installed on the next attempt.
+		msgs, restoredRejection, err = a.reconcilePendingCompletionRejectionOnRestore(manager, msgs, restoredBaseRecord)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("restore pending Complete rejection: %w", err)
+		}
+		if terminalAttempt {
+			restoredRejection = nil
+		}
+	} else if !terminalAttempt {
+		if ref, ok := lastCompletionRejectionRef(restoredBaseRecord.LastArtifactRefs); ok {
+			// The rejection already reached the transcript; this context is for
+			// a later terminal failure report. Unreadable evidence is withheld
+			// instead of being rendered as a trusted rejection reason.
+			restoredRejection, err = loadCompletionRejectionContext(a.sessionDir, restoredBaseRecord.TaskID, restoredBaseRecord.Attempt, ref)
+			if err != nil {
+				log.Warnf("ignoring unreadable restored Complete rejection task_id=%v error=%v", restoredBaseRecord.TaskID, err)
+				restoredRejection = nil
+			}
+		}
+	}
+
 	models, err := a.taskModels(agentDef, record.ModelPool)
 	if err != nil {
 		return nil, "", false, err
@@ -843,6 +905,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	subCfg.OwnerTaskID = record.OwnerTaskID
 	subCfg.Depth = record.Depth
 	subCfg.JoinToOwner = record.JoinToOwner
+	subCfg.CompletionRecoveryCount = record.CompletionRecoveryCount
 	// A resumed task continues in the directory its last instance was working
 	// in. A chord-managed worktree comes back with its identity so the worker's
 	// environment block and completion report still name it; a plain directory
@@ -874,6 +937,9 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	// fresh spawn does: it is not the checkout its parent's snapshot describes.
 	sub = NewSubAgent(subCfg)
 	sub.RestoreMessages(msgs)
+	if restoredRejection != nil {
+		sub.setCompletionRejection(restoredRejection)
+	}
 	if record.Usage != nil {
 		// The task's usage count spans attempts: the fresh runtime's context
 		// manager starts empty, so restore the counts the record already
@@ -968,8 +1034,16 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		rehydratedRecord.SettlementDurable = false
 		rehydratedRecord.LastCompletion = nil
 		rehydratedRecord.completedBeforeClarificationCancel = false
+		// A new attempt starts with a fresh Complete repair budget; the
+		// previous attempt's rejection snapshots are no longer actionable.
+		rehydratedRecord.CompletionRecoveryCount = 0
+		rehydratedRecord.PendingRejection = nil
+		rehydratedRecord.LastArtifactRefs = pruneCompletionRejectionRefs(rehydratedRecord.LastArtifactRefs)
 	}
 	a.subs.mu.Unlock()
+	if baseWasTerminal {
+		sub.resetCompletionRecovery()
+	}
 	if a.rehydrateCommitHook != nil {
 		a.rehydrateCommitHook()
 	}

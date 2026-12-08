@@ -107,8 +107,19 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 
 	// --- Classify tool calls as valid or malformed ---
 	var validCalls, malformedCalls []message.ToolCall
+	malformedComplete := make(map[string]message.ToolCall)
 	for _, tc := range resp.ToolCalls {
 		if isMalformedToolCall(tc, s.tools) {
+			// A malformed Complete is still a Complete attempt by the model. Keep
+			// it in the finalized response (sanitized args) so its rejection has a
+			// tool-call to pair with, and route it through the same durable repair
+			// path as any other invalid Complete. The raw provider bytes, when the
+			// parser captured them, travel in the in-memory-only RawArgs field.
+			if tools.NormalizeName(tc.Name) == tools.NameComplete && strings.TrimSpace(tc.ID) != "" {
+				malformedComplete[tc.ID] = tc
+				validCalls = append(validCalls, tc)
+				continue
+			}
 			malformedCalls = append(malformedCalls, tc)
 		} else {
 			validCalls = append(validCalls, tc)
@@ -317,12 +328,11 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	var taskComplete *AgentResult
 	// completeRejection carries a validation failure from the first Complete
 	// call in this response. The failed call is reported to the model with a
-	// "Completion rejected" tool result and one bounded follow-up (see
-	// rejectInvalidCompleteArguments) instead of failing the task outright.
-	// completeDegraded is the delivery that survives that rejection when only
-	// the typed-result group was malformed; nil for every other failure.
+	// "Completion rejected" tool result and a bounded, durable correction budget
+	// (see rejectInvalidCompleteArguments) instead of failing the task outright.
 	var completeRejection error
-	var completeDegraded *AgentResult
+	var taskCompleteArgsJSON string
+	var taskCompleteArgsOriginal bool
 	var wakeMainCallID string
 	var wakeMainReason string
 	var wakeMainRequest *tools.AgentRequestPayload
@@ -349,6 +359,19 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 				Result               json.RawMessage     `json:"result,omitzero"`
 				ResultRef            *tools.ResultRef    `json:"result_ref,omitzero"`
 			}
+			taskCompleteArgsJSON = string(tc.Args)
+			taskCompleteArgsOriginal = false
+			if tc.RawArgs != "" {
+				taskCompleteArgsJSON = tc.RawArgs
+				taskCompleteArgsOriginal = true
+			}
+			if malformed, ok := malformedComplete[tc.ID]; ok {
+				taskCompleteArgsJSON = malformed.RawArgs
+				taskCompleteArgsOriginal = malformed.RawArgs != ""
+				completeRejection = fmt.Errorf("invalid %s args: provider delivered malformed or incomplete JSON arguments", toolPromptName(tools.NameComplete))
+				taskCompleteCallID = tc.ID
+				break
+			}
 			if err := json.Unmarshal(tc.Args, &args); err != nil {
 				completeRejection = fmt.Errorf("invalid %s args: %w", toolPromptName(tools.NameComplete), err)
 				taskCompleteCallID = tc.ID
@@ -369,30 +392,13 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			if err != nil {
 				completeRejection = fmt.Errorf("invalid %s args: %w", toolPromptName(tools.NameComplete), err)
 				taskCompleteCallID = tc.ID
-				// An incomplete typed-result group is the one rejection that
-				// leaves a usable delivery behind: everything except the group
-				// validated. Keep that delivery as the fallback the rejection
-				// path settles once the correction budget is spent. A declared
-				// result contract makes the group itself the deliverable, so the
-				// same shape is a contract violation with no fallback: the
-				// missing group is the missing result, not optional metadata.
+				// A declared result contract makes the typed-result group the
+				// deliverable itself, so the same missing-group shape is a
+				// contract violation rather than optional metadata.
 				if _, ok := errors.AsType[typedResultPairingError](err); ok {
 					if contractErr := s.missingResultContractError(); contractErr != nil && strings.TrimSpace(args.BlockedReason) == "" {
 						completeRejection = contractErr
 						break
-					}
-					degradedEnvelope := &CompletionEnvelope{
-						Summary:              args.Summary,
-						BlockedReason:        args.BlockedReason,
-						ReportedFilesChanged: args.FilesChanged,
-						RemainingLimitations: append(append([]string(nil), args.RemainingLimitations...), droppedTypedResultLimitation),
-						KnownRisks:           args.KnownRisks,
-						FollowUpRecommended:  args.FollowUpRecommended,
-						Artifacts:            artifacts,
-					}
-					completeDegraded = &AgentResult{
-						Summary:  strings.TrimSpace(args.Summary),
-						Envelope: normalizeCompletionEnvelope(degradedEnvelope),
 					}
 				}
 				break
@@ -513,7 +519,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	if len(regularToolCalls) == 0 {
 		s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "complete_only")
 		if completeRejection != nil {
-			s.rejectInvalidCompleteArguments(taskCompleteCallID, completeRejection, completeDegraded)
+			s.rejectInvalidCompleteArguments(taskCompleteCallID, taskCompleteArgsJSON, taskCompleteArgsOriginal, completeRejection)
 			return
 		}
 		if escalateRefusal != nil {
@@ -541,7 +547,8 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		if completeRejection != nil {
 			s.pendingRejectedCompleteCallID = taskCompleteCallID
 			s.pendingRejectedCompleteErr = completeRejection
-			s.pendingRejectedCompleteDegraded = completeDegraded
+			s.pendingRejectedCompleteArgs = taskCompleteArgsJSON
+			s.pendingRejectedCompleteRawArgs = taskCompleteArgsOriginal
 		} else {
 			s.pendingComplete = taskComplete
 			s.pendingCompleteCallID = taskCompleteCallID

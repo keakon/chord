@@ -623,11 +623,13 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	if s.pendingRejectedCompleteErr != nil {
 		callID := s.pendingRejectedCompleteCallID
 		rejectErr := s.pendingRejectedCompleteErr
-		degraded := s.pendingRejectedCompleteDegraded
+		argsJSON := s.pendingRejectedCompleteArgs
+		originalAvailable := s.pendingRejectedCompleteRawArgs
 		s.pendingRejectedCompleteCallID = ""
 		s.pendingRejectedCompleteErr = nil
-		s.pendingRejectedCompleteDegraded = nil
-		s.rejectInvalidCompleteArguments(callID, rejectErr, degraded)
+		s.pendingRejectedCompleteArgs = ""
+		s.pendingRejectedCompleteRawArgs = false
+		s.rejectInvalidCompleteArguments(callID, argsJSON, originalAvailable, rejectErr)
 		return
 	}
 

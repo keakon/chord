@@ -70,6 +70,7 @@ func TestIsUserAuthoredExcludesSyntheticUserRoleMessages(t *testing.T) {
 		{name: "context notice", msg: Message{Role: RoleUser, Content: "pressure", Kind: KindContextNotice}},
 		{name: "lsp followup", msg: Message{Role: RoleUser, Content: "late diagnostics", Kind: KindLSPFollowup}},
 		{name: "progress notice", msg: Message{Role: RoleUser, Content: "report progress", Kind: KindProgressNotice}},
+		{name: "completion repair", msg: Message{Role: RoleUser, Content: "completion was rejected", Kind: KindCompletionRepair}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

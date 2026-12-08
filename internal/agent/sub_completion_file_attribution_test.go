@@ -24,8 +24,8 @@ func TestCompletionDisclosesIncompleteFileAttribution(t *testing.T) {
 	if result.Envelope == nil || !result.Envelope.FileAttributionIncomplete || len(result.Envelope.ActualFilesChanged) != 0 {
 		t.Fatalf("envelope = %#v, want unknown file attribution without invented paths", result.Envelope)
 	}
-	if sub.turn.SubAgentCompletionRecoveryCount != 0 {
-		t.Fatalf("budgets = %#v, want unknown attribution alone not to reject", sub.turn)
+	if sub.completionRepairCountSnapshot() != 0 {
+		t.Fatalf("repair count = %d, want unknown attribution alone not to reject", sub.completionRepairCountSnapshot())
 	}
 	mailbox := formatSubAgentMailboxInjectionText(&SubAgentMailboxMessage{
 		MessageID: "msg-1", AgentID: sub.instanceID, TaskID: sub.taskID,
@@ -96,7 +96,7 @@ func TestCompletionFileSourcesReachOwnerSeparately(t *testing.T) {
 				result.Envelope.FileAttributionIncomplete {
 				t.Fatalf("envelope = %#v, want separate reported and runtime sources", result.Envelope)
 			}
-			if sub.llmRequestInFlight.Load() || sub.turn.SubAgentCompletionRecoveryCount != 0 {
+			if sub.llmRequestInFlight.Load() || sub.completionRepairCountSnapshot() != 0 {
 				t.Fatal("file source difference triggered completion recovery")
 			}
 			mailbox := formatSubAgentMailboxInjectionText(&SubAgentMailboxMessage{

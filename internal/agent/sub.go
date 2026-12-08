@@ -258,15 +258,26 @@ type SubAgent struct {
 	// Complete call whose arguments failed validation while other tool calls
 	// in the same response were still executing. The rejection is appended as
 	// a tool result once those calls settle (finalize in handleToolResult),
-	// giving the model one bounded follow-up to fix the call. Unlike
+	// giving the model a bounded follow-up to fix the call. Unlike
 	// pendingComplete it is never persisted: a crash mid-batch replays the
-	// invalid Complete from the transcript instead.
-	// pendingRejectedCompleteDegraded carries the delivery that survives the
-	// rejection when only the typed-result group was malformed (see
-	// rejectInvalidCompleteArguments); nil for every other failure.
-	pendingRejectedCompleteCallID   string
-	pendingRejectedCompleteErr      error
-	pendingRejectedCompleteDegraded *AgentResult
+	// invalid Complete from the transcript instead. The raw args flag records
+	// whether the provider preserved the original bytes for the snapshot.
+	pendingRejectedCompleteCallID  string
+	pendingRejectedCompleteErr     error
+	pendingRejectedCompleteArgs    string
+	pendingRejectedCompleteRawArgs bool
+
+	// completionRecoveryMu guards the per-attempt repair count and the latest
+	// rejected Complete snapshot. The count mirrors
+	// DurableTaskRecord.CompletionRecoveryCount; the main event loop reads the
+	// snapshot for terminal failure reports.
+	completionRecoveryMu    sync.Mutex
+	completionRepairCount   int
+	lastCompletionRejection *completionRejectionContext
+	// pendingCompletionRejection mirrors the durable repair whose transcript
+	// writes succeeded but whose registry clear has not been confirmed. It is
+	// the only in-memory signal a request or compaction must settle first.
+	pendingCompletionRejection *completionRejectionPending
 	// pendingEscalateRequest is the accepted needs_repair escalation co-returned
 	// with regular tools; it is routed once those tools settle. Escalate's payload
 	// is the whole routing decision, so the pointer (not a bare reason string) is
@@ -668,6 +679,9 @@ type SubAgentConfig struct {
 	ModelName      string
 	StartupTimeout time.Duration // 0 → DefaultSubAgentStartupTimeout
 	Orchestration  config.OrchestrationConfig
+	// CompletionRecoveryCount seeds the durable Complete repair budget that a
+	// resumed attempt already spent. A fresh attempt passes zero.
+	CompletionRecoveryCount int
 }
 
 // NewSubAgent creates a fully-initialised SubAgent. The caller must invoke
@@ -778,50 +792,51 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 	ctxMgr := ctxmgr.NewManager(0, 0)
 
 	s = &SubAgent{
-		skillPublisher:    newSkillDiscoveryPublisher(skillDiscoveryPublisherOptions{}),
-		instanceID:        cfg.InstanceID,
-		done:              make(chan struct{}),
-		taskID:            cfg.TaskID,
-		agentDefName:      cfg.AgentDefName,
-		taskDesc:          cfg.TaskDesc,
-		planTaskRef:       strings.TrimSpace(cfg.PlanTaskRef),
-		semanticTaskKey:   strings.TrimSpace(cfg.SemanticKey),
-		modelPool:         cfg.ModelPool,
-		resultSchema:      cfg.ResultSchema,
-		resultSchemaJSON:  cloneRawJSON(cfg.ResultSchemaJSON),
-		ownerAgentID:      strings.TrimSpace(cfg.OwnerAgentID),
-		ownerTaskID:       strings.TrimSpace(cfg.OwnerTaskID),
-		depth:             cfg.Depth,
-		joinToOwner:       cfg.JoinToOwner,
-		delegation:        cfg.Delegation,
-		color:             cfg.Color,
-		llmClient:         cfg.LLMClient,
-		lspFollowupSource: cfg.LSPFollowupSource,
-		ctxMgr:            ctxMgr,
-		tools:             subTools,
-		mcpPreparation:    cfg.MCPPreparation,
-		parent:            cfg.Parent,
-		parentCtx:         cfg.ParentCtx,
-		cancel:            cfg.Cancel,
-		recovery:          cfg.Recovery,
-		sessionEpoch:      cfg.SessionEpoch,
-		workDir:           cfg.WorkDir,
-		venvPath:          cfg.VenvPath,
-		sessionDir:        cfg.SessionDir,
-		loadedSkills:      skill.SnapshotCatalog(cfg.Skills),
-		invokedSkills:     make(map[string]*skill.Meta),
-		modelName:         cfg.ModelName,
-		queueMessageLimit: cfg.Orchestration.EffectiveSubAgentQueueMessages(),
-		queueByteLimit:    cfg.Orchestration.EffectiveSubAgentQueueBytes(),
-		customPrompt:      cfg.SystemPrompt,
-		startupTimeout:    cfg.StartupTimeout,
-		llmSilenceBudget:  defaultSubAgentLLMSilenceBudget,
-		inputCh:           make(chan pendingUserMessage, inputChanCap),
-		ctxAppendCh:       make(chan message.Message, 16),
-		llmCh:             make(chan *llmResult, 1),
-		toolCh:            make(chan *toolResult, 8),
-		continueCh:        make(chan continueMsg, 1),
-		wakeCh:            make(chan struct{}, 1),
+		skillPublisher:        newSkillDiscoveryPublisher(skillDiscoveryPublisherOptions{}),
+		instanceID:            cfg.InstanceID,
+		done:                  make(chan struct{}),
+		taskID:                cfg.TaskID,
+		agentDefName:          cfg.AgentDefName,
+		taskDesc:              cfg.TaskDesc,
+		planTaskRef:           strings.TrimSpace(cfg.PlanTaskRef),
+		semanticTaskKey:       strings.TrimSpace(cfg.SemanticKey),
+		modelPool:             cfg.ModelPool,
+		resultSchema:          cfg.ResultSchema,
+		resultSchemaJSON:      cloneRawJSON(cfg.ResultSchemaJSON),
+		ownerAgentID:          strings.TrimSpace(cfg.OwnerAgentID),
+		ownerTaskID:           strings.TrimSpace(cfg.OwnerTaskID),
+		depth:                 cfg.Depth,
+		joinToOwner:           cfg.JoinToOwner,
+		delegation:            cfg.Delegation,
+		color:                 cfg.Color,
+		llmClient:             cfg.LLMClient,
+		lspFollowupSource:     cfg.LSPFollowupSource,
+		ctxMgr:                ctxMgr,
+		tools:                 subTools,
+		mcpPreparation:        cfg.MCPPreparation,
+		parent:                cfg.Parent,
+		parentCtx:             cfg.ParentCtx,
+		cancel:                cfg.Cancel,
+		recovery:              cfg.Recovery,
+		sessionEpoch:          cfg.SessionEpoch,
+		workDir:               cfg.WorkDir,
+		venvPath:              cfg.VenvPath,
+		sessionDir:            cfg.SessionDir,
+		loadedSkills:          skill.SnapshotCatalog(cfg.Skills),
+		invokedSkills:         make(map[string]*skill.Meta),
+		modelName:             cfg.ModelName,
+		queueMessageLimit:     cfg.Orchestration.EffectiveSubAgentQueueMessages(),
+		queueByteLimit:        cfg.Orchestration.EffectiveSubAgentQueueBytes(),
+		customPrompt:          cfg.SystemPrompt,
+		startupTimeout:        cfg.StartupTimeout,
+		llmSilenceBudget:      defaultSubAgentLLMSilenceBudget,
+		completionRepairCount: cfg.CompletionRecoveryCount,
+		inputCh:               make(chan pendingUserMessage, inputChanCap),
+		ctxAppendCh:           make(chan message.Message, 16),
+		llmCh:                 make(chan *llmResult, 1),
+		toolCh:                make(chan *toolResult, 8),
+		continueCh:            make(chan continueMsg, 1),
+		wakeCh:                make(chan struct{}, 1),
 	}
 	s.setRuleset(cfg.Ruleset)
 	if !s.setState(SubAgentStateRunning, "") {
@@ -1044,6 +1059,16 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 	if s.sessionExecutionPaused() {
 		s.llmRequestInFlight.Store(false)
 		s.signalWake()
+		return
+	}
+	// A repair whose transcript writes landed but whose durable pending record
+	// is still on disk must be settled before any request or compaction can
+	// make the evidence of that repair unreachable. Retrying here keeps the
+	// budget and the snapshot intact; a failure blocks the request instead of
+	// sending a correction the transcript cannot prove.
+	if err := s.ensureCompletionRejectionSettled(); err != nil {
+		s.llmRequestInFlight.Store(false)
+		s.llmCh <- &llmResult{err: fmt.Errorf("completion repair state is not settled: %w", err), turnID: turn.ID}
 		return
 	}
 	s.pauseRequestStarted.Store(false)
@@ -1698,6 +1723,11 @@ func (s *SubAgent) currentTurnID() uint64 {
 // instance ID as the SourceID.
 func (s *SubAgent) sendEvent(evt Event) {
 	evt.SourceID = s.instanceID
+	if evt.Type == EventAgentError {
+		if cause, ok := evt.Payload.(error); ok {
+			evt.Payload = s.withCompletionRejectionContext(cause)
+		}
+	}
 	s.parent.sendEvent(evt)
 }
 

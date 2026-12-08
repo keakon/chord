@@ -1225,9 +1225,22 @@ func (a *MainAgent) buildRestoredTerminalMailboxMessage(rec *DurableTaskRecord, 
 				summary = "SubAgent task failed"
 			}
 			msg.Summary = summary
-			msg.Payload = fmt.Sprintf(
-				"SubAgent task terminated without completion.\n- task_id: %s\n- agent_id: %s\n- summary: %s\n- required_action: inspect the failure and retry, reassign, or report the blocker; do not treat the task as completed.",
+			payload := fmt.Sprintf(
+				"SubAgent task terminated without completion.\n- task_id: %s\n- agent_id: %s\n- summary: %s\n",
 				taskID, instanceID, summary)
+			if ref, ok := lastCompletionRejectionRef(rec.LastArtifactRefs); ok {
+				rejection, rejectionErr := loadCompletionRejectionContext(a.sessionDir, rec.TaskID, rec.Attempt, ref)
+				if rejectionErr != nil {
+					// Do not inject unverified artifact text as the rejection
+					// reason. The owner still sees that the evidence exists but
+					// could not be trusted, which is the fail-closed outcome.
+					payload += completionRejectionUnavailableFields(ref, rejectionErr)
+				} else {
+					payload += completionRejectionFailureFields(*rejection)
+					msg.ArtifactRefs = mergeCompletionRejectionRef(nil, rejection)
+				}
+			}
+			msg.Payload = payload + "- required_action: inspect the failure and retry, reassign, or report the blocker; do not treat the task as completed."
 		} else {
 			// WaitingMain expiry: reuse the sweep's mailbox template so the
 			// owner sees the same notification as a live expiry.

@@ -1089,8 +1089,7 @@ func assertCompleteCardStatus(t *testing.T, parent *MainAgent, sub *SubAgent, ca
 	}
 }
 
-// The following completion-rejection tests cover rejectInvalidCompleteArguments
-// and the degraded typed-result delivery, which remain live code.
+// The following completion-rejection tests cover rejectInvalidCompleteArguments.
 
 func TestSubAgentInvalidCompleteGetsRejectedToolResultAndBoundedFollowUp(t *testing.T) {
 	t.Parallel()
@@ -1102,6 +1101,7 @@ func TestSubAgentInvalidCompleteGetsRejectedToolResultAndBoundedFollowUp(t *test
 		{name: "json parse error", args: map[string]any{"summary": 123}, wantReason: "cannot unmarshal number"},
 		{name: "blank summary", args: map[string]any{"summary": "   "}, wantReason: "summary is required"},
 		{name: "artifact outside session", args: map[string]any{"summary": "done", "artifacts": []map[string]any{{"rel_path": "../outside.txt"}}}, wantReason: "artifact path escapes"},
+		{name: "missing artifact", args: map[string]any{"summary": "done", "artifacts": []map[string]any{{"rel_path": "artifacts/reports/missing.md"}}}, wantReason: "artifact 1"},
 		{name: "typed result without result_type", args: map[string]any{"summary": "done", "result": map[string]any{"value": 1}}, wantReason: "result or result_ref requires result_type"},
 		{name: "result_type without result or result_ref", args: map[string]any{"summary": "done", "result_type": "type/test"}, wantReason: "result_type requires result or result_ref"},
 	}
@@ -1132,7 +1132,7 @@ func TestSubAgentInvalidCompleteGetsRejectedToolResultAndBoundedFollowUp(t *test
 			if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
 				t.Fatalf("follow-up request failed: %v", result.err)
 			}
-			if got := sub.turn.SubAgentCompletionRecoveryCount; got != 1 {
+			if got := sub.completionRepairCountSnapshot(); got != 1 {
 				t.Fatalf("completion recovery count = %d, want 1", got)
 			}
 			if got := sub.turn.SubAgentTerminalRecoveryCount; got != 0 {
@@ -1196,7 +1196,7 @@ func TestSubAgentInvalidCompleteRetryHasOwnBudgetAfterPureTextRecovery(t *testin
 	if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
 		t.Fatalf("follow-up request failed: %v", result.err)
 	}
-	if got := sub.turn.SubAgentCompletionRecoveryCount; got != 1 {
+	if got := sub.completionRepairCountSnapshot(); got != 1 {
 		t.Fatalf("completion recovery count = %d, want 1 (the split budget must still be available)", got)
 	}
 
@@ -1251,7 +1251,7 @@ func TestSubAgentCoReturnedInvalidCompleteRejectedAfterSiblingsSettle(t *testing
 	if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
 		t.Fatalf("follow-up request failed: %v", result.err)
 	}
-	if got := sub.turn.SubAgentCompletionRecoveryCount; got != 1 {
+	if got := sub.completionRepairCountSnapshot(); got != 1 {
 		t.Fatalf("completion recovery count = %d, want 1", got)
 	}
 	if sub.pendingRejectedCompleteErr != nil || sub.pendingRejectedCompleteCallID != "" {
@@ -1275,7 +1275,7 @@ func TestSubAgentCoReturnedInvalidCompleteRejectedAfterSiblingsSettle(t *testing
 func TestSubAgentRepeatedInvalidCompleteFailsAfterRecoveryBudgetSpent(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
-	sub.turn.SubAgentCompletionRecoveryCount = 1
+	sub.setCompletionRepairCount(maxCompleteRepairFollowUps)
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
 		mustJSONToolCall(t, "call-1", "complete", map[string]any{"summary": "   "}),
 	})}})
@@ -1367,14 +1367,14 @@ func TestCoordinationSnapshotDoesNotDeadlockOnWaitingDescendant(t *testing.T) {
 	}
 }
 
-// The typed-result group is optional metadata. Once the model has spent its one
-// correction and still cannot pair the fields, destroying a finished task is a
-// worse outcome than delivering it without the group, so the completion settles
-// with the summary intact and the drop recorded as a limitation.
-func TestUnpairedTypedResultSettlesDegradedAfterRecoveryBudgetSpent(t *testing.T) {
+// A typed-result group that cannot be paired with result_type is a rejected
+// Complete, not a reason to silently strip the group: once the shared repair
+// budget is spent the rejection is terminal and the task is not reported as a
+// successful delivery.
+func TestUnpairedTypedResultIsTerminalAfterRepairBudgetSpent(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
-	sub.turn.SubAgentCompletionRecoveryCount = 1
+	sub.setCompletionRepairCount(maxCompleteRepairFollowUps)
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
 		mustJSONToolCall(t, "call-1", "complete", map[string]any{
 			"summary":               "implemented the parser fix",
@@ -1386,35 +1386,14 @@ func TestUnpairedTypedResultSettlesDegradedAfterRecoveryBudgetSpent(t *testing.T
 
 	select {
 	case evt := <-parent.eventCh:
-		if evt.Type != EventAgentDone {
-			t.Fatalf("event.Type = %q, want %q (an unpaired typed result must not destroy the delivery)", evt.Type, EventAgentDone)
+		if evt.Type != EventAgentError {
+			t.Fatalf("event.Type = %q, want %q (a rejected Complete must never settle as success)", evt.Type, EventAgentError)
 		}
-		result, ok := evt.Payload.(*AgentResult)
-		if !ok {
-			t.Fatalf("payload = %#v, want *AgentResult", evt.Payload)
-		}
-		if result.Summary != "implemented the parser fix" {
-			t.Fatalf("summary = %q, want the model's summary preserved", result.Summary)
-		}
-		if result.Envelope == nil {
-			t.Fatal("envelope = nil, want the structured fields preserved")
-		}
-		if !slices.Contains(result.Envelope.ReportedFilesChanged, "internal/parser/parse.go") {
-			t.Fatalf("reported_files_changed = %#v, want the declared file preserved", result.Envelope.ReportedFilesChanged)
-		}
-		if result.Envelope.ResultType != "" || len(result.Envelope.Result) != 0 || result.Envelope.ResultRef != nil {
-			t.Fatalf("typed result = (%q, %s, %#v), want it stripped", result.Envelope.ResultType, result.Envelope.Result, result.Envelope.ResultRef)
-		}
-		if !slices.Contains(result.Envelope.RemainingLimitations, "docs not updated") {
-			t.Fatalf("remaining_limitations = %#v, want the model's own limitations kept", result.Envelope.RemainingLimitations)
-		}
-		if !slices.Contains(result.Envelope.RemainingLimitations, droppedTypedResultLimitation) {
-			t.Fatalf("remaining_limitations = %#v, want the dropped-result note appended", result.Envelope.RemainingLimitations)
+		if err, ok := evt.Payload.(error); !ok || !strings.Contains(err.Error(), "result or result_ref requires result_type") {
+			t.Fatalf("error payload = %#v, want the typed-result pairing cause", evt.Payload)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for the degraded completion")
+		t.Fatal("timed out waiting for the terminal rejection")
 	}
-	// Degraded delivery is still an accepted completion, so its card is a
-	// success: only a rejected Complete is an error.
-	assertCompleteCardStatus(t, parent, sub, "call-1", message.ToolStatusSuccess)
+	assertCompleteCardStatus(t, parent, sub, "call-1", message.ToolStatusError)
 }

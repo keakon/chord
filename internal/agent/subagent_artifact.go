@@ -68,11 +68,29 @@ func sessionRelativePath(sessionDir, absPath string) string {
 // content-addressed ArtifactRef never have to stat and re-read the file they
 // just wrote.
 func persistSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body string) (artifactID, artifactRelPath string, sizeBytes int64, sha256Hex string, err error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "", "", 0, "", nil
+	}
+	return writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body+"\n")
+}
+
+// persistSubAgentArtifactExact writes the body byte-for-byte (after the title
+// header) instead of trimming it. Rejection snapshots use it so trailing
+// whitespace in the model's submitted arguments survives alongside the
+// manifest that hashes those exact bytes.
+func persistSubAgentArtifactExact(sessionDir, agentID, baseID, artifactType, title, body string) (artifactID, artifactRelPath string, sizeBytes int64, sha256Hex string, err error) {
+	if body == "" {
+		return "", "", 0, "", nil
+	}
+	return writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body)
+}
+
+func writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body string) (artifactID, artifactRelPath string, sizeBytes int64, sha256Hex string, err error) {
 	sessionDir = strings.TrimSpace(sessionDir)
 	agentID = strings.TrimSpace(agentID)
 	baseID = strings.TrimSpace(baseID)
 	artifactType = sanitizeArtifactType(artifactType)
-	body = strings.TrimSpace(body)
 	if sessionDir == "" || agentID == "" || baseID == "" || body == "" {
 		return "", "", 0, "", nil
 	}
@@ -86,7 +104,6 @@ func persistSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, b
 		b.WriteString("\n\n")
 	}
 	b.WriteString(body)
-	b.WriteString("\n")
 	data := []byte(b.String())
 	sum := sha256.Sum256(data)
 	if err := privatefs.WriteFile(sessionDir, path, data); err != nil {

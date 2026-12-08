@@ -3,20 +3,13 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
 
-// maxResultContractRecoveryAttempts bounds how many times a completion may be
-// rejected by its declared result contract before the violation becomes the
-// task's terminal outcome. One attempt is enough because the engine reports
-// every violation of a pass at once: missing fields and wrong types arrive in
-// the same rejection, so the worker is not spending rounds discovering the
-// contract one field at a time.
-const maxResultContractRecoveryAttempts = 1
-
-// finishCompletion is shared by regular and degraded Complete calls, after any
+// finishCompletion is shared by every accepted Complete call, after any
 // sibling tools settle. New input invalidates delivery before checking child
 // joins.
 func (s *SubAgent) finishCompletion(callID string, result *AgentResult) {
@@ -43,10 +36,12 @@ func (s *SubAgent) finishCompletion(callID string, result *AgentResult) {
 	s.clearPendingCompleteIntent()
 	result = s.enrichCompletionResult(result)
 	if result.Envelope != nil && result.Envelope.BlockedReason != "" {
+		s.clearCompletionRejection()
 		s.appendCompleteToolResult(callID, "Task ended as blocked: "+result.Envelope.BlockedReason, message.ToolStatusError)
 		s.sendEvent(Event{Type: EventAgentError, Payload: &blockedCompletionError{result: result}})
 		return
 	}
+	s.clearCompletionRejection()
 	s.appendCompleteToolResult(callID, result.Summary, message.ToolStatusSuccess)
 	s.sendEvent(Event{Type: EventAgentDone, Payload: result})
 }
@@ -65,105 +60,74 @@ func (e *blockedCompletionError) Error() string {
 	return "task blocked: " + e.result.Envelope.BlockedReason
 }
 
-// completionRecoveryBudgetAvailable consumes the single bounded follow-up for a
-// rejected Complete call (invalid arguments). It returns
-// true when the follow-up request may proceed; once spent, any later rejection
-// in the same turn fails the agent instead. The budget is deliberately separate
-// from SubAgentTerminalRecoveryCount (the pure-text wrap-up nudge), so a
-// text-only reply that already used its nudge still leaves the model one chance
-// to repair a rejected Complete, and vice versa.
-func (s *SubAgent) completionRecoveryBudgetAvailable() bool {
-	if s == nil || s.turn == nil {
-		return false
-	}
-	if s.turn.SubAgentCompletionRecoveryCount >= 1 {
-		return false
-	}
-	s.turn.SubAgentCompletionRecoveryCount++
-	return true
-}
-
 // rejectInvalidCompleteArguments handles a Complete call the engine refused —
-// a JSON parse error, an empty summary, an artifact outside the session, an
+// malformed arguments, an empty summary, an artifact outside the session, an
 // invalid typed result, or a result that violates the task's declared contract.
-// Within the rejected-completion budget it appends a "Completion rejected" tool
-// result (so the transcript keeps its tool-call pairing) and gives the model one
-// follow-up request to call Complete again with corrected arguments.
+// Every repairable rejection first snapshots the complete submission and
+// advances the durable per-attempt repair budget; only then is a correction
+// request dispatched. Once the budget is spent the rejection is terminal: a
+// rejected Complete is never degraded into a successful delivery.
 //
-// degraded is the fallback delivery for the one rejection class that leaves a
-// usable completion behind (an incomplete typed-result group, see
-// typedResultPairingError): once the budget is spent, settling it keeps the
-// summary and the rest of the structured payload instead of destroying a
-// finished task over an optional metadata field. Every other rejection class
-// still fails the task, because nothing dependable is left to deliver.
-//
-// A contract violation and an unreadable result store are refused through this
-// same entry point but have their own budgets and terminal shapes: the argument
-// budget is about a malformed call, the contract budget is about a delivered
-// result, and the two failure classes must not consume each other's one repair.
-func (s *SubAgent) rejectInvalidCompleteArguments(callID string, cause error, degraded *AgentResult) {
+// A result-store integrity failure is terminal without spending the repair
+// budget, because a retry cannot repair the store.
+func (s *SubAgent) rejectInvalidCompleteArguments(callID, submission string, originalAvailable bool, cause error) {
 	if s == nil || s.turn == nil {
-		return
-	}
-	if violation, ok := errors.AsType[*ResultContractViolationError](cause); ok {
-		s.rejectResultContractViolation(callID, violation)
 		return
 	}
 	if integrity, ok := errors.AsType[*ResultContractIntegrityError](cause); ok {
 		s.failResultContractIntegrity(callID, integrity)
 		return
 	}
-	if s.completionRecoveryBudgetAvailable() {
-		s.appendCompleteToolResult(callID, "Completion rejected: "+cause.Error(), message.ToolStatusError)
-		s.appendPendingUserMessage(pendingUserMessage{Content: fmt.Sprintf("Completion was rejected: %v. Call %s again with corrected, valid arguments.", cause, toolPromptName(tools.NameComplete))})
+	if errors.Is(cause, tools.ErrResultStoreIO) {
+		s.failResultStoreIO(callID, cause)
+		return
+	}
+	violation, isContract := errors.AsType[*ResultContractViolationError](cause)
+	// The snapshot, the pending record, the rejected tool result, and the
+	// correction prompt all carry this exact reason. Trimming once here keeps a
+	// recovered repair byte-identical to the live one.
+	reason := strings.TrimSpace(cause.Error())
+	_, repairAllowed, storeErr := s.prepareCompletionRejection(callID, submission, originalAvailable, isContract, reason)
+	if storeErr != nil {
+		if isContract {
+			s.setResultContractFailure(violation.Diagnostics())
+		}
+		failure := fmt.Errorf("completion was rejected and the rejection could not be recorded (accepted=false): %w", errors.Join(cause, storeErr))
+		s.appendCompleteToolResult(callID, "Completion rejected: "+failure.Error(), message.ToolStatusError)
+		s.sendEvent(Event{Type: EventAgentError, Payload: failure})
+		return
+	}
+	if repairAllowed {
+		// The rejection result and the correction prompt must both be durable
+		// before the next request can ask the model to fix the call. A crash in
+		// that window is recovered from the pending record on rehydration.
+		instruction := completionRepairInstruction(reason, isContract, s.completionRepairCountSnapshot())
+		if err := s.appendCompletionRejectionRepair(callID, reason, instruction); err != nil {
+			failure := fmt.Errorf("completion was rejected and the correction request could not be persisted (accepted=false): %w", errors.Join(cause, err))
+			s.sendEvent(Event{Type: EventAgentError, Payload: failure})
+			return
+		}
 		s.asyncCallLLMWithFlightMarked(s.turn)
 		return
 	}
-	if degraded != nil {
-		s.finishCompletion(callID, degraded)
-		return
+	if isContract {
+		s.setResultContractFailure(violation.Diagnostics())
 	}
 	s.appendCompleteToolResult(callID, "Completion rejected: "+cause.Error(), message.ToolStatusError)
-	s.sendEvent(Event{Type: EventAgentError, Payload: fmt.Errorf("completion was rejected after retry: %w", cause)})
+	s.sendEvent(Event{Type: EventAgentError, Payload: fmt.Errorf("completion was rejected after %d repair requests and is not accepted: %w", maxCompleteRepairFollowUps, cause)})
 }
 
-// resultContractRecoveryBudgetAvailable consumes the single bounded follow-up
-// for a completion rejected by its declared result contract. Once spent, a
-// later violation in the same turn fails the task instead. The budget is
-// deliberately separate from SubAgentCompletionRecoveryCount (invalid
-// arguments) and SubAgentTerminalRecoveryCount (the pure-text wrap-up nudge):
-// the three failure classes are independent, and the comments on those counters
-// record why each needs its own one-shot repair.
-func (s *SubAgent) resultContractRecoveryBudgetAvailable() bool {
-	if s == nil || s.turn == nil {
-		return false
-	}
-	if s.turn.SubAgentResultContractRecoveryCount >= maxResultContractRecoveryAttempts {
-		return false
-	}
-	s.turn.SubAgentResultContractRecoveryCount++
-	return true
-}
-
-// rejectResultContractViolation refuses a completion whose delivered result
-// does not satisfy the contract declared at delegation. Within its own budget it
-// returns the violations to the worker for one corrected attempt without ending
-// the turn; once the budget is spent the violation is recorded for the
-// settlement and becomes the task's terminal outcome, so an unsatisfied
-// contract is never silently accepted as a successful completion.
-func (s *SubAgent) rejectResultContractViolation(callID string, violation *ResultContractViolationError) {
+// failResultStoreIO closes a completion whose typed result could not be
+// persisted or read back. The store is outside the argument-repair loop: a
+// different Complete payload cannot fix a disk/write failure, so this is
+// terminal and does not spend the repair budget.
+func (s *SubAgent) failResultStoreIO(callID string, cause error) {
 	if s == nil || s.turn == nil {
 		return
 	}
-	if s.resultContractRecoveryBudgetAvailable() {
-		s.appendCompleteToolResult(callID, "Completion rejected: "+violation.Error(), message.ToolStatusError)
-		s.appendPendingUserMessage(pendingUserMessage{Content: fmt.Sprintf("Completion was rejected: %v. Call %s again with a result that satisfies the task's result contract.", violation, toolPromptName(tools.NameComplete))})
-		s.asyncCallLLMWithFlightMarked(s.turn)
-		return
-	}
-	s.setResultContractFailure(violation.Diagnostics())
-	s.appendCompleteToolResult(callID, "Completion rejected: "+violation.Error(), message.ToolStatusError)
-	s.sendEvent(Event{Type: EventAgentError, Payload: violation})
+	failure := fmt.Errorf("completion was rejected because the result store failed and retrying cannot repair it: %w", cause)
+	s.appendCompleteToolResult(callID, "Completion rejected: "+failure.Error(), message.ToolStatusError)
+	s.sendEvent(Event{Type: EventAgentError, Payload: failure})
 }
 
 // failResultContractIntegrity closes a task whose validated result_ref could not

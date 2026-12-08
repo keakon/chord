@@ -88,11 +88,8 @@ func TestResultContractViolationGetsBoundedRepair(t *testing.T) {
 			if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
 				t.Fatalf("follow-up request failed: %v", result.err)
 			}
-			if got := sub.turn.SubAgentResultContractRecoveryCount; got != 1 {
-				t.Fatalf("contract recovery count = %d, want 1", got)
-			}
-			if got := sub.turn.SubAgentCompletionRecoveryCount; got != 0 {
-				t.Fatalf("argument recovery count = %d, want 0 (the budgets are independent)", got)
+			if got := sub.completionRepairCountSnapshot(); got != 1 {
+				t.Fatalf("shared repair count = %d, want 1", got)
 			}
 			if got := sub.turn.SubAgentTerminalRecoveryCount; got != 0 {
 				t.Fatalf("terminal recovery count = %d, want 0", got)
@@ -151,8 +148,8 @@ func TestResultContractSummaryOnlyGetsRepair(t *testing.T) {
 	if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
 		t.Fatalf("follow-up request failed: %v", result.err)
 	}
-	if got := sub.turn.SubAgentResultContractRecoveryCount; got != 1 {
-		t.Fatalf("contract recovery count = %d, want 1", got)
+	if got := sub.completionRepairCountSnapshot(); got != 1 {
+		t.Fatalf("shared repair count = %d, want 1", got)
 	}
 	if rejection := toolResultForCall(t, sub, "call-1"); !strings.Contains(rejection.Content, "no machine-readable result") {
 		t.Fatalf("rejection content = %q, want the missing-result diagnosis", rejection.Content)
@@ -181,17 +178,15 @@ func TestResultContractMissingGroupIsViolationNotDegraded(t *testing.T) {
 	if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
 		t.Fatalf("follow-up request failed: %v", result.err)
 	}
-	if got := sub.turn.SubAgentResultContractRecoveryCount; got != 1 {
-		t.Fatalf("contract recovery count = %d, want 1", got)
-	}
-	if got := sub.turn.SubAgentCompletionRecoveryCount; got != 0 {
-		t.Fatalf("argument recovery count = %d, want 0 (a missing group is a contract violation, not an argument error)", got)
+	if got := sub.completionRepairCountSnapshot(); got != 1 {
+		t.Fatalf("shared repair count = %d, want 1", got)
 	}
 	if rejection := toolResultForCall(t, sub, "call-1"); !strings.Contains(rejection.Content, "no machine-readable result") {
 		t.Fatalf("rejection content = %q, want the missing-result diagnosis", rejection.Content)
 	}
 
 	// Budget spent: the violation is terminal and there is no degraded success.
+	sub.setCompletionRepairCount(maxCompleteRepairFollowUps)
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
 		mustJSONToolCall(t, "call-2", "complete", missingGroup),
 	})}})
@@ -224,69 +219,54 @@ func TestResultContractMissingGroupIsViolationNotDegraded(t *testing.T) {
 	}
 }
 
-func TestResultContractBudgetIsIndependentOfArgumentBudget(t *testing.T) {
+func TestCompleteRejectionsShareOneRepairBudget(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
 	setTestResultContract(t, sub, testResultContractSchema)
-	installContractFollowUpLLM(t, sub)
-	// The invalid-argument budget is already spent.
-	sub.turn.SubAgentCompletionRecoveryCount = 1
-
-	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
-		mustJSONToolCall(t, "call-1", "complete", map[string]any{"summary": "done", "result_type": "review_report", "result": map[string]any{"name": "x", "count": "two"}}),
-	})}})
-	select {
-	case evt := <-parent.eventCh:
-		t.Fatalf("a spent argument budget terminated a contract violation: %#v", evt)
-	default:
+	provider := installContractFollowUpLLM(t, sub)
+	provider.calls = append(provider.calls,
+		scriptedStreamCall{resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{mustJSONToolCall(t, "retry-2", "complete", map[string]any{"summary": "corrected"})})}},
+		scriptedStreamCall{resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{mustJSONToolCall(t, "retry-3", "complete", map[string]any{"summary": "corrected"})})}},
+	)
+	contractViolation := func(callID string) *message.Response {
+		return &message.Response{ToolCalls: convertCalls([]messageToolCall{
+			mustJSONToolCall(t, callID, "complete", map[string]any{"summary": "done", "result_type": "review_report", "result": map[string]any{"name": "x", "count": "two"}}),
+		})}
 	}
-	if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
-		t.Fatalf("follow-up request failed: %v", result.err)
-	}
-	if got := sub.turn.SubAgentResultContractRecoveryCount; got != 1 {
-		t.Fatalf("contract recovery count = %d, want 1 despite the spent argument budget", got)
+	argumentError := func(callID string) *message.Response {
+		return &message.Response{ToolCalls: convertCalls([]messageToolCall{
+			mustJSONToolCall(t, callID, "complete", map[string]any{"summary": "   "}),
+		})}
 	}
 
-	// With the contract budget now spent too, the next violation is terminal.
-	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
-		mustJSONToolCall(t, "call-2", "complete", map[string]any{"summary": "done", "result_type": "review_report", "result": map[string]any{"name": "x", "count": "two"}}),
-	})}})
+	// A contract violation and an argument error draw from the same budget: the
+	// first three rejections earn one follow-up each, whichever class they are.
+	for i, resp := range []*message.Response{contractViolation("call-1"), argumentError("call-2"), contractViolation("call-3")} {
+		sub.handleLLMResponse(&llmResult{turnID: 1, resp: resp})
+		assertNoAgentEvent(t, parent.eventCh)
+		if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
+			t.Fatalf("follow-up %d failed: %v", i+1, result.err)
+		}
+		if got := sub.completionRepairCountSnapshot(); got != i+1 {
+			t.Fatalf("after rejection %d: shared repair count = %d, want %d", i+1, got, i+1)
+		}
+	}
+
+	// The fourth rejection is terminal, whichever class it is.
+	sub.handleLLMResponse(&llmResult{turnID: 1, resp: argumentError("call-4")})
 	select {
 	case evt := <-parent.eventCh:
 		if evt.Type != EventAgentError {
 			t.Fatalf("event.Type = %q, want %q", evt.Type, EventAgentError)
 		}
-	default:
-		t.Fatal("contract violation must be terminal once both budgets are spent")
+		if err, ok := evt.Payload.(error); !ok || !strings.Contains(err.Error(), "summary is required") {
+			t.Fatalf("error payload = %#v, want the argument cause", evt.Payload)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the fourth rejection must be terminal")
 	}
-	failure := sub.resultContractFailure()
-	if failure == nil || len(failure.Violations) == 0 || failure.Violations[0].Path != "result.count" {
-		t.Fatalf("recorded contract failure = %#v, want the counted violation with its path", failure)
-	}
-}
-
-func TestResultContractSpendingDoesNotConsumeArgumentBudget(t *testing.T) {
-	t.Parallel()
-	parent, sub := newMixedBatchTestSubAgent(t)
-	setTestResultContract(t, sub, testResultContractSchema)
-	installContractFollowUpLLM(t, sub)
-	// The contract budget is already spent.
-	sub.turn.SubAgentResultContractRecoveryCount = 1
-
-	// A blank summary is an argument error; it must still get its own follow-up.
-	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
-		mustJSONToolCall(t, "call-1", "complete", map[string]any{"summary": "   "}),
-	})}})
-	select {
-	case evt := <-parent.eventCh:
-		t.Fatalf("a spent contract budget terminated an argument error: %#v", evt)
-	default:
-	}
-	if result := waitForSubAgentLLMResult(t, sub, time.Second); result.err != nil {
-		t.Fatalf("follow-up request failed: %v", result.err)
-	}
-	if got := sub.turn.SubAgentCompletionRecoveryCount; got != 1 {
-		t.Fatalf("argument recovery count = %d, want 1 despite the spent contract budget", got)
+	if got := sub.completionRepairCountSnapshot(); got != maxCompleteRepairFollowUps {
+		t.Fatalf("shared repair count = %d, want it capped at %d", got, maxCompleteRepairFollowUps)
 	}
 }
 
@@ -296,7 +276,7 @@ func TestResultContractValidatesRefContent(t *testing.T) {
 	setTestResultContract(t, sub, testResultContractSchema)
 	// Spend the budget so the rejection is terminal and its diagnostics are
 	// observable as the settlement input.
-	sub.turn.SubAgentResultContractRecoveryCount = maxResultContractRecoveryAttempts
+	sub.setCompletionRepairCount(maxCompleteRepairFollowUps)
 
 	// Store a payload that violates the contract, then submit it by ref: the
 	// ref path must be checked against the stored content, not trusted.
@@ -469,7 +449,7 @@ func TestResultContractIntegrityFailureIsTerminalWithoutBudget(t *testing.T) {
 		t.Fatalf("error = %T, want *ResultContractIntegrityError", err)
 	}
 
-	sub.rejectInvalidCompleteArguments("call-1", &ResultContractIntegrityError{cause: errors.New("store corrupt"), resultRef: &missing}, nil)
+	sub.rejectInvalidCompleteArguments("call-1", "", false, &ResultContractIntegrityError{cause: errors.New("store corrupt"), resultRef: &missing})
 	select {
 	case evt := <-parent.eventCh:
 		if evt.Type != EventAgentError {
@@ -485,8 +465,8 @@ func TestResultContractIntegrityFailureIsTerminalWithoutBudget(t *testing.T) {
 	default:
 		t.Fatal("an unreadable result store must be terminal")
 	}
-	if got := sub.turn.SubAgentResultContractRecoveryCount; got != 0 {
-		t.Fatalf("contract recovery count = %d, want 0 (a retry cannot repair the store)", got)
+	if got := sub.completionRepairCountSnapshot(); got != 0 {
+		t.Fatalf("repair count = %d, want 0 (a retry cannot repair the store)", got)
 	}
 	if got := classifyAgentError(&ResultContractIntegrityError{cause: errors.New("x")}); got != agentErrorKindContract {
 		t.Fatalf("classifyAgentError = %q, want %q", got, agentErrorKindContract)

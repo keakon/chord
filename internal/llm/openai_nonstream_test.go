@@ -168,6 +168,43 @@ func TestOpenAIProvider_NonStreamingJSONRefusalFallback(t *testing.T) {
 	}
 }
 
+func TestParseOpenAICompletionJSONPreservesCompleteRawArgs(t *testing.T) {
+	const wrapped = `{"summary":"done"}`
+	resp, err := parseOpenAICompletionJSON(strings.NewReader(`{
+		"choices":[{"message":{"tool_calls":[
+			{"id":"call-complete","type":"function","function":{"name":"complete","arguments":"{\"summary\":\"done\"}"}},
+			{"id":"call-read","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.md\"}"}}
+		]},"finish_reason":"tool_calls"}]
+	}`), false)
+	if err != nil {
+		t.Fatalf("parseOpenAICompletionJSON: %v", err)
+	}
+	if len(resp.ToolCalls) != 2 {
+		t.Fatalf("tool calls = %#v, want 2", resp.ToolCalls)
+	}
+	quoted, err := json.Marshal(wrapped)
+	if err != nil {
+		t.Fatalf("marshal quoted args: %v", err)
+	}
+	for _, call := range resp.ToolCalls {
+		switch call.ID {
+		case "call-complete":
+			if string(call.Args) != wrapped {
+				t.Fatalf("Complete Args = %s, want the decoded object", call.Args)
+			}
+			if call.RawArgs != string(quoted) {
+				t.Fatalf("Complete RawArgs = %q, want the provider's JSON string bytes %q", call.RawArgs, quoted)
+			}
+		case "call-read":
+			if call.RawArgs != "" {
+				t.Fatalf("read RawArgs = %q, want no provider capture for non-Complete calls", call.RawArgs)
+			}
+		default:
+			t.Fatalf("unexpected tool call %#v", call)
+		}
+	}
+}
+
 func TestOpenAIProvider_NonStreamingJSONRejectsInvalidJSON(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

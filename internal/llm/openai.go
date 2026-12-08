@@ -385,6 +385,10 @@ func parseOpenAICompletionJSON(reader io.Reader, inferFinishReason bool) (*messa
 			thoughtSignature: openAIToolCallThoughtSignature(toolCall),
 		}
 		if len(toolCall.Function.Arguments) > 0 {
+			// Keep Complete's provider bytes before decoding the JSON string layer
+			// so a non-streaming rejection snapshot still shows what the provider
+			// delivered; execution keeps using the decoded arguments below.
+			acc.rawArgs = completeRawArgs(acc.name, string(toolCall.Function.Arguments))
 			var arguments string
 			if err := json.Unmarshal(toolCall.Function.Arguments, &arguments); err == nil {
 				acc.args.WriteString(arguments)
@@ -1126,6 +1130,7 @@ type openAIToolAccumulator struct {
 	id                 string
 	name               string
 	args               strings.Builder
+	rawArgs            string // non-streaming Complete provider bytes before JSON-string decoding
 	streamStartEmitted bool
 	thoughtSignature   string // Gemini thoughtSignature attached to the functionCall part
 }
@@ -1546,7 +1551,15 @@ func finalizeToolCalls(
 
 	for _, idx := range indices {
 		acc := toolCalls[idx]
-		args := json.RawMessage(acc.args.String())
+		// The accumulated fragments are the provider's argument text before any
+		// fallback or JSON-string unwrapping. Complete keeps those bytes verbatim
+		// for its rejection snapshot; other tools only retain them when invalid.
+		providerArgs := acc.args.String()
+		rawArgs := acc.rawArgs
+		if rawArgs == "" {
+			rawArgs = completeRawArgs(acc.name, providerArgs)
+		}
+		args := json.RawMessage(providerArgs)
 		if len(args) == 0 {
 			args = json.RawMessage("{}")
 		}
@@ -1569,6 +1582,9 @@ func finalizeToolCalls(
 		// the conversation history with malformed JSON.
 		if !json.Valid(args) {
 			log.Warnf("tool call has invalid JSON args, replacing with error object tool=%v id=%v raw_args=%v", acc.name, acc.id, string(args))
+			if rawArgs == "" {
+				rawArgs = string(args)
+			}
 			args = json.RawMessage(MalformedArgsSentinel)
 		}
 		// Discard tool calls with empty id or name — some models (e.g. GLM) omit
@@ -1584,6 +1600,7 @@ func finalizeToolCalls(
 			ID:               acc.id,
 			Name:             acc.name,
 			Args:             args,
+			RawArgs:          rawArgs,
 			ThoughtSignature: acc.thoughtSignature,
 		})
 		if cb != nil {

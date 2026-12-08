@@ -10,10 +10,9 @@ import (
 )
 
 // typedResultPairingError marks the two failures that mean "the typed-result
-// group is incomplete" rather than "the completion payload is unusable". They
-// are the only Complete rejections that can be settled by dropping the group,
-// because summary and every other structured field are still intact — see
-// SubAgent.settleDegradedCompletion.
+// group is incomplete" rather than "the completion payload is unusable". The
+// rejection is repairable within the task attempt's Complete repair budget; the
+// group is never silently dropped from an accepted completion.
 type typedResultPairingError struct{ err error }
 
 func (e typedResultPairingError) Error() string { return e.err.Error() }
@@ -26,12 +25,6 @@ func (e typedResultPairingError) Unwrap() error { return e.err }
 const typedResultShapeHint = " — they are all top-level Complete arguments, not fields inside result. " +
 	`Either supply the group, for example {"summary": "…", "result_type": "review_report", "result": {…}}, ` +
 	"or omit result_type, result and result_ref entirely."
-
-// droppedTypedResultLimitation is recorded on a degraded delivery so the owner
-// sees that a machine-readable result was attempted and did not survive, rather
-// than silently receiving a completion with no result group.
-const droppedTypedResultLimitation = "The machine-readable result was dropped: result_type and result/result_ref were not supplied together. " +
-	"Summary and the remaining structured fields are complete."
 
 func validateCompleteTypedResult(sessionDir, resultType string, result json.RawMessage, suppliedRef *tools.ResultRef) (string, json.RawMessage, *tools.ResultRef, error) {
 	resultType = strings.TrimSpace(resultType)

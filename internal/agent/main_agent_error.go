@@ -146,6 +146,14 @@ func (a *MainAgent) handleAgentError(evt Event) {
 	if sub2 != nil {
 		errorKind := classifyAgentError(err)
 		failureSummary := fmt.Sprintf("SubAgent failed (%s): %s", errorKind, err.Error())
+		rejection, _ := errorsAsCompletionRejection(err)
+		var rejectionCtx *completionRejectionContext
+		if rejection != nil {
+			ctx := rejection.rejection
+			rejectionCtx = &ctx
+		} else {
+			rejectionCtx = sub2.completionRejectionSnapshot()
+		}
 		var completion *CompletionEnvelope
 		if blocked, ok := errors.AsType[*blockedCompletionError](err); ok {
 			blocked.result = sub2.enrichCompletionResult(blocked.result)
@@ -167,13 +175,18 @@ func (a *MainAgent) handleAgentError(evt Event) {
 				if completion != nil && completion.BlockedReason != "" {
 					return blockedCompletionNotice + completion.BlockedReason
 				}
-				return fmt.Sprintf(
-					"SubAgent task terminated without completion.\n- task_id: %s\n- agent_id: %s\n- error_kind: %s\n- error: %s\n- required_action: inspect the failure and retry, reassign, or report the blocker; do not treat the task as completed.",
+				payload := fmt.Sprintf(
+					"SubAgent task terminated without completion.\n- task_id: %s\n- agent_id: %s\n- error_kind: %s\n- error: %s\n",
 					sub2.taskID, evt.SourceID, errorKind, err.Error(),
 				)
+				if rejectionCtx != nil {
+					payload += completionRejectionFailureFields(*rejectionCtx)
+				}
+				return payload + "- required_action: inspect the failure and retry, reassign, or report the blocker; do not treat the task as completed."
 			}(),
-			RequiresAck: false,
-			Completion:  completion,
+			ArtifactRefs: mergeCompletionRejectionRef(nil, rejectionCtx),
+			RequiresAck:  false,
+			Completion:   completion,
 		}
 		// Terminal-commit ordering (mirror of the completion path in
 		// handleAgentDone): persist and apply the risk_alert mailbox before the

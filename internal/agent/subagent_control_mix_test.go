@@ -54,7 +54,7 @@ func TestSubAgentCompleteRequiresContractForSuccessfulDelivery(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
 	setTestResultContract(t, sub, testResultContractSchema)
-	before := sub.turn.SubAgentResultContractRecoveryCount
+	before := sub.completionRepairCountSnapshot()
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
 		mustJSONToolCall(t, "call-1", "complete", map[string]any{"summary": "done"}),
 	})}})
@@ -64,7 +64,7 @@ func TestSubAgentCompleteRequiresContractForSuccessfulDelivery(t *testing.T) {
 	if events := drainLoopEvents(parent); len(events) != 0 {
 		t.Fatalf("events = %#v, want repair turn instead of success", events)
 	}
-	if sub.turn.SubAgentResultContractRecoveryCount != before+1 {
+	if sub.completionRepairCountSnapshot() != before+1 {
 		t.Fatal("missing contracted result did not enter contract recovery")
 	}
 }

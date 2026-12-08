@@ -1356,12 +1356,8 @@ func parseGeminiJSONResponse(chunk geminiStreamChunk) (*message.Response, error)
 func (a *geminiTextPartAccumulator) functionCall(part geminiPart, previous *openAIToolAccumulator, token uint64, index int) (*openAIToolAccumulator, error) {
 	if name := part.FunctionCall.Name; name != "" {
 		id := fmt.Sprintf("gemini_%x_%d", token, index)
-		args := part.FunctionCall.Args
-		if len(args) == 0 {
-			args = json.RawMessage("{}")
-		}
 		call := &openAIToolAccumulator{id: id, name: name, thoughtSignature: part.ThoughtSignature}
-		call.args.Write(args)
+		call.args.Write(part.FunctionCall.Args)
 		a.Flush()
 		a.resp.GeminiParts = append(a.resp.GeminiParts, message.GeminiReplayPart{Type: "function_call", ToolCallID: id, ThoughtSignature: call.thoughtSignature})
 		return call, nil
@@ -1421,14 +1417,20 @@ func finalizeGeminiToolCalls(toolCalls map[int]*openAIToolAccumulator, resp *mes
 			continue
 		}
 		args := json.RawMessage(acc.args.String())
+		// Complete keeps the provider argument text before the empty fallback;
+		// an empty raw string means the provider delivered no argument bytes.
+		rawArgs := completeRawArgs(acc.name, acc.args.String())
 		if len(args) == 0 {
 			args = json.RawMessage("{}")
 		}
 		if !json.Valid(args) {
 			log.Warnf("malformed Gemini tool call arguments tool=%v id=%v raw_args=%v", acc.name, acc.id, string(args))
+			if rawArgs == "" {
+				rawArgs = string(args)
+			}
 			args = json.RawMessage(MalformedArgsSentinel)
 		}
-		resp.ToolCalls = append(resp.ToolCalls, message.ToolCall{ID: acc.id, Name: acc.name, Args: args, ThoughtSignature: acc.thoughtSignature})
+		resp.ToolCalls = append(resp.ToolCalls, message.ToolCall{ID: acc.id, Name: acc.name, Args: args, RawArgs: rawArgs, ThoughtSignature: acc.thoughtSignature})
 		if cb != nil {
 			// Gemini streams structured argument objects, not append-only text
 			// fragments. Emit the merged snapshot once so consumers can accumulate

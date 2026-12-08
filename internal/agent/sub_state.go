@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -185,15 +186,31 @@ func (s *SubAgent) appendControlToolResult(callID, name, argsJSON, resultContent
 	if strings.TrimSpace(callID) == "" {
 		return
 	}
-	toolMsg := message.Message{
+	toolMsg := controlToolResultMessage(callID, resultContent, status)
+	s.ctxMgr.Append(toolMsg)
+	s.persistMessageAsync(toolMsg, name+" tool result", nil)
+	s.emitControlToolResult(callID, name, argsJSON, resultContent, status)
+}
+
+func controlToolResultMessage(callID, resultContent string, status message.ToolResultStatus) message.Message {
+	return message.Message{
 		Role:       "tool",
 		ToolCallID: callID,
 		Content:    resultContent,
 		ToolStatus: string(status),
 	}
-	s.ctxMgr.Append(toolMsg)
-	s.persistMessageAsync(toolMsg, name+" tool result", nil)
-	s.turn.removeStreamingToolCall(callID)
+}
+
+func (s *SubAgent) emitControlToolResult(callID, name, argsJSON, resultContent string, status message.ToolResultStatus) {
+	if s == nil {
+		return
+	}
+	if s.turn != nil {
+		s.turn.removeStreamingToolCall(callID)
+	}
+	if s.parent == nil {
+		return
+	}
 	event := ToolResultEvent{
 		CallID:   callID,
 		Name:     name,
@@ -203,6 +220,59 @@ func (s *SubAgent) appendControlToolResult(callID, name, argsJSON, resultContent
 		AgentID:  s.instanceID,
 	}
 	s.parent.emitToTUI(event)
+}
+
+// appendCompletionRejectionRepair writes the rejected Complete tool result and
+// the correction prompt, then waits for both durable writes before returning.
+// The caller dispatches the next LLM request only on success, so the model can
+// never be asked to repair a rejection the transcript does not record.
+func (s *SubAgent) appendCompletionRejectionRepair(callID, reason, instruction string) error {
+	if s == nil || s.turn == nil {
+		return fmt.Errorf("cannot record a Complete rejection without an active turn")
+	}
+	callID = strings.TrimSpace(callID)
+	if callID == "" {
+		return fmt.Errorf("cannot record a Complete rejection without a call id")
+	}
+	content := completionRejectionToolResultContent(reason)
+	toolMsg := controlToolResultMessage(callID, content, message.ToolStatusError)
+	s.ctxMgr.Append(toolMsg)
+	toolBarrier, toolEnqueued := s.persistMessageBarrier(toolMsg, tools.NameComplete+" rejection tool result")
+	s.emitControlToolResult(callID, tools.NameComplete, "", content, message.ToolStatusError)
+
+	promptMsg := message.Message{Role: "user", Content: instruction, Kind: message.KindCompletionRepair}
+	s.ctxMgr.Append(promptMsg)
+	promptBarrier, promptEnqueued := s.persistMessageBarrier(promptMsg, "completion repair prompt")
+
+	if err := errors.Join(
+		persistBarrierFailure("rejected Complete tool result", s.waitPersistBarrier(toolBarrier, toolEnqueued)),
+		persistBarrierFailure("completion repair prompt", s.waitPersistBarrier(promptBarrier, promptEnqueued)),
+	); err != nil {
+		return err
+	}
+	// Both transcript writes are durable, so the pending repair can be cleared.
+	// A failed clear keeps the pending marker: the next request or compaction
+	// entry retries it, and nothing may dispatch until that succeeds.
+	s.completionRecoveryMu.Lock()
+	pending := cloneCompletionRejectionPending(s.pendingCompletionRejection)
+	s.completionRecoveryMu.Unlock()
+	if pending == nil {
+		return nil
+	}
+	if s.parent != nil {
+		if err := s.parent.clearCompletionRejectionPending(s.taskID, pending); err != nil {
+			return fmt.Errorf("clear pending Complete rejection: %w", err)
+		}
+	}
+	s.clearInMemoryCompletionRejectionPending(pending)
+	return nil
+}
+
+func persistBarrierFailure(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("persist %s: %w", what, err)
 }
 
 func (s *SubAgent) StateChangedAt() time.Time {

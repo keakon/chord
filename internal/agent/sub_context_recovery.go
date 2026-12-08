@@ -126,6 +126,13 @@ func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Mess
 }
 
 func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder, excludedCallID string) ([]message.Message, bool, string) {
+	// A pending Complete rejection may be the only durable record of a repair
+	// whose transcript writes are not settled. Retrying the clear first keeps a
+	// compaction from archiving and rewriting away the only evidence of it.
+	if err := s.ensureCompletionRejectionSettled(); err != nil {
+		log.Warnf("SubAgent context compression blocked by an unsettled Complete rejection agent=%v error=%v", s.instanceID, err)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
 	beforeReconcile := s.ctxMgr.MessageCount()
 	if s.parent != nil {
 		s.parent.flushPersist()

@@ -162,7 +162,7 @@ func TestTypedResultPairingRejectionNamesTopLevelShapeAndOptOut(t *testing.T) {
 				t.Fatal("validateCompleteTypedResult() = nil, want a pairing rejection")
 			}
 			if _, ok := errors.AsType[typedResultPairingError](err); !ok {
-				t.Fatalf("error %#v is not a typedResultPairingError; the degraded delivery path keys off that type", err)
+				t.Fatalf("error %#v is not a typedResultPairingError; the Complete rejection path keys off that type", err)
 			}
 			for _, want := range []string{"top-level Complete arguments", "not fields inside result", "omit result_type, result and result_ref entirely"} {
 				if !strings.Contains(err.Error(), want) {

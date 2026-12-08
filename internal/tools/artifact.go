@@ -7,17 +7,24 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/privatefs"
 	"github.com/keakon/chord/internal/texttruncate"
 	"github.com/keakon/chord/internal/tooloutput"
 )
+
+// ErrResultStoreIO marks a result-store read, write, or integrity failure that
+// a model cannot repair by resubmitting different Complete arguments. Callers
+// classify it as terminal: retrying cannot create a working store.
+var ErrResultStoreIO = errors.New("result store I/O failure")
 
 // ArtifactRef is a typed reference to a runtime-managed artifact.
 // Paths are session-relative and must stay within the active session directory.
@@ -163,7 +170,7 @@ func SaveImmutableResult(sessionDir, resultType string, raw json.RawMessage) (Re
 	}
 	sessionDir = strings.TrimSpace(sessionDir)
 	if sessionDir == "" {
-		return ResultRef{}, nil, fmt.Errorf("session directory is unavailable")
+		return ResultRef{}, nil, fmt.Errorf("%w: session directory is unavailable", ErrResultStoreIO)
 	}
 	sum := sha256.Sum256(canonical)
 	digest := hex.EncodeToString(sum[:])
@@ -173,11 +180,14 @@ func SaveImmutableResult(sessionDir, resultType string, raw json.RawMessage) (Re
 	f, err := privatefs.OpenFile(sessionDir, abs, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		if !os.IsExist(err) {
-			return ResultRef{}, nil, err
+			return ResultRef{}, nil, fmt.Errorf("%w: open immutable result: %w", ErrResultStoreIO, err)
 		}
 		existingDigest, hashErr := fileSHA256(abs)
-		if hashErr != nil || existingDigest != digest {
-			return ResultRef{}, nil, fmt.Errorf("immutable result path collision for %s", id)
+		if hashErr != nil {
+			return ResultRef{}, nil, fmt.Errorf("%w: verify existing immutable result %s: %w", ErrResultStoreIO, id, hashErr)
+		}
+		if existingDigest != digest {
+			return ResultRef{}, nil, fmt.Errorf("%w: immutable result path collision for %s", ErrResultStoreIO, id)
 		}
 	} else {
 		written, err := f.Write(canonical)
@@ -187,16 +197,16 @@ func SaveImmutableResult(sessionDir, resultType string, raw json.RawMessage) (Re
 		if err != nil {
 			_ = f.Close()
 			_ = os.Remove(abs)
-			return ResultRef{}, nil, err
+			return ResultRef{}, nil, fmt.Errorf("%w: write immutable result: %w", ErrResultStoreIO, err)
 		}
 		if err := f.Sync(); err != nil {
 			_ = f.Close()
 			_ = os.Remove(abs)
-			return ResultRef{}, nil, err
+			return ResultRef{}, nil, fmt.Errorf("%w: sync immutable result: %w", ErrResultStoreIO, err)
 		}
 		if err := f.Close(); err != nil {
 			_ = os.Remove(abs)
-			return ResultRef{}, nil, err
+			return ResultRef{}, nil, fmt.Errorf("%w: close immutable result: %w", ErrResultStoreIO, err)
 		}
 	}
 	ref := ResultRef{ID: id, ResultType: resultType, RelPath: relPath, SHA256: digest, SizeBytes: int64(len(canonical))}
@@ -228,12 +238,46 @@ func ValidateResultRef(sessionDir string, ref ResultRef, expectedType string) (R
 	if ref.RelPath != expectedRelPath {
 		return ResultRef{}, fmt.Errorf("result_ref rel_path does not match id")
 	}
-	validated, err := ValidateArtifactRefs(sessionDir, []ArtifactRef{{RelPath: ref.RelPath, SHA256: ref.SHA256, SizeBytes: ref.SizeBytes}})
+	validated, err := validateResultRefFile(sessionDir, ref)
 	if err != nil {
 		return ResultRef{}, err
 	}
-	if len(validated) != 1 {
-		return ResultRef{}, fmt.Errorf("result_ref validation failed")
+	return validated, nil
+}
+
+// validateResultRefFile separates model-repairable ref mistakes from store
+// failures. The digest is checked before the caller-supplied size: a wrong
+// size with the right content is a typo the model can fix, while a digest that
+// does not match the content-addressed file is store corruption (or a tampered
+// file) that resubmitting different arguments cannot repair.
+func validateResultRefFile(sessionDir string, ref ResultRef) (ResultRef, error) {
+	abs, err := ResolveSessionArtifactPath(sessionDir, ref.RelPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ResultRef{}, fmt.Errorf("result_ref path: %w", err)
+		}
+		return ResultRef{}, fmt.Errorf("%w: resolve result %s path: %w", ErrResultStoreIO, ref.ID, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		// A missing ref is stale or malformed input the worker can correct.
+		if errors.Is(err, os.ErrNotExist) {
+			return ResultRef{}, fmt.Errorf("result_ref %s: %w", ref.ID, err)
+		}
+		return ResultRef{}, fmt.Errorf("%w: stat result %s: %w", ErrResultStoreIO, ref.ID, err)
+	}
+	if !info.Mode().IsRegular() {
+		return ResultRef{}, fmt.Errorf("%w: result_ref %s is not a regular file", ErrResultStoreIO, ref.ID)
+	}
+	digest, err := fileSHA256(abs)
+	if err != nil {
+		return ResultRef{}, fmt.Errorf("%w: hash result %s: %w", ErrResultStoreIO, ref.ID, err)
+	}
+	if digest != ref.SHA256 {
+		return ResultRef{}, fmt.Errorf("%w: result %s digest mismatch: expected %s, got %s", ErrResultStoreIO, ref.ID, ref.SHA256, digest)
+	}
+	if info.Size() != ref.SizeBytes {
+		return ResultRef{}, fmt.Errorf("result_ref size_bytes mismatch for %s: expected %d, got %d; resubmit the size_bytes returned by save_artifact", ref.ID, ref.SizeBytes, info.Size())
 	}
 	return ref, nil
 }
@@ -249,7 +293,7 @@ func LoadResultContent(sessionDir string, ref ResultRef) (json.RawMessage, error
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return nil, fmt.Errorf("read result %s: %w", ref.ID, err)
+		return nil, fmt.Errorf("%w: read result %s: %w", ErrResultStoreIO, ref.ID, err)
 	}
 	return data, nil
 }
@@ -509,13 +553,15 @@ type readArtifactArgs struct {
 	RelPath        string `json:"rel_path,omitempty"`
 	Offset         *int   `json:"offset,omitzero"`
 	Limit          *int   `json:"limit,omitzero"`
+	ByteOffset     *int   `json:"byte_offset,omitzero"`
+	ByteLimit      *int   `json:"byte_limit,omitzero"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 }
 
 func (ReadArtifactTool) Name() string { return NameReadArtifact }
 
 func (ReadArtifactTool) Description() string {
-	return "Read a runtime artifact by session-relative path with bounded line paging. offset is a 1-based line number (1 = the first line) and limit defaults to 2000 lines. The result reports the returned range, total lines, and SHA-256. Supply expected_sha256 to reject content changed since an ArtifactRef snapshot was created."
+	return "Read a runtime artifact by session-relative path with bounded line or byte paging. offset is a 1-based line number (1 = the first line) and limit defaults to 2000 lines. For content with an extremely long single line that line paging cannot page through, supply byte_offset (0-based, must be a UTF-8 rune boundary) and optional byte_limit to read a bounded byte range; pages always contain complete UTF-8 runes and may exceed byte_limit by up to 3 bytes. The result reports bytes=start-end, total_bytes, and the whole-file SHA-256. Supply expected_sha256 to reject content changed since an ArtifactRef snapshot was created."
 }
 
 func (ReadArtifactTool) Parameters() map[string]any {
@@ -532,6 +578,8 @@ func (ReadArtifactTool) Parameters() map[string]any {
 			},
 			"offset":          map[string]any{"type": "integer", "minimum": 0, "description": "1-based line number to start reading from (1 = the first line); 0 or omitted means the first line. Defaults to 1."},
 			"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": tooloutput.MaxOutputLines, "description": "Maximum lines to return. Defaults to 2000."},
+			"byte_offset":     map[string]any{"type": "integer", "minimum": 0, "description": "0-based byte offset for byte paging; must be a UTF-8 rune boundary. Use byte_offset/byte_limit when a single line is too long for line paging. Cannot be combined with offset/limit."},
+			"byte_limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": maxArtifactBytePage, "description": "Maximum bytes to return for byte paging. A page may exceed this by up to 3 bytes to finish a UTF-8 rune. Defaults to 8192. Cannot be combined with offset/limit."},
 			"expected_sha256": map[string]any{"type": "string", "description": "Optional lowercase SHA-256 digest expected for the complete artifact."},
 		},
 		"additionalProperties": false,
@@ -579,7 +627,7 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	result, err := readArtifactPage(abs, args.Offset, args.Limit)
+	result, err := readArtifactPageOrBytes(abs, args)
 	if err != nil {
 		return "", err
 	}
@@ -598,6 +646,119 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	return result.render(), nil
 }
 
+const (
+	// artifactBytePageDefault is the default byte-range page size. It keeps the
+	// rendered page well under tooloutput.MaxOutputBytes even after the header.
+	artifactBytePageDefault = 8 * 1024
+	// maxArtifactBytePage leaves room for the ARTIFACT_RESULT header inside the
+	// shared inline output cap.
+	maxArtifactBytePage = tooloutput.MaxOutputBytes - 1024
+)
+
+// readArtifactPageOrBytes dispatches between line paging and byte-range paging.
+// Byte paging exists because a single-line JSON result can exceed the inline
+// output cap, and line-offset paging cannot return any part of that line after
+// its prefix.
+func readArtifactPageOrBytes(path string, args readArtifactArgs) (artifactReadResult, error) {
+	bytePaging := args.ByteOffset != nil || args.ByteLimit != nil
+	if bytePaging {
+		if args.Offset != nil || args.Limit != nil {
+			return artifactReadResult{}, fmt.Errorf("byte_offset/byte_limit cannot be combined with offset/limit")
+		}
+		return readArtifactBytePage(path, args.ByteOffset, args.ByteLimit)
+	}
+	return readArtifactPage(path, args.Offset, args.Limit)
+}
+
+func readArtifactBytePage(path string, offsetArg, limitArg *int) (artifactReadResult, error) {
+	offset := int64(0)
+	if offsetArg != nil {
+		if *offsetArg < 0 {
+			return artifactReadResult{}, fmt.Errorf("byte_offset must be non-negative")
+		}
+		offset = int64(*offsetArg)
+	}
+	limit := int64(artifactBytePageDefault)
+	if limitArg != nil {
+		if *limitArg <= 0 || *limitArg > maxArtifactBytePage {
+			return artifactReadResult{}, fmt.Errorf("byte_limit must be between 1 and %d", maxArtifactBytePage)
+		}
+		limit = int64(*limitArg)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	total := info.Size()
+	if offset > total || (offset == total && total > 0) {
+		return artifactReadResult{}, fmt.Errorf("byte_offset %d exceeds artifact length (%d bytes)", offset, total)
+	}
+	if offset > 0 {
+		var first [1]byte
+		if _, err := f.ReadAt(first[:], offset); err != nil {
+			return artifactReadResult{}, err
+		}
+		// Byte paging returns text, so an offset inside a multi-byte rune has no
+		// valid page: reject it instead of emitting U+FFFD or continuation bytes.
+		if !utf8.RuneStart(first[0]) {
+			return artifactReadResult{}, fmt.Errorf("byte_offset %d is inside a multi-byte UTF-8 rune; use a rune-boundary offset", offset)
+		}
+	}
+	remaining := total - offset
+	maxRead := min(limit+int64(utf8.UTFMax-1), remaining)
+	data := make([]byte, maxRead)
+	if maxRead > 0 {
+		if _, err := f.ReadAt(data, offset); err != nil {
+			return artifactReadResult{}, err
+		}
+	}
+	n := int64(len(data))
+	if n > limit {
+		// Cut at the first rune boundary at or after byte_limit. A page therefore
+		// contains only complete runes and may exceed byte_limit by at most three
+		// bytes; a boundary already at byte_limit keeps the page at the limit.
+		n = artifactBytePageBoundary(data, limit)
+		data = data[:n]
+	}
+	if !utf8.Valid(data) {
+		return artifactReadResult{}, fmt.Errorf("artifact byte range at offset %d is not valid UTF-8", offset)
+	}
+	digest, err := fileSHA256(path)
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	return artifactReadResult{
+		Lines:      []string{string(data)},
+		SHA256:     digest,
+		BytePage:   true,
+		ByteStart:  offset,
+		ByteEnd:    offset + n,
+		TotalBytes: total,
+		HasMore:    offset+n < total,
+	}, nil
+}
+
+// artifactBytePageBoundary returns the first UTF-8 rune boundary at or after
+// limit within data, or len(data) when the remaining bytes end at EOF. The
+// caller reads up to limit+UTFMax-1 bytes, so a rune straddling limit always
+// has its following boundary within data.
+func artifactBytePageBoundary(data []byte, limit int64) int64 {
+	if limit >= int64(len(data)) {
+		return int64(len(data))
+	}
+	for i := int(limit); i < len(data); i++ {
+		if utf8.RuneStart(data[i]) {
+			return int64(i)
+		}
+	}
+	return int64(len(data))
+}
+
 type artifactReadResult struct {
 	Lines      []string
 	StartLine  int
@@ -605,9 +766,25 @@ type artifactReadResult struct {
 	TotalLines int
 	SHA256     string
 	Truncated  bool
+	BytePage   bool
+	ByteStart  int64
+	ByteEnd    int64 // exclusive
+	TotalBytes int64
+	HasMore    bool
 }
 
 func (r artifactReadResult) render() string {
+	if r.BytePage {
+		rangeText := "none"
+		if r.ByteEnd > r.ByteStart {
+			rangeText = fmt.Sprintf("%d-%d", r.ByteStart, r.ByteEnd-1)
+		}
+		header := fmt.Sprintf("ARTIFACT_RESULT bytes=%s total_bytes=%d sha256=%s", rangeText, r.TotalBytes, r.SHA256)
+		if r.HasMore {
+			header += fmt.Sprintf(" more=true next_byte_offset=%d", r.ByteEnd)
+		}
+		return buildReadContent(header, r.Lines)
+	}
 	rangeText := "none"
 	if r.StartLine > 0 && r.EndLine >= r.StartLine {
 		rangeText = fmt.Sprintf("%d-%d", r.StartLine, r.EndLine)
@@ -788,7 +965,13 @@ func ValidateArtifactRefs(sessionDir string, refs []ArtifactRef) ([]ArtifactRef,
 		}
 		info, err := os.Stat(abs)
 		if err != nil {
-			return nil, fmt.Errorf("artifact %d: %w", i+1, err)
+			// A missing caller-supplied artifact is repairable input, not a store
+			// failure. Permission or other I/O errors cannot be fixed by asking
+			// the model for different Complete arguments.
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("artifact %d: %w", i+1, err)
+			}
+			return nil, fmt.Errorf("%w: artifact %d: %w", ErrResultStoreIO, i+1, err)
 		}
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("artifact %d is not a regular file", i+1)
@@ -799,7 +982,7 @@ func ValidateArtifactRefs(sessionDir string, refs []ArtifactRef) ([]ArtifactRef,
 		if ref.SHA256 != "" {
 			digest, err := fileSHA256(abs)
 			if err != nil {
-				return nil, fmt.Errorf("artifact %d hash: %w", i+1, err)
+				return nil, fmt.Errorf("%w: artifact %d hash: %w", ErrResultStoreIO, i+1, err)
 			}
 			if digest != ref.SHA256 {
 				return nil, fmt.Errorf("artifact %d digest mismatch: expected %s, got %s", i+1, ref.SHA256, digest)

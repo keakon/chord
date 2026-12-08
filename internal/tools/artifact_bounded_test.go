@@ -5,14 +5,215 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/keakon/chord/internal/tooloutput"
 )
+
+func TestReadArtifactBytePagesLargeSingleLine(t *testing.T) {
+	dir := t.TempDir()
+	payload := strings.Repeat("x", 120*1024)
+	rel := filepath.ToSlash(filepath.Join("artifacts", "results", "large.json"))
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"value":"` + payload + `"}` + "\n"
+	if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	digest := hex.EncodeToString(sum[:])
+	ctx := WithSessionDir(context.Background(), dir)
+
+	firstOut, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+		"path": rel, "byte_offset": 0, "byte_limit": artifactBytePageDefault, "expected_sha256": digest,
+	}))
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	header, body, ok := strings.Cut(firstOut, "\n")
+	if !ok {
+		t.Fatalf("first page missing body: %q", firstOut)
+	}
+	if !strings.Contains(header, "ARTIFACT_RESULT bytes=0-") || !strings.Contains(header, fmt.Sprintf("total_bytes=%d", len(content))) ||
+		!strings.Contains(header, "sha256="+digest) || !strings.Contains(header, "more=true next_byte_offset=") {
+		t.Fatalf("first header = %q", header)
+	}
+	if len(strings.TrimSuffix(body, "\n")) != artifactBytePageDefault || !strings.HasPrefix(content, strings.TrimSuffix(body, "\n")) {
+		t.Fatalf("first page body len = %d, want the declared prefix", len(strings.TrimSuffix(body, "\n")))
+	}
+
+	lastOffset := len(content) - 1024
+	lastOut, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+		"path": rel, "byte_offset": lastOffset, "byte_limit": 2048, "expected_sha256": digest,
+	}))
+	if err != nil {
+		t.Fatalf("last page: %v", err)
+	}
+	lastHeader, lastBody, _ := strings.Cut(lastOut, "\n")
+	if strings.Contains(lastHeader, "more=true") || !strings.HasSuffix(content, strings.TrimSuffix(lastBody, "\n")) {
+		t.Fatalf("last page header=%q bodyTail=%q", lastHeader, strings.TrimSuffix(lastBody, "\n"))
+	}
+
+	if _, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"path": rel, "byte_offset": 0, "byte_limit": 1024, "expected_sha256": strings.Repeat("0", 64)})); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("error = %v, want digest mismatch checked against the whole file", err)
+	}
+	if _, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"path": rel, "byte_offset": 0, "offset": 1})); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("error = %v, want byte and line paging rejected together", err)
+	}
+}
+
+func TestReadArtifactBytePagesImmutableResultTail(t *testing.T) {
+	dir := t.TempDir()
+	payload := strings.Repeat("y", 70*1024)
+	ref, _, err := SaveImmutableResult(dir, "type/large", json.RawMessage(`{"value":"`+payload+`"}`))
+	if err != nil {
+		t.Fatalf("SaveImmutableResult: %v", err)
+	}
+	ctx := WithSessionDir(context.Background(), dir)
+	var assembled []byte
+	for offset := 0; ; {
+		out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+			"path": ref.RelPath, "byte_offset": offset, "byte_limit": artifactBytePageDefault, "expected_sha256": ref.SHA256,
+		}))
+		if err != nil {
+			t.Fatalf("byte page at %d: %v", offset, err)
+		}
+		header, body, _ := strings.Cut(out, "\n")
+		chunk := strings.TrimSuffix(body, "\n")
+		assembled = append(assembled, chunk...)
+		if !strings.Contains(header, "more=true next_byte_offset=") {
+			break
+		}
+		var next int
+		if _, err := fmt.Sscanf(header[strings.Index(header, "next_byte_offset="):], "next_byte_offset=%d", &next); err != nil {
+			t.Fatalf("parse next offset from %q: %v", header, err)
+		}
+		if next <= offset {
+			t.Fatalf("next offset %d did not advance from %d", next, offset)
+		}
+		offset = next
+	}
+	sum := sha256.Sum256(assembled)
+	if hex.EncodeToString(sum[:]) != ref.SHA256 || int64(len(assembled)) != ref.SizeBytes {
+		t.Fatalf("assembled result = %d bytes sha256=%s, want %d bytes %s", len(assembled), hex.EncodeToString(sum[:]), ref.SizeBytes, ref.SHA256)
+	}
+	if !strings.Contains(string(assembled), payload) {
+		t.Fatal("assembled byte pages did not recover the full single-line result")
+	}
+}
+
+func TestReadArtifactBytePagesKeepUTF8RunesWhole(t *testing.T) {
+	dir := t.TempDir()
+	payload := strings.Repeat("中", 40*1024)
+	ref, _, err := SaveImmutableResult(dir, "type/large-utf8", json.RawMessage(`{"value":"`+payload+`"}`))
+	if err != nil {
+		t.Fatalf("SaveImmutableResult: %v", err)
+	}
+	ctx := WithSessionDir(context.Background(), dir)
+	var assembled []byte
+	for offset := 0; ; {
+		out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+			"path": ref.RelPath, "byte_offset": offset, "byte_limit": artifactBytePageDefault, "expected_sha256": ref.SHA256,
+		}))
+		if err != nil {
+			t.Fatalf("byte page at %d: %v", offset, err)
+		}
+		header, body, _ := strings.Cut(out, "\n")
+		chunk := strings.TrimSuffix(body, "\n")
+		if !utf8.ValidString(chunk) {
+			t.Fatalf("page at %d split a UTF-8 rune: %q", offset, chunk)
+		}
+		assembled = append(assembled, chunk...)
+		if !strings.Contains(header, "more=true next_byte_offset=") {
+			break
+		}
+		var next int
+		if _, err := fmt.Sscanf(header[strings.Index(header, "next_byte_offset="):], "next_byte_offset=%d", &next); err != nil {
+			t.Fatalf("parse next offset from %q: %v", header, err)
+		}
+		if next <= offset {
+			t.Fatalf("next offset %d did not advance from %d", next, offset)
+		}
+		offset = next
+	}
+	sum := sha256.Sum256(assembled)
+	if hex.EncodeToString(sum[:]) != ref.SHA256 || int64(len(assembled)) != ref.SizeBytes {
+		t.Fatalf("assembled result = %d bytes sha256=%s, want %d bytes %s", len(assembled), hex.EncodeToString(sum[:]), ref.SizeBytes, ref.SHA256)
+	}
+	if !strings.Contains(string(assembled), payload) {
+		t.Fatal("assembled byte pages did not recover the full multi-byte result")
+	}
+}
+
+func TestReadArtifactBytePageRequiresRuneBoundary(t *testing.T) {
+	dir := t.TempDir()
+	rel := filepath.ToSlash(filepath.Join("artifacts", "reports", "utf8.txt"))
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte("中b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	offset, limit := 0, 1
+	page, err := readArtifactBytePage(abs, &offset, &limit)
+	if err != nil {
+		t.Fatalf("limit=1 page: %v", err)
+	}
+	if got := page.Lines[0]; got != "中" || !utf8.ValidString(got) {
+		t.Fatalf("limit=1 page = %q, want the complete first rune", got)
+	}
+	if page.ByteEnd != 3 || !page.HasMore {
+		t.Fatalf("page end=%d hasMore=%v, want 3 and a remaining page", page.ByteEnd, page.HasMore)
+	}
+
+	midRune := 1
+	if _, err := readArtifactBytePage(abs, &midRune, &limit); err == nil || !strings.Contains(err.Error(), "rune-boundary") {
+		t.Fatalf("mid-rune offset error = %v, want an explicit rune-boundary rejection", err)
+	}
+
+	var assembled []byte
+	for offset := 0; ; {
+		page, err := readArtifactBytePage(abs, &offset, &limit)
+		if err != nil {
+			t.Fatalf("sequential page at %d: %v", offset, err)
+		}
+		chunk := page.Lines[0]
+		if !utf8.ValidString(chunk) {
+			t.Fatalf("sequential page at %d is not valid UTF-8: %q", offset, chunk)
+		}
+		assembled = append(assembled, chunk...)
+		if !page.HasMore {
+			break
+		}
+		if page.ByteEnd <= int64(offset) {
+			t.Fatalf("page at %d did not advance (end=%d)", offset, page.ByteEnd)
+		}
+		offset = int(page.ByteEnd)
+	}
+	if string(assembled) != "中b" {
+		t.Fatalf("assembled = %q, want the original content", assembled)
+	}
+
+	truncated := filepath.Join(dir, "artifacts", "reports", "truncated.txt")
+	if err := os.WriteFile(truncated, []byte{0xE4, 0xB8}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zero, ten := 0, 10
+	if _, err := readArtifactBytePage(truncated, &zero, &ten); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+		t.Fatalf("truncated-rune error = %v, want an explicit invalid-UTF-8 rejection", err)
+	}
+}
 
 func TestReadArtifactPagesAndReportsDigest(t *testing.T) {
 	dir := t.TempDir()
@@ -317,5 +518,121 @@ func TestValidateResultRefRejectsNonCanonicalArtifactPath(t *testing.T) {
 	ref.RelPath = "artifacts/results/../mutable.json"
 	if _, err := ValidateResultRef(dir, ref, "type/test"); err == nil || !strings.Contains(err.Error(), "rel_path does not match id") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestValidateArtifactRefsMissingFileIsRepairable(t *testing.T) {
+	_, err := ValidateArtifactRefs(t.TempDir(), []ArtifactRef{{RelPath: "artifacts/reports/missing.md"}})
+	if err == nil {
+		t.Fatal("missing artifact validated successfully")
+	}
+	if errors.Is(err, ErrResultStoreIO) {
+		t.Fatalf("missing caller artifact = %v, want a repairable error, not store I/O", err)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want the missing-file cause preserved", err)
+	}
+}
+
+func TestValidateResultRefMissingFileIsRepairable(t *testing.T) {
+	dir := t.TempDir()
+	ref, _, err := SaveImmutableResult(dir, "type/test", json.RawMessage(`{"value":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(ref.RelPath))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateResultRef(dir, ref, "type/test"); err == nil {
+		t.Fatal("missing result ref validated successfully")
+	} else if errors.Is(err, ErrResultStoreIO) {
+		t.Fatalf("missing result ref = %v, want a repairable error", err)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want the missing-file cause preserved", err)
+	}
+}
+
+func TestValidateResultRefCallerSizeMismatchIsRepairable(t *testing.T) {
+	dir := t.TempDir()
+	ref, _, err := SaveImmutableResult(dir, "type/test", json.RawMessage(`{"value":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.SizeBytes++
+	if _, err := ValidateResultRef(dir, ref, "type/test"); err == nil {
+		t.Fatal("size-mismatched result ref validated successfully")
+	} else if errors.Is(err, ErrResultStoreIO) {
+		t.Fatalf("caller-supplied size mismatch = %v, want a repairable error", err)
+	} else if !strings.Contains(err.Error(), "size_bytes mismatch") {
+		t.Fatalf("error = %v, want the size mismatch detail", err)
+	}
+}
+
+func TestValidateResultRefEscapingSymlinkIsStoreIntegrity(t *testing.T) {
+	dir := t.TempDir()
+	ref, _, err := SaveImmutableResult(dir, "type/test", json.RawMessage(`{"value":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, filepath.FromSlash(ref.RelPath))
+	outside := filepath.Join(dir, "outside.json")
+	if err := os.WriteFile(outside, []byte(`{"value":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateResultRef(dir, ref, "type/test"); err == nil {
+		t.Fatal("escaping symlink result ref validated successfully")
+	} else if !errors.Is(err, ErrResultStoreIO) {
+		t.Fatalf("escaping symlink result ref = %v, want ErrResultStoreIO", err)
+	}
+}
+
+func TestValidateResultRefDirectoryIsStoreIntegrity(t *testing.T) {
+	dir := t.TempDir()
+	ref, _, err := SaveImmutableResult(dir, "type/test", json.RawMessage(`{"value":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, filepath.FromSlash(ref.RelPath))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateResultRef(dir, ref, "type/test"); err == nil {
+		t.Fatal("directory result ref validated successfully")
+	} else if !errors.Is(err, ErrResultStoreIO) {
+		t.Fatalf("directory result ref = %v, want ErrResultStoreIO", err)
+	}
+}
+
+func TestValidateResultRefCorruptContentIsStoreIntegrity(t *testing.T) {
+	dir := t.TempDir()
+	ref, _, err := SaveImmutableResult(dir, "type/test", json.RawMessage(`{"value":"original"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, filepath.FromSlash(ref.RelPath))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(data), "original", "modified", 1)
+	if len(tampered) != len(data) {
+		t.Fatalf("tampered content length = %d, want %d", len(tampered), len(data))
+	}
+	if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateResultRef(dir, ref, "type/test"); err == nil {
+		t.Fatal("corrupt result content validated successfully")
+	} else if !errors.Is(err, ErrResultStoreIO) {
+		t.Fatalf("corrupt result content = %v, want ErrResultStoreIO", err)
 	}
 }

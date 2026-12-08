@@ -135,10 +135,17 @@ type DurableTaskRecord struct {
 	// the budget spans attempts: the loop they converge is exactly the one that
 	// crosses attempts. EscalationMailboxID names the mailbox whose answer zeroes
 	// the count (see buildTaskRecordFromSub).
-	EscalationCount     int                 `json:"escalation_count,omitzero"`
-	EscalationMailboxID string              `json:"escalation_mailbox_id,omitempty"`
-	LastCompletion      *CompletionEnvelope `json:"last_completion,omitzero"`
-	PendingCompletion   *CompletionEnvelope `json:"pending_completion,omitzero"`
+	EscalationCount     int    `json:"escalation_count,omitzero"`
+	EscalationMailboxID string `json:"escalation_mailbox_id,omitempty"`
+	// CompletionRecoveryCount counts repairable Complete rejections within this
+	// task attempt (argument/pairing errors and result-contract violations share
+	// it). It lives on the durable attempt, not a Turn, so correction requests
+	// that span turns or a rehydration cannot reset the budget; starting a new
+	// attempt clears it.
+	CompletionRecoveryCount int                         `json:"completion_recovery_count,omitzero"`
+	LastCompletion          *CompletionEnvelope         `json:"last_completion,omitzero"`
+	PendingCompletion       *CompletionEnvelope         `json:"pending_completion,omitzero"`
+	PendingRejection        *completionRejectionPending `json:"pending_completion_rejection,omitzero"`
 	// ExternalSession addresses a task executed by an external coding-agent
 	// backend. Chord owns the session id; the external CLI owns the transcript.
 	ExternalSession           *ExternalTaskSession `json:"external_session,omitzero"`
@@ -203,6 +210,7 @@ func cloneDurableTaskRecord(in *DurableTaskRecord) *DurableTaskRecord {
 	out.Usage = cloneAgentUsage(out.Usage)
 	out.LastCompletion = normalizeCompletionEnvelope(out.LastCompletion)
 	out.PendingCompletion = normalizeCompletionEnvelope(out.PendingCompletion)
+	out.PendingRejection = cloneCompletionRejectionPending(out.PendingRejection)
 	out.ExternalSession = cloneExternalTaskSession(out.ExternalSession)
 	out.SuspectedStallReason = strings.TrimSpace(out.SuspectedStallReason)
 	out.Persistence.State = normalizePersistenceHealthState(out.Persistence.State)
@@ -893,6 +901,9 @@ func mergeDurableTaskRecords(base map[string]*DurableTaskRecord, extra ...map[st
 				}
 				if next.PendingCompletion == nil {
 					next.PendingCompletion = prev.PendingCompletion
+				}
+				if next.PendingRejection == nil {
+					next.PendingRejection = cloneCompletionRejectionPending(prev.PendingRejection)
 				}
 				if next.SuspectedStallReason == "" {
 					next.SuspectedStallReason = prev.SuspectedStallReason

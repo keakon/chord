@@ -15,13 +15,10 @@ func TestCompletionRevalidatesAfterChildReactivation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
-		degraded      bool
 		observedWrite bool
 	}{
 		{name: "ordinary"},
-		{name: "degraded", degraded: true},
 		{name: "ordinary with observed write", observedWrite: true},
-		{name: "degraded with observed write", degraded: true, observedWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, sub := newMixedBatchTestSubAgent(t)
@@ -79,10 +76,6 @@ func TestCompletionRevalidatesAfterChildReactivation(t *testing.T) {
 				parent.flushPersist()
 			}
 			args := map[string]any{"summary": "Initial inspection complete."}
-			if tc.degraded {
-				sub.turn.SubAgentCompletionRecoveryCount = 1
-				args["result"] = map[string]any{"value": 1}
-			}
 			sub.handleLLMResponse(&llmResult{turnID: sub.turn.ID, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
 				mustJSONToolCall(t, "initial-complete", tools.NameComplete, args),
 			})}})
@@ -91,9 +84,6 @@ func TestCompletionRevalidatesAfterChildReactivation(t *testing.T) {
 			pending := sub.PendingCompleteIntent()
 			if sub.State() != SubAgentStateWaitingDescendant || pending == nil || pending.Summary != "Initial inspection complete." || pending.Envelope == nil {
 				t.Fatalf("state=%q pending=%#v, want the completion deferred for the child", sub.State(), pending)
-			}
-			if tc.degraded && !strings.Contains(strings.Join(pending.Envelope.RemainingLimitations, "\n"), droppedTypedResultLimitation) {
-				t.Fatalf("pending limitations = %#v, want the typed-result drop disclosed", pending.Envelope.RemainingLimitations)
 			}
 			if rec := parent.taskRecordByTaskID(sub.taskID); rec == nil || !rec.RuntimeParked ||
 				rec.PendingCompletion == nil || rec.PendingCompletion.Summary != "Initial inspection complete." {
@@ -133,8 +123,8 @@ func TestCompletionRevalidatesAfterChildReactivation(t *testing.T) {
 			if completeResult.ToolStatus != message.ToolStatusSuccess {
 				t.Fatalf("resumed completion = %#v, want success without a check", completeResult)
 			}
-			if resumed.turn.SubAgentCompletionRecoveryCount != 0 || resumed.turn.SubAgentResultContractRecoveryCount != 0 {
-				t.Fatalf("budgets = %#v, want no completion repair in the new turn", resumed.turn)
+			if resumed.completionRepairCountSnapshot() != 0 {
+				t.Fatalf("repair count = %d, want no completion repair in the new turn", resumed.completionRepairCountSnapshot())
 			}
 			if result.Summary != "Inspection complete." || result.Envelope == nil {
 				t.Fatalf("final result = %#v, want the fresh completion summary", result)
@@ -156,50 +146,40 @@ func TestCompletionRevalidatesAfterChildReactivation(t *testing.T) {
 
 func TestCompletionProcessesNewInputBeforeResubmission(t *testing.T) {
 	t.Parallel()
-	for _, degraded := range []bool{false, true} {
-		name := "ordinary"
-		if degraded {
-			name = "degraded"
-		}
-		t.Run(name, func(t *testing.T) {
-			parent, sub := newMixedBatchTestSubAgent(t)
-			provider := installContractFollowUpLLM(t, sub)
-			provider.calls[0].resp = &message.Response{ToolCalls: convertCalls([]messageToolCall{
-				mustJSONToolCall(t, "resumed-complete", tools.NameComplete, map[string]any{
-					"summary": "Additional inspection complete.",
-				}),
-			})}
-			sub.enqueueUserMessage(pendingUserMessage{Content: "Inspect the additional input.", FromUser: true})
-			args := map[string]any{"summary": "Initial inspection complete."}
-			if degraded {
-				sub.turn.SubAgentCompletionRecoveryCount = 1
-				args["result"] = map[string]any{"value": 1}
-			}
-			sub.handleLLMResponse(&llmResult{turnID: sub.turn.ID, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
-				mustJSONToolCall(t, "initial-complete", tools.NameComplete, args),
-			})}})
+	t.Run("ordinary", func(t *testing.T) {
+		parent, sub := newMixedBatchTestSubAgent(t)
+		provider := installContractFollowUpLLM(t, sub)
+		provider.calls[0].resp = &message.Response{ToolCalls: convertCalls([]messageToolCall{
+			mustJSONToolCall(t, "resumed-complete", tools.NameComplete, map[string]any{
+				"summary": "Additional inspection complete.",
+			}),
+		})}
+		sub.enqueueUserMessage(pendingUserMessage{Content: "Inspect the additional input.", FromUser: true})
+		args := map[string]any{"summary": "Initial inspection complete."}
+		sub.handleLLMResponse(&llmResult{turnID: sub.turn.ID, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
+			mustJSONToolCall(t, "initial-complete", tools.NameComplete, args),
+		})}})
 
-			assertNoAgentEvent(t, parent.eventCh)
-			deferred := toolResultForCall(t, sub, "initial-complete")
-			if deferred.ToolStatus != message.ToolStatusSuccess || !strings.Contains(deferred.Content, "received new user input") {
-				t.Fatalf("initial receipt = %#v, want successful deferral for the new input", deferred)
-			}
-			if sub.PendingCompleteIntent() != nil {
-				t.Fatal("new input left a stale completion intent")
-			}
-			resumed := waitForSubAgentLLMResult(t, sub, time.Second)
-			if resumed.err != nil {
-				t.Fatalf("resumed request: %v", resumed.err)
-			}
-			seen, _ := provider.snapshot()
-			if len(seen) != 1 || len(seen[0]) == 0 || seen[0][len(seen[0])-1].Content != "Inspect the additional input." {
-				t.Fatalf("requests = %#v, want the queued input before resubmission", seen)
-			}
-			sub.handleLLMResponse(resumed)
-			result := waitForAgentEventType(t, parent.eventCh, EventAgentDone).Payload.(*AgentResult)
-			if result.Summary != "Additional inspection complete." || result.Envelope == nil {
-				t.Fatalf("final result = %#v, want the fresh completion summary", result)
-			}
-		})
-	}
+		assertNoAgentEvent(t, parent.eventCh)
+		deferred := toolResultForCall(t, sub, "initial-complete")
+		if deferred.ToolStatus != message.ToolStatusSuccess || !strings.Contains(deferred.Content, "received new user input") {
+			t.Fatalf("initial receipt = %#v, want successful deferral for the new input", deferred)
+		}
+		if sub.PendingCompleteIntent() != nil {
+			t.Fatal("new input left a stale completion intent")
+		}
+		resumed := waitForSubAgentLLMResult(t, sub, time.Second)
+		if resumed.err != nil {
+			t.Fatalf("resumed request: %v", resumed.err)
+		}
+		seen, _ := provider.snapshot()
+		if len(seen) != 1 || len(seen[0]) == 0 || seen[0][len(seen[0])-1].Content != "Inspect the additional input." {
+			t.Fatalf("requests = %#v, want the queued input before resubmission", seen)
+		}
+		sub.handleLLMResponse(resumed)
+		result := waitForAgentEventType(t, parent.eventCh, EventAgentDone).Payload.(*AgentResult)
+		if result.Summary != "Additional inspection complete." || result.Envelope == nil {
+			t.Fatalf("final result = %#v, want the fresh completion summary", result)
+		}
+	})
 }

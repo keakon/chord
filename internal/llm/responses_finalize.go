@@ -313,8 +313,10 @@ func finalizeOneResponsesToolCall(
 		return
 	}
 	args := json.RawMessage(acc.args.String())
+	providerArgs := acc.args.String()
 	if len(doneArguments) > 0 {
 		args = doneArguments
+		providerArgs = string(doneArguments)
 	} else if len(args) == 0 {
 		// An accumulator that saw no input must not inherit the generic {}
 		// placeholder: a freeform custom call would replay the literal text
@@ -326,19 +328,26 @@ func finalizeOneResponsesToolCall(
 			args = json.RawMessage("{}")
 		}
 	}
+	// Complete keeps the provider argument text before unwrapping and custom-tool
+	// canonicalization, so its rejection snapshot can show the original bytes.
+	rawArgs := completeRawArgs(acc.name, providerArgs)
 	args = unwrapJSONString(args)
 	if acc.custom {
 		args = canonicalApplyPatchArgs(args)
 	}
 	if !json.Valid(args) {
 		log.Warnf("tool call has invalid JSON args in responses API tool=%v id=%v raw_args=%v", acc.name, acc.id, string(args))
+		if rawArgs == "" {
+			rawArgs = string(args)
+		}
 		args = json.RawMessage(MalformedArgsSentinel)
 	}
 	log.Debugf("finalized tool call (responses API) tool=%v id=%v args=%v", acc.name, acc.id, string(args))
 	resp.ToolCalls = append(resp.ToolCalls, message.ToolCall{
-		ID:   acc.id,
-		Name: acc.name,
-		Args: args,
+		ID:      acc.id,
+		Name:    acc.name,
+		Args:    args,
+		RawArgs: rawArgs,
 	})
 	if cb != nil && acc.streamStartEmitted && !acc.endEmitted {
 		cb(message.StreamDelta{

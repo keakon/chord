@@ -319,6 +319,14 @@ const KindProgressNotice = "progress_notice"
 // The IsUserAuthored exclusion keeps it away from user-authored surfaces.
 const KindLSPFollowup = "lsp_followup"
 
+// KindCompletionRepair identifies a durable synthetic user-role message that
+// asks a worker to fix a rejected Complete call. It is transcript content (the
+// model must see the rejection and the repair request), but it is engine
+// authored, so the IsUserAuthored exclusion keeps it away from user-authored
+// surfaces. The kind also lets restore recognize an already-written repair
+// prompt instead of duplicating it.
+const KindCompletionRepair = "completion_repair"
+
 // KindReplayEvidence and KindReplayContinuation mark the pair of messages that
 // modelcompat synthesizes when a target cannot replay a native tool trajectory.
 // They exist only on the request face built for one provider call and are never
@@ -473,7 +481,7 @@ func IsUserAuthored(msg Message) bool {
 		return false
 	}
 	switch msg.Kind {
-	case KindDirectoryInstructions, KindDirectoryInstructionProjection, KindSkillDiscovery, KindQuestionState, KindQuestionResult, KindSubAgentMailbox, KindSubAgentCancellation, KindLoopNotice, KindBackgroundResult, KindHookFeedback, KindStreamContinue, KindContextNotice, KindProgressNotice, KindLSPFollowup, KindLSPReview:
+	case KindDirectoryInstructions, KindDirectoryInstructionProjection, KindSkillDiscovery, KindQuestionState, KindQuestionResult, KindSubAgentMailbox, KindSubAgentCancellation, KindLoopNotice, KindBackgroundResult, KindHookFeedback, KindStreamContinue, KindContextNotice, KindProgressNotice, KindLSPFollowup, KindLSPReview, KindCompletionRepair:
 		return false
 	case KindTurnOverlay:
 		// Request-scoped runtime hints ride the request tail as user-role
@@ -524,6 +532,11 @@ type ToolCall struct {
 	ID   string          `json:"id"`
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
+	// RawArgs preserves the provider's original argument text before any
+	// zero-width sanitization or malformed-sentinel replacement. It is
+	// in-memory only: it must never be persisted or replayed, and it is not
+	// proof of what the model meant — only of the bytes the provider delivered.
+	RawArgs string `json:"-"`
 	// ThoughtSignature is Gemini's per-part thought signature attached to this
 	// function call. It must be replayed verbatim with the functionCall part on
 	// subsequent Gemini requests (Gemini 3 rejects function-call history that

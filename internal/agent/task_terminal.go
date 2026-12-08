@@ -139,6 +139,10 @@ func (a *MainAgent) commitTerminalTaskFromCommit(sub *SubAgent, from, state SubA
 			settlement.ResultRef = &ref
 		}
 	}
+	// A rejected Complete submission is part of the terminal evidence even
+	// though it is not a result: keep its snapshot on the settlement so resume,
+	// headless, and the owner can read what was rejected.
+	settlement.ArtifactRefs = mergeCompletionRejectionRef(settlement.ArtifactRefs, sub.completionRejectionSnapshot())
 	// A terminal result-contract failure carries its machine-readable diagnosis
 	// into the settlement, the durable surface resume and headless read.
 	if failure := sub.resultContractFailure(); failure != nil {

@@ -165,6 +165,9 @@ func appendAnthropicStreamBlock(resp *message.Response, block *contentBlock, tru
 			log.Warnf("discarding Anthropic tool call with empty id or name tool=%v id=%v", block.toolName, block.toolID)
 		} else {
 			args := json.RawMessage(block.toolInput.String())
+			// Complete keeps the provider argument text before the empty
+			// fallback; an empty raw string means no argument bytes arrived.
+			rawArgs := completeRawArgs(block.toolName, block.toolInput.String())
 			if len(args) == 0 {
 				args = json.RawMessage("{}")
 			}
@@ -173,12 +176,16 @@ func appendAnthropicStreamBlock(resp *message.Response, block *contentBlock, tru
 			// interrupted mid-argument.
 			if !json.Valid(args) {
 				log.Warnf("Anthropic tool call has invalid JSON args, replacing with error object tool=%v id=%v raw_args=%v", block.toolName, block.toolID, string(args))
+				if rawArgs == "" {
+					rawArgs = string(args)
+				}
 				args = json.RawMessage(MalformedArgsSentinel)
 			}
 			resp.ToolCalls = append(resp.ToolCalls, message.ToolCall{
-				ID:   block.toolID,
-				Name: block.toolName,
-				Args: args,
+				ID:      block.toolID,
+				Name:    block.toolName,
+				Args:    args,
+				RawArgs: rawArgs,
 			})
 			emitToolEnd = true
 		}

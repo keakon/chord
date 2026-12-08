@@ -103,6 +103,14 @@ func sanitizeResponseZeroWidth(resp *message.Response) map[string]map[rune]int {
 	for i := range resp.ToolCalls {
 		call := &resp.ToolCalls[i]
 		originalArgs := string(call.Args)
+		// Providers capture Complete's raw argument bytes before fallback,
+		// JSON-string unwrapping, and this pass. Fill the gap only for a real
+		// provider payload: the malformed sentinel and the empty-arguments
+		// fallback are not submissions and must remain original-unavailable.
+		if tools.NormalizeName(call.Name) == tools.NameComplete && call.RawArgs == "" &&
+			originalArgs != "" && originalArgs != "{}" && !llm.IsMalformedArgs(call.Args) {
+			call.RawArgs = originalArgs
+		}
 		cleanedArgs := textclean.StripZeroWidthFormat(originalArgs)
 		if cleanedArgs != originalArgs {
 			mergeInvisibleCounts(byField, "tool_call_args", tools.CountStrippedInvisible(originalArgs, cleanedArgs))
