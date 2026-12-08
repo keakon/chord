@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -236,6 +237,22 @@ func TestRenderInfoPanelIdleEnvironmentRowsUseDimNotCriticalStyles(t *testing.T)
 	}
 	if strings.Contains(rendered, currentStyles.InfoPanelValue.Foreground(lipgloss.Color(currentStyles.Palette.InfoPanelCriticalFg)).Render(" exa")) {
 		t.Fatalf("idle MCP row should not use critical label style, got %q", rendered)
+	}
+}
+
+func TestRenderInfoPanelMCPDistinguishesUnloadedAndDisabled(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.mcpRows = []agent.MCPServerDisplay{
+		{Name: "exa", Idle: true},
+		{Name: "browser", Disabled: true},
+	}
+
+	m := NewModel(backend)
+	m.infoPanelCollapsedSections[infoPanelSectionMCP] = false
+	section := infoPanelSectionLines(infoPanelRawLines(m.renderInfoPanel(40, 20)), "▼ MCP")
+	want := []string{"   ○ exa", "   ● browser"}
+	if !reflect.DeepEqual(section, want) {
+		t.Fatalf("MCP unloaded and disabled rows = %#v, want %#v", section, want)
 	}
 }
 

@@ -478,6 +478,7 @@ func (m *Model) buildInfoPanelMCPBlock(lineW int, integrations infoPanelIntegrat
 	for _, row := range mcpRows {
 		var dot lipgloss.Style
 		var labelStyle lipgloss.Style
+		dotGlyph := "●"
 		switch {
 		case row.OK:
 			dot = currentStyles.GaugeFull
@@ -485,6 +486,7 @@ func (m *Model) buildInfoPanelMCPBlock(lineW int, integrations infoPanelIntegrat
 		case row.Idle:
 			// Auto-unloaded while idle: dim gray, not an error.
 			dot = pendingDotStyle
+			dotGlyph = "○"
 			labelStyle = currentStyles.InfoPanelDim
 		case row.Disabled:
 			// Disabled/manual: dim gray.
@@ -504,7 +506,7 @@ func (m *Model) buildInfoPanelMCPBlock(lineW int, integrations infoPanelIntegrat
 		}
 		contentWidth := max(lineW-infoPanelCollapsibleContentInset-2, 1)
 		line := lipgloss.JoinHorizontal(lipgloss.Left,
-			dot.Render("●"),
+			dot.Render(dotGlyph),
 			labelStyle.Render(" "+terminaltext.TruncateOneLine(row.Name, contentWidth)),
 		)
 		lines = append(lines, renderInfoPanelCollapsibleContentLine(lineW, line))
