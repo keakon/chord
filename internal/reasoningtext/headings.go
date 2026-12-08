@@ -27,8 +27,12 @@ import (
 // keeps its place. A Latin heading body takes any rune except a newline or
 // another "*": real headings carry underscores, parentheses, slashes and code
 // spans, and narrowing the class to plain words drops those breaks entirely.
-// CJK headings are one unbroken run without spaces.
+// Mixed CJK/Latin headings are recognized only when chained directly after
+// another bold heading: elsewhere that shape is indistinguishable from inline
+// emphasis followed by prose.
 const reasoningSummaryHeadingBreakPattern = `(?:([\p{L}\p{N}.!?)}\]'"。．！？）』」])(\*\*)|([^\n])\n(\*\*)|(\*\*)(\*\*))((?:[\p{Lu}0-9][^\n*]{2,}|[\x{4e00}-\x{9fff}\x{3040}-\x{30ff}\x{ac00}-\x{d7af}]+)\*\*(?:\n|\*\*%s))`
+
+const reasoningSummaryChainedMixedHeadingBreakPattern = `(\*\*)(\*\*)([\x{4e00}-\x{9fff}\x{3040}-\x{30ff}\x{ac00}-\x{d7af}][^\n*]*[A-Za-z0-9][^\n*]*)(\*\*)(\n|\*\*%s)`
 
 // reasoningSummaryHeadingBreakRE accepts the end of text as the heading
 // terminator: the text is complete, so a bold run that closes it spans the
@@ -41,6 +45,10 @@ var reasoningSummaryHeadingBreakRE = regexp.MustCompile(fmt.Sprintf(reasoningSum
 // followed by "文件"), so the end of text proves nothing.
 var streamingReasoningSummaryHeadingBreakRE = regexp.MustCompile(fmt.Sprintf(reasoningSummaryHeadingBreakPattern, ""))
 
+var reasoningSummaryChainedMixedHeadingBreakRE = regexp.MustCompile(fmt.Sprintf(reasoningSummaryChainedMixedHeadingBreakPattern, "|$"))
+
+var streamingReasoningSummaryChainedHeadingStartRE = regexp.MustCompile(`(\*\*)((?:[\p{Lu}0-9][^\n*]{2,}|[\x{4e00}-\x{9fff}\x{3040}-\x{30ff}\x{ac00}-\x{d7af}]+|[\x{4e00}-\x{9fff}\x{3040}-\x{30ff}\x{ac00}-\x{d7af}][^\n*]*[A-Za-z0-9][^\n*]*))(\*\*)(\*\*)((?:[\p{Lu}0-9][^\n*]{2,}|[\x{4e00}-\x{9fff}\x{3040}-\x{30ff}\x{ac00}-\x{d7af}]+))`)
+
 // NormalizeHeadings gives every generated section heading of a
 // complete reasoning text its own paragraph, so text that arrives with its
 // sections glued together keeps the boundaries the backend dropped.
@@ -49,21 +57,19 @@ var streamingReasoningSummaryHeadingBreakRE = regexp.MustCompile(fmt.Sprintf(rea
 // raw reasoning_text channel is stored exactly as the backend sent it so replay
 // forwards the original.
 func NormalizeHeadings(text string) string {
-	return normalizeReasoningSummaryHeadings(text, reasoningSummaryHeadingBreakRE)
+	return normalizeReasoningSummaryHeadings(text, reasoningSummaryHeadingBreakRE, false)
 }
 
-// NormalizeStreamingHeadings is the variant for reasoning text
-// that is still streaming. It never breaks in front of a heading whose
-// terminator has not arrived, so appending text only inserts breaks inside the
-// trailing paragraph: a break is placed right before a heading that has no
-// blank line after it, and an earlier paragraph boundary is never taken back.
-// Once the text is complete, NormalizeHeadings adds the break
-// in front of a heading that ends it.
+// NormalizeStreamingHeadings is the variant for reasoning text that is still
+// streaming. It breaks a chained heading as soon as its title prefix is
+// recognizable, without waiting for its closing delimiter. A standalone bold
+// span still waits for a terminator so inline emphasis is not split
+// speculatively.
 func NormalizeStreamingHeadings(text string) string {
-	return normalizeReasoningSummaryHeadings(text, streamingReasoningSummaryHeadingBreakRE)
+	return normalizeReasoningSummaryHeadings(text, streamingReasoningSummaryHeadingBreakRE, true)
 }
 
-func normalizeReasoningSummaryHeadings(text string, re *regexp.Regexp) string {
+func normalizeReasoningSummaryHeadings(text string, re *regexp.Regexp, streaming bool) string {
 	if text == "" || !strings.Contains(text, "**") {
 		return text
 	}
@@ -76,6 +82,14 @@ func normalizeReasoningSummaryHeadings(text string, re *regexp.Regexp) string {
 	// that changes the text adds at least one.
 	for {
 		next := re.ReplaceAllString(text, "${1}${3}${5}\n\n${2}${4}${6}${7}")
+		next = reasoningSummaryChainedMixedHeadingBreakRE.ReplaceAllString(next, "${1}\n\n${2}${3}${4}${5}")
+		if streaming {
+			// A streaming chain has enough structure to recognize its next
+			// heading before that heading receives its closing "**". Split as
+			// soon as its title prefix is unambiguous instead of waiting for a
+			// later heading or part boundary.
+			next = streamingReasoningSummaryChainedHeadingStartRE.ReplaceAllString(next, "${1}${2}${3}\n\n${4}${5}")
+		}
 		if next == text {
 			return text
 		}

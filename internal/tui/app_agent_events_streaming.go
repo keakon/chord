@@ -26,6 +26,26 @@ func (b *Block) appendStreamingContent(delta string) {
 	b.streamContentBuilder.WriteString(delta)
 }
 
+func (b *Block) appendStreamingThinkingDelta(delta string) {
+	if b == nil || delta == "" {
+		return
+	}
+	if b.streamingSummaryPartEnded {
+		content := b.streamAccumulatedContent()
+		if strings.TrimSpace(content) != "" {
+			switch {
+			case strings.HasSuffix(content, "\n\n"):
+			case strings.HasSuffix(content, "\n"):
+				b.appendStreamingContent("\n")
+			default:
+				b.appendStreamingContent("\n\n")
+			}
+		}
+		b.streamingSummaryPartEnded = false
+	}
+	b.appendStreamingContent(delta)
+}
+
 // streamAccumulatedContent returns the streamed text including deltas that
 // have not been flushed into Content yet.
 func (b *Block) streamAccumulatedContent() string {
@@ -232,7 +252,11 @@ func (m *Model) mergeStaleStreamTail(agentID string, blockType BlockType, id str
 		log.Debugf("tui: dropped late delta type=%d of segment agent=%q turn=%d request=%d: card is still streaming or spilled", blockType, agentID, id.turnID, id.requestSeq)
 		return false
 	}
-	b.appendStreamingContent(text)
+	if blockType == BlockThinking {
+		b.appendStreamingThinkingDelta(text)
+	} else {
+		b.appendStreamingContent(text)
+	}
 	b.syncStreamingContent()
 	b.InvalidateCache()
 	m.updateViewportBlock(b)
@@ -488,7 +512,7 @@ func (m *Model) handleStreamingAgentEvent(event agent.AgentEvent) (bool, agentEv
 		}
 		adoptStreamSegmentIdentity(state.thinking, incoming)
 		state.thinking.ThinkingMarkdownProvisional = evt.ThinkingMode == message.StreamThinkingModeSummary
-		state.thinking.appendStreamingContent(evt.Text)
+		state.thinking.appendStreamingThinkingDelta(evt.Text)
 		firstVisibleThinkingDelta := !state.thinkingAppended && state.thinking.syncStreamingContent()
 		if strings.TrimSpace(state.thinking.Content) != "" && !state.thinkingAppended {
 			m.appendViewportBlock(state.thinking)
@@ -523,6 +547,7 @@ func (m *Model) handleStreamingAgentEvent(event agent.AgentEvent) (bool, agentEv
 		if state.thinking == nil {
 			return true, effects
 		}
+		state.thinking.streamingSummaryPartEnded = true
 		state.thinking.ThinkingMarkdownProvisional = true
 		state.thinking.InvalidateCache()
 		if state.thinkingAppended {

@@ -57,9 +57,19 @@ func TestNormalizeReasoningSummaryHeadings(t *testing.T) {
 			want: "**AI****OK**",
 		},
 		{
-			name: "following heading mixed CJK and Latin stays one run",
-			in:   "**检查配置****关于 API 设计**",
-			want: "**检查配置****关于 API 设计**",
+			name: "following heading starts with CJK and contains Latin and digits",
+			in:   "**检查配置****正在核对编号ABC123配置**",
+			want: "**检查配置**\n\n**正在核对编号ABC123配置**",
+		},
+		{
+			name: "inline CJK and Latin emphasis stays inline",
+			in:   "检查**重要 API**内容",
+			want: "检查**重要 API**内容",
+		},
+		{
+			name: "inline CJK and Latin emphasis before a heading stays inline",
+			in:   "这是**重要 API****检查配置**",
+			want: "这是**重要 API**\n\n**检查配置**",
 		},
 		{
 			name: "headings already separated",
@@ -130,10 +140,15 @@ func TestNormalizeStreamingReasoningSummaryHeadings(t *testing.T) {
 		{name: "trailing cjk bold waits for its terminator", in: "检查**配置**", want: "检查**配置**"},
 		{name: "cjk bold followed by text stays inline", in: "检查**配置**文件", want: "检查**配置**文件"},
 		{name: "cjk heading closed by a newline splits", in: "检查**配置**\n", want: "检查\n\n**配置**\n"},
-		{name: "trailing glued heading waits", in: "**First****Second**", want: "**First****Second**"},
+		{name: "chained heading splits before its closing delimiter", in: "**First****Second", want: "**First**\n\n**Second"},
+		{name: "short trailing heading waits", in: "**AI****OK", want: "**AI****OK"},
+		{name: "leading bold delimiter run is not a heading chain", in: "****Checking heading parsing", want: "****Checking heading parsing"},
 		{name: "glued heading closed by a newline splits", in: "**First****Second**\n", want: "**First**\n\n**Second**\n"},
 		{name: "last heading of a chain waits", in: "Done.**Planning the next step**", want: "Done.**Planning the next step**"},
-		{name: "heading closed by the next heading splits", in: "Done.**Planning the next step****Checking**", want: "Done.\n\n**Planning the next step****Checking**"},
+		{name: "heading chain splits before its last heading closes", in: "Done.**Planning the next step****Checking", want: "Done.\n\n**Planning the next step**\n\n**Checking"},
+		{name: "mixed CJK heading chain splits as it streams", in: "**检查配置****正在核对编号ABC123配置", want: "**检查配置**\n\n**正在核对编号ABC123配置"},
+		{name: "inline CJK and Latin emphasis before a streamed heading stays inline", in: "这是**重要 API****检查配置", want: "这是**重要 API**\n\n**检查配置"},
+		{name: "mixed CJK heading closed by the next heading splits", in: "**检查配置****正在核对编号ABC123配置****Checking history**", want: "**检查配置**\n\n**正在核对编号ABC123配置**\n\n**Checking history**"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -154,6 +169,8 @@ func TestNormalizeStreamingReasoningSummaryHeadings_BreaksNeverRetract(t *testin
 		"**Reviewing the config****Checking the loader****Planning next**\nBody text.\n**Wrapping up**",
 		"Nothing left to do.\n**Planning the next step**\n\nKeep the **important** part.**API**Returns",
 		"这是**重要**内容。这是**重要**\n**AI****Ops**\n",
+		"这是**重要 API****检查配置****正在核对编号ABC123配置**",
+		"****Checking heading parsing",
 	}
 	for _, sample := range samples {
 		prevSettled := ""

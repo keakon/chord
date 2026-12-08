@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/tui/terminaltext"
+	uitheme "github.com/keakon/chord/internal/tui/theme"
 )
 
 func TestLateStreamTailAfterIdleMergesIntoSettledCard(t *testing.T) {
@@ -701,6 +704,43 @@ func TestLateSegmentEndDoesNotSettleNewerThinkingPlaceholder(t *testing.T) {
 	}
 	if len(cards) != 1 {
 		t.Fatalf("thinking cards = %d, want the new request on one card", len(cards))
+	}
+}
+
+func TestSummaryThinkingPartEndSeparatesNextChunkLive(t *testing.T) {
+	stubTUITicks(t)
+	ApplyTheme(uitheme.Default())
+	m := NewModelWithSize(&sessionControlAgent{}, 120, 40)
+	t.Cleanup(func() { _ = m.Close() })
+
+	first := "**Refining heading-split logic**"
+	cmd := m.handleAgentEvent(agentEventMsg{event: agent.StreamThinkingDeltaEvent{
+		TurnID: 3, RequestSeq: 1, Text: first, ThinkingMode: message.StreamThinkingModeSummary,
+	}})
+	applyTestCmd(t, &m, cmd)
+	block := m.currentThinkingBlock
+	if block == nil {
+		t.Fatal("summary delta did not create a thinking block")
+	}
+
+	cmd = m.handleAgentEvent(agentEventMsg{event: agent.StreamThinkingPartEndEvent{TurnID: 3, RequestSeq: 1}})
+	applyTestCmd(t, &m, cmd)
+	if got := block.streamAccumulatedContent(); got != first {
+		t.Fatalf("content at part end = %q, want no trailing separator before the next part", got)
+	}
+
+	cmd = m.handleAgentEvent(agentEventMsg{event: agent.StreamThinkingDeltaEvent{
+		TurnID: 3, RequestSeq: 1, Text: "**Scoping mixed-heading", ThinkingMode: message.StreamThinkingModeSummary,
+	}})
+	applyTestCmd(t, &m, cmd)
+	want := first + "\n\n**Scoping mixed-heading"
+	if got := block.streamAccumulatedContent(); got != want {
+		t.Fatalf("streamed content = %q, want %q", got, want)
+	}
+	plain := terminaltext.StripANSI(strings.Join(block.Render(120, ""), "\n"))
+	firstAt, secondAt := strings.Index(plain, "Refining heading-split logic"), strings.Index(plain, "Scoping mixed-heading")
+	if firstAt < 0 || secondAt <= firstAt || !strings.Contains(plain[firstAt:secondAt], "\n") {
+		t.Fatalf("rendered thinking headings are not separated: %q", plain)
 	}
 }
 

@@ -314,6 +314,9 @@ type Block struct {
 	// its active tail through the Markdown pipeline before the whole thinking
 	// block ends. Hidden/raw reasoning never sets this flag.
 	ThinkingMarkdownProvisional bool
+	// A completed part gets a display separator only when another part starts,
+	// avoiding a synthetic trailing blank line when the stream ends here.
+	streamingSummaryPartEnded bool
 
 	// ThinkingTranslations holds post-processed translated thinking content for
 	// the corresponding ThinkingParts index. Empty entries mean no translated

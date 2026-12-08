@@ -78,6 +78,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Reasoning headings that mix CJK and Latin text now keep inline emphasis intact and split into separate paragraphs as soon as the next streamed heading is recognizable.
 - Codex WebSocket requests reconnect when the peer is known to have closed the idle connection or explicitly refuses a request because the connection expired. If a submitted request loses its response and its outcome is unknown, Chord reports the error without resending it or switching to HTTP.
 - SubAgents keep retrying when the model server is temporarily unreachable. Connection attempts and scheduled retry waits no longer trigger a false stall, and a cancelled silent request can resume without manual input.
 - Editing a queued message after cancelling the active turn now sends it as a new request instead of leaving it stuck in the queue; messages left unedited stay cancelled.
