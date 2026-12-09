@@ -123,6 +123,41 @@ make docs-check
 make docs-examples-check
 ```
 
+### RAM disk policy
+
+Use a RAM disk only for bounded, short-lived, reproducible temp/build scratch
+that can be regenerated from the checkout, and only where end-to-end
+measurements show a material gain. Keep persistent, reusable state on disk by
+default: `GOCACHE`, `GOPLSCACHE`, `GOMODCACHE`, tool installations, and user
+data. RAM-backed storage keeps consuming memory while it is mounted, so it can
+aggravate memory pressure; spare mounted space is not a reason to move a cache
+there. On the measured machine, a warm-cache A/B of gopls v0.24.0 with four
+workers alternated three checks each with the cache on SSD and on a RAM disk.
+All six checks passed; the SSD median was 18.31 s and the RAM median was
+17.93 s, a 0.38 s (about 2.1%) difference that does not justify placing this
+persistent cache in memory. System caching may affect the difference; treat it
+as a local reference, not a prediction for other hardware or cold caches.
+
+`make build` and `make build-fast` were compared in separate copies of the same
+`git archive HEAD` source snapshot, two runs each in alternating order with a
+warm Go build cache. RAM scratch showed no end-to-end gain, and both produced
+byte-identical binaries. Cold builds were not measured, so this local result
+does not establish cold-build performance.
+
+The test temp tree described in
+[Speeding up local test runs](#speeding-up-local-test-runs) is the measured
+exception: the suite's durable, fsync-heavy writes dominate wall time, and a
+memory-backed `TMPDIR` removes that latency for the test code paths. The same
+fsync calls and durability checks still execute, but this does not make the
+underlying filesystem's persistence or semantics equivalent: temporary files
+last only as long as the chosen memory-backed filesystem remains mounted, and
+I/O errors, filesystem quirks, capacity limits, and `noexec` mounts can still
+differ. Build scratch is separate: the warm-build A/B above found no
+end-to-end gain from RAM scratch, and cold builds were not measured. Capacity
+checks and disk-backed fallback remain required for both. Any new RAM-disk use
+needs its own end-to-end measurement; availability or a mounted volume alone
+does not justify it.
+
 ### Speeding up local test runs
 
 The suite spends most of its wall time in durable persistence: every state write
