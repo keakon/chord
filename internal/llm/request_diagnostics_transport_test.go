@@ -110,7 +110,12 @@ func TestDiagnosticWebSocketWriteFailure(t *testing.T) {
 	collector, store := diagnosticTestCollector()
 	scope := &diagnosticScope{request: collector.BeginRequest(0, 0), provider: cfg, baseline: diagnosticEmptyBaseline(), snapshot: contextdiag.Snapshot{Usage: contextdiag.Usage{State: contextdiag.Missing}}}
 	ctx := context.WithValue(t.Context(), diagnosticScopeContextKey{}, scope)
-	provider := &ResponsesProvider{codexWSConn: newCodexWSConnection(conn, 0)}
+	// Keep the reader out so the peer-close observation cannot race the expected write failure.
+	provider := &ResponsesProvider{codexWSConn: &codexWSConnection{
+		conn: conn,
+		stop: make(chan struct{}),
+		done: make(chan struct{}),
+	}}
 	defer provider.resetCodexWebSocketChain("test_finished")
 	_, _, err = provider.codexWSExecuteRequestLocked(ctx, "sample-key", "test-model", responsesRequest{Type: codexWSCreateEvent, Model: "test-model"}, nil, false, time.Now(), true, nil, "", false)
 	scope.finish(ctx, nil, err, "")
