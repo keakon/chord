@@ -59,6 +59,12 @@ func IsGeminiAPIURL(apiURL string) bool {
 	return APIURLPathHasSuffix(apiURL, "/v1") || APIURLPathHasSuffix(apiURL, "/v1beta") || APIURLPathHasSuffix(apiURL, "/v1alpha")
 }
 
+// IsOfficialGeminiAPIURL reports whether apiURL is a native Gemini version
+// root hosted by Google's generativelanguage.googleapis.com endpoint.
+func IsOfficialGeminiAPIURL(apiURL string) bool {
+	return IsGeminiAPIURL(apiURL) && isOfficialGeminiURL(apiURL)
+}
+
 func isOfficialGeminiURL(apiURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(apiURL))
 	return err == nil && strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com")

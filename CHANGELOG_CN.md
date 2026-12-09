@@ -28,6 +28,7 @@
 
 ### 新功能
 
+- 新增可选启用的 `ultrafast` service tier。在模型或 provider 的 `supported_service_tiers` 中声明后，`/tier ultrafast` 才会对该模型可选；Chord 会在 Responses 与 Chat Completions 请求中把它原样作为 OpenAI `service_tier` 发送，不兼容的端点会返回自身错误。Codex preset 不默认开启，`cost.service_tier_multipliers.ultrafast` 仅在显式配置时生效。
 - Provider 或模型可配置 `stream: false`，让普通 chat-completions、Messages、Responses 和 Gemini Generate Content 请求使用完整 JSON 响应。默认仍为流式；hosted tool 与原生工具请求保持现有行为。可按 provider 或模型设置 `non_stream_timeout`，限制每次非流式 HTTP 请求的耗时。
 - 子 Agent 可通过官方 ACP 接口运行 Google Antigravity CLI。Chord 按 worker 角色规则评估受支持的 ACP 权限请求；Antigravity 按自身 CLI 策略批准的调用可能不会经过 Chord 确认。
 - 新增 `on_task_start` 和 `on_task_complete` hook，在委派任务开始一次新尝试或结果落盘时执行后台命令，适用于通知或允许偶尔漏发的后续自动化。

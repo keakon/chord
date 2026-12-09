@@ -657,6 +657,7 @@ func (r *ResponsesProvider) CompleteStream(
 	var err error
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, wire.cacheKey())
 	bodyIdentity.model = model
+	bodyIdentity.serviceTier = ot.ServiceTier
 	bodyCached := !wsEligible && tuning.HostedTool == nil && tuning.nativeTool == nil
 	if wsEligible || tuning.HostedTool != nil || tuning.nativeTool != nil {
 		// Hosted sub-requests bypass the body-reuse cache: the cache identity

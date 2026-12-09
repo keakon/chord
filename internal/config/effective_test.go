@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestConfigEffectiveHelpers(t *testing.T) {
 	truePtr := true
@@ -126,5 +129,60 @@ func TestModelConfigEffectiveAccessors(t *testing.T) {
 	v := ModelVariant{Text: &TextConfig{Verbosity: "low"}, Thinking: &ThinkingConfig{Type: "enabled"}}
 	if v.EffectiveTextVerbosity() != "low" || v.EffectiveThinkingType() != "enabled" {
 		t.Fatalf("unexpected variant effective accessors: %+v", v)
+	}
+}
+
+func TestUltrafastServiceTierIsSelectableOnlyWhenDeclared(t *testing.T) {
+	if NormalizeServiceTier(" ULTRAFAST ") != ServiceTierUltrafast {
+		t.Fatal("NormalizeServiceTier should fold ultrafast input")
+	}
+	preset := (&ModelConfig{}).SupportedServiceTierSet(ProviderPresetCodex, nil)
+	if preset[ServiceTierUltrafast] {
+		t.Fatal("preset: codex must not default to the ultrafast tier")
+	}
+	declared := (&ModelConfig{SupportedServiceTiers: []ServiceTier{ServiceTierUltrafast}}).SupportedServiceTierSet(ProviderPresetCodex, nil)
+	if !declared[ServiceTierUltrafast] || declared[ServiceTierFast] || declared[ServiceTierSlow] {
+		t.Fatalf("explicit ultrafast declaration = %#v, want only ultrafast", declared)
+	}
+	providerDeclared := (&ModelConfig{}).SupportedServiceTierSet("", []ServiceTier{ServiceTierUltrafast})
+	if !providerDeclared[ServiceTierUltrafast] {
+		t.Fatal("provider-level supported_service_tiers should expose ultrafast")
+	}
+}
+
+func TestUltrafastServiceTierMultiplierRequiresExplicitValue(t *testing.T) {
+	pricing := ModelCost{Input: 1, Output: 2}
+	resolved := pricing.ResolvePricing(0, ServiceTierUltrafast)
+	if resolved.ServiceTier != ServiceTierUltrafast || resolved.ServiceTierMultiplier != 1 || resolved.Input != 1 || resolved.Output != 2 {
+		t.Fatalf("default ultrafast pricing = %+v, want multiplier 1 without guessing", resolved)
+	}
+	pricing.ServiceTierMultipliers = &ServiceTierMultipliers{Ultrafast: 3}
+	resolved = pricing.ResolvePricing(0, ServiceTierUltrafast)
+	if resolved.ServiceTierMultiplier != 3 || resolved.Input != 3 || resolved.Output != 6 {
+		t.Fatalf("explicit ultrafast pricing = %+v, want multiplier 3", resolved)
+	}
+	if got := pricing.ResolvePricing(0, ServiceTierStandard).ServiceTierMultiplier; got != 1 {
+		t.Fatalf("standard multiplier = %v, want 1", got)
+	}
+}
+
+func TestArbitraryServiceTierIsPreserved(t *testing.T) {
+	const priority = ServiceTier("Priority")
+	if got := NormalizeServiceTier(" Priority "); got != priority {
+		t.Fatalf("NormalizeServiceTier = %q, want %q", got, priority)
+	}
+
+	pricing := ModelCost{Input: 1, Output: 2}
+	resolved := pricing.ResolvePricing(0, priority)
+	if resolved.ServiceTier != priority || resolved.ServiceTierMultiplier != 1 || resolved.Input != 1 || resolved.Output != 2 {
+		t.Fatalf("arbitrary tier pricing = %+v, want preserved tier with multiplier 1", resolved)
+	}
+
+	tiers := (&ModelConfig{SupportedServiceTiers: []ServiceTier{priority}}).SupportedServiceTierSet("", nil)
+	if !tiers[priority] {
+		t.Fatalf("supported tier set = %#v, want %q", tiers, priority)
+	}
+	if got := ServiceTiersFromSet(tiers); !slices.Equal(got, []ServiceTier{ServiceTierStandard, priority}) {
+		t.Fatalf("ServiceTiersFromSet = %#v, want [standard %s]", got, priority)
 	}
 }

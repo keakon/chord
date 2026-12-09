@@ -34,7 +34,7 @@ type AnthropicTuning struct {
 	// after the real conversation tail: placing the newest breakpoint on an
 	// overlay would write a cache entry that the next request can never read.
 	CacheLatestBoundary AnthropicCacheBoundary
-	ServiceTier         string // ""|"fast" (Anthropic first-party service tier)
+	ServiceTier         string // ""|"fast"|"ultrafast"|"slow" (Anthropic first-party service tier)
 	ToolChoice          string // ""|"auto"|"required" (required maps to Anthropic any)
 	Temperature         *float64
 }
@@ -53,7 +53,7 @@ type AnthropicCacheBoundary struct {
 
 // OpenAITuning holds OpenAI-specific request tuning parameters.
 type OpenAITuning struct {
-	ServiceTier       string // ""|"fast"|"flex"|"priority" ("" = omit; OpenAI Responses only)
+	ServiceTier       string // ""|"fast"|"flex"|"priority"|"ultrafast" ("" = omit; any resolved value is sent on both Responses and Chat Completions)
 	ReasoningEffort   string // "low"|"medium"|"high"|"xhigh" ("" = disabled)
 	ReasoningSummary  string // "auto"|"concise"|"detailed"|"none" (Responses: "" defaults to auto when effort is set)
 	TextVerbosity     string // "low"|"medium"|"high" ("" = disabled)
@@ -80,6 +80,9 @@ func (t OpenAITuning) EffectiveReasoningEffort() string {
 
 // GeminiTuning holds Gemini-specific request tuning parameters.
 type GeminiTuning struct {
+	// ServiceTier is the final non-standard value for the native serviceTier
+	// field after endpoint mapping; "" (standard) omits it.
+	ServiceTier    string
 	ThinkingBudget *int // nil = omit; -1 dynamic; 0 disable (model-dependent); >0 fixed budget
 	// ThinkingLevel is ""|"minimal"|"low"|"medium"|"high" (Gemini 3+). Gemini
 	// rejects a request carrying both a budget and a level, so

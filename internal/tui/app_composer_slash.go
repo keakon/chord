@@ -309,9 +309,10 @@ func (m *Model) getSlashCompletions(input string) []slashCommand {
 	}
 	out = append(out, yoloCommands...)
 	tierCommands := []slashCommand{}
-	if strings.HasPrefix("/tier", prefix) {
-		if next, ok := nextServiceTier(m.serviceTier(), m.supportedServiceTiers()); ok {
-			tierCommands = append(tierCommands, slashCommand{Cmd: "/tier " + string(next), Desc: "switch to " + string(next) + " tier"})
+	for _, tier := range m.supportedServiceTiers() {
+		cmd := "/tier " + string(tier)
+		if strings.HasPrefix(cmd, prefix) {
+			tierCommands = append(tierCommands, slashCommand{Cmd: cmd, Desc: "switch to " + string(tier) + " tier"})
 		}
 	}
 	out = append(out, tierCommands...)

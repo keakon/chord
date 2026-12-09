@@ -28,7 +28,44 @@ func TestHandleTierCommandRejectsEmptyTierArgument(t *testing.T) {
 	}
 }
 
-func TestHandleTierCommandRejectsUnsupportedTier(t *testing.T) {
+func TestHandleTierCommandAcceptsArbitraryTier(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	providerCfg := llm.NewProviderConfig("tier-provider", config.ProviderConfig{
+		Type: config.ProviderTypeMessages,
+		Models: map[string]config.ModelConfig{
+			"model": {
+				Limit:                 config.ModelLimit{Context: 8192, Output: 1024},
+				SupportedServiceTiers: []config.ServiceTier{config.ServiceTierFast, config.ServiceTierUltrafast},
+			},
+		},
+	}, []string{"test-key"})
+	client := llm.NewClient(providerCfg, stubProvider{}, "model", 1024, "")
+	a.swapLLMClientWithRef(client, "model", 8192, "tier-provider/model")
+
+	const usage = "Usage: /tier standard | /tier fast | /tier ultrafast"
+	a.handleTierCommand("/tier", true)
+	if toast := waitForToastEvent(t, a.Events(), usage); toast.Level != "info" {
+		t.Fatalf("bare /tier toast level = %q, want info", toast.Level)
+	}
+
+	const priority = config.ServiceTier("Priority")
+	a.handleTierCommand("/tier Priority", true)
+	if toast := waitForToastEvent(t, a.Events(), "Tier Priority"); toast.Level != "info" {
+		t.Fatalf("arbitrary /tier toast level = %q, want info", toast.Level)
+	}
+	if got := a.ServiceTier(); got != priority {
+		t.Fatalf("service tier = %q, want %q", got, priority)
+	}
+	if got := a.EffectiveServiceTier(); got != priority {
+		t.Fatalf("effective service tier = %q, want %q", got, priority)
+	}
+	if got := a.SupportedServiceTiers(); !slices.Equal(got, []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierFast, config.ServiceTierUltrafast}) {
+		t.Fatalf("supported tiers = %#v, want configured list unchanged", got)
+	}
+}
+
+func TestHandleTierCommandAcceptsUndeclaredTier(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 
@@ -43,12 +80,35 @@ func TestHandleTierCommandRejectsUnsupportedTier(t *testing.T) {
 	a.llmMu.Unlock()
 
 	a.handleTierCommand("/tier fast", true)
-	toast := waitForToastEvent(t, a.Events(), "Service tier fast is not supported by the current model")
-	if toast.Level != "error" {
-		t.Fatalf("toast level = %q, want error", toast.Level)
+	toast := waitForToastEvent(t, a.Events(), "Tier fast")
+	if toast.Level != "info" {
+		t.Fatalf("toast level = %q, want info", toast.Level)
 	}
-	if got := a.ServiceTier(); got != config.ServiceTierStandard {
-		t.Fatalf("service tier = %q, want unchanged standard", got)
+	if got := a.ServiceTier(); got != config.ServiceTierFast {
+		t.Fatalf("service tier = %q, want fast", got)
+	}
+	if got := a.SupportedServiceTiers(); !slices.Equal(got, []config.ServiceTier{config.ServiceTierStandard}) {
+		t.Fatalf("supported tiers = %#v, want [standard]", got)
+	}
+}
+
+func TestSupportedDisplayServiceTiersIncludeArbitraryPendingTier(t *testing.T) {
+	const priority = config.ServiceTier("Priority")
+	a := &MainAgent{projectConfig: &config.Config{Providers: map[string]config.ProviderConfig{
+		"pending": {
+			Type: config.ProviderTypeMessages,
+			Models: map[string]config.ModelConfig{
+				"model": {
+					Limit:                 config.ModelLimit{Context: 8192, Output: 1024},
+					SupportedServiceTiers: []config.ServiceTier{priority},
+				},
+			},
+		},
+	}}}
+	got := a.supportedDisplayServiceTiers(nil, "pending/model")
+	want := []config.ServiceTier{config.ServiceTierStandard, priority}
+	if !slices.Equal(got, want) {
+		t.Fatalf("supportedDisplayServiceTiers = %#v, want %#v", got, want)
 	}
 }
 
@@ -89,6 +149,65 @@ func TestEffectiveAndSupportedServiceTierUseNextRequestModelRef(t *testing.T) {
 	supported := a.SupportedServiceTiers()
 	if !slices.Equal(supported, []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierSlow}) {
 		t.Fatalf("SupportedServiceTiers() = %#v, want [standard slow] for the next request model", supported)
+	}
+}
+
+func TestHandleTierCommandAcceptsUltrafastWhenDeclared(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	providerCfg := llm.NewProviderConfig("ultrafast-provider", config.ProviderConfig{
+		Type: config.ProviderTypeMessages,
+		Models: map[string]config.ModelConfig{
+			"model": {
+				Limit:                 config.ModelLimit{Context: 8192, Output: 1024},
+				SupportedServiceTiers: []config.ServiceTier{config.ServiceTierUltrafast},
+			},
+		},
+	}, []string{"test-key"})
+	client := llm.NewClient(providerCfg, stubProvider{}, "model", 1024, "")
+	a.swapLLMClientWithRef(client, "model", 8192, "ultrafast-provider/model")
+
+	a.handleTierCommand("/tier ultrafast", true)
+	toast := waitForToastEvent(t, a.Events(), "Tier ultrafast")
+	if toast.Level != "info" {
+		t.Fatalf("toast level = %q, want info", toast.Level)
+	}
+	if got := a.ServiceTier(); got != config.ServiceTierUltrafast {
+		t.Fatalf("service tier = %q, want ultrafast", got)
+	}
+	if got := a.EffectiveServiceTier(); got != config.ServiceTierUltrafast {
+		t.Fatalf("effective service tier = %q, want ultrafast", got)
+	}
+	supported := a.SupportedServiceTiers()
+	if !slices.Equal(supported, []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierUltrafast}) {
+		t.Fatalf("SupportedServiceTiers() = %#v, want [standard ultrafast]", supported)
+	}
+}
+
+func TestHandleTierCommandAcceptsUndeclaredUltrafast(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+
+	providerCfg := llm.NewProviderConfig("standard-only", config.ProviderConfig{
+		Type: config.ProviderTypeMessages,
+		Models: map[string]config.ModelConfig{
+			"model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
+		},
+	}, []string{"test-key"})
+	a.llmMu.Lock()
+	a.llmClient = llm.NewClient(providerCfg, stubProvider{}, "model", 1024, "")
+	a.llmMu.Unlock()
+
+	a.handleTierCommand("/tier ultrafast", true)
+	toast := waitForToastEvent(t, a.Events(), "Tier ultrafast")
+	if toast.Level != "info" {
+		t.Fatalf("toast level = %q, want info", toast.Level)
+	}
+	if got := a.ServiceTier(); got != config.ServiceTierUltrafast {
+		t.Fatalf("service tier = %q, want ultrafast", got)
+	}
+	if got := a.SupportedServiceTiers(); !slices.Equal(got, []config.ServiceTier{config.ServiceTierStandard}) {
+		t.Fatalf("supported tiers = %#v, want [standard]", got)
 	}
 }
 

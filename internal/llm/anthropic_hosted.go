@@ -31,6 +31,7 @@ type anthropicHostedRequest struct {
 	Tools      []json.RawMessage  `json:"tools"`
 	ToolChoice json.RawMessage    `json:"tool_choice,omitzero"`
 	Stream     bool               `json:"stream"`
+	Speed      string             `json:"speed,omitempty"`
 	Container  string             `json:"container,omitempty"`
 	Metadata   *anthropicMetadata `json:"metadata,omitzero"`
 }

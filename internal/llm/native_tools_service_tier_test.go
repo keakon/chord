@@ -20,9 +20,10 @@ func TestNativeRequestTierFollowsTargetAcrossContinuations(t *testing.T) {
 		{"standard", config.ServiceTierStandard, false, false},
 		{"fast", config.ServiceTierFast, true, false},
 		{"slow", config.ServiceTierSlow, true, false},
-		{"unsupported", config.ServiceTierFast, false, false},
+		{"arbitrary", config.ServiceTier("priority"), false, false},
+		{"undeclared", config.ServiceTierFast, false, false},
 		{"fallback fast", config.ServiceTierFast, true, true},
-		{"fallback unsupported", config.ServiceTierFast, false, true},
+		{"fallback undeclared", config.ServiceTierFast, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := config.ModelConfig{NativeWebSearch: &config.NativeWebSearchConfig{Contract: config.NativeWebSearchMessages, APIURL: "https://example.invalid/messages", Preauthorized: true}}
@@ -44,10 +45,7 @@ func TestNativeRequestTierFollowsTargetAcrossContinuations(t *testing.T) {
 			defer client.Close()
 			client.SetServiceTier(tc.tier)
 			client.SetStreamRetryRounds(1)
-			want := config.ServiceTierStandard
-			if tc.supported {
-				want = tc.tier
-			}
+			want := tc.tier
 			begins, finishes := 0, 0
 			policy := &NativeToolPolicy{Permitted: func(string) bool { return true },
 				Begin: func(_ context.Context, record NativeRequestRecord) (string, error) {

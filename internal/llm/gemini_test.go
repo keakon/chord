@@ -843,6 +843,48 @@ func TestGeminiCompleteStreamOmitsThinkingBudgetWhenLevelSet(t *testing.T) {
 	}
 }
 
+func TestGeminiConfiguredThinkingLevelReachesProvider(t *testing.T) {
+	var captured geminiRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":400,"message":"forced","status":"INVALID_ARGUMENT"}}`))
+	}))
+	defer srv.Close()
+
+	provider := NewProviderConfig("gateway", config.ProviderConfig{
+		Type:   config.ProviderTypeGenerateContent,
+		APIURL: srv.URL + "/v1beta/",
+		Models: map[string]config.ModelConfig{
+			"sample-model": {
+				Limit:    config.ModelLimit{Context: 8192, Output: 1024},
+				Thinking: &config.ThinkingConfig{Level: "high"},
+			},
+		},
+	}, []string{"test-key"})
+	impl, err := NewGeminiProvider(provider, "")
+	if err != nil {
+		t.Fatalf("NewGeminiProvider: %v", err)
+	}
+	client := NewClient(provider, impl, "sample-model", 128, "")
+	client.SetStreamRetryRounds(1)
+	client.SetTerminalAPIStatusCodes(http.StatusBadRequest)
+
+	if _, err := client.CompleteStream(context.Background(), []message.Message{{Role: message.RoleUser, Content: "hello"}}, nil, func(message.StreamDelta) {}); err == nil {
+		t.Fatal("expected forced server error")
+	}
+	if captured.GenerationConfig == nil || captured.GenerationConfig.ThinkingConfig == nil {
+		t.Fatalf("thinkingConfig = %#v, want one", captured.GenerationConfig)
+	}
+	if got := captured.GenerationConfig.ThinkingConfig.ThinkingLevel; got != "high" {
+		t.Fatalf("thinkingLevel = %q, want the configured high level", got)
+	}
+}
+
 // TestGeminiActiveLoopSignatureContract covers the native Gemini wire: the
 // documented placeholder repairs current-turn calls for native Gemini 3/4
 // model IDs or an explicitly selected signature contract.

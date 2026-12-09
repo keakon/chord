@@ -25,6 +25,41 @@ func TestAnthropicBetaHeaderDefaultAndThinking(t *testing.T) {
 	}
 }
 
+func TestValidateAnthropicTuningAcceptsConfiguredServiceTiers(t *testing.T) {
+	for _, tier := range []string{"fast", "ultrafast", "slow"} {
+		t.Run(tier, func(t *testing.T) {
+			got, err := validateAnthropicTuning(AnthropicTuning{ServiceTier: tier})
+			if err != nil {
+				t.Fatalf("validateAnthropicTuning(%q): %v", tier, err)
+			}
+			if got.ServiceTier != tier {
+				t.Fatalf("ServiceTier = %q, want %q", got.ServiceTier, tier)
+			}
+		})
+	}
+}
+
+func TestAnthropicBetaHeaderFastModeOnlyForFastTier(t *testing.T) {
+	cases := []struct {
+		name string
+		tier string
+		want bool
+	}{
+		{name: "standard", tier: "", want: false},
+		{name: "fast", tier: "fast", want: true},
+		{name: "ultrafast", tier: "ultrafast", want: false},
+		{name: "slow", tier: "slow", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := anthropicBetaHeader(AnthropicTuning{ServiceTier: tc.tier}, 0, false)
+			if present := strings.Contains(got, "fast-mode-2026-02-01"); present != tc.want {
+				t.Fatalf("anthropicBetaHeader(%q) = %q, fast-mode present = %v, want %v", tc.tier, got, present, tc.want)
+			}
+		})
+	}
+}
+
 func TestConvertMessagesMarksInterruptedAssistant(t *testing.T) {
 	got, _ := convertMessagesWithMap([]message.Message{{Role: "assistant", Content: "partial", StopReason: "interrupted"}})
 	if len(got) != 1 || got[0].Role != "assistant" {

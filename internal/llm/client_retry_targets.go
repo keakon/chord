@@ -38,9 +38,8 @@ func (c *Client) buildStreamRetryTargets(
 	fallbackModels []FallbackModel,
 ) []streamRetryTarget {
 	tier := c.ServiceTier()
-	startServiceTier := effectiveServiceTierForTuning(startTuning, tier)
 	if tier != config.ServiceTierStandard {
-		startTuning = serviceTierTuning(startTuning, tier)
+		startTuning = serviceTierTuning(startTuning, tier, startProvider)
 	}
 	targets := []streamRetryTarget{
 		{
@@ -51,7 +50,7 @@ func (c *Client) buildStreamRetryTargets(
 			contextLimit: c.ContextLimitForModelRef(providerModelRef(startProvider, startModelID)),
 			inputLimit:   c.InputLimitForModelRef(providerModelRef(startProvider, startModelID)),
 			tuning:       startTuning,
-			serviceTier:  startServiceTier,
+			serviceTier:  tier,
 			variant:      variantForStart,
 			isFallback:   false,
 		},
@@ -92,9 +91,8 @@ func (c *Client) buildStreamRetryTargets(
 		// Client's prompt-cache key so every pool entry stays in the same
 		// cache namespace.
 		fbTuning.SessionKey = startTuning.SessionKey
-		fbServiceTier := effectiveServiceTierForTuning(fbTuning, tier)
 		if tier != config.ServiceTierStandard {
-			fbTuning = serviceTierTuning(fbTuning, tier)
+			fbTuning = serviceTierTuning(fbTuning, tier, fb.ProviderConfig)
 		}
 		targets = append(targets, streamRetryTarget{
 			provider:     fb.ProviderConfig,
@@ -104,7 +102,7 @@ func (c *Client) buildStreamRetryTargets(
 			contextLimit: fbContextLimit,
 			inputLimit:   fbInputLimit,
 			tuning:       fbTuning,
-			serviceTier:  fbServiceTier,
+			serviceTier:  tier,
 			variant:      fbVariantUsed,
 			isFallback:   true,
 		})

@@ -81,6 +81,7 @@ func (g *GeminiProvider) SetTraceWriter(w *TraceWriter) {
 
 type geminiRequest struct {
 	ContinuationToken string                  `json:"continuationToken,omitempty"`
+	ServiceTier       string                  `json:"serviceTier,omitempty"`
 	Contents          []geminiContent         `json:"contents"`
 	SystemInstruction *geminiContent          `json:"system_instruction,omitzero"`
 	Tools             []geminiTool            `json:"tools,omitempty"`
@@ -283,8 +284,10 @@ func (g *GeminiProvider) CompleteStream(
 	// tuning) plus static provider config — not on the API key. Caching it per
 	// target lets key rotation resend the identical bytes instead of
 	// re-converting and re-marshaling the full history on every attempt.
+	wireServiceTier := geminiWireServiceTier(tuning)
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, strings.TrimSpace(tuning.SessionKey))
 	bodyIdentity.model = model
+	bodyIdentity.serviceTier = wireServiceTier
 	bodyBytes, err := g.bodyReuse.body(bodyIdentity, func() ([]byte, error) {
 		contents := convertMessagesToGemini(messages)
 		if geminiRequiresThoughtSignature(g.provider, model) {
@@ -294,8 +297,9 @@ func (g *GeminiProvider) CompleteStream(
 		// toolConfig without function declarations).
 		apiTools := convertToolsToGemini(tools)
 		reqBody := geminiRequest{
-			Contents: contents,
-			Tools:    apiTools,
+			Contents:    contents,
+			Tools:       apiTools,
+			ServiceTier: wireServiceTier,
 		}
 		// Gemini rejects a request carrying both thinkingBudget and thinkingLevel,
 		// so normalize first; the tool-config downgrade below reads the same
@@ -490,6 +494,18 @@ func (g *GeminiProvider) CompleteStream(
 	}
 	persistLLMTrace(traceWriter, traceCollector, httpResp.StatusCode, "http", start, resp, parseErr)
 	return resp, parseErr
+}
+
+// geminiWireServiceTier returns the final serviceTier value for the native
+// GenerateContent wire. serviceTierTuning records the endpoint-specific value
+// on GeminiTuning.ServiceTier; standard is omitted because the wire has no
+// explicit standard value to send.
+func geminiWireServiceTier(t RequestTuning) string {
+	tier := strings.TrimSpace(t.Gemini.ServiceTier)
+	if tier == "" || strings.EqualFold(tier, string(config.ServiceTierStandard)) {
+		return ""
+	}
+	return tier
 }
 
 func geminiStreamURL(apiURL, model string) string {

@@ -60,21 +60,23 @@ func sliceID[T any](s []T) *T {
 // with different transport modes and overrides. Within a key-attempt loop the
 // remaining request tuning stays fixed while only the credential rotates.
 //
-// sessionKey is the exception: it is tuning that lands inside the body itself
-// (the Responses prompt_cache_key / client_metadata pair), and it can change
-// between two requests that share a messages slice — the identity a client only
-// learns after a swap would otherwise keep serving a body built before it was
-// known.
+// sessionKey and serviceTier are exceptions: both are tuning that lands inside
+// the body itself (the Responses prompt_cache_key / client_metadata pair, and
+// the OpenAI service_tier / Anthropic speed field). They can change between two
+// requests that share a messages slice — the identity a client only learns
+// after a swap, or a tier change applied before a later retry round, would
+// otherwise keep serving a body built before it was known.
 type requestBodyIdentity struct {
-	model      string
-	special    bool
-	system     string
-	maxTokens  int
-	sessionKey string
-	msgs       *message.Message
-	msgsLen    int
-	tools      *message.ToolDefinition
-	toolsLen   int
+	model       string
+	special     bool
+	system      string
+	maxTokens   int
+	sessionKey  string
+	serviceTier string
+	msgs        *message.Message
+	msgsLen     int
+	tools       *message.ToolDefinition
+	toolsLen    int
 }
 
 func requestBodyIdentityFor(systemPrompt string, messages []message.Message, tools []message.ToolDefinition, maxTokens int, sessionKey string) requestBodyIdentity {

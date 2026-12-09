@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,6 +416,30 @@ func TestServiceTierShortcutRotatesOnlySupportedTiers(t *testing.T) {
 			t.Fatalf("sentMessages = %#v, want [/tier slow]", backend.sentMessages)
 		}
 	})
+
+	t.Run("standard fast ultrafast slow", func(t *testing.T) {
+		backend := &sessionControlAgent{supportedServiceTiers: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierFast, config.ServiceTierUltrafast, config.ServiceTierSlow}}
+		m := NewModel(backend)
+		m.mode = ModeInsert
+
+		_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+		if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "/tier fast" {
+			t.Fatalf("sentMessages = %#v, want [/tier fast]", backend.sentMessages)
+		}
+
+		backend.serviceTier = config.ServiceTierFast
+		m.mode = ModeNormal
+		_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+		if len(backend.sentMessages) != 2 || backend.sentMessages[1] != "/tier ultrafast" {
+			t.Fatalf("sentMessages = %#v, want second /tier ultrafast", backend.sentMessages)
+		}
+
+		backend.serviceTier = config.ServiceTierUltrafast
+		_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+		if len(backend.sentMessages) != 3 || backend.sentMessages[2] != "/tier slow" {
+			t.Fatalf("sentMessages = %#v, want third /tier slow", backend.sentMessages)
+		}
+	})
 }
 
 func TestServiceTierShortcutKeepsUnsupportedRequestedTierVisibleUntilSwitched(t *testing.T) {
@@ -432,6 +457,22 @@ func TestServiceTierShortcutKeepsUnsupportedRequestedTierVisibleUntilSwitched(t 
 	_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
 	if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "/tier standard" {
 		t.Fatalf("sentMessages = %#v, want [/tier standard]", backend.sentMessages)
+	}
+}
+
+func TestServiceTierStatusRendersUltrafast(t *testing.T) {
+	backend := &sessionControlAgent{
+		serviceTier:           config.ServiceTierUltrafast,
+		effectiveServiceTier:  config.ServiceTierUltrafast,
+		supportedServiceTiers: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierUltrafast},
+	}
+	m := NewModel(backend)
+	line := m.renderInfoPanelServiceTierLine(80)
+	if plain := terminaltext.StripANSI(line); !strings.Contains(plain, "tier: ultrafast") {
+		t.Fatalf("service tier line = %q, want ultrafast", plain)
+	}
+	if strings.Contains(line, ";9m") {
+		t.Fatalf("service tier line = %q, supported ultrafast must not be struck through", line)
 	}
 }
 
@@ -453,67 +494,78 @@ func TestYoloShortcutSendsToggleCommand(t *testing.T) {
 	}
 }
 
-func TestSlashCompletionShowsTierCommandMatchingServiceTierShortcut(t *testing.T) {
-	assertCompletionMatchesShortcut := func(t *testing.T, backend *sessionControlAgent, want string) {
-		t.Helper()
-		m := NewModel(backend)
-		matches := m.getSlashCompletions("/t")
-		tierMatches := matches[:0]
+func TestSlashCompletionListsAllSupportedServiceTiers(t *testing.T) {
+	tierCommands := func(matches []slashCommand) []string {
+		var got []string
 		for _, match := range matches {
-			if strings.HasPrefix(match.Cmd, "/tier") {
-				tierMatches = append(tierMatches, match)
+			if strings.HasPrefix(match.Cmd, "/tier ") {
+				got = append(got, match.Cmd)
 			}
 		}
-		if want == "" {
-			if len(tierMatches) != 0 {
-				t.Fatalf("tier matches = %#v, want none", tierMatches)
-			}
-		} else if len(tierMatches) != 1 || tierMatches[0].Cmd != want {
-			t.Fatalf("tier matches = %#v, want %s", tierMatches, want)
-		}
-
-		m.mode = ModeInsert
-		_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
-		if want == "" {
-			if len(backend.sentMessages) != 0 {
-				t.Fatalf("sentMessages = %#v, want none", backend.sentMessages)
-			}
-		} else if len(backend.sentMessages) != 1 || backend.sentMessages[0] != want {
-			t.Fatalf("sentMessages = %#v, want [%s]", backend.sentMessages, want)
-		}
+		return got
 	}
-
-	t.Run("default standard to fast", func(t *testing.T) {
-		assertCompletionMatchesShortcut(t, &sessionControlAgent{}, "/tier fast")
-	})
-
-	t.Run("fast to slow", func(t *testing.T) {
-		assertCompletionMatchesShortcut(t, &sessionControlAgent{serviceTierEnabled: true}, "/tier slow")
-	})
-
-	t.Run("standard only and already standard", func(t *testing.T) {
-		assertCompletionMatchesShortcut(t, &sessionControlAgent{supportedServiceTiers: []config.ServiceTier{config.ServiceTierStandard}}, "")
-	})
-
-	t.Run("standard only with unsupported requested tier", func(t *testing.T) {
-		assertCompletionMatchesShortcut(t, &sessionControlAgent{
-			serviceTier:           config.ServiceTierFast,
-			effectiveServiceTier:  config.ServiceTierStandard,
-			supportedServiceTiers: []config.ServiceTier{config.ServiceTierStandard},
-		}, "/tier standard")
-	})
+	cases := []struct {
+		name      string
+		supported []config.ServiceTier
+		input     string
+		want      []string
+	}{
+		{
+			name:      "standard only",
+			supported: []config.ServiceTier{config.ServiceTierStandard},
+			input:     "/tier",
+			want:      []string{"/tier standard"},
+		},
+		{
+			name:      "all four tiers",
+			supported: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierFast, config.ServiceTierUltrafast, config.ServiceTierSlow},
+			input:     "/t",
+			want:      []string{"/tier standard", "/tier fast", "/tier ultrafast", "/tier slow"},
+		},
+		{
+			name:      "partial support",
+			supported: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierSlow},
+			input:     "/t",
+			want:      []string{"/tier standard", "/tier slow"},
+		},
+		{
+			name:      "prefix narrows to fast",
+			supported: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierFast, config.ServiceTierSlow},
+			input:     "/tier f",
+			want:      []string{"/tier fast"},
+		},
+		{
+			name:      "prefix matches standard and slow",
+			supported: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierFast, config.ServiceTierUltrafast, config.ServiceTierSlow},
+			input:     "/tier s",
+			want:      []string{"/tier standard", "/tier slow"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewModel(&sessionControlAgent{supportedServiceTiers: tc.supported})
+			got := tierCommands(m.getSlashCompletions(tc.input))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("tier completions = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
 }
 
-func TestSlashCompletionShowsFastCommandWhenSubAgentFocused(t *testing.T) {
-	m := NewModelWithSize(&sessionControlAgent{}, 100, 30)
+func TestSlashCompletionShowsTierCommandsWhenSubAgentFocused(t *testing.T) {
+	m := NewModelWithSize(&sessionControlAgent{supportedServiceTiers: []config.ServiceTier{config.ServiceTierStandard, config.ServiceTierFast}}, 100, 30)
 	m.focusedAgentID = "sub-1"
 	matches := m.getSlashCompletions("/t")
+	var got []string
 	for _, match := range matches {
-		if match.Cmd == "/tier fast" {
-			return
+		if strings.HasPrefix(match.Cmd, "/tier ") {
+			got = append(got, match.Cmd)
 		}
 	}
-	t.Fatalf("matches = %#v, want /tier fast when subagent is focused", matches)
+	want := []string{"/tier standard", "/tier fast"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("matches = %#v, want %#v when subagent is focused", got, want)
+	}
 }
 
 func TestSlashCompletionHidesYoloCommandsWhenSubAgentFocused(t *testing.T) {

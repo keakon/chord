@@ -216,9 +216,13 @@ func TestCompleteStreamAppliesActiveVariantOpenAITuning(t *testing.T) {
 	}
 }
 
-func TestClientServiceTierSkipsUnsupportedModel(t *testing.T) {
+func TestClientServiceTierSendsUndeclaredModelTier(t *testing.T) {
 	cfg := testProviderConfig("openai", "gpt-5-codex")
-	expect := RequestTuning{Anthropic: AnthropicTuning{PromptCacheMode: "explicit"}}
+	expect := RequestTuning{
+		Anthropic: AnthropicTuning{PromptCacheMode: "explicit", ServiceTier: "fast"},
+		Gemini:    GeminiTuning{ServiceTier: "fast"},
+		OpenAI:    OpenAITuning{ServiceTier: "fast"},
+	}
 	impl := &scriptedProvider{calls: []scriptedCall{{resp: &message.Response{Content: "ok"}, expectTuning: &expect}}}
 	c := NewClient(cfg, impl, "gpt-5-codex", 4096, "sys")
 	c.SetStreamRetryRounds(1)
@@ -239,6 +243,7 @@ func TestClientServiceTierDefaultsToCodexPreset(t *testing.T) {
 	}, []string{"test-key"})
 	expect := RequestTuning{
 		Anthropic:             AnthropicTuning{PromptCacheMode: "explicit", ServiceTier: "fast"},
+		Gemini:                GeminiTuning{ServiceTier: "fast"},
 		OpenAI:                OpenAITuning{ServiceTier: "fast"},
 		SupportedServiceTiers: map[config.ServiceTier]bool{config.ServiceTierFast: true, config.ServiceTierSlow: true},
 	}
@@ -256,6 +261,7 @@ func TestClientServiceTierOverridesRequestTuning(t *testing.T) {
 	cfg := testFastProviderConfig("openai", "gpt-5-codex")
 	expect := RequestTuning{
 		Anthropic:             AnthropicTuning{PromptCacheMode: "explicit", ServiceTier: "fast"},
+		Gemini:                GeminiTuning{ServiceTier: "fast"},
 		OpenAI:                OpenAITuning{ServiceTier: "fast"},
 		SupportedServiceTiers: map[config.ServiceTier]bool{config.ServiceTierFast: true},
 	}
@@ -275,6 +281,7 @@ func TestClientServiceTierAppliesToFallbackTuning(t *testing.T) {
 	primaryImpl := &scriptedProvider{calls: []scriptedCall{{err: &APIError{StatusCode: 503, Message: "try fallback"}}}}
 	expect := RequestTuning{
 		Anthropic: AnthropicTuning{PromptCacheMode: "explicit", ServiceTier: "fast"},
+		Gemini:    GeminiTuning{ServiceTier: "fast"},
 		OpenAI:    OpenAITuning{ServiceTier: "fast"},
 
 		SupportedServiceTiers: map[config.ServiceTier]bool{config.ServiceTierFast: true},
@@ -297,6 +304,7 @@ func TestClientServiceTierToggleAppliesToNextRetryRound(t *testing.T) {
 	cfg := testFastProviderConfig("openai", "gpt-5-codex")
 	expectFast := RequestTuning{
 		Anthropic: AnthropicTuning{PromptCacheMode: "explicit", ServiceTier: "fast"},
+		Gemini:    GeminiTuning{ServiceTier: "fast"},
 		OpenAI:    OpenAITuning{ServiceTier: "fast"},
 
 		SupportedServiceTiers: map[config.ServiceTier]bool{config.ServiceTierFast: true},

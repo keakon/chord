@@ -213,20 +213,42 @@ func serviceTierSet(rawTiers []ServiceTier) map[ServiceTier]bool {
 		out[tier] = true
 	}
 	for _, raw := range rawTiers {
-		switch NormalizeServiceTier(string(raw)) {
-		case ServiceTierFast:
-			add(ServiceTierFast)
-		case ServiceTierSlow:
-			add(ServiceTierSlow)
+		tier := NormalizeServiceTier(string(raw))
+		if tier != ServiceTierStandard {
+			add(tier)
 		}
 	}
 	return out
 }
 
+// ServiceTiersFromSet returns standard followed by selected non-standard tiers
+// in the established UI order (fast, ultrafast, slow), then any other
+// configured provider-specific tiers in lexical order.
+func ServiceTiersFromSet(set map[ServiceTier]bool) []ServiceTier {
+	tiers := []ServiceTier{ServiceTierStandard}
+	for _, tier := range []ServiceTier{ServiceTierFast, ServiceTierUltrafast, ServiceTierSlow} {
+		if set[tier] {
+			tiers = append(tiers, tier)
+		}
+	}
+	var extra []ServiceTier
+	for tier := range set {
+		switch tier {
+		case ServiceTierStandard, ServiceTierFast, ServiceTierUltrafast, ServiceTierSlow:
+			continue
+		default:
+			extra = append(extra, tier)
+		}
+	}
+	slices.Sort(extra)
+	return append(tiers, extra...)
+}
+
 // SupportedServiceTierSet returns the non-standard service tiers this model can accept.
 // Explicit model supported_service_tiers wins; provider supported_service_tiers is
 // the next default; preset: codex defaults to fast+slow because the first-party
-// transport supports OpenAI service_tier fast/flex.
+// transport supports OpenAI service_tier fast/flex. Ultrafast is never a preset
+// default: it is selectable only when a model or provider declares it explicitly.
 func (m *ModelConfig) SupportedServiceTierSet(providerPreset string, providerTiers []ServiceTier) map[ServiceTier]bool {
 	if m != nil && len(m.SupportedServiceTiers) > 0 {
 		return serviceTierSet(m.SupportedServiceTiers)

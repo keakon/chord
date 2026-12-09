@@ -244,6 +244,9 @@ func (a *AnthropicProvider) CompleteStream(
 			if err != nil {
 				return nil, err
 			}
+			// Hosted sub-requests use a separate minimal body; carry the
+			// validated tier so the endpoint still sees the configured speed.
+			hostedReq.Speed = at.ServiceTier
 			if a.provider.claudeEmulationActive(model) {
 				if userID := a.anthropicMetadataUserIDPayload(model, tuning.SessionKey); userID != "" {
 					hostedReq.Metadata = &anthropicMetadata{UserID: userID}
@@ -329,6 +332,8 @@ func (a *AnthropicProvider) CompleteStream(
 			reqBody.OutputConfig = oc
 		}
 		if at.ServiceTier != "" {
+			// Forward the configured tier verbatim; the endpoint decides
+			// whether it accepts it.
 			reqBody.Speed = at.ServiceTier
 		}
 		if userIDPayload := a.anthropicMetadataUserIDPayload(model, tuning.SessionKey); userIDPayload != "" {
@@ -353,6 +358,7 @@ func (a *AnthropicProvider) CompleteStream(
 	} else {
 		bodyIdentity = requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, strings.TrimSpace(tuning.SessionKey))
 		bodyIdentity.model = model
+		bodyIdentity.serviceTier = at.ServiceTier
 		bodyBytes, err = a.bodyReuse.body(bodyIdentity, buildBody)
 	}
 	if err != nil {
@@ -697,9 +703,6 @@ func validateAnthropicTuning(tuning AnthropicTuning) (AnthropicTuning, error) {
 	default:
 		return tuning, fmt.Errorf("unsupported anthropic thinking.type %q", tuning.ThinkingType)
 	}
-	if tuning.ServiceTier != "" && tuning.ServiceTier != "fast" {
-		return tuning, fmt.Errorf("unsupported anthropic service tier %q", tuning.ServiceTier)
-	}
 	mode, err := normalizeAnthropicPromptCacheMode(tuning.PromptCacheMode)
 	if err != nil {
 		return tuning, err
@@ -771,6 +774,8 @@ func anthropicBetaHeader(tuning AnthropicTuning, effectiveContext int, inlineToo
 	if tuning.ThinkingEffort != "" {
 		betas = append(betas, "effort-2025-11-24")
 	}
+	// fast-mode-2026-02-01 belongs to the fast tier only. Other configured
+	// tiers ride in the speed field alone, leaving acceptance to the endpoint.
 	if tuning.ServiceTier == "fast" {
 		betas = append(betas, "fast-mode-2026-02-01")
 	}

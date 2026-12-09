@@ -50,27 +50,54 @@ func tuningFromModel(m config.ModelConfig, providerPreset string, providerTiers 
 	return t
 }
 
-func serviceTierTuning(t RequestTuning, tier config.ServiceTier) RequestTuning {
+// geminiServiceTierWireValue maps the generic tier to the native Gemini
+// serviceTier value. Google's endpoint uses priority/flex; a compatible gateway
+// receives the generic value unchanged.
+func geminiServiceTierWireValue(provider *ProviderConfig, tier config.ServiceTier) string {
+	if provider != nil && provider.Type() == config.ProviderTypeGenerateContent && config.IsOfficialGeminiAPIURL(provider.APIURL()) {
+		switch tier {
+		case config.ServiceTierFast:
+			return "priority"
+		case config.ServiceTierSlow:
+			return "flex"
+		}
+	}
+	return string(tier)
+}
+
+func serviceTierTuning(t RequestTuning, tier config.ServiceTier, provider *ProviderConfig) RequestTuning {
 	tier = config.NormalizeServiceTier(string(tier))
-	if !t.SupportedServiceTiers[tier] {
+	if tier == config.ServiceTierStandard {
 		return t
 	}
+	// An explicitly configured tier goes on the wire even when the model
+	// config does not declare it; the provider decides whether to honor or
+	// reject it. Silently dropping it would make the request pricing disagree
+	// with the wire request.
+	t.Anthropic.ServiceTier = string(tier)
+	t.Gemini.ServiceTier = geminiServiceTierWireValue(provider, tier)
 	switch tier {
 	case config.ServiceTierFast:
 		// Align with Codex: "fast" is a service tier / transport-level acceleration.
 		// It should NOT change behavior knobs like reasoning effort / verbosity.
 		//
-		// - OpenAI Responses: set service_tier="fast".
+		// - OpenAI: set service_tier="fast" on both wires.
 		// - Anthropic: set speed="fast" on wire (mapped from the same service tier).
-		// - Gemini: there is no generic "speed" knob; the fast tier is a no-op
-		//   (callers can still choose a cheaper model pool / thinking level via variants).
+		// - Gemini: serviceTier is mapped for the target endpoint below.
 		t.OpenAI.ServiceTier = "fast"
-		t.Anthropic.ServiceTier = "fast"
+	case config.ServiceTierUltrafast:
+		// Ultrafast is a user-selectable tier. OpenAI carries it verbatim on
+		// both wires, like every other explicitly configured tier.
+		t.OpenAI.ServiceTier = "ultrafast"
 	case config.ServiceTierSlow:
-		// OpenAI exposes the lower-cost/lower-priority tier as flex. Other providers
-		// either do not expose a generic slow tier through this abstraction or use
-		// provider-specific routing; leave those wire fields unset.
+		// OpenAI exposes the lower-cost/lower-priority tier as flex. Anthropic
+		// receives the configured tier verbatim through the assignment above.
 		t.OpenAI.ServiceTier = "flex"
+	default:
+		// Preserve a provider-specific explicit tier instead of downgrading
+		// the wire request to the default tier. The provider decides whether
+		// to honor or reject it.
+		t.OpenAI.ServiceTier = string(tier)
 	}
 	return t
 }
@@ -287,6 +314,9 @@ func mergeRequestTuning(base, tuning RequestTuning) RequestTuning {
 	}
 	if tuning.Gemini.ToolChoice != "" {
 		base.Gemini.ToolChoice = tuning.Gemini.ToolChoice
+	}
+	if tuning.Gemini.ServiceTier != "" {
+		base.Gemini.ServiceTier = tuning.Gemini.ServiceTier
 	}
 	if tuning.Gemini.ThinkingBudget != nil {
 		base.Gemini.ThinkingBudget = new(*tuning.Gemini.ThinkingBudget)

@@ -125,6 +125,7 @@ type openAIRequest struct {
 	Temperature         float64              `json:"temperature,omitzero"`
 	ReasoningEffort     string               `json:"reasoning_effort,omitempty"`
 	Verbosity           string               `json:"verbosity,omitempty"`
+	ServiceTier         string               `json:"service_tier,omitempty"`
 	// ExtraBody, Thinking, and EnableThinking are the dialect-specific carriers
 	// for a model served by a gateway that translates chat/completions into the
 	// model's native API; at most one is set (see openai_native_thinking.go).
@@ -507,6 +508,11 @@ func (o *OpenAIProvider) CompleteStream(
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, strings.TrimSpace(tuning.SessionKey))
 	bodyIdentity.model = model
 	bodyIdentity.special = !ordinaryRequest
+	// Chat Completions forwards whatever service tier the request tuning
+	// resolved, including a value this endpoint does not know. That wire value
+	// must participate in the cache identity so a tier change rebuilds the body
+	// instead of reusing a body built for the previous tier.
+	bodyIdentity.serviceTier = ot.ServiceTier
 	bodyBytes, err := o.bodyReuse.body(bodyIdentity, func() ([]byte, error) {
 		// Convert messages to OpenAI format.
 		wireFamily := providerWireFamily(o.provider)
@@ -631,6 +637,14 @@ func (o *OpenAIProvider) CompleteStream(
 
 		if ot.TextVerbosity != "" {
 			reqBody.Verbosity = ot.TextVerbosity
+		}
+		// Chat Completions carries the resolved service tier verbatim; the
+		// generic-to-OpenAI mapping already happened in serviceTierTuning. An
+		// explicitly configured tier the endpoint does not support is sent as
+		// is, so the provider accepts or rejects it instead of Chord silently
+		// pricing a request whose wire shape dropped the tier.
+		if ot.ServiceTier != "" {
+			reqBody.ServiceTier = ot.ServiceTier
 		}
 		// A gateway that translates chat/completions into the target model's
 		// native API can only read the thinking controls in its own dialect.

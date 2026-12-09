@@ -57,21 +57,28 @@ func TestAnthropicHostedRequestBodyShape(t *testing.T) {
 			t.Fatal("expected forced server error")
 		}
 	}
+	hostedRequest := func(tier config.ServiceTier) RequestTuning {
+		return RequestTuning{
+			Anthropic: AnthropicTuning{ServiceTier: string(tier)},
+			HostedTool: &HostedToolRequest{
+				Name:        "sample_tool",
+				Declaration: json.RawMessage(sampleAnthropicDeclaration),
+				Force:       json.RawMessage(`{"type":"tool","name":"sample_tool"}`),
+				Headers: map[string]string{
+					"x-sample-hosted": "enabled",
+					// Overrides the standard Anthropic beta header: hosted headers are applied
+					// after the provider defaults.
+					"anthropic-beta": "sample-beta-2025",
+				},
+			},
+		}
+	}
 	call(RequestTuning{})
-	call(RequestTuning{HostedTool: &HostedToolRequest{
-		Name:        "sample_tool",
-		Declaration: json.RawMessage(sampleAnthropicDeclaration),
-		Force:       json.RawMessage(`{"type":"tool","name":"sample_tool"}`),
-		Headers: map[string]string{
-			"x-sample-hosted": "enabled",
-			// Overrides the standard Anthropic beta header: hosted headers are applied
-			// after the provider defaults.
-			"anthropic-beta": "sample-beta-2025",
-		},
-	}})
+	call(hostedRequest(config.ServiceTierUltrafast))
+	call(hostedRequest(config.ServiceTierSlow))
 
-	if len(captures) != 2 {
-		t.Fatalf("captured %d bodies, want 2", len(captures))
+	if len(captures) != 3 {
+		t.Fatalf("captured %d bodies, want 3", len(captures))
 	}
 	var plain map[string]any
 	if err := json.Unmarshal(captures[0], &plain); err != nil {
@@ -79,6 +86,9 @@ func TestAnthropicHostedRequestBodyShape(t *testing.T) {
 	}
 	if _, ok := plain["tools"]; ok {
 		t.Fatalf("plain request must not declare tools: %v", plain["tools"])
+	}
+	if _, ok := plain["speed"]; ok {
+		t.Fatalf("plain request must not set speed: %v", plain["speed"])
 	}
 	if got := headers[1].Get("x-sample-hosted"); got != "enabled" {
 		t.Fatalf("hosted header = %q, want enabled", got)
@@ -105,6 +115,7 @@ func TestAnthropicHostedRequestBodyShape(t *testing.T) {
 		} `json:"messages"`
 		Tools      []map[string]any `json:"tools"`
 		ToolChoice map[string]any   `json:"tool_choice"`
+		Speed      string           `json:"speed"`
 	}
 	if err := json.Unmarshal(captures[1], &body); err != nil {
 		t.Fatalf("unmarshal hosted body: %v", err)
@@ -130,6 +141,18 @@ func TestAnthropicHostedRequestBodyShape(t *testing.T) {
 	}
 	if body.ToolChoice["type"] != "tool" || body.ToolChoice["name"] != "sample_tool" {
 		t.Fatalf("tool_choice = %#v, want forced hosted tool", body.ToolChoice)
+	}
+	if body.Speed != string(config.ServiceTierUltrafast) {
+		t.Fatalf("hosted speed = %q, want %q", body.Speed, config.ServiceTierUltrafast)
+	}
+	var slowBody struct {
+		Speed string `json:"speed"`
+	}
+	if err := json.Unmarshal(captures[2], &slowBody); err != nil {
+		t.Fatalf("unmarshal slow hosted body: %v", err)
+	}
+	if slowBody.Speed != string(config.ServiceTierSlow) {
+		t.Fatalf("hosted speed = %q, want %q", slowBody.Speed, config.ServiceTierSlow)
 	}
 }
 

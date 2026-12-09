@@ -422,11 +422,11 @@ worktree 命令要求 `PATH` 里有 `git`。找不到 git 时，创建或进入 
 - `/mcp`：打开 MCP server 选择器；`/mcp status` 输出状态；`/mcp enable|disable <server>` 可切换手动 server。运行时切换会在下一次 LLM 请求生效，不影响当前正在进行的请求。补全列表会给出 `status`、`enable`、`disable`、`login`、`reauth`、`logout`、`reconnect`、`cancel`。输入 `/mcp disable a` 后，直接按 `Enter` 只停用名为 `a` 的 server；先按 `Tab` 补全为 `all`，再按 `Enter` 才会批量停用。`enable` 同理。server 名与 `--agent <definition>` 不做补全。
 - `/skill <name> [args]`：显式加载技能，包括被 `disable-model-invocation` 挡在模型目录外的技能；只敲 `/skill` 打开技能选择器。详见 [Skills：自己加载 skill](./customization_CN.md#自己加载-skill)。
 - `/compact`：手动触发上下文压缩，将当前对话摘要为结构化归档；agent 正忙且启用 `context.compaction.model_driven` 时，还会要求模型立即 checkpoint，其 checkpoint 可替代运行时结果。可以附加可选的焦点指引参数（`/compact <指引>`），让摘要侧重你指定的内容；超过 500 字符会被拒绝而不是截断，纯空白视为未提供指引。指引不会改变 checkpoint 的必需结构；详见 [上下文管理：上下文压缩](./context-management_CN.md#上下文压缩compaction)
-- `/tier standard|fast|slow`：设置后续模型请求的 service tier（包括尚未开始的后续 retry round）。空的 `/tier` 不是状态查询命令；当前有效 tier 请看侧边栏/状态显示。如果手动输入当前 provider/model 不支持的 tier，Chord 会保持当前 tier 不变并显示错误提示。
+- `/tier <tier>`：设置后续模型请求的 service tier（包括尚未开始的后续 retry round）。单独执行 `/tier` 的帮助和斜杠补全会列出当前模型配置的 tier（包含 `standard`）。任何非空 tier 名称都可以显式设置；即使当前模型配置没有列出，也会保留原始拼写发送给 provider，provider 可以拒绝请求并返回错误。Google 原生 Gemini API 会把 `fast` 发送为 `priority`、`slow` 发送为 `flex`，Gemini 兼容网关则原样接收该 tier。空的 `/tier` 不是状态查询命令；当前有效 tier 请看侧边栏/状态显示。
 - `/yolo on|off`：只放开主 agent 已获授范围内调用时的摩擦。开启期间，权限规则照常评估，但 `ask` 不再弹确认框、直接放行；写在已授予工具之上的调用级 deny 也会解除——例如 `shell: allow` 旁边的 `shell: rm *: deny`。角色的能力边界不变：被规则整体禁用的工具（`shell: deny`、allowlist 的 `"*": deny`、无规则可匹配的调用）照常拒绝，被 deny 的 delegate agent 类型和 skill 依然不可见，目录成员资格不随开关变化。关闭 YOLO 即恢复原判定。模型可见的一切——提示词、工具声明、工具可见性——在开关两种状态下完全一致，因此切换 YOLO 不会触发请求面重建。`done` 和 `compact_context` 维持各自的专门语义：`deny` 仍然移除 loop 出口或压缩工作流，loop 完成确认是 YOLO 不触及的独立流程，`compact_context` 的显式 `ask` 在 YOLO 下和所有 ask 一样直接放行。完整范围（包括 SubAgent 为何是有意保留的例外）见[权限与安全：特殊权限语义](./permissions-and-safety_CN.md#特殊权限语义)。开启期间 SubAgent 也会继承该模式：需要 `ask` 的调用（普通工具和机制工具都一样）不再弹确认框，但 `deny` 规则依然拒绝。切换 YOLO 立即影响主 agent 和 SubAgent 的后续调用。
 - `/help`：切换内置 cheatsheet 浮层（等同 Normal 模式按 `?`）
 
-启用非标准服务等级后，侧边栏会显示当前值。如果切换模型后该等级不再可用，它会以灰色删除线显示。Normal 模式的 `Ctrl+R` 只在当前服务商和模型支持的等级之间切换。
+启用非标准服务等级后，侧边栏会显示当前值。当前模型配置未列出的 tier 仍会显示并发送。Normal 模式的 `Ctrl+R` 只在当前服务商和模型列出的 tier 之间循环，顺序沿用 standard → fast → ultrafast → slow，其他已配置 tier 排在其后。
 
 下面介绍历史浏览及其他交互面板。
 

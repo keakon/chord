@@ -210,7 +210,7 @@ func TestFocusedModelStateTierAndKeysFollowInflightTarget(t *testing.T) {
 	if state.DisplayRef != "provider-b/model-b" || state.RunningRef != "provider-a/model-a" || state.KeysTotal != 1 {
 		t.Fatalf("target snapshot = %#v", state)
 	}
-	if state.ServiceTier != config.ServiceTierFast || state.EffectiveTier != config.ServiceTierStandard || a.EffectiveServiceTier() != config.ServiceTierStandard {
+	if state.ServiceTier != config.ServiceTierFast || state.EffectiveTier != config.ServiceTierFast || a.EffectiveServiceTier() != config.ServiceTierFast {
 		t.Fatalf("target tier = requested %q, effective %q", state.ServiceTier, state.EffectiveTier)
 	}
 	cancel()

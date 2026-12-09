@@ -8,28 +8,37 @@ import (
 type ServiceTier string
 
 const (
-	ServiceTierStandard ServiceTier = "standard"
-	ServiceTierFast     ServiceTier = "fast"
-	ServiceTierSlow     ServiceTier = "slow"
+	ServiceTierStandard  ServiceTier = "standard"
+	ServiceTierFast      ServiceTier = "fast"
+	ServiceTierUltrafast ServiceTier = "ultrafast"
+	ServiceTierSlow      ServiceTier = "slow"
 )
 
-// NormalizeServiceTier folds arbitrary input into one of the supported tiers.
-// Unknown or empty values default to standard.
+// NormalizeServiceTier trims surrounding whitespace and matches recognized
+// tiers case-insensitively. Any other non-empty value is returned with its
+// original spelling so an explicitly configured provider tier reaches the
+// provider unchanged. Empty input defaults to standard.
 func NormalizeServiceTier(raw string) ServiceTier {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
 	case string(ServiceTierFast):
 		return ServiceTierFast
+	case string(ServiceTierUltrafast):
+		return ServiceTierUltrafast
 	case string(ServiceTierSlow):
 		return ServiceTierSlow
-	default:
+	case string(ServiceTierStandard), "":
 		return ServiceTierStandard
+	default:
+		return ServiceTier(trimmed)
 	}
 }
 
 // ServiceTierMultipliers stores optional per-tier price multipliers.
 type ServiceTierMultipliers struct {
-	Fast float64 `json:"fast,omitzero" yaml:"fast,omitempty"`
-	Slow float64 `json:"slow,omitzero" yaml:"slow,omitempty"`
+	Fast      float64 `json:"fast,omitzero" yaml:"fast,omitempty"`
+	Ultrafast float64 `json:"ultrafast,omitzero" yaml:"ultrafast,omitempty"`
+	Slow      float64 `json:"slow,omitzero" yaml:"slow,omitempty"`
 }
 
 // ModelCostInputTier overrides the flat top-level prices above a strict token threshold.
@@ -109,6 +118,10 @@ func (c *ModelCost) ResolvePricing(billableInputTokens int64, tier ServiceTier) 
 		case ServiceTierFast:
 			if c.ServiceTierMultipliers.Fast > 0 {
 				resolved.ServiceTierMultiplier = c.ServiceTierMultipliers.Fast
+			}
+		case ServiceTierUltrafast:
+			if c.ServiceTierMultipliers.Ultrafast > 0 {
+				resolved.ServiceTierMultiplier = c.ServiceTierMultipliers.Ultrafast
 			}
 		case ServiceTierSlow:
 			if c.ServiceTierMultipliers.Slow > 0 {

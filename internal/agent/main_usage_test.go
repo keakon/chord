@@ -67,6 +67,56 @@ func TestRecordUsageUsesProvidedServiceTier(t *testing.T) {
 	}
 }
 
+func TestRecordUsagePreservesArbitraryServiceTier(t *testing.T) {
+	a := &MainAgent{
+		projectConfig: &config.Config{Providers: map[string]config.ProviderConfig{
+			"provider": {
+				Models: map[string]config.ModelConfig{
+					"model": {
+						Cost: &config.ModelCost{Input: 1, Output: 2},
+					},
+				},
+			},
+		}},
+	}
+	var events []analytics.UsageEvent
+	a.SetUsageEventSink(func(event analytics.UsageEvent) {
+		events = append(events, event)
+	})
+
+	const priority = config.ServiceTier("priority")
+	a.recordUsage(
+		usageAttribution{
+			AgentID:          "sub-1",
+			AgentKind:        agentKindSub,
+			AgentName:        "worker",
+			TaskID:           "task-1",
+			Purpose:          analytics.UsagePurposeChat,
+			TurnID:           42,
+			SelectedModelRef: "provider/model",
+			RunningModelRef:  "provider/model",
+		},
+		&message.TokenUsage{InputTokens: 1_000_000, OutputTokens: 1_000_000},
+		priority,
+		nil,
+		usageTiming{},
+	)
+
+	if len(events) != 1 {
+		t.Fatalf("events len = %d, want 1", len(events))
+	}
+	event := events[0]
+	if event.PricingSnapshot.ServiceTier != priority {
+		t.Fatalf("service tier = %q, want %q", event.PricingSnapshot.ServiceTier, priority)
+	}
+	if event.PricingSnapshot.ServiceTierMultiplier != 1 {
+		t.Fatalf("service tier multiplier = %v, want 1", event.PricingSnapshot.ServiceTierMultiplier)
+	}
+	if event.Cost.TotalCost != 3 {
+		t.Fatalf("total cost = %v, want 3", event.Cost.TotalCost)
+	}
+}
+
 func TestRecordUsageCarriesRequestTiming(t *testing.T) {
 	a := &MainAgent{}
 	var events []analytics.UsageEvent

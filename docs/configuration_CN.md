@@ -714,8 +714,8 @@ providers:
 - `cost`：可选的每百万 token 美元成本估算，可包含输入 / 输出、缓存价格、
   service tier 倍数和长上下文价格阶梯。
 - `modalities.input`：支持的输入类型：`text`、`image`、`pdf`。
-- `supported_service_tiers`：支持的非 standard tier，例如 `fast`、`slow`；
-  价格倍数需要在 `cost` 中单独配置。
+- `supported_service_tiers`：支持的非 standard tier，例如 `fast`、`ultrafast`、`slow`；
+  价格倍数需要在 `cost` 中单独配置。`ultrafast` 只能显式启用，不属于任何 preset 默认值。
 
 兼容字段：
 
@@ -1925,9 +1925,9 @@ Gemini 在 Chord 当前的 `generateContent` transport 中没有简单的逐请�
 | `compat.apply_patch.freeform` | bool | 模型级覆盖项；provider 默认值见上表。 |
 | `variants`        | map    | 命名参数预设。引用方式：`provider/model@variant`。                                                                |
 | `modalities.input`| array  | `text` / `image` / `pdf` 的子集。默认仅 `[text]`；支持时需显式声明 `image` / `pdf`。                              |
-| `supported_service_tiers` | 列表 | provider-level 默认值或 model-level 覆盖值，用于声明可接收的非 standard tier，例如 `[fast, slow]` 或 `[fast]`。省略时使用 preset 默认值。 |
+| `supported_service_tiers` | 列表 | provider-level 默认值或 model-level 覆盖值，用于声明可接收的非 standard tier，例如 `[fast, slow]`、`[fast, ultrafast]` 或 `[ultrafast]`。`ultrafast` 只能显式启用，不属于 preset 默认值；省略时使用 preset 默认值。 |
 
-服务层和 prompt cache 是 provider-specific 的：OpenAI 支持 priority/flex 风格的 tiering 以及 `prompt_cache_key` / `prompt_cache_retention`；Anthropic 支持 `cache_control`，并提供 5 分钟和 1 小时 TTL；Gemini 则使用它自己的路由 / thinking / cached-content 机制。Chord 会把用户侧的 tier 映射到当前 provider 能支持的最接近行为，而不是强行统一成同一种 wire 格式。其中 OpenAI 的缓存字段里，Chord 会在端点接受时发送 `prompt_cache_key`（见 `compat.responses.send_prompt_cache_key`），目前不发送 `prompt_cache_retention`。Chord 默认不发送显式缓存字段。在 GPT-5.6 及之后的 Responses 模型上，开启 `compat.responses.send_prompt_cache_breakpoint`（需要 explicit 模式时再开启 `send_prompt_cache_options`）才会设置显式缓存断点；implicit 请求会省略顶层策略字段。
+服务层和 prompt cache 是 provider-specific 的。OpenAI 支持 priority/flex 风格的 tiering；其 [Ultrafast 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)说明如何在 Responses 请求中设置 `service_tier: "ultrafast"`。除 `standard` 外，Chord 会把任何显式选择的 tier 写入端点的 service-tier 字段。OpenAI 会在 Responses 和 Chat Completions 上把 `fast` 发送为 `fast`、`slow` 发送为 `flex`、`ultrafast` 发送为 `ultrafast`；原生 Google Gemini 会把 `fast` 发送为 `priority`、`slow` 发送为 `flex`；自定义网关则原样保留显式值。`standard` 不发送 service-tier 提示。provider 可能接受或拒绝它不支持的值，Chord 会把 provider 返回的错误呈现出来。Chord 支持 `prompt_cache_key` / `prompt_cache_retention`；Anthropic 支持 `cache_control`，并提供 5 分钟和 1 小时 TTL；Gemini 则使用它自己的路由 / thinking / cached-content 机制。Chord 会把用户侧的 tier 映射到当前 provider 能支持的最接近行为，而不是强行统一成同一种 wire 格式。其中 OpenAI 的缓存字段里，Chord 会在端点接受时发送 `prompt_cache_key`（见 `compat.responses.send_prompt_cache_key`），目前不发送 `prompt_cache_retention`。Chord 默认不发送显式缓存字段。在 GPT-5.6 及之后的 Responses 模型上，开启 `compat.responses.send_prompt_cache_breakpoint`（需要 explicit 模式时再开启 `send_prompt_cache_options`）才会设置显式缓存断点；implicit 请求会省略顶层策略字段。
 
 若兼容网关的 usage 字段与它声明的协议不同，应显式配置语义。例如某个 Responses 兼容网关把普通 input、cache read、cache write 三个桶分开返回：
 

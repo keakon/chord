@@ -793,8 +793,9 @@ Model field semantics:
 - `cost`: optional USD-per-million-token estimates. It can include input/output,
   cache prices, service-tier multipliers, and long-context input tiers.
 - `modalities.input`: supported input kinds: `text`, `image`, and `pdf`.
-- `supported_service_tiers`: accepted non-standard tiers such as `fast` or
-  `slow`; price multipliers are configured separately under `cost`.
+- `supported_service_tiers`: accepted non-standard tiers such as `fast`,
+  `ultrafast`, or `slow`; price multipliers are configured separately under
+  `cost`. `ultrafast` is opt-in only and is never a preset default.
 
 Compatibility fields:
 
@@ -2270,7 +2271,7 @@ cached-content APIs/usage fields, not from a Chord session id header.
 | `stream_total_timeout` | int | Wall-clock cap in seconds for one stream, including Responses WebSocket reads. `0` / omitted applies no cap — a stream that keeps producing data is never cut off by elapsed time alone. |
 | `websocket_handshake_timeout` | int | Responses WebSocket handshake timeout in seconds. `0` / omitted uses the built-in default. |
 | `responses_websocket` | bool | Send streaming Responses requests over a WebSocket. On by default for `preset: codex`; any other provider uses it only when set to `true`. See [Responses WebSocket transport](#responses-websocket-transport). |
-| `supported_service_tiers` | list | Provider-level default accepted non-standard tiers for its models, e.g. `[fast, slow]` or `[fast]`. Model entries can override it. |
+| `supported_service_tiers` | list | Provider-level default accepted non-standard tiers for its models, e.g. `[fast, slow]` or `[fast, ultrafast]`. Model entries can override it. |
 | `parallel_tool_calls` | bool | `true` — Provider-level default for Responses / Chat Completions tool parallelism; model and variant values override it. |
 | `compat.responses.*` | object | protocol defaults — Provider-level optional Responses fields: `send_store`, `send_reasoning_include`, `send_tool_choice`, `send_prompt_cache_key`, `send_prompt_cache_options`, `send_prompt_cache_breakpoint`, `send_max_output_tokens`, and `mcp_additional_tools`. |
 | `compat.responses.send_prompt_cache_options` | bool | `false` — Allow the top-level `prompt_cache_options` policy field when `send_prompt_cache_breakpoint` is enabled. Chord sends it only for requests that need explicit mode; implicit requests omit it because implicit is the API default. Enable it together with the breakpoint switch to use explicit caching. Leave it `false` for a gateway that accepts markers but rejects the top-level field. |
@@ -2325,9 +2326,9 @@ cached-content APIs/usage fields, not from a Chord session id header.
 | `compat.apply_patch.freeform` | bool | Model-level override for the provider default described above. |
 | `variants`        | map    | Named parameter presets. Reference with `provider/model@variant`.                                                      |
 | `modalities.input`| array  | Subset of `text` / `image` / `pdf`. Defaults to `[text]`; declare `image` / `pdf` explicitly when supported.          |
-| `supported_service_tiers` | list | Provider-level default or model-level override for accepted non-standard tiers, e.g. `[fast, slow]` or `[fast]`. Omit to use preset defaults. |
+| `supported_service_tiers` | list | Provider-level default or model-level override for accepted non-standard tiers, e.g. `[fast, slow]`, `[fast, ultrafast]`, or `[ultrafast]`. `ultrafast` is opt-in only and never a preset default. Omit to use preset defaults. |
 
-Service tiers and prompt caching are provider-specific. OpenAI supports priority/flex-style tiering plus `prompt_cache_key` / `prompt_cache_retention`; Anthropic supports `cache_control` with 5m and 1h TTLs and service-tier controls; Gemini uses its own routing / thinking / cached-content mechanisms when available. Chord maps the user-facing tier to the closest supported provider behavior instead of forcing one wire format across all backends. Of the OpenAI cache fields, Chord sends `prompt_cache_key` when the endpoint accepts it (see `compat.responses.send_prompt_cache_key`) and does not currently send `prompt_cache_retention`. Chord does not send explicit cache fields by default. On GPT-5.6 and later Responses models, enable `compat.responses.send_prompt_cache_breakpoint` (and optionally `send_prompt_cache_options` for explicit mode) to place explicit cache breakpoints; implicit requests omit the top-level policy field.
+Service tiers and prompt caching are provider-specific. OpenAI supports priority/flex-style tiering. Its [Ultrafast guide](https://developers.openai.com/api/docs/guides/ultrafast-mode) documents `service_tier: "ultrafast"` on Responses requests. Chord sends any explicitly selected tier other than `standard` in the endpoint's service-tier field. OpenAI sends `fast` as `fast`, `slow` as `flex`, and `ultrafast` as `ultrafast` on both Responses and Chat Completions; native Google Gemini sends `fast` as `priority` and `slow` as `flex`; custom gateways preserve explicit values. `standard` sends no service-tier hint. The provider may accept or reject a value it does not support, and Chord surfaces its error. Chord supports `prompt_cache_key` / `prompt_cache_retention`; Anthropic supports `cache_control` with 5m and 1h TTLs and service-tier controls; Gemini uses its own routing / thinking / cached-content mechanisms when available. Chord maps the user-facing tier to the closest supported provider behavior instead of forcing one wire format across all backends. Of the OpenAI cache fields, Chord sends `prompt_cache_key` when the endpoint accepts it (see `compat.responses.send_prompt_cache_key`) and does not currently send `prompt_cache_retention`. Chord does not send explicit cache fields by default. On GPT-5.6 and later Responses models, enable `compat.responses.send_prompt_cache_breakpoint` (and optionally `send_prompt_cache_options` for explicit mode) to place explicit cache breakpoints; implicit requests omit the top-level policy field.
 
 For a compatible gateway whose usage fields differ from its declared protocol, set the usage semantics explicitly. For example, a Responses-compatible gateway that reports uncached input separately from both cache buckets needs:
 

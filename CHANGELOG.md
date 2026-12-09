@@ -28,6 +28,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Features
 
+- Added an opt-in `ultrafast` service tier. Declare it in a model's or provider's `supported_service_tiers` to make `/tier ultrafast` selectable for that model; Chord sends it verbatim as the OpenAI `service_tier` on Responses and Chat Completions requests, and an unsupported endpoint returns its own error. The Codex preset does not enable it, and `cost.service_tier_multipliers.ultrafast` applies only when configured.
 - Provider and model entries can set `stream: false` to use complete JSON responses for ordinary chat-completions, Messages, Responses, and Gemini Generate Content requests. Streaming remains the default; hosted and native-tool requests keep their existing behavior. Configure `non_stream_timeout` per provider or model to bound each non-streaming HTTP attempt.
 - Subagents can run Google's Antigravity CLI through its official ACP interface. Chord applies supported ACP permission requests to the worker's role rules; calls Antigravity approves under its own CLI policy may proceed without a Chord prompt.
 - `on_task_start` and `on_task_complete` hooks run background commands when a delegated task opens a new attempt or its outcome is saved. Use them for notifications or follow-up automation that can tolerate missed events.

@@ -938,21 +938,7 @@ func (c *Client) ServiceTier() config.ServiceTier {
 }
 
 func supportedServiceTiersForTuning(tuning RequestTuning) []config.ServiceTier {
-	tiers := []config.ServiceTier{config.ServiceTierStandard}
-	for _, tier := range []config.ServiceTier{config.ServiceTierFast, config.ServiceTierSlow} {
-		if tuning.SupportedServiceTiers[tier] {
-			tiers = append(tiers, tier)
-		}
-	}
-	return tiers
-}
-
-func effectiveServiceTierForTuning(tuning RequestTuning, tier config.ServiceTier) config.ServiceTier {
-	tier = config.NormalizeServiceTier(string(tier))
-	if tier == config.ServiceTierStandard || !tuning.SupportedServiceTiers[tier] {
-		return config.ServiceTierStandard
-	}
-	return tier
+	return config.ServiceTiersFromSet(tuning.SupportedServiceTiers)
 }
 
 // SupportedServiceTiersForModelRef returns the user-selectable tiers accepted by
@@ -989,41 +975,16 @@ func (c *Client) supportedServiceTiersForModelRefLocked(ref string) []config.Ser
 	return []config.ServiceTier{config.ServiceTierStandard}
 }
 
-// EffectiveServiceTierForModelRef returns the tier that can actually be applied
-// to the configured model ref in the effective model pool.
-func (c *Client) EffectiveServiceTierForModelRef(ref string) config.ServiceTier {
+// EffectiveServiceTierForModelRef returns the requested tier. The ref does not
+// change it: an explicitly configured tier is sent to every request target, so
+// status, usage, and pricing must follow that same value.
+func (c *Client) EffectiveServiceTierForModelRef(string) config.ServiceTier {
 	if c == nil {
 		return config.ServiceTierStandard
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.effectiveServiceTierForModelRefLocked(ref)
-}
-
-func (c *Client) effectiveServiceTierForModelRefLocked(ref string) config.ServiceTier {
-	tier := config.NormalizeServiceTier(string(c.serviceTier))
-	if tier == config.ServiceTierStandard {
-		return config.ServiceTierStandard
-	}
-	normalizedRef := strings.TrimSpace(ref)
-	if normalizedRef != "" {
-		normalizedRef, _ = config.ParseModelRef(normalizedRef)
-	}
-	if c.provider != nil {
-		primaryRef := providerModelRef(c.provider, c.modelID)
-		if normalizedRef == "" || normalizedRef == primaryRef {
-			return effectiveServiceTierForTuning(tuningForPoolTarget(FallbackModel{ProviderConfig: c.provider, ModelID: c.modelID, Variant: c.activeVariant}), tier)
-		}
-	}
-	for _, fb := range c.fallbackModels {
-		if fb.ProviderConfig == nil {
-			continue
-		}
-		if normalizedRef == providerModelRef(fb.ProviderConfig, fb.ModelID) {
-			return effectiveServiceTierForTuning(tuningForPoolTarget(fb), tier)
-		}
-	}
-	return config.ServiceTierStandard
+	return config.NormalizeServiceTier(string(c.serviceTier))
 }
 
 // SetServiceTier sets the runtime request tier. It affects subsequent LLM requests,
@@ -1232,7 +1193,7 @@ func (c *Client) CompleteStreamWithOptions(
 	routingGeneration := c.routingGeneration.Load()
 	routingChangedCh := c.routingChangedCh
 	streamRetryRounds := c.streamRetryRounds
-	serviceTier := c.serviceTier
+	serviceTier := config.NormalizeServiceTier(string(c.serviceTier))
 	c.mu.Unlock()
 
 	if policy := options.NativeTools; policy != nil && policy.Preflight != nil {
@@ -1256,7 +1217,7 @@ func (c *Client) CompleteStreamWithOptions(
 		RunningModelRef:     startRef,
 		RunningContextLimit: startLimit,
 		RunningInputLimit:   startInputLimit,
-		ServiceTier:         effectiveServiceTierForTuning(requestTuning, serviceTier),
+		ServiceTier:         serviceTier,
 	}
 
 	// Single call handles the whole round-based retry chain (cursor-start entry

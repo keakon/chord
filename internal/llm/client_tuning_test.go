@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/keakon/chord/internal/config"
@@ -60,6 +61,59 @@ func TestClientNextRequestTuningOverrideCarriesHostedTool(t *testing.T) {
 	client.mu.Unlock()
 	if ok {
 		t.Fatal("tuning override must be one-shot")
+	}
+}
+
+func TestTuningCloneAndMergeCarryGeminiServiceTier(t *testing.T) {
+	orig := RequestTuning{Gemini: GeminiTuning{ServiceTier: "fast"}}
+	clone := cloneRequestTuning(orig)
+	if clone.Gemini.ServiceTier != "fast" {
+		t.Fatalf("clone lost Gemini service tier: %q", clone.Gemini.ServiceTier)
+	}
+
+	merged := mergeRequestTuning(RequestTuning{Gemini: GeminiTuning{ToolChoice: "auto"}}, orig)
+	if merged.Gemini.ServiceTier != "fast" {
+		t.Fatalf("merge lost Gemini service tier: %q", merged.Gemini.ServiceTier)
+	}
+	kept := mergeRequestTuning(RequestTuning{Gemini: GeminiTuning{ServiceTier: "slow"}}, RequestTuning{})
+	if kept.Gemini.ServiceTier != "slow" {
+		t.Fatalf("merge cleared Gemini service tier: %q", kept.Gemini.ServiceTier)
+	}
+}
+
+func TestServiceTierTuningPreservesArbitraryTier(t *testing.T) {
+	const priority = config.ServiceTier("Priority")
+	tuned := serviceTierTuning(RequestTuning{}, config.ServiceTier(" Priority "), nil)
+	if tuned.Anthropic.ServiceTier != string(priority) {
+		t.Fatalf("Anthropic service tier = %q, want %q", tuned.Anthropic.ServiceTier, priority)
+	}
+	if tuned.Gemini.ServiceTier != string(priority) {
+		t.Fatalf("Gemini service tier = %q, want %q", tuned.Gemini.ServiceTier, priority)
+	}
+	if tuned.OpenAI.ServiceTier != string(priority) {
+		t.Fatalf("OpenAI service tier = %q, want %q", tuned.OpenAI.ServiceTier, priority)
+	}
+}
+
+func TestSupportedServiceTiersIncludeArbitraryConfiguredTier(t *testing.T) {
+	const priority = config.ServiceTier("Priority")
+	client, _, _ := replayTestClientWithModel(0, config.ModelConfig{SupportedServiceTiers: []config.ServiceTier{priority}})
+	got := client.SupportedServiceTiersForModelRef("")
+	want := []config.ServiceTier{config.ServiceTierStandard, priority}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SupportedServiceTiersForModelRef = %#v, want %#v", got, want)
+	}
+}
+
+func TestClientPreservesArbitraryServiceTier(t *testing.T) {
+	const priority = config.ServiceTier("Priority")
+	client, _, _ := replayTestClient(0)
+	client.SetServiceTier(config.ServiceTier(" Priority "))
+	if got := client.ServiceTier(); got != priority {
+		t.Fatalf("ServiceTier = %q, want %q", got, priority)
+	}
+	if got := client.EffectiveServiceTierForModelRef("responses/gpt-5.6-sol"); got != priority {
+		t.Fatalf("EffectiveServiceTierForModelRef = %q, want %q", got, priority)
 	}
 }
 

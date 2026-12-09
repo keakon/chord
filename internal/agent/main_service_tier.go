@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/keakon/chord/internal/config"
@@ -46,28 +45,14 @@ func (a *MainAgent) supportedDisplayServiceTiers(client *llm.Client, ref string)
 		return []config.ServiceTier{config.ServiceTierStandard}
 	}
 	model := cfg.Models[modelID]
-	set := model.SupportedServiceTierSet(cfg.Preset, cfg.SupportedServiceTiers)
-	tiers := []config.ServiceTier{config.ServiceTierStandard}
-	for _, tier := range []config.ServiceTier{config.ServiceTierFast, config.ServiceTierSlow} {
-		if set[tier] {
-			tiers = append(tiers, tier)
-		}
-	}
-	return tiers
+	return config.ServiceTiersFromSet(model.SupportedServiceTierSet(cfg.Preset, cfg.SupportedServiceTiers))
 }
 
 func (a *MainAgent) effectiveDisplayServiceTier(client *llm.Client, ref string) config.ServiceTier {
 	if client == nil {
 		return config.ServiceTierStandard
 	}
-	if client.ProviderForModelRef(ref) != nil {
-		return client.EffectiveServiceTierForModelRef(ref)
-	}
-	tier := client.ServiceTier()
-	if slices.Contains(a.supportedDisplayServiceTiers(client, ref), tier) {
-		return tier
-	}
-	return config.ServiceTierStandard
+	return client.EffectiveServiceTierForModelRef(ref)
 }
 
 func (a *MainAgent) applyServiceTierToClient(client *llm.Client) {
@@ -86,6 +71,14 @@ func (a *MainAgent) syncSubAgentServiceTier(tier config.ServiceTier) {
 	}
 }
 
+func serviceTierUsage(tiers []config.ServiceTier) string {
+	commands := make([]string, len(tiers))
+	for i, tier := range tiers {
+		commands[i] = "/tier " + string(tier)
+	}
+	return "Usage: " + strings.Join(commands, " | ")
+}
+
 func (a *MainAgent) handleTierCommand(content string, busy bool) {
 	arg := strings.TrimSpace(strings.TrimPrefix(content, "/tier"))
 	client, _, _, _ := a.llmSnapshot()
@@ -96,39 +89,17 @@ func (a *MainAgent) handleTierCommand(content string, busy bool) {
 		}
 		return
 	}
+	usage := serviceTierUsage(a.SupportedServiceTiers())
 
 	if arg == "" {
-		a.emitToTUI(ToastEvent{Message: "Usage: /tier standard | /tier fast | /tier slow", Level: "info"})
+		a.emitToTUI(ToastEvent{Message: usage, Level: "info"})
 		if !busy {
 			a.setIdleAndDrainPending()
 		}
 		return
 	}
 
-	var tier config.ServiceTier
-	switch strings.ToLower(arg) {
-	case string(config.ServiceTierStandard):
-		tier = config.ServiceTierStandard
-	case string(config.ServiceTierFast):
-		tier = config.ServiceTierFast
-	case string(config.ServiceTierSlow):
-		tier = config.ServiceTierSlow
-	default:
-		a.emitToTUI(ToastEvent{Message: "Usage: /tier standard | /tier fast | /tier slow", Level: "info"})
-		if !busy {
-			a.setIdleAndDrainPending()
-		}
-		return
-	}
-	supported := a.SupportedServiceTiers()
-	supportedTier := slices.Contains(supported, tier)
-	if !supportedTier {
-		a.emitToTUI(ToastEvent{Message: fmt.Sprintf("Service tier %s is not supported by the current model", tier), Level: "error"})
-		if !busy {
-			a.setIdleAndDrainPending()
-		}
-		return
-	}
+	tier := config.NormalizeServiceTier(arg)
 	client.SetServiceTier(tier)
 	a.syncSubAgentServiceTier(tier)
 
