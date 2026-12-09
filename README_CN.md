@@ -6,6 +6,10 @@
 </p>
 
 <p align="center">
+  <a href="./README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<p align="center">
   <strong>更快、更省、更轻的终端 Coding Agent。</strong><br>
   同一编码任务实测，Chord 的<strong>用时和成本在六款编程 Agent 中最低。</strong><br>
   在 macOS 15.3.2（arm64）上，Chord 0.8.1 的交互层加载 200 条消息后占用 39 MB；这只是该实测场景下的估算。
@@ -15,8 +19,7 @@
   <a href="./docs/quickstart_CN.md">快速开始</a> ·
   <a href="./docs/model-choice_CN.md#账号与-api-支持">模型接入</a> ·
   <a href="./docs/configuration_CN.md">配置说明</a> ·
-  <a href="https://keakon.github.io/chord/zh/">文档站</a> ·
-  <a href="./README.md">English README</a>
+  <a href="https://keakon.github.io/chord/zh/">文档站</a>
 </p>
 
 <p align="center">
@@ -56,6 +59,9 @@ brew install keakon/tap/chord
 chord --version
 ```
 
+<details>
+<summary>其他安装方式：安装脚本、Windows、Go</summary>
+
 Linux 与 macOS 未安装 Homebrew 时：
 
 ```bash
@@ -66,9 +72,6 @@ chord --version
 如果该 URL 返回 404，说明最新发布版还没带上安装脚本，详见[快速开始](./docs/quickstart_CN.md#1-安装)。
 
 Windows 从 [GitHub Releases](https://github.com/keakon/chord/releases) 下载压缩包，解压后把 `chord` 加入 `PATH`。
-
-<details>
-<summary>用 Go 安装</summary>
 
 使用 Go 1.27.0 或更新版本：
 

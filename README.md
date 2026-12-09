@@ -6,6 +6,10 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="./README_CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <strong>A faster, cheaper, lighter terminal coding agent.</strong><br>
   In one measured coding task, Chord was <strong>the fastest and cheapest of six agents.</strong><br>
   Chord 0.8.1's interactive app shell used 39 MB after loading 200 messages on macOS 15.3.2 (arm64); this is an estimate for that measured scenario.
@@ -15,8 +19,7 @@
   <a href="./docs/quickstart.md">Quickstart</a> ·
   <a href="./docs/model-choice.md#supported-accounts-and-apis">Model access</a> ·
   <a href="./docs/configuration.md">Configuration</a> ·
-  <a href="https://keakon.github.io/chord/">Docs site</a> ·
-  <a href="./README_CN.md">中文 README</a>
+  <a href="https://keakon.github.io/chord/">Docs site</a>
 </p>
 
 <p align="center">
@@ -56,6 +59,9 @@ brew install keakon/tap/chord
 chord --version
 ```
 
+<details>
+<summary>Other install methods: install script, Windows, Go</summary>
+
 On Linux and macOS without Homebrew:
 
 ```bash
@@ -66,9 +72,6 @@ chord --version
 If that URL returns 404, the latest release does not ship the installer yet; see [Quickstart](./docs/quickstart.md#1-install).
 
 On Windows, download the archive from [GitHub Releases](https://github.com/keakon/chord/releases), extract it, and put `chord` on your `PATH`.
-
-<details>
-<summary>Install with Go</summary>
 
 With Go 1.27.0 or newer:
 
