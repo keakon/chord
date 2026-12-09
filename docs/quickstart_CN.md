@@ -26,19 +26,13 @@ brew upgrade chord
 脚本会下载最新发布版的二进制、按发布页的校验和验证，并安装到 `/usr/local/bin`：
 
 ```bash
-curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash
 ```
 
 需要写入安装目录时脚本会请求 `sudo`，并且不会改动你的 shell 配置文件。用参数固定版本或更换安装目录：
 
 ```bash
-curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash -s -- --version v0.8.3 --install-dir "$HOME/.local/bin"
-```
-
-如果该 URL 返回 404，说明最新发布版还没带上安装脚本，改为从仓库获取：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash -s -- --version v0.8.3 --install-dir "$HOME/.local/bin"
 ```
 
 ### 下载二进制文件

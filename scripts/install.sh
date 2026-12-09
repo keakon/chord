@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a published Chord release binary.
 #
-#   curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash
 #
 # The script downloads the release archive for this machine, verifies it against
 # the release's SHA256SUMS, and installs the binary into a directory that is

@@ -26,19 +26,13 @@ brew upgrade chord
 This downloads the latest release binary, verifies it against the release checksums, and installs it into `/usr/local/bin`:
 
 ```bash
-curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash
 ```
 
 The script asks for `sudo` when it must write to the install directory, and it never edits your shell profile. Pin a release or choose another directory with flags:
 
 ```bash
-curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash -s -- --version v0.8.3 --install-dir "$HOME/.local/bin"
-```
-
-If that URL returns 404, the latest release does not ship the installer yet; fetch it from the repository instead:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash -s -- --version v0.8.3 --install-dir "$HOME/.local/bin"
 ```
 
 ### Download a binary

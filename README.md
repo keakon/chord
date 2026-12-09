@@ -65,11 +65,9 @@ chord --version
 On Linux and macOS without Homebrew:
 
 ```bash
-curl -fsSL https://github.com/keakon/chord/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash
 chord --version
 ```
-
-If that URL returns 404, the latest release does not ship the installer yet; see [Quickstart](./docs/quickstart.md#1-install).
 
 On Windows, download the archive from [GitHub Releases](https://github.com/keakon/chord/releases), extract it, and put `chord` on your `PATH`.
 
