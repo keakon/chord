@@ -38,16 +38,21 @@ website/
 ├── package.json
 ├── tsconfig.json
 ├── src/
-│   ├── content.config.ts   # Astro content collection definition
+│   ├── components/
+│   │   ├── Hero.astro      # Hero override: landing hero from `landing` frontmatter
+│   │   └── landing/        # Landing-page sections, terminal demo, benchmark, copy box
+│   ├── content.config.ts   # Content collection; extends the schema with `landing`
 │   ├── content/
 │   │   └── docs/
-│   │       ├── index.mdx       # Hand-written English landing page (Hero + CardGrid)
+│   │       ├── index.mdx       # Hand-written English landing page
 │   │       ├── zh/
 │   │       │   ├── index.mdx   # Hand-written Chinese landing page
 │   │       │   └── *.md        # SYNCED Chinese docs — do not edit by hand
 │   │       └── *.md            # SYNCED English docs — do not edit by hand
+│   ├── data/
+│   │   └── benchmark.ts    # Landing benchmark numbers (mirrors docs/performance*.md)
 │   └── styles/
-│       └── custom.css      # Theme tweaks
+│       └── custom.css      # Theme tweaks and landing-page tokens
 ```
 
 ## Authoring
@@ -58,8 +63,16 @@ The dev command syncs source docs once at startup. After changing `docs/`, run `
   the repo root. They remain readable on GitHub directly.
 - For navigation changes (sidebar groups, labels): edit
   `astro.config.mjs`'s `sidebar:` block.
-- For landing-page hero / cards: edit `src/content/docs/index.mdx` and
-  `src/content/docs/zh/index.mdx`.
+- For the landing pages: edit `src/content/docs/index.mdx` and
+  `src/content/docs/zh/index.mdx` together and keep their sections in step.
+  Hero copy and the install command live in each page's `hero` and
+  `landing` frontmatter.
+- The terminal demo's storyline is `src/components/landing/demo-script.ts`
+  (both locales) and its player is `demo-player.ts`. It is an illustration of
+  Chord's TUI: keep it to behaviour Chord actually has, and update it when the
+  cards, tool names, or info-panel sections it imitates change.
+- When the measured results in `docs/performance.md` / `docs/performance_CN.md`
+  change, update `src/data/benchmark.ts` and the hero tagline to match.
 
 ## Build for production
 

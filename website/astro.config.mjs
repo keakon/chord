@@ -148,6 +148,10 @@ export default defineConfig({
         },
       ],
       customCss: ['./src/styles/custom.css'],
+      // Renders the landing pages' product hero from their `landing` frontmatter.
+      components: {
+        Hero: './src/components/Hero.astro',
+      },
     }),
   ],
 });

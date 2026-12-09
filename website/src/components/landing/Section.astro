@@ -1,0 +1,94 @@
+---
+// A landing-page band: eyebrow label, centred heading and lead, then content.
+// `tone="soft"` paints a full-width tinted background behind the band.
+interface Props {
+  id: string;
+  eyebrow: string;
+  title: string;
+  /** May contain inline HTML such as links or code. */
+  lead?: string;
+  tone?: 'plain' | 'soft';
+}
+
+const { id, eyebrow, title, lead, tone = 'plain' } = Astro.props;
+---
+
+<section class="chord-section" data-tone={tone} id={id} aria-labelledby={`${id}-title`}>
+  <header class="not-content">
+    <p class="eyebrow">{eyebrow}</p>
+    <h2 id={`${id}-title`}>{title}</h2>
+    {lead && <p class="lead" set:html={lead} />}
+  </header>
+  <div class="body">
+    <slot />
+  </div>
+</section>
+
+<style>
+  .chord-section {
+    padding-block: clamp(3.5rem, 7vw, 6rem);
+  }
+  /* Full-bleed tint without widening the page: the shadow paints the
+     background out to both viewport edges and clip-path trims it vertically. */
+  .chord-section[data-tone='soft'] {
+    background: var(--chord-soft);
+    box-shadow: 0 0 0 100vmax var(--chord-soft);
+    clip-path: inset(0 -100vmax);
+  }
+
+  header {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.875rem;
+    margin-bottom: clamp(2rem, 4vw, 3rem);
+    text-align: center;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    color: var(--sl-color-text-accent);
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .eyebrow::before {
+    content: '';
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 0.1rem;
+    background: var(--chord-amber);
+  }
+  h2 {
+    max-width: 22em;
+    margin: 0;
+    color: var(--sl-color-white);
+    font-size: clamp(1.875rem, 1rem + 2.6vw, 2.75rem);
+    font-weight: 650;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  .lead {
+    max-width: 46em;
+    margin: 0;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-base);
+    line-height: 1.75;
+    text-wrap: pretty;
+  }
+  .lead :global(a) {
+    color: var(--sl-color-text-accent);
+  }
+  .lead :global(code) {
+    padding: 0.1em 0.35em;
+    border-radius: 0.3em;
+    background: var(--sl-color-bg-inline-code);
+    font-size: 0.875em;
+    white-space: nowrap;
+  }
+</style>

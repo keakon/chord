@@ -1,0 +1,117 @@
+---
+// Landing-page hero. Pages whose frontmatter carries `landing` get the product
+// hero below; any other page with a `hero` falls back to Starlight's default.
+import Default from '@astrojs/starlight/components/Hero.astro';
+import { LinkButton } from '@astrojs/starlight/components';
+import CopyCommand from './landing/CopyCommand.astro';
+
+const { data } = Astro.locals.starlightRoute.entry;
+const landing = data.landing;
+const { title = data.title, tagline, actions = [] } = data.hero || {};
+---
+
+{
+  landing ? (
+    <div class="chord-hero not-content">
+      <h1 id="_top" data-page-title set:html={title} />
+      {tagline && <p class="tagline" set:html={tagline} />}
+      <CopyCommand
+        command={landing.install.command}
+        copyLabel={landing.install.copyLabel}
+        copiedLabel={landing.install.copiedLabel}
+      />
+      {actions.length > 0 && (
+        <div class="actions">
+          {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+            // Arrows trail the primary action; brand icons such as GitHub lead.
+            <LinkButton
+              {href}
+              {variant}
+              icon={icon?.name}
+              iconPlacement={variant === 'primary' ? 'end' : 'start'}
+              class:list={[className]}
+              {...attrs}
+            >
+              {text}
+              {icon?.html && <Fragment set:html={icon.html} />}
+            </LinkButton>
+          ))}
+        </div>
+      )}
+    </div>
+  ) : (
+    <Default />
+  )
+}
+
+<style>
+  .chord-hero {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.25rem;
+    padding-block: clamp(2rem, 6vmin, 4.5rem) 1rem;
+    text-align: center;
+  }
+
+  /* Dot grid plus a soft amber glow, faded out at the edges. The page clips
+     horizontal overflow, so the backdrop may extend past the content column. */
+  .chord-hero::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: -4rem -12rem 0;
+    background:
+      radial-gradient(closest-side, var(--chord-glow), transparent),
+      radial-gradient(var(--chord-dot) 1px, transparent 1.2px) 0 0 / 22px 22px;
+    mask-image: radial-gradient(ellipse 60% 55% at 50% 40%, #000 30%, transparent 100%);
+    pointer-events: none;
+  }
+
+  h1 {
+    max-width: 18em;
+    margin: 0.25rem 0 0;
+    color: var(--sl-color-white);
+    font-size: clamp(2.5rem, 1rem + 5.2vw, 5rem);
+    font-weight: 650;
+    line-height: 1.05;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+  }
+  /* The accent line sits on its own line above the rest of the headline. */
+  h1 :global(.chord-accent) {
+    display: block;
+  }
+  /* The Chinese headline pairs a short slogan with a line about twice its
+     width, so the slogan is set 1.75x larger to give both lines about the same
+     measure. */
+  h1:lang(zh) {
+    font-size: clamp(1.5rem, 0.85rem + 2.5vw, 3rem);
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+  h1:lang(zh) :global(.chord-accent) {
+    font-size: 1.75em;
+    line-height: 1.15;
+    letter-spacing: 0.02em;
+  }
+
+  .tagline {
+    max-width: 40em;
+    margin: 0;
+    color: var(--sl-color-gray-2);
+    font-size: clamp(var(--sl-text-base), 0.9rem + 0.4vw, var(--sl-text-lg));
+    line-height: 1.7;
+    text-wrap: balance;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem 1rem;
+  }
+
+</style>

@@ -1,0 +1,310 @@
+---
+import { memoryRuns, taskRuns } from '../../data/benchmark';
+
+interface Props {
+  lang: 'en' | 'zh';
+}
+
+const { lang } = Astro.props;
+
+const strings = {
+  en: {
+    agent: 'Agent',
+    time: 'Time',
+    cost: 'Estimated cost',
+    taskCaption: 'Coding task',
+    taskNote: 'Single runs with the same model; results vary with the task, model, and environment.',
+    memory: 'Memory',
+    memoryNote: 'Measured on macOS after loading 200 messages.',
+    lowerIsBetter: 'Lower is better',
+    link: 'Full test conditions and token breakdowns',
+    href: '/chord/performance/#measured-results',
+  },
+  zh: {
+    agent: 'Agent',
+    time: '耗时',
+    cost: '估算成本',
+    taskCaption: '编码任务',
+    taskNote: '均为同一模型的单次运行结果，不同任务、模型和环境下会有差异。',
+    memory: '内存占用',
+    memoryNote: '在 macOS 上加载 200 条消息后测得。',
+    lowerIsBetter: '越低越好',
+    link: '完整测量条件与 token 明细',
+    href: '/chord/zh/performance/#实测数据',
+  },
+}[lang];
+
+// Each column scales to its own largest value, so every bar keeps its real
+// ratio to Chord's.
+const widthOf = (value: number, values: number[]) => `${((value / Math.max(...values)) * 100).toFixed(1)}%`;
+const seconds = taskRuns.map((r) => r.seconds);
+const cny = taskRuns.map((r) => r.cny);
+const rows = taskRuns.map((r) => ({
+  harness: r.harness,
+  chord: r.chord,
+  metrics: [
+    { value: r.time, ratio: r.timeRatio, width: widthOf(r.seconds, seconds) },
+    {
+      value: lang === 'zh' ? `￥${r.cny.toFixed(3)}` : r.usd,
+      ratio: r.costRatio,
+      width: widthOf(r.cny, cny),
+    },
+  ],
+}));
+
+const chordMemory = memoryRuns.find((r) => r.chord)!.mb;
+const mbs = memoryRuns.map((r) => r.mb);
+const memoryRows = memoryRuns.map((r) => ({
+  harness: r.harness,
+  chord: r.chord,
+  value: `${r.mb} MB`,
+  // The memory table publishes no multipliers; these divide the shown values.
+  ratio: r.chord ? undefined : `${(r.mb / chordMemory).toFixed(2)}×`,
+  width: widthOf(r.mb, mbs),
+}));
+---
+
+<div class="chord-benchmark not-content">
+  <figure class="panel">
+    <figcaption>
+      <span class="title">{strings.taskCaption}</span>
+      <span class="hint">{strings.lowerIsBetter}</span>
+    </figcaption>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">{strings.agent}</th>
+          <th scope="col">{strings.time}</th>
+          <th scope="col">{strings.cost}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          rows.map((row) => (
+            <tr class:list={{ chord: row.chord }}>
+              <th scope="row">{row.harness}</th>
+              {row.metrics.map((metric) => (
+                <td style={`--w: ${metric.width}`}>
+                  <span class="metric">
+                    <span class="value">{metric.value}</span>
+                    {metric.ratio && <span class="ratio">{metric.ratio}</span>}
+                  </span>
+                  <span class="bar" aria-hidden="true" />
+                </td>
+              ))}
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+    <p class="note">{strings.taskNote}</p>
+  </figure>
+
+  <figure class="panel">
+    <figcaption>
+      <span class="title">{strings.memory}</span>
+      <span class="hint">{strings.lowerIsBetter}</span>
+    </figcaption>
+    <table class="memory">
+      <thead class="sr-only">
+        <tr>
+          <th scope="col">{strings.agent}</th>
+          <th scope="col">{strings.memory}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          memoryRows.map((row) => (
+            <tr class:list={{ chord: row.chord }}>
+              <th scope="row">{row.harness}</th>
+              <td style={`--w: ${row.width}`}>
+                <span class="memory-cell">
+                  <span class="bar" aria-hidden="true" />
+                  <span class="metric">
+                    <span class="value">{row.value}</span>
+                    {row.ratio && <span class="ratio">{row.ratio}</span>}
+                  </span>
+                </span>
+              </td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+    <p class="note">{strings.memoryNote}</p>
+  </figure>
+
+  <p class="more"><a href={strings.href}>{strings.link} →</a></p>
+</div>
+
+<style>
+  .chord-benchmark {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .panel {
+    margin: 0;
+    padding: 1.25rem 1.5rem 1.25rem;
+    border: 1px solid var(--chord-border);
+    border-radius: var(--chord-radius);
+    background: var(--sl-color-bg);
+  }
+  figcaption {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .title {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+  .hint {
+    color: var(--sl-color-gray-3);
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-xs);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  thead th {
+    padding: 0 0 0.5rem;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+    font-weight: 500;
+    text-align: start;
+  }
+  tbody th,
+  td {
+    padding: 0.55rem 0;
+    border-top: 1px solid var(--chord-border);
+    vertical-align: middle;
+  }
+  tbody th {
+    padding-inline-end: 1.5rem;
+    color: var(--sl-color-gray-2);
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-xs);
+    font-weight: 400;
+    text-align: start;
+    white-space: nowrap;
+  }
+  /* Both tables share one agent column width, wide enough for the longest
+     name, so their bars start at the same place. */
+  thead th:first-child,
+  tbody th {
+    width: 15rem;
+  }
+  td + td,
+  thead th + th + th {
+    padding-inline-start: 1.5rem;
+  }
+
+  .metric {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    white-space: nowrap;
+  }
+  .value {
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .ratio {
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .bar {
+    display: block;
+    height: 0.375rem;
+    margin-top: 0.375rem;
+    border-radius: 999px;
+    background: linear-gradient(to right, var(--chord-bar) var(--w), var(--chord-bar-track) var(--w));
+  }
+  .chord th,
+  .chord .value {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+  .chord .bar {
+    background: linear-gradient(to right, var(--chord-amber) var(--w), var(--chord-bar-track) var(--w));
+  }
+
+  /* Memory rows put the bar beside the value on one line. */
+  .memory-cell {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+  .memory .bar {
+    flex: 1;
+    margin-top: 0;
+  }
+  .memory .metric {
+    justify-content: flex-start;
+    min-width: 7.5rem;
+  }
+
+  .note {
+    margin: 0.75rem 0 0;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+  }
+  .more {
+    margin: 0.25rem 0 0;
+    font-size: var(--sl-text-sm);
+    text-align: center;
+  }
+  .more a {
+    color: var(--sl-color-text-accent);
+  }
+
+  /* Phones: each agent takes a full-width name line with its two metrics below. */
+  @media (max-width: 40rem) {
+    .panel {
+      padding-inline: 1rem;
+    }
+    /* The column labels stay as one header row instead of repeating per agent. */
+    thead:not(.sr-only) tr {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0 1rem;
+    }
+    thead th:first-child {
+      display: none;
+    }
+    thead th + th + th {
+      padding-inline-start: 0;
+    }
+    tbody tr {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0 1rem;
+      padding: 0.6rem 0;
+      border-top: 1px solid var(--chord-border);
+    }
+    tbody th,
+    td {
+      padding: 0;
+      border-top: 0;
+    }
+    tbody th {
+      grid-column: 1 / -1;
+      width: auto;
+      margin-bottom: 0.25rem;
+    }
+    td + td {
+      padding-inline-start: 0;
+    }
+    .memory tbody tr {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

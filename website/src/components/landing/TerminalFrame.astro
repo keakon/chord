@@ -1,0 +1,83 @@
+---
+// macOS-style terminal window around landing-page product visuals. The window
+// stays dark in both site themes, like a real terminal.
+interface Props {
+  title: string;
+}
+
+const { title } = Astro.props;
+---
+
+<figure class="chord-terminal not-content">
+  <div class="window">
+    <div class="titlebar">
+      <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="title">{title}</span>
+      <span class="end"><slot name="titlebar-end" /></span>
+    </div>
+    <div class="screen"><slot /></div>
+  </div>
+  <slot name="below" />
+</figure>
+
+<style>
+  /* Wider than the text column so terminal text stays legible; the page clips
+     horizontal overflow, and narrow screens fall back to the column width. */
+  .chord-terminal {
+    width: min(75rem, 100vw - 2 * var(--sl-content-pad-x));
+    margin: 1rem 0 0;
+    margin-inline: calc((100% - min(75rem, 100vw - 2 * var(--sl-content-pad-x))) / 2);
+  }
+  .window {
+    overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 9%);
+    border-radius: var(--chord-radius);
+    background: #16171b;
+    box-shadow: var(--chord-window-shadow);
+  }
+  .titlebar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 2.25rem;
+    padding-inline: 0.875rem;
+    border-bottom: 1px solid rgb(255 255 255 / 7%);
+    background: #212227;
+  }
+  .lights {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .lights i {
+    width: 0.75rem;
+    height: 0.75rem;
+    border-radius: 50%;
+    background: #ff5f57;
+  }
+  .lights i:nth-child(2) {
+    background: #febc2e;
+  }
+  .lights i:nth-child(3) {
+    background: #28c840;
+  }
+  .title {
+    position: absolute;
+    inset-inline: 5rem;
+    overflow: hidden;
+    color: #8b8d94;
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-xs);
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .end {
+    position: relative;
+    margin-inline-start: auto;
+  }
+  .screen :global(img) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+</style>
