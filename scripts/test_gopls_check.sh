@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The gate treats only CI=true as CI; clear an inherited value so every case
+# below controls the worker-count mode explicitly.
+unset CI
+
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 gate="$repo_root/scripts/check_gopls.sh"
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/chord-gopls-test.XXXXXX")
@@ -171,4 +175,61 @@ fi
 grep -Fq 'sample install failure' "$fixture/output"
 [[ $(wc -l < "$CHORD_GOPLS_TEST_INSTALLS") -eq 1 ]]
 [[ ! -s "$CHORD_GOPLS_TEST_RUNS" && ! -e "$CHORD_GOPLS_TEST_ARGS" ]]
+
+# Local worker count is max(1, floor(CPUs / 2) - 1), capped at 8; CI=true uses
+# min(8, CPUs). sitecustomize.py overrides os.cpu_count so each CPU count is
+# exercised on any host.
+mkdir "$fixture/multi" "$fixture/pysite"
+cat > "$fixture/pysite/sitecustomize.py" <<'PY'
+import os
+
+override = os.environ.get("CHORD_GOPLS_TEST_CPUS")
+if override:
+    os.cpu_count = lambda: int(override)
+PY
+printf 'module example.invalid/multi\n\ngo 1.24\n' > "$fixture/multi/go.mod"
+for index in $(seq 1 10); do
+  mkdir "$fixture/multi/pkg$index"
+  printf 'package pkg%s\n' "$index" > "$fixture/multi/pkg$index/pkg$index.go"
+done
+run_worker_gate() {
+  local cpus="$1" ci="$2" expected="$3"
+  : > "$CHORD_GOPLS_TEST_RUNS"
+  if ! (
+    cd "$fixture/multi"
+    if [[ "$ci" == unset ]]; then
+      unset CI
+    else
+      export CI="$ci"
+    fi
+    PYTHONPATH="$fixture/pysite" CHORD_GOPLS_TEST_CPUS="$cpus" \
+      CHORD_GOPLS_TEST_MAKE_PROJECT= GOPLS="$CHORD_GOPLS_TEST_GOPLS" \
+      "$gate" > "$fixture/output" 2>&1
+  ); then
+    cat "$fixture/output" >&2
+    echo "gate failed at $cpus CPUs with CI=$ci" >&2
+    exit 1
+  fi
+  local actual
+  actual=$(wc -l < "$CHORD_GOPLS_TEST_RUNS")
+  if [[ "$actual" -ne "$expected" ]]; then
+    echo "expected $expected gopls workers at $cpus CPUs with CI=$ci, got $actual" >&2
+    exit 1
+  fi
+  echo "gopls workers at $cpus CPUs with CI=$ci: $actual"
+}
+
+for ci in unset true false; do
+  for cpus in 1 2 3 4 5 10 16 20; do
+    if [[ "$ci" == true ]]; then
+      expected=$cpus
+      if (( expected > 8 )); then expected=8; fi
+    else
+      expected=$((cpus / 2 - 1))
+      if (( expected < 1 )); then expected=1; fi
+      if (( expected > 8 )); then expected=8; fi
+    fi
+    run_worker_gate "$cpus" "$ci" "$expected"
+  done
+done
 echo 'gopls gate regression tests passed'

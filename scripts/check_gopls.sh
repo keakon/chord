@@ -25,7 +25,7 @@ fi
 
 # Do not use -e: a failed package load must not become an incomplete clean check.
 "$go_command" list -json "$@" > "$scratch/packages.json"
-python3 - "$scratch/packages.json" "$scratch/groups" <<'PY'
+python3 - "$scratch/packages.json" "$scratch/groups" "${CI:-}" <<'PY'
 import json
 import os
 import sys
@@ -45,7 +45,14 @@ while position < len(text):
     if files:
         packages.append(files)
 os.makedirs(sys.argv[2])
-jobs = min(8, os.cpu_count() or 1)
+# Local runs leave half the CPUs minus one for the rest of the machine; at
+# least one worker keeps very small CPU counts diagnostic. A dedicated CI
+# runner (CI=true) instead keeps the original min(8, CPUs) cap.
+cpus = os.cpu_count() or 1
+if sys.argv[3] == "true":
+    jobs = min(8, cpus)
+else:
+    jobs = min(8, max(1, cpus // 2 - 1))
 # Greedy packing: the heaviest package goes to the currently lightest group.
 groups = [[] for _ in range(jobs)]
 sizes = [0] * jobs
