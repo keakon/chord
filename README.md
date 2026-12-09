@@ -7,8 +7,8 @@
 
 <p align="center">
   <strong>A faster, cheaper, lighter terminal coding agent.</strong><br>
-  In one measured task: <strong>about 1/3 of Claude Code's time and cost.</strong><br>
-  A session uses tens of megabytes of memory, so you can run several agents at once even on modest hardware.
+  In one measured coding task, Chord was <strong>the fastest and cheapest of six agents.</strong><br>
+  Chord 0.8.1's interactive app shell used 39 MB after loading 200 messages on macOS 15.3.2 (arm64); this is an estimate for that measured scenario.
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@ Six coding agents completed the same [DeepSWE v1.1 task](https://deepswe.datacur
 | mini-swe-agent 2.4.6 | 18m29s (2.79×) | $0.125 (2.40×) |
 | Claude Code 2.1.272 | 22m25s (3.39×) | $0.166 (3.17×) |
 
-After loading 200 messages, Chord uses 39 MB of memory (Claude Code: 216 MB). These numbers come from one task and one memory test, so yours will differ; see [Performance](./docs/performance.md#measured-results) for token breakdowns and test conditions.
+After loading 200 messages, Chord uses 39 MB of memory (Codex: 47 MB; Claude Code: 216 MB). These numbers come from one task and one memory test, so yours will differ; see [Performance](./docs/performance.md#measured-results) for token breakdowns and test conditions.
 
 ## Three-step setup
 
@@ -108,11 +108,11 @@ Press <kbd>Esc</kbd> to enter Normal mode, then press <kbd>q</kbd> twice within 
 
 ## Features
 
-- [Parallel agents](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent can delegate subtasks to subagents that run in parallel; press <kbd>Shift</kbd>+<kbd>Tab</kbd> to switch between them.
-- [Declarative workflows](./docs/configuration.md#declarative-workflows): enable workflows in global config, then use `/workflow` to run a saved plan. The welcome view shows finished and total nodes for active runs. Open `/status` to see which nodes are waiting for others.
+- [Multi-agent workflows](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent delegates subtasks in parallel or in sequence. Subagents report back when done; press <kbd>Shift</kbd>+<kbd>Tab</kbd> to follow each one.
+- [Declarative workflows](./docs/configuration.md#declarative-workflows): enable workflows in global config, then run a saved plan with `/workflow`.
+- [Long sessions that fit](./docs/context-management.md): Chord trims bulky old tool output before each request. Near the limit, it compacts history and archives the original.
 - [Automatic model fallback](./docs/configuration.md#model-pools-selecting-providermodel): model pools combine several providers and models and move to the next one when a request fails.
-- [Model diagnostics](./docs/cli.md#chord-doctor-models): `chord doctor models` uses the configured model timeouts. Pass `--timeout 5m` to cap each probe at five minutes.
-- Chord trims old tool output before each request. The model can save a checkpoint when it has recorded enough to resume, and Chord falls back to automatic compaction when usage reaches its threshold. [Context management](./docs/context-management.md)
+- [Model diagnostics](./docs/cli.md#chord-doctor-models): `chord doctor models` probes one representative model per configured provider and reports success, latency, and token usage when the endpoint reports it.
 - [Approve before it runs](./docs/permissions-and-safety.md): `allow` / `ask` / `deny` rules per tool and command decide which actions wait for confirmation.
 - [Import existing sessions](./docs/usage.md#importing-external-sessions): bring your Claude Code, Codex, or OpenCode history into Chord and continue working.
 - [Headless](./docs/headless.md) and [ACP](./docs/acp.md): use `chord headless` for external interfaces or `chord acp` with editors such as Zed.

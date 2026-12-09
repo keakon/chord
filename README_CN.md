@@ -7,8 +7,8 @@
 
 <p align="center">
   <strong>更快、更省、更轻的终端 Coding Agent。</strong><br>
-  单次任务实测：<strong>耗时和成本约为 Claude Code 的 1/3。</strong><br>
-  单个会话只占几十 MB 内存，配置不高的电脑也能同时跑多个 Agent。
+  同一编码任务实测，Chord 的<strong>用时和成本在六款编程 Agent 中最低。</strong><br>
+  在 macOS 15.3.2（arm64）上，Chord 0.8.1 的交互层加载 200 条消息后占用 39 MB；这只是该实测场景下的估算。
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 | mini-swe-agent 2.4.6 | 18m29s（2.79 倍） | ￥0.835（2.40 倍） |
 | Claude Code 2.1.272 | 22m25s（3.39 倍） | ￥1.104（3.17 倍） |
 
-加载 200 条消息后，Chord 占用 39 MB 内存（Claude Code：216 MB）。以上数据来自一次任务实测和一次内存测试，不代表普遍结果；token 明细与测量条件见[性能](./docs/performance_CN.md#实测数据)。
+加载 200 条消息后，Chord 占用 39 MB 内存（Codex：47 MB；Claude Code：216 MB）。以上数据来自一次任务实测和一次内存测试，不代表普遍结果；token 明细与测量条件见[性能](./docs/performance_CN.md#实测数据)。
 
 ## 三步上手
 
@@ -108,11 +108,11 @@ chord
 
 ## 功能
 
-- [多 Agent 并行](./docs/usage_CN.md#多-agent-与焦点切换)：[定义子 Agent 角色并授予主 Agent 委派权限](./docs/configuration_CN.md#agent-配置)后，主 Agent 可把子任务交给子 Agent 并行处理，按 <kbd>Shift</kbd>+<kbd>Tab</kbd> 切换查看。
-- [声明式工作流](./docs/configuration_CN.md#声明式工作流)：在全局配置中开启后，用 `/workflow` 运行已保存的计划。欢迎页显示活跃运行中已结束的节点数和总数；打开 `/status` 可查看节点正在等待哪些上游。
+- [多 Agent 协作](./docs/usage_CN.md#多-agent-与焦点切换)：[定义子 Agent 角色并授予主 Agent 委派权限](./docs/configuration_CN.md#agent-配置)后，主 Agent 把子任务委派出去，按需并行或接力。子 Agent 完成后通知主 Agent，按 <kbd>Shift</kbd>+<kbd>Tab</kbd> 查看每个 Agent。
+- [声明式工作流](./docs/configuration_CN.md#声明式工作流)：在全局配置中开启后，用 `/workflow` 运行已保存的计划。
+- [长会话不爆上下文](./docs/context-management_CN.md)：每次请求前自动剪掉旧的大块工具输出；上下文接近上限时压缩成摘要，原文归档备查。
 - [模型自动切换](./docs/configuration_CN.md#模型池)：用模型池组合多个服务商和模型，请求失败时自动换下一个。
-- [模型诊断](./docs/cli_CN.md#chord-doctor-models)：`chord doctor models` 沿用模型配置的超时；传 `--timeout 5m` 可将每个目标的探测限制在五分钟内。
-- Chord 每次请求前都会剪裁过时的工具输出。模型记录好续跑状态后可以主动提交 checkpoint，用量达到阈值时由自动压缩兜底。[上下文管理](./docs/context-management_CN.md)
+- [模型诊断](./docs/cli_CN.md#chord-doctor-models)：`chord doctor models` 为每个已配置的服务商探测一个代表模型，报告是否成功、延迟，以及服务端返回的 token 用量。
 - [执行前可审批](./docs/permissions-and-safety_CN.md)：按工具和命令设置 `allow` / `ask` / `deny` 规则，决定哪些操作要先确认。
 - [导入已有会话](./docs/usage_CN.md#导入外部会话)：导入 Claude Code、Codex 或 OpenCode 的会话历史，在 Chord 中继续工作。
 - [无界面控制](./docs/headless_CN.md)与 [ACP 接入](./docs/acp_CN.md)：通过 `chord headless` 接入其他界面，或用 `chord acp` 在 Zed 等编辑器中使用。
