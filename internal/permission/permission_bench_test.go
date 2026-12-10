@@ -24,7 +24,7 @@ func BenchmarkEvaluate_EditPatchFallback(b *testing.B) {
 				{Permission: "edit", Pattern: "src/*", Action: ActionAllow},
 				{Permission: "shell", Pattern: "*", Action: ActionAsk},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 		},
 		{
@@ -43,7 +43,7 @@ func BenchmarkEvaluate_EditPatchFallback(b *testing.B) {
 				rs = append(rs, Rule{Permission: "edit", Pattern: "src/*", Action: ActionAllow})
 				return rs
 			}(),
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 		},
 		{
@@ -63,7 +63,7 @@ func BenchmarkEvaluate_EditPatchFallback(b *testing.B) {
 				rs = append(rs, Rule{Permission: "write", Pattern: "*", Action: ActionAllow})
 				return rs
 			}(),
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 		},
 		{
@@ -74,7 +74,7 @@ func BenchmarkEvaluate_EditPatchFallback(b *testing.B) {
 				{Permission: "read", Pattern: "*", Action: ActionAllow},
 				{Permission: "write", Pattern: "*", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 		},
 		{
@@ -86,17 +86,17 @@ func BenchmarkEvaluate_EditPatchFallback(b *testing.B) {
 				{Permission: "shell", Pattern: "*", Action: ActionAllow},
 				{Permission: "edit", Pattern: "src/*", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 		},
 		{
 			name: "no fallback needed (patch rule exists)",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "src/*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "src/*", Action: ActionAllow},
 				{Permission: "read", Pattern: "*", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 		},
 	}
@@ -128,7 +128,7 @@ func BenchmarkIsDisabled_EditPatchFallback(b *testing.B) {
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
 				{Permission: "shell", Pattern: "*", Action: ActionAllow},
 			},
-			toolName: "patch",
+			toolName: "apply_patch",
 		},
 		{
 			name: "medium ruleset (20 rules)",
@@ -146,7 +146,7 @@ func BenchmarkIsDisabled_EditPatchFallback(b *testing.B) {
 				rs = append(rs, Rule{Permission: "edit", Pattern: "*", Action: ActionDeny})
 				return rs
 			}(),
-			toolName: "patch",
+			toolName: "apply_patch",
 		},
 		{
 			name: "large ruleset (50 rules)",
@@ -164,7 +164,7 @@ func BenchmarkIsDisabled_EditPatchFallback(b *testing.B) {
 				rs = append(rs, Rule{Permission: "edit", Pattern: "*", Action: ActionDeny})
 				return rs
 			}(),
-			toolName: "patch",
+			toolName: "apply_patch",
 		},
 	}
 

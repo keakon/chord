@@ -14,37 +14,6 @@ import (
 	uitheme "github.com/keakon/chord/internal/tui/theme"
 )
 
-func TestLegacyPatchEventsUseStableApplyPatchDisplay(t *testing.T) {
-	m := NewModelWithSize(nil, 100, 30)
-	args := `{"patch":"*** Begin Patch\n*** Update File: src/demo.go\n@@\n-old\n+new\n*** End Patch"}`
-
-	m.handleToolAgentEvent(agent.ToolCallStartEvent{ID: "call-1", Name: "patch", ArgsJSON: args})
-	m.handleToolAgentEvent(agent.ToolCallExecutionEvent{ID: "call-1", Name: "patch", ArgsJSON: args, State: agent.ToolCallExecutionStateRunning})
-	m.handleToolAgentEvent(agent.ToolResultEvent{
-		CallID:   "call-1",
-		Name:     "patch",
-		ArgsJSON: args,
-		Result:   "Applied patch",
-		Status:   message.ToolStatusSuccess,
-		Diff:     "--- src/demo.go\n+++ src/demo.go\n@@ -1 +1 @@\n-old\n+new\n",
-	})
-
-	block, ok := m.findToolBlockByToolID("call-1")
-	if !ok {
-		t.Fatal("missing tool block")
-	}
-	if block.ToolName != tools.NameApplyPatch {
-		t.Fatalf("ToolName = %q, want %q", block.ToolName, tools.NameApplyPatch)
-	}
-	if block.Content != `{"paths":["src/demo.go"]}` {
-		t.Fatalf("Content = %q, want stable path-only display args", block.Content)
-	}
-	plain := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
-	if !strings.Contains(plain, "apply_patch src/demo.go") || !strings.Contains(plain, "+new") {
-		t.Fatalf("expected normalized name, path, and diff, got:\n%s", plain)
-	}
-}
-
 func TestApplyPatchDeleteUsesDDisplayAndHidesDiff(t *testing.T) {
 	m := NewModelWithSize(nil, 100, 30)
 	args := `{"patch":"*** Begin Patch\n*** Delete File: tmp/old.txt\n*** End Patch"}`
@@ -193,21 +162,6 @@ func TestPartiallyAppliedPatchRestoresCommittedFileState(t *testing.T) {
 		t.Fatalf("restored changed files = %d, want only committed.go: %+v", len(edits), edits)
 	}
 	assertFileEdit(t, edits[0], "committed.go", 2, 1, false)
-}
-
-func TestLegacyPatchChangedFilesRestoreFromTranscript(t *testing.T) {
-	m := NewModelWithSize(nil, 100, 30)
-	m.sidebar.Update(nil, "main", "builder")
-	args := []byte(`{"patch":"*** Begin Patch\n*** Update File: src/demo.go\n@@\n-old\n+new\n*** End Patch"}`)
-	m.rebuildSidebarFileEditsFromMessages([]message.Message{
-		{Role: "assistant", ToolCalls: []message.ToolCall{{ID: "call-1", Name: "patch", Args: args}}},
-		{Role: "tool", ToolCallID: "call-1", ToolStatus: string(message.ToolStatusSuccess), ToolDiff: "diff", ToolDiffAdded: 1, ToolDiffRemoved: 1},
-	})
-
-	edits := m.sidebar.CurrentAgentFiles()
-	if len(edits) != 1 || edits[0].Path != "src/demo.go" {
-		t.Fatalf("legacy patch restored edits = %+v, want src/demo.go", edits)
-	}
 }
 
 func TestElidedEditDiffRestoresSidebarFromCounts(t *testing.T) {

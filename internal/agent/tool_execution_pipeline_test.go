@@ -1532,12 +1532,10 @@ func TestHiddenSiblingNudgeOnlyRedirectsHiddenFileTools(t *testing.T) {
 		contains  []string
 	}{
 		{name: "hidden edit on a patch surface", pipeline: patchSurface, tool: tools.NameEdit, args: json.RawMessage(`{}`), contains: []string{`"edit" is hidden`, tools.NameApplyPatch}},
-		{name: "legacy alias normalizes", pipeline: editSurface, tool: "patch", args: json.RawMessage(`{}`), contains: []string{`"apply_patch" is hidden`}},
 		{name: "hidden write on a patch surface", pipeline: patchSurface, tool: tools.NameWrite, args: json.RawMessage(`{}`), contains: []string{`"write" is hidden`, "*** Add File:"}},
 		{name: "hidden delete on a patch surface", pipeline: patchSurface, tool: tools.NameDelete, args: json.RawMessage(`{}`), contains: []string{`"delete" is hidden`, "*** Delete File:"}},
 		{name: "hidden patch names the added file's tool", pipeline: editSurface, tool: tools.NameApplyPatch, args: addEnvelope, contains: []string{`"apply_patch" is hidden`, `"write"`}},
 		{name: "visible tool stays silent", pipeline: editSurface, tool: tools.NameEdit, args: json.RawMessage(`{}`), wantEmpty: true},
-		{name: "visible alias stays silent", pipeline: patchSurface, tool: "patch", args: json.RawMessage(`{}`), wantEmpty: true},
 		{name: "other tools stay silent", pipeline: editSurface, tool: tools.NameRead, args: json.RawMessage(`{}`), wantEmpty: true},
 		{name: "whole family hidden stays silent", pipeline: surface(tools.NameRead), tool: tools.NameEdit, args: json.RawMessage(`{}`), wantEmpty: true},
 		{name: "no visible set stays silent", pipeline: toolExecutionPipeline{}, tool: tools.NameEdit, args: json.RawMessage(`{}`), wantEmpty: true},

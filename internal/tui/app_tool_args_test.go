@@ -442,7 +442,7 @@ func TestToolCharCountProgressUsesExactDigits(t *testing.T) {
 }
 
 func TestApplyPatchToolHasNoInferredArgCharCount(t *testing.T) {
-	for _, name := range []string{tools.NameApplyPatch, "patch"} {
+	for _, name := range []string{tools.NameApplyPatch} {
 		if progress := (&Block{ToolName: name}).streamingArgProgress(`{"patch":"*** Begin Patch"}`); progress != nil {
 			t.Fatalf("streamingArgProgress(%q) = %+v, want nil (patch text preview replaces char count)", name, progress)
 		}

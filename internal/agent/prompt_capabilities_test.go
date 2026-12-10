@@ -499,7 +499,7 @@ func TestMainAgentCapabilityPromptBlock_OmitsPathDiscoveryGuidanceWithoutDiscove
 	a.activeConfig = &config.AgentConfig{Permission: parsePermissionNode(t, `
 "*": deny
 read: allow
-patch: allow
+apply_patch: allow
 delete: allow
 `)}
 	a.rebuildRuleset()

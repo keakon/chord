@@ -66,14 +66,14 @@ func TestRelaxCallsEditFamilyPrecedence(t *testing.T) {
 			rules: Ruleset{
 				{Permission: toolname.Edit, Pattern: "*", Action: ActionDeny},
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
-				{Permission: "patch", Pattern: "private/*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "private/*", Action: ActionDeny},
 			},
 			want: ActionDeny,
 		},
 		{
 			name: "same tool grant beats counterpart deny",
 			rules: Ruleset{
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 				{Permission: toolname.Edit, Pattern: "*", Action: ActionDeny},
 				{Permission: toolname.ApplyPatch, Pattern: "private/*", Action: ActionDeny},
 			},

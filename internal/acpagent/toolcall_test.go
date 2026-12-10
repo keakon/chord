@@ -31,7 +31,6 @@ func TestToolKindMapping(t *testing.T) {
 		{"write", acp.ToolKindEdit},
 		{"edit", acp.ToolKindEdit},
 		{"apply_patch", acp.ToolKindEdit},
-		{"patch", acp.ToolKindEdit},
 		{"delete", acp.ToolKindDelete},
 		{"grep", acp.ToolKindSearch},
 		{"glob", acp.ToolKindSearch},

@@ -97,15 +97,6 @@ func TestAnalyzeReadValidityIgnoresCancelledTools(t *testing.T) {
 	}
 }
 
-func TestAnalyzeReadValidityNormalizesLegacyPatchName(t *testing.T) {
-	msgs, _ := readValidityMessages()
-	msgs[5].ToolCalls[0].Name = "patch"
-	validity := analyzeReadValidity(msgs, BuildToolCallMeta(msgs))
-	if got := validity[4]; !got.Invalidated {
-		t.Fatalf("successful legacy patch should invalidate r2, got %+v", got)
-	}
-}
-
 func TestAnalyzeReadValidityLocalizedEditOnlyInvalidatesOverlappingRead(t *testing.T) {
 	read := func(id string, start, end int) []message.Message {
 		content := tools.FormatReadResultHeader(strconv.Itoa(start)+"-"+strconv.Itoa(end), 100, "", "", "") + "\nbody"

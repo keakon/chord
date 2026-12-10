@@ -109,7 +109,7 @@ func TestFilterEditToolsByModel_GPTModels(t *testing.T) {
 
 	// Ruleset that allows both edit and patch
 	ruleset := permission.Ruleset{
-		{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 		{Permission: "edit", Pattern: "*", Action: permission.ActionAllow},
 	}
 
@@ -174,7 +174,7 @@ func TestFilterEditToolsByModel_OnlyOneEditToolExposed(t *testing.T) {
 	}
 
 	ruleset := permission.Ruleset{
-		{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 		{Permission: "edit", Pattern: "*", Action: permission.ActionAllow},
 	}
 
@@ -245,7 +245,7 @@ func TestFilterEditToolsByModel_OnlyApplyPatchTool(t *testing.T) {
 	}
 
 	rulesetEditFamilyAllowed := permission.Ruleset{
-		{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 	}
 
 	filtered := filterEditToolsByModel(allTools, "gpt-5.5", rulesetEditFamilyAllowed, nil)
@@ -313,7 +313,7 @@ func TestFilterEditToolsByModel_ScopedPatchRuleKeepsPatchVisible(t *testing.T) {
 
 	ruleset := permission.Ruleset{
 		{Permission: "*", Pattern: "*", Action: permission.ActionDeny},
-		{Permission: "patch", Pattern: "src/**", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "src/**", Action: permission.ActionAllow},
 	}
 
 	filtered := filterEditToolsByModel(allTools, "gpt-5.5", ruleset, nil)
@@ -367,7 +367,7 @@ func TestFilterEditToolsByModel_ScopedEditRuleKeepsEditVisible(t *testing.T) {
 	if hasPatch {
 		t.Fatal("patch tool should not remain visible for Claude model when edit is available")
 	}
-	if got := ruleset.Evaluate("patch", "docs/readme.md"); got != permission.ActionAsk {
+	if got := ruleset.Evaluate("apply_patch", "docs/readme.md"); got != permission.ActionAsk {
 		t.Fatalf("patch should inherit scoped edit ask, got %s", got)
 	}
 }
@@ -381,7 +381,7 @@ func TestFilterEditToolsByModel_PatchDenyHidesEditUnlessEditExplicitlyAllowed(t 
 
 	ruleset := permission.Ruleset{
 		{Permission: "*", Pattern: "*", Action: permission.ActionAllow},
-		{Permission: "patch", Pattern: "*", Action: permission.ActionDeny},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionDeny},
 	}
 
 	filtered := filterEditToolsByModel(allTools, "gpt-5.5", ruleset, nil)
@@ -393,7 +393,7 @@ func TestFilterEditToolsByModel_PatchDenyHidesEditUnlessEditExplicitlyAllowed(t 
 			t.Fatal("edit should inherit patch deny when edit is not explicitly allowed")
 		}
 	}
-	if got := ruleset.Evaluate("patch", "file.txt"); got != permission.ActionDeny {
+	if got := ruleset.Evaluate("apply_patch", "file.txt"); got != permission.ActionDeny {
 		t.Fatalf("patch should remain explicitly denied, got %s", got)
 	}
 	if got := ruleset.Evaluate("edit", "file.txt"); got != permission.ActionDeny {
@@ -425,7 +425,7 @@ func TestFilterEditToolsByModel_EditDenyHidesPatchUnlessPatchExplicitlyAllowed(t
 	if got := ruleset.Evaluate("edit", "file.txt"); got != permission.ActionDeny {
 		t.Fatalf("edit should remain explicitly denied, got %s", got)
 	}
-	if got := ruleset.Evaluate("patch", "file.txt"); got != permission.ActionDeny {
+	if got := ruleset.Evaluate("apply_patch", "file.txt"); got != permission.ActionDeny {
 		t.Fatalf("patch should inherit edit deny, got %s", got)
 	}
 }
@@ -439,7 +439,7 @@ func TestFilterEditToolsByModel_EditAllowPatchDenyFallsBackToEditForGPT(t *testi
 
 	ruleset := permission.Ruleset{
 		{Permission: "edit", Pattern: "*", Action: permission.ActionAllow},
-		{Permission: "patch", Pattern: "*", Action: permission.ActionDeny},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionDeny},
 	}
 
 	filtered := filterEditToolsByModel(allTools, "gpt-5.5", ruleset, nil)
@@ -465,7 +465,7 @@ func TestFilterEditToolsByModel_PatchAllowEditDenyFallsBackToPatchForClaude(t *t
 	}
 
 	ruleset := permission.Ruleset{
-		{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 		{Permission: "edit", Pattern: "*", Action: permission.ActionDeny},
 	}
 
@@ -493,7 +493,7 @@ func TestFilterEditToolsByModel_ExplicitPatchAllowBeatsEditDeny(t *testing.T) {
 
 	ruleset := permission.Ruleset{
 		{Permission: "*", Pattern: "*", Action: permission.ActionDeny},
-		{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 		{Permission: "edit", Pattern: "*", Action: permission.ActionDeny},
 	}
 
@@ -514,7 +514,7 @@ func TestFilterEditToolsByModel_ExplicitPatchAllowBeatsEditDeny(t *testing.T) {
 	if hasEdit {
 		t.Fatal("edit should stay hidden when edit:* deny is explicit")
 	}
-	if got := ruleset.Evaluate("patch", "file.txt"); got != permission.ActionAllow {
+	if got := ruleset.Evaluate("apply_patch", "file.txt"); got != permission.ActionAllow {
 		t.Fatalf("patch explicit allow should win, got %s", got)
 	}
 	if got := ruleset.Evaluate("edit", "file.txt"); got != permission.ActionDeny {
@@ -692,7 +692,7 @@ func TestFilterEditToolsByModel_FallbacksKeepWriteDelete(t *testing.T) {
 	// it is not trained to route creation/deletion through the envelope.
 	claudePatchFallback := permission.Ruleset{
 		{Permission: "*", Pattern: "*", Action: permission.ActionAllow},
-		{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 		{Permission: "edit", Pattern: "*", Action: permission.ActionDeny},
 	}
 	hasWrite, hasDelete := countKinds(filterEditToolsByModel(allTools, "claude-opus-4", claudePatchFallback, nil))
@@ -704,7 +704,7 @@ func TestFilterEditToolsByModel_FallbacksKeepWriteDelete(t *testing.T) {
 	gptEditFallback := permission.Ruleset{
 		{Permission: "*", Pattern: "*", Action: permission.ActionAllow},
 		{Permission: "edit", Pattern: "*", Action: permission.ActionAllow},
-		{Permission: "patch", Pattern: "*", Action: permission.ActionDeny},
+		{Permission: "apply_patch", Pattern: "*", Action: permission.ActionDeny},
 	}
 	hasWrite, hasDelete = countKinds(filterEditToolsByModel(allTools, "gpt-5.5", gptEditFallback, nil))
 	if !hasWrite || !hasDelete {

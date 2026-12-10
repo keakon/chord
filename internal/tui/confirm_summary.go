@@ -129,11 +129,7 @@ func buildConfirmSummary(toolName, argsJSON string, needsApproval, alreadyAllowe
 }
 
 func toolNameKey(toolName string) string {
-	name := tools.NormalizeName(toolName)
-	if name == "patch" {
-		return tools.NameApplyPatch
-	}
-	return name
+	return tools.NormalizeName(toolName)
 }
 
 func parseConfirmArgs(argsJSON string) (map[string]any, error) {

@@ -143,7 +143,7 @@ Chord 在**请求发出之前**匹配模型给出的 URL，并在跟随每次 HT
 
 大多数工具都按上面的 `allow` / `ask` / `deny` 字面含义执行，但少数编排工具有意带有额外联动，使权限设置与 Chord 能安全运行的工作流保持一致：
 
-- `edit` 和 `apply_patch` 属于同一个文件编辑工具族，只是面向模型暴露的编辑格式不同（`patch` 也可作为 `apply_patch` 的名称）。另一个编辑器没有同名显式规则时，一个编辑器的规则会作用到另一个编辑器。这也包括 `deny`：`*: allow` 后面配置 `edit: deny` 会同时禁用 `edit` 和 `apply_patch`，因为 `apply_patch` 继承了编辑工具族的拒绝规则。如果需要两个格式有不同行为，请同时配置 `edit` 和 `apply_patch`。例如 `edit: allow` 加 `apply_patch: deny` 会禁用 `apply_patch` 但保留 `edit`，补丁原生模型（gpt-5 及之后、`codex-auto-review`）会退回使用 `edit`；反过来，`apply_patch: allow` 加 `edit: deny` 会让默认偏好 `edit` 的模型改用 `apply_patch`。
+- `edit` 和 `apply_patch` 属于同一个文件编辑工具族，只是面向模型暴露的编辑格式不同。另一个编辑器没有同名显式规则时，一个编辑器的规则会作用到另一个编辑器。这也包括 `deny`：`*: allow` 后面配置 `edit: deny` 会同时禁用 `edit` 和 `apply_patch`，因为 `apply_patch` 继承了编辑工具族的拒绝规则。如果需要两个格式有不同行为，请同时配置 `edit` 和 `apply_patch`。例如 `edit: allow` 加 `apply_patch: deny` 会禁用 `apply_patch` 但保留 `edit`，补丁原生模型（gpt-5 及之后、`codex-auto-review`）会退回使用 `edit`；反过来，`apply_patch: allow` 加 `edit: deny` 会让默认偏好 `edit` 的模型改用 `apply_patch`。
 - `apply_patch` 还会对同一个补丁内的路径同时考虑 `write` 与 `delete`：新增或修改的文件额外与指名 `write` 的规则比对，删除的文件和移动的源路径额外与指名 `delete` 的规则比对。这些规则只能让判定更严格（`deny` > `ask` > `allow`），`"*": allow` 这类通配默认值不参与；因此 `delete: deny` 不会被「用补丁删文件」绕过。
 - `handoff` 和 `done` 会被当作控制 gate。设为 `deny` 会隐藏或禁用对应工作流；设为 `allow` 或 `ask` 都会让工作流可用，真正交接 / 完成时 Chord 仍可能显示本地确认（例如 loop 的 `done` 确认）。也就是说，`ask` 不是这两个工具的「更强工作流模式」，它主要表示工具保持可见 / 可用，同时保留 Chord 内建确认 gate。这个取舍可以避免模型看到一个可用控制工具却最终无法完成，同时仍防止静默切换角色或过早退出 loop。
 - `done` 是 loop 工作流的退出信号：Chord **只在 loop 运行期间**挂载它；规则拒绝 `done` 时 `/loop on` 会被拒绝并给出 toast，因此 `done: deny` 等于把 loop 的终止权保留给用户。详见[使用指南：持续执行模式](./usage_CN.md#loop持续执行模式)。

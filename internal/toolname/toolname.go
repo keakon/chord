@@ -61,13 +61,9 @@ const ApplyPatchHunkGuidance = "Prefer the smallest hunk with distinctive contex
 // match-failure note so their recovery advice preserves the same atomicity.
 const ApplyPatchRetryGuidance = "After a fresh read, split independent changes into single-hunk apply_patch calls only if partial completion is acceptable. Keep interdependent hunks together in the same file group."
 
-// Normalize trims user-provided tool names and maps legacy aliases.
+// Normalize trims user-provided tool names.
 func Normalize(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "patch" {
-		return ApplyPatch
-	}
-	return name
+	return strings.TrimSpace(name)
 }
 
 // IsValid reports whether name can be a wire-level tool identifier. Tool

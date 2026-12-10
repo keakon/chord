@@ -644,15 +644,6 @@ func TestApplyPatchToolCardKeepsMoveWithUpdateDiff(t *testing.T) {
 	}
 }
 
-func TestLegacyPatchToolCardUsesApplyPatchDisplay(t *testing.T) {
-	args := `{"patch":"*** Begin Patch\n*** Update File: src/demo.go\n@@\n-old\n+new\n*** End Patch"}`
-	block := &Block{ID: 1, Type: BlockToolCall, ToolName: "patch", Content: args, RawArgs: args}
-	plain := terminaltext.StripANSI(strings.Join(block.Render(100, "●"), "\n"))
-	if !strings.Contains(plain, "apply_patch src/demo.go") || strings.Contains(plain, " patch ") {
-		t.Fatalf("expected legacy patch card to use apply_patch display, got:\n%s", plain)
-	}
-}
-
 func TestApplyPatchErrorCardKeepsHighlightedPatchPreview(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	args := `{"patch":"*** Begin Patch\n*** Update File: src/demo.go\n@@\n-func old() {}\n+func main() {}\n*** End Patch"}`
@@ -1890,10 +1881,6 @@ func TestStreamingApplyPatchDisplayArgsPreferPatchTextOverRawJSON(t *testing.T) 
 	want := "*** Begin Patch\n*** Update File: src/demo.go"
 	if got := streamingToolDisplayArgs(tools.NameApplyPatch, fragment, ""); got != want {
 		t.Fatalf("streamingToolDisplayArgs = %q, want patch text %q", got, want)
-	}
-	// The legacy "patch" alias is normalized the same way.
-	if got := streamingToolDisplayArgs("patch", fragment, ""); got != want {
-		t.Fatalf("streamingToolDisplayArgs(patch) = %q, want patch text %q", got, want)
 	}
 	// With no patch text the display stays empty instead of raw JSON.
 	if got := streamingToolDisplayArgs(tools.NameApplyPatch, `{"`, ""); got != "" {

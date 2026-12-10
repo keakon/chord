@@ -233,7 +233,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "file.txt",
 			want:    ActionDeny,
 		},
@@ -241,7 +241,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "patch denied, edit not configured should inherit deny despite wildcard allow",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -252,9 +252,9 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "file.txt",
 			want:    ActionAllow,
 		},
@@ -263,7 +263,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -273,7 +273,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "patch denied then edit allowed keeps edit allowed",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
 			},
 			perm:    "edit",
@@ -284,10 +284,10 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "patch denied then edit allowed keeps patch denied",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "file.txt",
 			want:    ActionDeny,
 		},
@@ -297,7 +297,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "file.txt",
 			want:    ActionAllow,
 		},
@@ -305,7 +305,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "patch ask, edit not configured should fallback to ask",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAsk},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAsk},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -317,7 +317,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "src/*.go", Action: ActionAllow},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "src/main.go",
 			want:    ActionAllow,
 		},
@@ -326,9 +326,9 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "file.txt",
 			want:    ActionDeny,
 		},
@@ -348,7 +348,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "file.txt",
 			want:    ActionAllow,
 		},
@@ -356,7 +356,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "wildcard deny then patch allow lets edit inherit patch allow",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -366,7 +366,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "wildcard allow then patch deny makes edit inherit patch deny",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -388,7 +388,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
 				{Permission: "edit", Pattern: "*.go", Action: ActionDeny},
 			},
-			perm:    "patch",
+			perm:    "apply_patch",
 			pattern: "main.go",
 			want:    ActionDeny,
 		},
@@ -396,7 +396,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 			name: "edit ask then patch deny keeps edit ask",
 			ruleset: Ruleset{
 				{Permission: "edit", Pattern: "*", Action: ActionAsk},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -405,7 +405,7 @@ func TestEvaluate_EditPatchFallback(t *testing.T) {
 		{
 			name: "patch denied without edit or wildcard keeps edit denied by default",
 			ruleset: Ruleset{
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			perm:    "edit",
 			pattern: "file.txt",
@@ -476,14 +476,14 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
 			},
-			tool: "patch",
+			tool: "apply_patch",
 			want: true,
 		},
 		{
 			name: "patch disabled explicitly, edit inherits patch disabled",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			tool: "edit",
 			want: true,
@@ -493,9 +493,9 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 			},
-			tool: "patch",
+			tool: "apply_patch",
 			want: false,
 		},
 		{
@@ -503,7 +503,7 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 			},
 			tool: "edit",
 			want: true,
@@ -512,7 +512,7 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			name: "patch disabled then edit allowed keeps edit enabled",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
 			},
 			tool: "edit",
@@ -522,10 +522,10 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			name: "patch disabled then edit allowed keeps patch disabled",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: ActionAllow},
 			},
-			tool: "patch",
+			tool: "apply_patch",
 			want: true,
 		},
 		{
@@ -540,7 +540,7 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			name: "wildcard deny then patch allow lets edit inherit patch enabled",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionAllow},
 			},
 			tool: "edit",
 			want: false,
@@ -549,7 +549,7 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			name: "wildcard allow then patch deny makes edit inherit patch disabled",
 			ruleset: Ruleset{
 				{Permission: "*", Pattern: "*", Action: ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			tool: "edit",
 			want: true,
@@ -558,7 +558,7 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 			name: "edit ask then patch deny keeps edit enabled",
 			ruleset: Ruleset{
 				{Permission: "edit", Pattern: "*", Action: ActionAsk},
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			tool: "edit",
 			want: false,
@@ -566,7 +566,7 @@ func TestIsDisabled_EditPatchFallback(t *testing.T) {
 		{
 			name: "patch disabled without edit or wildcard hides edit via fallback",
 			ruleset: Ruleset{
-				{Permission: "patch", Pattern: "*", Action: ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: ActionDeny},
 			},
 			tool: "edit",
 			want: true,

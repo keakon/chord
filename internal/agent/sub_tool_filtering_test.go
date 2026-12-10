@@ -191,7 +191,7 @@ func TestSubAgent_EditPatchPermissionFallback(t *testing.T) {
 			modelName: "gpt-4",
 			ruleset: permission.Ruleset{
 				{Permission: "*", Pattern: "*", Action: permission.ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: permission.ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: permission.ActionDeny},
 			},
 			wantPatchVisible: false,
 			wantEditVisible:  false,
@@ -211,7 +211,7 @@ func TestSubAgent_EditPatchPermissionFallback(t *testing.T) {
 			modelName: "gpt-4",
 			ruleset: permission.Ruleset{
 				{Permission: "edit", Pattern: "*", Action: permission.ActionAllow},
-				{Permission: "patch", Pattern: "*", Action: permission.ActionDeny},
+				{Permission: "apply_patch", Pattern: "*", Action: permission.ActionDeny},
 			},
 			wantPatchVisible: false,
 			wantEditVisible:  true,
@@ -220,7 +220,7 @@ func TestSubAgent_EditPatchPermissionFallback(t *testing.T) {
 			name:      "Claude model with patch allowed and edit denied falls back to patch",
 			modelName: "claude-opus-4",
 			ruleset: permission.Ruleset{
-				{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 				{Permission: "edit", Pattern: "*", Action: permission.ActionDeny},
 			},
 			wantPatchVisible: true,
@@ -232,7 +232,7 @@ func TestSubAgent_EditPatchPermissionFallback(t *testing.T) {
 			ruleset: permission.Ruleset{
 				{Permission: "*", Pattern: "*", Action: permission.ActionDeny},
 				{Permission: "edit", Pattern: "*", Action: permission.ActionDeny},
-				{Permission: "patch", Pattern: "*", Action: permission.ActionAllow},
+				{Permission: "apply_patch", Pattern: "*", Action: permission.ActionAllow},
 			},
 			wantPatchVisible: true,
 			wantEditVisible:  false,
