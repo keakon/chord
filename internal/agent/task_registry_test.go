@@ -439,3 +439,119 @@ func TestPersistTaskRegistrySerializesSnapshotOrder(t *testing.T) {
 		t.Fatalf("persisted record = %#v, want newest completed state", got)
 	}
 }
+
+// A background_result the task produced for itself (a waiting_job or
+// waiting_owner job) carries its own task ID in OwnerTaskID: the owner fields
+// describe the destination queue, not the task's parent. Projecting that row
+// must keep the non-empty parent ownership while still applying the normal
+// progress facts and persisting them.
+func TestSyncTaskRecordFromMailboxKeepsParentOwnershipForSelfOwnedBackgroundResult(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.setTaskRecords(map[string]*DurableTaskRecord{
+		"task-child": {
+			TaskID:        "task-child",
+			Attempt:       2,
+			OwnerAgentID:  "worker-parent",
+			OwnerTaskID:   "task-parent",
+			State:         string(SubAgentStateWaitingOwner),
+			LastSummary:   "waiting for the owner decision",
+			LastMailboxID: "mailbox-prior",
+		},
+	})
+
+	a.syncTaskRecordFromMailbox(SubAgentMailboxMessage{
+		MessageID:    "mailbox-self-owned",
+		TaskID:       "task-child",
+		Attempt:      2,
+		Kind:         SubAgentMailboxKindBackgroundResult,
+		OwnerAgentID: "worker-child",
+		OwnerTaskID:  "task-child",
+		Summary:      "Run production build",
+	})
+
+	rec := a.taskRecordByTaskID("task-child")
+	if rec == nil {
+		t.Fatal("task record = nil, want the projected child record")
+	}
+	if rec.OwnerAgentID != "worker-parent" || rec.OwnerTaskID != "task-parent" {
+		t.Fatalf("record owner = %s/%s, want the child's parent ownership kept", rec.OwnerAgentID, rec.OwnerTaskID)
+	}
+	if rec.LastSummary != "Run production build" || rec.LastMailboxID != "mailbox-self-owned" {
+		t.Fatalf("record summary/mailbox = %q/%q, want the result's progress facts applied", rec.LastSummary, rec.LastMailboxID)
+	}
+
+	persisted, err := loadDurableTaskRecords(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadDurableTaskRecords: %v", err)
+	}
+	got := persisted["task-child"]
+	if got == nil {
+		t.Fatal("persisted child record = nil, want the sync persisted")
+	}
+	if got.OwnerAgentID != "worker-parent" || got.OwnerTaskID != "task-parent" ||
+		got.LastSummary != "Run production build" || got.LastMailboxID != "mailbox-self-owned" {
+		t.Fatalf("persisted record = %#v, want the parent ownership and progress facts", got)
+	}
+}
+
+// Owner projection stays unchanged for rows that are not the task's own
+// result: a foreign background result and any ordinary mailbox still update
+// the record's owner fields.
+func TestSyncTaskRecordFromMailboxProjectsOwnerOutsideSelfOwnedBackgroundResult(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  SubAgentMailboxMessage
+	}{
+		{
+			name: "foreign background result",
+			msg: SubAgentMailboxMessage{
+				MessageID:    "mailbox-foreign-result",
+				TaskID:       "task-child",
+				Attempt:      2,
+				Kind:         SubAgentMailboxKindBackgroundResult,
+				OwnerAgentID: "worker-other",
+				OwnerTaskID:  "task-other",
+				Summary:      "external result",
+			},
+		},
+		{
+			name: "notice",
+			msg: SubAgentMailboxMessage{
+				MessageID:    "mailbox-notice",
+				TaskID:       "task-child",
+				Attempt:      2,
+				Kind:         SubAgentMailboxKindNotice,
+				OwnerAgentID: "worker-other",
+				OwnerTaskID:  "task-other",
+				Summary:      "owner update",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			a.setTaskRecords(map[string]*DurableTaskRecord{
+				"task-child": {
+					TaskID:       "task-child",
+					Attempt:      2,
+					OwnerAgentID: "worker-parent",
+					OwnerTaskID:  "task-parent",
+					State:        string(SubAgentStateRunning),
+				},
+			})
+
+			a.syncTaskRecordFromMailbox(tt.msg)
+
+			rec := a.taskRecordByTaskID("task-child")
+			if rec == nil {
+				t.Fatal("task record = nil, want the projected child record")
+			}
+			if rec.OwnerAgentID != "worker-other" || rec.OwnerTaskID != "task-other" {
+				t.Fatalf("record owner = %s/%s, want the mailbox owner projection", rec.OwnerAgentID, rec.OwnerTaskID)
+			}
+			if rec.LastSummary != tt.msg.Summary || rec.LastMailboxID != tt.msg.MessageID {
+				t.Fatalf("record summary/mailbox = %q/%q, want the mailbox progress facts applied", rec.LastSummary, rec.LastMailboxID)
+			}
+		})
+	}
+}

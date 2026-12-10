@@ -267,7 +267,7 @@ func sidebarStatusPriority(status string) int {
 	switch status {
 	case "running":
 		return 0
-	case "waiting_main", "waiting_descendant":
+	case "waiting_owner", "waiting_descendant", "waiting_job":
 		return 1
 	case "idle":
 		return 2

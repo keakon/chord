@@ -13,7 +13,7 @@ import (
 // maxUnansweredSubAgentEscalations bounds how many needs_repair escalations a
 // task may leave unanswered before the engine refuses further escalations. It is
 // the only convergence for a worker that keeps re-escalating the same blocker:
-// every escalation re-enters waiting_main and resets the state timers the
+// every escalation re-enters waiting_owner and resets the state timers the
 // lifecycle sweep watches, so a timeout can never catch that loop. Two allows
 // one repeat of the same request, which covers an owner that missed or misread
 // the first one, while still ending the spin.
@@ -132,7 +132,7 @@ func (a *MainAgent) clearEscalationBudgetForRequest(taskID, requestMessageID str
 // rejectInvalidEscalateArguments answers a malformed escalate call and closes
 // the task. Escalate is an internal control tool whose arguments the engine must
 // be able to route, and a worker that cannot name an escalation kind reliably is
-// not one whose waiting_main loop is worth parking.
+// not one whose waiting_owner loop is worth parking.
 func (s *SubAgent) rejectInvalidEscalateArguments(callID, argsJSON string, cause error) {
 	if s == nil {
 		return
@@ -161,7 +161,7 @@ func (s *SubAgent) closeAsBlocked(callID, argsJSON, reason string) {
 // refuseOverBudgetEscalation reports an escalation the engine refused because the
 // task already has maxUnansweredSubAgentEscalations of them. The worker keeps
 // running: no terminal state is produced, so convergence never depends on a
-// waiting_main timeout the next escalation would reset anyway.
+// waiting_owner timeout the next escalation would reset anyway.
 func (s *SubAgent) refuseOverBudgetEscalation(refusal *escalationRefusal) {
 	if s == nil || refusal == nil {
 		return

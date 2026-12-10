@@ -204,7 +204,7 @@ func TestRehydrateSameAttemptDoesNotFireTaskStartHook(t *testing.T) {
 		TaskID:           "adhoc-rehydrate-same-attempt",
 		AgentDefName:     "restorer",
 		TaskDesc:         "resume parked work",
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		ResumePolicy:     taskResumePolicyNotify,
 		LatestInstanceID: "restorer-old",
 		InstanceHistory:  []string{"restorer-old"},
@@ -411,7 +411,7 @@ func TestDetachedSettlementFiresTaskCompleteHook(t *testing.T) {
 		AgentDefName: "worker",
 		TaskDesc:     "parked task",
 		Attempt:      1,
-		State:        string(SubAgentStateWaitingMain),
+		State:        string(SubAgentStateWaitingOwner),
 		OwnerAgentID: "worker-previous",
 		OwnerTaskID:  "parked-owner",
 	}
@@ -500,7 +500,7 @@ func TestDetachedSettlementRollbackDoesNotFireTaskCompleteHook(t *testing.T) {
 		AgentDefName: "worker",
 		TaskDesc:     "parked task",
 		Attempt:      1,
-		State:        string(SubAgentStateWaitingMain),
+		State:        string(SubAgentStateWaitingOwner),
 	}
 	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: cloneDurableTaskRecord(record)})
 
@@ -532,11 +532,11 @@ func TestLiveGuardedCommitRollbackDoesNotFireTaskCompleteHook(t *testing.T) {
 	hooks := &recordingBackgroundHookManager{}
 	a.hookEngine = hooks
 	sub := newControllableTestSubAgent(t, a, "task-live-rollback-hooks")
-	sub.setState(SubAgentStateWaitingMain, "needs main reply")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "needs main reply")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	a.subs.mu.Lock()
 	if rec := a.subs.taskRecords[sub.taskID]; rec != nil {
-		rec.State = string(SubAgentStateWaitingMain)
+		rec.State = string(SubAgentStateWaitingOwner)
 	}
 	a.subs.mu.Unlock()
 
@@ -546,7 +546,7 @@ func TestLiveGuardedCommitRollbackDoesNotFireTaskCompleteHook(t *testing.T) {
 		a.terminalCommitGuardHook = nil
 		sub.setState(SubAgentStateRunning, "owner resumed the worker")
 	}
-	if _, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingMain, SubAgentStateCancelled, "expired", "expired", nil); err == nil || !strings.Contains(err.Error(), "refused") {
+	if _, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingOwner, SubAgentStateCancelled, "expired", "expired", nil); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("guarded terminal commit error = %v, want the reactivation to refuse the expiry", err)
 	}
 	if completions := taskHookEnvelopes(hooks, hook.OnTaskComplete); len(completions) != 0 {

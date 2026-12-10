@@ -277,7 +277,7 @@ func semanticInvalidOverridePaths(data []byte) ([][]string, error) {
 	// Orchestration scalar leaves: only positive project scalar values override
 	// the corresponding global values, so a project leaf that merged to zero or
 	// below must be stripped for the global line it overlays to survive. The
-	// waiting_main clock pair is deliberately not listed here:
+	// waiting_owner clock pair is deliberately not listed here:
 	// an inversion is a contradiction between two individually valid leaves
 	// that cannot be fixed by dropping either one, so it fails the final merge
 	// decode instead of guessing a side.

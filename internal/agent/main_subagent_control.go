@@ -389,6 +389,10 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 		}
 	}
 	sub := a.subAgentByTaskID(taskID)
+	if trigger == taskResumeByTargetedNotify &&
+		(SubAgentState(strings.TrimSpace(record.State)) == SubAgentStateWaitingJob || (sub != nil && sub.State() == SubAgentStateWaitingJob)) {
+		return tools.TaskHandle{}, fmt.Errorf("task %s is waiting for its background job; a notification must not clear that wait — wait for the job result or cancel the task", taskID)
+	}
 	rehydrated := false
 	previousAgentID := ""
 	startNextAttempt := sub != nil
@@ -598,8 +602,13 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 	}
 
 	a.subAgentMailboxIDsMu.Lock()
-	drainOwned := manual && (len(a.ownedSubAgentMailboxes[sub.instanceID]) > 0 || len(a.ownedMailboxSpool[sub.instanceID]) > 0)
+	queuedOwned := len(a.ownedSubAgentMailboxes[sub.instanceID]) > 0 || len(a.ownedMailboxSpool[sub.instanceID]) > 0
 	a.subAgentMailboxIDsMu.Unlock()
+	// A retained parent-cancel result must reach a resumed owner before its
+	// first request, including a targeted notify that is not a manual user
+	// delivery. Manual delivery keeps draining the whole queue in FIFO order;
+	// this narrow case drains only because a retained row is waiting.
+	drainOwned := queuedOwned && (manual || a.ownedSubAgentMailboxHasRetained(sub.instanceID))
 
 	prep := &subAgentDeliveryPrep{
 		replyKind:       normalizeReplyKind(kind),
@@ -759,6 +768,7 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		next.ClosedReason = ""
 		next.State = string(SubAgentStateIdle)
 		next.ResumePolicy = durableTaskResumePolicy(SubAgentStateIdle)
+		next.PendingJobIDs = nil
 		next.LifecycleRevision = previous.LifecycleRevision + 1
 		next.LastUpdatedTurn = a.explicitUserTurnCount.Load()
 		next.UpdatedAt = time.Now()
@@ -792,6 +802,7 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 		a.noteSubAgentStateTransition(sub, SubAgentStateIdle)
 	}
 	if bumped {
+		sub.setAttempt(next.Attempt)
 		sub.resetCompletionRecovery()
 		// The new attempt is durably committed and the runtime is ready for it:
 		// announce the attempt start like a fresh admission.
@@ -1071,7 +1082,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		return live, "", false, nil
 	}
 	registrationSessionDir := a.sessionDir
-	// The caller's record may be a stale snapshot: the WaitingMain expiry sweep
+	// The caller's record may be a stale snapshot: the WaitingOwner expiry sweep
 	// or a cascade cancel can settle this task between that snapshot and this
 	// point, and deciding the attempt from the snapshot would resurrect an
 	// attempt that already has a terminal settlement — its real completion
@@ -1101,6 +1112,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		rehydratedRecord.PendingRejection = nil
 		rehydratedRecord.LastArtifactRefs = pruneCompletionRejectionRefs(rehydratedRecord.LastArtifactRefs)
 	}
+	sub.setAttempt(rehydratedRecord.Attempt)
 	a.subs.mu.Unlock()
 	if baseWasTerminal {
 		sub.resetCompletionRecovery()
@@ -1185,6 +1197,7 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 	if _, err := a.canCallerControlTask(callerAgentID, callerTaskID, taskID); err != nil {
 		return tools.TaskHandle{}, err
 	}
+	stoppedJobs := a.stopTaskTreeJobs(taskID, blankToDefault(reason, "stopped by main agent"))
 	if worker, ok := a.subs.runtimeByTaskID(taskID).(*externalWorker); ok && worker != nil {
 		reasonText := blankToDefault(reason, "stopped by main agent")
 		cascadeFailures := a.cancelDescendantTasks(worker.instanceID, worker.taskID)
@@ -1203,7 +1216,7 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 			Status:  "cancelled",
 			TaskID:  worker.taskID,
 			AgentID: worker.instanceID,
-			Message: appendCascadeFailures("worker stopped", cascadeFailures),
+			Message: appendCascadeFailures(withStoppedJobsSummary("worker stopped", stoppedJobs), cascadeFailures),
 		}, nil
 	}
 	sub := a.subAgentByTaskID(taskID)
@@ -1233,7 +1246,7 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 				}
 			}
 			a.emitToTUI(AgentStatusEvent{AgentID: record.LatestInstanceID, Status: string(outcome), Message: eventMessage})
-			return tools.TaskHandle{Status: string(outcome), TaskID: taskID, AgentID: record.LatestInstanceID, Message: appendCascadeFailures(handleMessage, cascadeFailures)}, nil
+			return tools.TaskHandle{Status: string(outcome), TaskID: taskID, AgentID: record.LatestInstanceID, Message: appendCascadeFailures(withStoppedJobsSummary(handleMessage, stoppedJobs), cascadeFailures)}, nil
 		}
 		return tools.TaskHandle{}, fmt.Errorf("unknown task_id %q; cannot stop a missing worker", taskID)
 	}
@@ -1250,7 +1263,7 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 			Status:  string(state),
 			TaskID:  sub.taskID,
 			AgentID: sub.instanceID,
-			Message: fmt.Sprintf("worker already %s", state),
+			Message: withStoppedJobsSummary(fmt.Sprintf("worker already %s", state), stoppedJobs),
 		}, nil
 	}
 	if reason == "" {
@@ -1304,7 +1317,7 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 		Status:  string(status),
 		TaskID:  sub.taskID,
 		AgentID: sub.instanceID,
-		Message: message,
+		Message: withStoppedJobsSummary(message, stoppedJobs),
 	}, nil
 }
 
@@ -1325,6 +1338,106 @@ func (a *MainAgent) noteCancellationDroppedInputs(taskID string, dropped int) {
 		rec.CancellationDroppedInputs = dropped
 	}
 	a.subs.mu.Unlock()
+}
+
+// stopTaskTreeJobs stops every background job owned by taskID or one of its
+// descendants. A parent cancel is the only SubAgent lifecycle path that stops
+// jobs: the task did not kill them itself, so the parent is taking ownership of
+// the cleanup. Results stay durable (retain=true) for the task's later
+// activation; they must not wake the cancelled task. Attempts are registered
+// before the scan so a job starting concurrently is either caught by the scan
+// or rejected by the tombstone.
+func (a *MainAgent) stopTaskTreeJobs(taskID, reason string) int {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0
+	}
+	targetAttempt := uint64(0)
+	if record := a.taskRecordByTaskID(taskID); record != nil {
+		targetAttempt = record.Attempt
+	}
+	if sub := a.subAgentByTaskID(taskID); sub != nil && sub.Attempt() > targetAttempt {
+		targetAttempt = sub.Attempt()
+	}
+	if targetAttempt == 0 {
+		return 0
+	}
+	return tools.StopAllJobsForTaskTree(a.taskTreeAttempts(taskID, targetAttempt), reason, true)
+}
+
+// taskTreeAttempts returns the durable attempts of taskID and every descendant
+// still present in the registry, including terminal records whose jobs may
+// outlive the runtime that started them. The job scan also matches stale
+// attempts by TaskID, so an old orphan is stopped even though only the current
+// attempt is registered as a tombstone.
+func (a *MainAgent) taskTreeAttempts(taskID string, targetAttempt uint64) []tools.TaskAttempt {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	a.subs.mu.RLock()
+	defer a.subs.mu.RUnlock()
+	records := a.subs.taskRecords
+	children := make(map[string][]string, len(records))
+	for _, rec := range records {
+		if rec == nil {
+			continue
+		}
+		owner := strings.TrimSpace(rec.OwnerTaskID)
+		child := strings.TrimSpace(rec.TaskID)
+		if owner != "" && child != "" {
+			children[owner] = append(children[owner], child)
+		}
+	}
+	attempts := make(map[tools.TaskAttempt]struct{})
+	add := func(id string, attempt uint64) {
+		id = strings.TrimSpace(id)
+		if id == "" || attempt == 0 {
+			return
+		}
+		attempts[tools.TaskAttempt{TaskID: id, Attempt: attempt}] = struct{}{}
+	}
+	add(taskID, targetAttempt)
+	seen := make(map[string]struct{})
+	var walk func(string)
+	walk = func(id string) {
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		if rec := records[id]; rec != nil {
+			add(id, rec.Attempt)
+		}
+		for _, child := range children[id] {
+			walk(child)
+		}
+	}
+	walk(taskID)
+	out := make([]tools.TaskAttempt, 0, len(attempts))
+	for attempt := range attempts {
+		out = append(out, attempt)
+	}
+	slices.SortFunc(out, func(x, y tools.TaskAttempt) int {
+		if c := strings.Compare(x.TaskID, y.TaskID); c != 0 {
+			return c
+		}
+		switch {
+		case x.Attempt < y.Attempt:
+			return -1
+		case x.Attempt > y.Attempt:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return out
+}
+
+func withStoppedJobsSummary(message string, stopped int) string {
+	if stopped <= 0 {
+		return message
+	}
+	return fmt.Sprintf("%s; stopped %d background job(s)", message, stopped)
 }
 
 // cancelDescendantTasks cancels every direct child of ownerTaskID and returns a

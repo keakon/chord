@@ -9,6 +9,14 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 	if a == nil {
 		return
 	}
+	if msg.RetainForOwner {
+		// A retained parent-cancel result is addressed to the task that
+		// produced the job: TaskID and OwnerTaskID are the same by design. Its
+		// owner fields describe the destination queue, not the task's parent,
+		// so syncing them would make the task own itself and break every later
+		// control call. The mailbox log remains the durable record.
+		return
+	}
 	taskID := strings.TrimSpace(msg.TaskID)
 	if taskID == "" {
 		return
@@ -32,11 +40,20 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 		rec.InstanceHistory = append(rec.InstanceHistory, rec.LatestInstanceID)
 		rec.InstanceHistory = dedupeTaskInstanceHistory(rec.InstanceHistory)
 	}
-	if strings.TrimSpace(msg.OwnerAgentID) != "" {
-		rec.OwnerAgentID = strings.TrimSpace(msg.OwnerAgentID)
-	}
-	if strings.TrimSpace(msg.OwnerTaskID) != "" {
-		rec.OwnerTaskID = strings.TrimSpace(msg.OwnerTaskID)
+	// A background_result produced by the task itself (a waiting_job or
+	// waiting_owner job) addresses its own queue: TaskID and OwnerTaskID are
+	// the same by design, so the owner fields describe routing, not the task's
+	// parent. Projecting them would overwrite the record's real parent
+	// ownership and make later control calls treat the task as its own owner.
+	selfOwnedResult := msg.Kind == SubAgentMailboxKindBackgroundResult &&
+		taskID == strings.TrimSpace(msg.OwnerTaskID)
+	if !selfOwnedResult {
+		if strings.TrimSpace(msg.OwnerAgentID) != "" {
+			rec.OwnerAgentID = strings.TrimSpace(msg.OwnerAgentID)
+		}
+		if strings.TrimSpace(msg.OwnerTaskID) != "" {
+			rec.OwnerTaskID = strings.TrimSpace(msg.OwnerTaskID)
+		}
 	}
 	// A mailbox row is evidence, not the authority for a terminal outcome: the
 	// settlement commit decides that. Once this attempt has a durable
@@ -85,6 +102,7 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 		// attempt, so the message is authoritative for this record here.
 		rec.State = string(SubAgentStateCompleted)
 		rec.ResumePolicy = taskResumePolicyNotify
+		rec.PendingJobIDs = nil
 	case SubAgentMailboxKindBlocked, SubAgentMailboxKindDecisionRequired:
 		if msg.ReportOnly {
 			// Same report-only rule: kind=blocked/decision_required on a
@@ -95,8 +113,9 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 		if settledOutcome {
 			break
 		}
-		rec.State = string(SubAgentStateWaitingMain)
+		rec.State = string(SubAgentStateWaitingOwner)
 		rec.ResumePolicy = taskResumePolicyNotify
+		rec.PendingJobIDs = nil
 	case SubAgentMailboxKindProgress:
 		// A registration written before startRuntime records the runtime's
 		// default idle state. Real progress is authoritative: promote it (and

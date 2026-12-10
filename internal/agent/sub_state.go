@@ -49,6 +49,21 @@ func (s *SubAgent) TaskID() string {
 	return s.taskID
 }
 
+// Attempt returns the durable task attempt this runtime executes.
+func (s *SubAgent) Attempt() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.taskAttempt.Load()
+}
+
+func (s *SubAgent) setAttempt(attempt uint64) {
+	if s == nil || attempt == 0 {
+		return
+	}
+	s.taskAttempt.Store(attempt)
+}
+
 func (s *SubAgent) AgentDefName() string {
 	return s.agentDefName
 }
@@ -133,6 +148,14 @@ func (s *SubAgent) setPendingCompleteIntent(result *AgentResult) {
 
 func (s *SubAgent) clearPendingCompleteIntent() {
 	s.runtimeState.clearPendingComplete()
+}
+
+func (s *SubAgent) setPendingJobIDs(ids []string) {
+	s.runtimeState.setPendingJobIDs(ids)
+}
+
+func (s *SubAgent) pendingJobIDsSnapshot() []string {
+	return s.runtimeState.pendingJobIDsSnapshot()
 }
 
 func deferredCompleteResult(count int) string {

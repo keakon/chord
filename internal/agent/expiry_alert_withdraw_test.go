@@ -48,7 +48,7 @@ func TestParkedExpirySettleBackoffWithdrawsPreparedAlert(t *testing.T) {
 		AgentDefName:     "worker",
 		LatestInstanceID: instanceID,
 		InstanceHistory:  []string{instanceID},
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		RuntimeParked:    true,
 		Attempt:          1,
 		LastUpdatedTurn:  1,
@@ -62,16 +62,16 @@ func TestParkedExpirySettleBackoffWithdrawsPreparedAlert(t *testing.T) {
 	if err := a.persistTaskRegistry(); err != nil {
 		t.Fatalf("persistTaskRegistry: %v", err)
 	}
-	reason := waitingMainExpiryClosedReasonPrefix + " (no reply within the wait limit)"
+	reason := waitingOwnerExpiryClosedReasonPrefix + " (no reply within the wait limit)"
 	// The guard stands in for a revival landing between the sweep's collection
 	// pass and the guarded settle: the parked wait is no longer expired, so the
 	// guarded settle must back off.
-	committed := a.settleExpiredParkedWaitingMainTask(taskID, expired, reason, func(*DurableTaskRecord) bool { return false })
+	committed := a.settleExpiredParkedWaitingOwnerTask(taskID, expired, reason, func(*DurableTaskRecord) bool { return false })
 	if committed {
 		t.Fatal("guarded expiry settle committed against a backing-off guard")
 	}
-	if rec := a.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateWaitingMain) || !rec.RuntimeParked {
-		t.Fatalf("record after backed-off settle = %#v, want untouched parked waiting_main", rec)
+	if rec := a.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateWaitingOwner) || !rec.RuntimeParked {
+		t.Fatalf("record after backed-off settle = %#v, want untouched parked waiting_owner", rec)
 	}
 	if got := countMailboxLogEntries(t, sessionDir); got != 0 {
 		t.Fatalf("prepared expiry alert survived the backoff in the mailbox log (%d entries); a restore would replay a wait that never expired", got)
@@ -92,8 +92,8 @@ func TestParkedExpirySettleBackoffWithdrawsPreparedAlert(t *testing.T) {
 	if alerts := restoredRiskAlertsForTask(restored, taskID); len(alerts) != 0 {
 		t.Fatalf("restore replayed a withdrawn expiry alert: %#v", alerts)
 	}
-	if rec := restored.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateWaitingMain) || !rec.RuntimeParked {
-		t.Fatalf("restored record = %#v, want untouched parked waiting_main", rec)
+	if rec := restored.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateWaitingOwner) || !rec.RuntimeParked {
+		t.Fatalf("restored record = %#v, want untouched parked waiting_owner", rec)
 	}
 }
 
@@ -140,7 +140,7 @@ func TestParkedExpiryAppendFailureKeepsExistingMailboxRows(t *testing.T) {
 		AgentDefName:      "worker",
 		LatestInstanceID:  instanceID,
 		InstanceHistory:   []string{instanceID},
-		State:             string(SubAgentStateWaitingMain),
+		State:             string(SubAgentStateWaitingOwner),
 		RuntimeParked:     true,
 		Attempt:           1,
 		LifecycleRevision: 1,
@@ -152,13 +152,13 @@ func TestParkedExpiryAppendFailureKeepsExistingMailboxRows(t *testing.T) {
 	// The expiry reason carries bytes the JSON encoder rejects, so the alert's
 	// append fails after opening the existing log. The guard backs off the
 	// settle; the withdrawal must not truncate the earlier row.
-	badReason := waitingMainExpiryClosedReasonPrefix + string([]byte{0xff})
-	committed := a.settleExpiredParkedWaitingMainTask(taskID, a.taskRecordByTaskID(taskID), badReason, func(*DurableTaskRecord) bool { return false })
+	badReason := waitingOwnerExpiryClosedReasonPrefix + string([]byte{0xff})
+	committed := a.settleExpiredParkedWaitingOwnerTask(taskID, a.taskRecordByTaskID(taskID), badReason, func(*DurableTaskRecord) bool { return false })
 	if committed {
 		t.Fatal("guarded expiry settle committed against a backing-off guard")
 	}
-	if rec := a.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateWaitingMain) || !rec.RuntimeParked {
-		t.Fatalf("record after backed-off settle = %#v, want untouched parked waiting_main", rec)
+	if rec := a.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateWaitingOwner) || !rec.RuntimeParked {
+		t.Fatalf("record after backed-off settle = %#v, want untouched parked waiting_owner", rec)
 	}
 	rows, err := loadSubAgentMailboxMessages(sessionDir)
 	if err != nil {
@@ -176,7 +176,7 @@ func TestParkedExpiryAppendFailureKeepsExistingMailboxRows(t *testing.T) {
 // live half of the phantom-expiry bug: the expiry sweep's live branch persists
 // the alert and then commits Cancelled through the close-requested handler,
 // but a conflicting durable settlement (the task actually completed while its
-// stale live runtime still reported waiting_main) makes that commit lose. The
+// stale live runtime still reported waiting_owner) makes that commit lose. The
 // prepared alert must be withdrawn instead of lingering for a crash restart to
 // replay against the completed task.
 func TestLiveExpiryConflictWithCompletedSettlementWithdrawsPreparedAlert(t *testing.T) {
@@ -188,8 +188,8 @@ func TestLiveExpiryConflictWithCompletedSettlementWithdrawsPreparedAlert(t *test
 	}
 	const taskID = "task-expiry-live-conflict"
 	sub := newControllableTestSubAgent(t, a, taskID)
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	// Backdate the wall-clock wait-since anchor so the sweep reliably sees the
 	// wait as expired without sleeping.
 	sub.runtimeState.stateChangedAt = time.Now().Add(-time.Minute)
@@ -217,7 +217,7 @@ func TestLiveExpiryConflictWithCompletedSettlementWithdrawsPreparedAlert(t *test
 	a.subs.settlements[taskAttemptKey{TaskID: taskID, Attempt: 1}] = cloneTaskSettlement(completed)
 	a.subs.mu.Unlock()
 
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 	a.sweepSubAgentLifecycle()
 
 	if rec := a.taskRecordByTaskID(taskID); rec == nil || rec.State != string(SubAgentStateCompleted) {
@@ -231,14 +231,14 @@ func TestLiveExpiryConflictWithCompletedSettlementWithdrawsPreparedAlert(t *test
 	}
 }
 
-// TestWaitingMainExpirySweepKeepsCloseoutWhenRegistryWriteDegraded drives the
+// TestWaitingOwnerExpirySweepKeepsCloseoutWhenRegistryWriteDegraded drives the
 // S4 fix through the live sweep branch: commitTerminalTaskFrom commits the
 // Cancelled terminal state and only then fails the durable tasks.json write.
 // The sweep must treat that as a committed expiry (run the closeout and keep
 // the prepared alert) instead of a backoff (which would withdraw the alert and
 // skip requests/children/external-event closeout for a task that is already
 // Cancelled), and a later sweep must not commit the same attempt again.
-func TestWaitingMainExpirySweepKeepsCloseoutWhenRegistryWriteDegraded(t *testing.T) {
+func TestWaitingOwnerExpirySweepKeepsCloseoutWhenRegistryWriteDegraded(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
@@ -248,16 +248,16 @@ func TestWaitingMainExpirySweepKeepsCloseoutWhenRegistryWriteDegraded(t *testing
 	const taskID = "task-expiry-sweep-degraded"
 	sub := newControllableTestSubAgent(t, a, taskID)
 	sub.agentDefName = "worker"
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	sub.runtimeState.stateChangedAt = time.Now().Add(-time.Minute)
 	a.subs.mu.Lock()
 	if rec := a.subs.taskRecords[taskID]; rec != nil {
-		rec.State = string(SubAgentStateWaitingMain)
+		rec.State = string(SubAgentStateWaitingOwner)
 		rec.UpdatedAt = time.Now().Add(-time.Minute)
 	}
 	a.subs.mu.Unlock()
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 
 	restore := barrierTaskRegistryWrite(t, a.sessionDir)
 	a.sweepSubAgentLifecycle()

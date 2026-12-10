@@ -926,11 +926,11 @@ func TestProgressReminderConfigOptIn(t *testing.T) {
 // Orchestration load-time validation and project-merge semantics.
 //
 // New contract enforced by the loader:
-//   - waiting_main_max_wait_sec explicitly below waiting_main_min_wait_sec is
+//   - waiting_owner_max_wait_sec explicitly below waiting_owner_min_wait_sec is
 //     a configuration error and fails the load. Both values used to be
 //     silently coerced by the effective-value layer, hiding likely unit or
 //     meaning mistakes.
-//   - A single-sided waiting_main value or zero/negative scalars keep their
+//   - A single-sided waiting_owner value or zero/negative scalars keep their
 //     documented default-retaining semantics ("effective maximum is never
 //     below the effective minimum", "zero or negative retain the inherited or
 //     built-in default") and never fail the load.
@@ -943,12 +943,12 @@ func TestProgressReminderConfigOptIn(t *testing.T) {
 
 func TestLoadConfigRejectsOrchestrationWaitingMaxBelowMin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	writeTestFile(t, path, "orchestration:\n  waiting_main_min_wait_sec: 600\n  waiting_main_max_wait_sec: 300\n")
+	writeTestFile(t, path, "orchestration:\n  waiting_owner_min_wait_sec: 600\n  waiting_owner_max_wait_sec: 300\n")
 	_, err := LoadConfigFromPath(path)
 	if err == nil {
-		t.Fatal("LoadConfigFromPath: want error for inverted waiting_main clocks")
+		t.Fatal("LoadConfigFromPath: want error for inverted waiting_owner clocks")
 	}
-	for _, want := range []string{"waiting_main_max_wait_sec 300", "waiting_main_min_wait_sec 600"} {
+	for _, want := range []string{"waiting_owner_max_wait_sec 300", "waiting_owner_min_wait_sec 600"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("LoadConfigFromPath error = %q, want it mentioning %q", err, want)
 		}
@@ -957,10 +957,10 @@ func TestLoadConfigRejectsOrchestrationWaitingMaxBelowMin(t *testing.T) {
 
 func TestResolvedConfigRejectsOrchestrationWaitingInversion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	writeTestFile(t, path, "orchestration:\n  waiting_main_min_wait_sec: 600\n  waiting_main_max_wait_sec: 300\n")
+	writeTestFile(t, path, "orchestration:\n  waiting_owner_min_wait_sec: 600\n  waiting_owner_max_wait_sec: 300\n")
 	_, err := LoadResolvedConfig(path, "")
-	if err == nil || !strings.Contains(err.Error(), "waiting_main_max_wait_sec 300 is below waiting_main_min_wait_sec 600") {
-		t.Fatalf("error = %v, want the waiting_main clock inversion report", err)
+	if err == nil || !strings.Contains(err.Error(), "waiting_owner_max_wait_sec 300 is below waiting_owner_min_wait_sec 600") {
+		t.Fatalf("error = %v, want the waiting_owner clock inversion report", err)
 	}
 }
 
@@ -968,8 +968,8 @@ func TestLoadConfigAllowsOrchestrationWaitingMaxAtOrAboveMin(t *testing.T) {
 	// Equal clocks are coherent (guarded and unconditional expiry share one
 	// bound); min below max is the normal arrangement. Neither may fail.
 	for _, body := range []string{
-		"orchestration:\n  waiting_main_min_wait_sec: 600\n  waiting_main_max_wait_sec: 600\n",
-		"orchestration:\n  waiting_main_min_wait_sec: 300\n  waiting_main_max_wait_sec: 3600\n",
+		"orchestration:\n  waiting_owner_min_wait_sec: 600\n  waiting_owner_max_wait_sec: 600\n",
+		"orchestration:\n  waiting_owner_min_wait_sec: 300\n  waiting_owner_max_wait_sec: 3600\n",
 	} {
 		path := filepath.Join(t.TempDir(), "config.yaml")
 		writeTestFile(t, path, body)
@@ -977,19 +977,19 @@ func TestLoadConfigAllowsOrchestrationWaitingMaxAtOrAboveMin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadConfigFromPath(%q): %v", body, err)
 		}
-		if cfg.Orchestration.WaitingMainMinWaitSec <= 0 || cfg.Orchestration.WaitingMainMaxWaitSec < cfg.Orchestration.WaitingMainMinWaitSec {
-			t.Fatalf("loaded clocks = min %d max %d for %q, want both kept with max >= min", cfg.Orchestration.WaitingMainMinWaitSec, cfg.Orchestration.WaitingMainMaxWaitSec, body)
+		if cfg.Orchestration.WaitingOwnerMinWaitSec <= 0 || cfg.Orchestration.WaitingOwnerMaxWaitSec < cfg.Orchestration.WaitingOwnerMinWaitSec {
+			t.Fatalf("loaded clocks = min %d max %d for %q, want both kept with max >= min", cfg.Orchestration.WaitingOwnerMinWaitSec, cfg.Orchestration.WaitingOwnerMaxWaitSec, body)
 		}
 	}
 }
 
 func TestLoadConfigOrchestrationZeroAndSingleSidedValuesKeepDocumentedSemantics(t *testing.T) {
 	// Zero or negative scalars keep the built-in default, and a single-sided
-	// waiting_main value relies on the documented fallback where the effective
+	// waiting_owner value relies on the documented fallback where the effective
 	// maximum is never below the effective minimum (an explicit minimum above
 	// the default maximum raises the effective maximum to match). None of
 	// these may fail the load or be rewritten.
-	body := "orchestration:\n  max_live_runtimes: 0\n  max_borrowed_runtimes: -1\n  max_bypass_runtimes: 0\n  waiting_main_min_wait_sec: 7200\n"
+	body := "orchestration:\n  max_live_runtimes: 0\n  max_borrowed_runtimes: -1\n  max_bypass_runtimes: 0\n  waiting_owner_min_wait_sec: 7200\n"
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeTestFile(t, path, body)
 	cfg, err := LoadConfigFromPath(path)
@@ -1005,11 +1005,11 @@ func TestLoadConfigOrchestrationZeroAndSingleSidedValuesKeepDocumentedSemantics(
 	if got := cfg.Orchestration.EffectiveMaxBypassRuntimes(); got != DefaultMaxBypassRuntimes {
 		t.Fatalf("EffectiveMaxBypassRuntimes = %d, want default %d", got, DefaultMaxBypassRuntimes)
 	}
-	if got, want := cfg.Orchestration.EffectiveWaitingMainMinWait().Seconds(), float64(7200); got != want {
-		t.Fatalf("EffectiveWaitingMainMinWait = %v, want %v", got, want)
+	if got, want := cfg.Orchestration.EffectiveWaitingOwnerMinWait().Seconds(), float64(7200); got != want {
+		t.Fatalf("EffectiveWaitingOwnerMinWait = %v, want %v", got, want)
 	}
-	if got, want := cfg.Orchestration.EffectiveWaitingMainMaxWait().Seconds(), float64(7200); got != want {
-		t.Fatalf("EffectiveWaitingMainMaxWait = %v, want %v (effective max never below min)", got, want)
+	if got, want := cfg.Orchestration.EffectiveWaitingOwnerMaxWait().Seconds(), float64(7200); got != want {
+		t.Fatalf("EffectiveWaitingOwnerMaxWait = %v, want %v (effective max never below min)", got, want)
 	}
 }
 
@@ -1019,9 +1019,9 @@ func TestLoadConfigOrchestrationZeroAndSingleSidedValuesKeepDocumentedSemantics(
 func TestMergeProjectConfigOrchestrationZeroDoesNotClobberGlobalScalar(t *testing.T) {
 	global := DefaultConfig()
 	global.Orchestration.MaxLiveRuntimes = 8
-	global.Orchestration.WaitingMainMaxWaitSec = 1800
+	global.Orchestration.WaitingOwnerMaxWaitSec = 1800
 	projectPath := filepath.Join(t.TempDir(), ".chord", "config.yaml")
-	writeTestFile(t, projectPath, "orchestration:\n  max_live_runtimes: 0\n  waiting_main_max_wait_sec: 0\n")
+	writeTestFile(t, projectPath, "orchestration:\n  max_live_runtimes: 0\n  waiting_owner_max_wait_sec: 0\n")
 
 	_, merged, err := MergeProjectConfig(global, projectPath)
 	if err != nil {
@@ -1033,8 +1033,8 @@ func TestMergeProjectConfigOrchestrationZeroDoesNotClobberGlobalScalar(t *testin
 	if got := merged.Orchestration.EffectiveMaxLiveRuntimes(); got != 8 {
 		t.Fatalf("EffectiveMaxLiveRuntimes = %d, want inherited 8", got)
 	}
-	if got := merged.Orchestration.WaitingMainMaxWaitSec; got != 1800 {
-		t.Fatalf("merged waiting_main_max_wait_sec = %d, want the inherited global 1800", got)
+	if got := merged.Orchestration.WaitingOwnerMaxWaitSec; got != 1800 {
+		t.Fatalf("merged waiting_owner_max_wait_sec = %d, want the inherited global 1800", got)
 	}
 }
 
@@ -1080,18 +1080,18 @@ func TestMergeProjectConfigOrchestrationWaitingClockPairFails(t *testing.T) {
 	// and must fail the merge (like malformed project YAML) instead of being
 	// silently clamped.
 	projectPath := filepath.Join(t.TempDir(), ".chord", "config.yaml")
-	writeTestFile(t, projectPath, "orchestration:\n  waiting_main_min_wait_sec: 600\n  waiting_main_max_wait_sec: 300\n")
+	writeTestFile(t, projectPath, "orchestration:\n  waiting_owner_min_wait_sec: 600\n  waiting_owner_max_wait_sec: 300\n")
 	_, _, err := MergeProjectConfig(DefaultConfig(), projectPath)
-	if err == nil || !strings.Contains(err.Error(), "waiting_main_max_wait_sec 300 is below waiting_main_min_wait_sec 600") {
-		t.Fatalf("MergeProjectConfig(inverted pair) error = %v, want the waiting_main clock inversion error", err)
+	if err == nil || !strings.Contains(err.Error(), "waiting_owner_max_wait_sec 300 is below waiting_owner_min_wait_sec 600") {
+		t.Fatalf("MergeProjectConfig(inverted pair) error = %v, want the waiting_owner clock inversion error", err)
 	}
 
 	// The inversion can also materialize only after merging, when the project
 	// lowers the maximum below an explicit global minimum.
 	global := DefaultConfig()
-	global.Orchestration.WaitingMainMinWaitSec = 600
+	global.Orchestration.WaitingOwnerMinWaitSec = 600
 	projectPath = filepath.Join(t.TempDir(), ".chord", "config.yaml")
-	writeTestFile(t, projectPath, "orchestration:\n  waiting_main_max_wait_sec: 300\n")
+	writeTestFile(t, projectPath, "orchestration:\n  waiting_owner_max_wait_sec: 300\n")
 	if _, _, err := MergeProjectConfig(global, projectPath); err == nil {
 		t.Fatal("MergeProjectConfig(project max below global min) error = nil, want inversion error")
 	}
@@ -1099,12 +1099,12 @@ func TestMergeProjectConfigOrchestrationWaitingClockPairFails(t *testing.T) {
 	// The valid direction — a project raising the maximum above the global
 	// minimum — keeps applying.
 	projectPath = filepath.Join(t.TempDir(), ".chord", "config.yaml")
-	writeTestFile(t, projectPath, "orchestration:\n  waiting_main_max_wait_sec: 3600\n")
+	writeTestFile(t, projectPath, "orchestration:\n  waiting_owner_max_wait_sec: 3600\n")
 	_, merged, err := MergeProjectConfig(global, projectPath)
 	if err != nil {
 		t.Fatalf("MergeProjectConfig(valid max): %v", err)
 	}
-	if got := merged.Orchestration.WaitingMainMaxWaitSec; got != 3600 {
-		t.Fatalf("merged waiting_main_max_wait_sec = %d, want 3600", got)
+	if got := merged.Orchestration.WaitingOwnerMaxWaitSec; got != 3600 {
+		t.Fatalf("merged waiting_owner_max_wait_sec = %d, want 3600", got)
 	}
 }

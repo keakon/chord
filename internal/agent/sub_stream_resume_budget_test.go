@@ -11,11 +11,11 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-// TestSubAgentStreamResumesDoNotSpendTheTerminalNudge pins the split between
-// two budgets that used to share one counter. A transport interruption is not a
+// TestSubAgentStreamResumesDoNotSpendIdleNudges pins the split between two
+// budgets that used to share one counter. A transport interruption is not a
 // model that refuses to finish, so riding out a flaky gateway must not consume
-// the single wrap-up nudge reserved for a reply that stopped at plain text.
-func TestSubAgentStreamResumesDoNotSpendTheTerminalNudge(t *testing.T) {
+// the bounded idle prompts reserved for a reply that stopped at plain text.
+func TestSubAgentStreamResumesDoNotSpendIdleNudges(t *testing.T) {
 	t.Parallel()
 	_, sub := newMixedBatchTestSubAgent(t)
 	if sub.turn == nil {
@@ -24,19 +24,15 @@ func TestSubAgentStreamResumesDoNotSpendTheTerminalNudge(t *testing.T) {
 
 	cause := &llm.InterruptedResponseError{StopReason: "interrupted"}
 	for round := 1; round <= maxSubAgentStreamResumes; round++ {
-		if !sub.recoverTerminalResponse("resume", cause) {
+		if !sub.recoverTransportResponse("resume", cause) {
 			t.Fatalf("resume %d refused, want it inside the stream-resume budget of %d", round, maxSubAgentStreamResumes)
 		}
 	}
-	if sub.recoverTerminalResponse("resume", cause) {
+	if sub.recoverTransportResponse("resume", cause) {
 		t.Fatalf("resume %d accepted, want the stream-resume budget exhausted", maxSubAgentStreamResumes+1)
 	}
-	if sub.turn.SubAgentTerminalRecoveryCount != 0 {
-		t.Fatalf("terminal nudge budget spent = %d, want 0 (transport failures must not consume it)", sub.turn.SubAgentTerminalRecoveryCount)
-	}
-	// The wrap-up nudge is still available after all those transport resumes.
-	if !sub.recoverTerminalResponse("finish coordination", nil) {
-		t.Fatal("terminal nudge refused after stream resumes, want it still available")
+	if sub.turn.SubAgentIdleNudgeCount != 0 {
+		t.Fatalf("idle nudge budget spent = %d, want 0 (transport failures must not consume it)", sub.turn.SubAgentIdleNudgeCount)
 	}
 }
 
@@ -56,7 +52,7 @@ func TestSubAgentPreservesPartialWhenResumeBudgetIsSpent(t *testing.T) {
 	sub.turn.appendPartialText(streamed)
 
 	before := len(sub.ctxMgr.Snapshot())
-	if sub.recoverTerminalResponse("resume", &llm.InterruptedResponseError{StopReason: "interrupted"}) {
+	if sub.recoverTransportResponse("resume", &llm.InterruptedResponseError{StopReason: "interrupted"}) {
 		t.Fatal("resume accepted, want the budget to be exhausted for this test")
 	}
 	sub.preserveInterruptedPartial()
@@ -123,8 +119,8 @@ func TestSubAgentPreservesPartialOnEveryTransportInterruptionRound(t *testing.T)
 			if got := sub.turn.SubAgentStreamResumeCount; got != maxSubAgentStreamResumes {
 				t.Fatalf("stream resumes spent = %d, want the budget of %d fully spent", got, maxSubAgentStreamResumes)
 			}
-			if got := sub.turn.SubAgentTerminalRecoveryCount; got != 0 {
-				t.Fatalf("terminal nudge budget spent = %d, want 0", got)
+			if got := sub.turn.SubAgentIdleNudgeCount; got != 0 {
+				t.Fatalf("idle nudge budget spent = %d, want 0", got)
 			}
 		})
 	}

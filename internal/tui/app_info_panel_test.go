@@ -152,7 +152,7 @@ func TestInfoPanelAgentSummaryIncludesMainAndTracksItsActivity(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.subAgents = []agent.SubAgentInfo{
 		{InstanceID: "running-worker", State: string(agent.SubAgentStateRunning)},
-		{InstanceID: "waiting-worker", State: string(agent.SubAgentStateWaitingMain)},
+		{InstanceID: "waiting-worker", State: string(agent.SubAgentStateWaitingOwner)},
 	}
 	m := NewModelWithSize(backend, 140, 24)
 	m.activities[identity.MainAgentID] = agent.AgentActivityEvent{AgentID: identity.MainAgentID, Type: agent.ActivityExecuting}
@@ -354,7 +354,7 @@ func TestClickBlockErrorFocusesForCopy(t *testing.T) {
 
 func TestClickInfoPanelWaitingAgentAndCollapse(t *testing.T) {
 	backend := newInfoPanelAgent()
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "worker", State: "waiting_main", TaskDesc: "Migration"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "worker", State: "waiting_owner", TaskDesc: "Migration"}}
 	m := NewModelWithSize(backend, 160, 60)
 	m.refreshSidebar()
 	m.layout = m.generateLayout(m.width, m.height)
@@ -384,7 +384,7 @@ func TestClickInfoPanelWaitingAgentAndCollapse(t *testing.T) {
 func TestSubAgentDisplayInvalidationOnlyRefreshesCurrentSnapshot(t *testing.T) {
 	backend := newInfoPanelAgent()
 	m := NewModel(backend)
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_main"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_owner"}}
 	m.refreshSidebar()
 	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "current", State: "running"}}
 	beforeBlocks := len(m.viewport.blocks)
@@ -405,7 +405,7 @@ func TestSubAgentDisplayInvalidationOnlyRefreshesCurrentSnapshot(t *testing.T) {
 func TestSessionRestoreRefreshesAgentsSnapshot(t *testing.T) {
 	backend := newInfoPanelAgent()
 	m := NewModel(backend)
-	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_main", TaskDesc: "old task"}}
+	backend.subAgents = []agent.SubAgentInfo{{InstanceID: "old", State: "waiting_owner", TaskDesc: "old task"}}
 	m.refreshSidebar()
 	backend.subAgents = []agent.SubAgentInfo{{
 		InstanceID:                         "restored",

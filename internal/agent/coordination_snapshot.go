@@ -96,7 +96,7 @@ func isRelevantCoordinationTask(rec *DurableTaskRecord, currentTurn uint64) bool
 		return false
 	}
 	switch SubAgentState(strings.TrimSpace(rec.State)) {
-	case SubAgentStateWaitingMain, SubAgentStateWaitingDescendant:
+	case SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant:
 		return true
 	}
 	if strings.TrimSpace(rec.SuspectedStallReason) != "" {
@@ -300,7 +300,7 @@ func (a *MainAgent) updateSubAgentStallMarkers() {
 		reason := ""
 		if rt := a.subs.runtimeLocked(rec.LatestInstanceID); rt != nil {
 			switch rt.State() {
-			case SubAgentStateWaitingMain:
+			case SubAgentStateWaitingOwner:
 				reason = ""
 			case SubAgentStateWaitingDescendant:
 				if len(a.outstandingJoinChildTaskIDsLocked(rt.TaskID())) == 0 && now.Sub(rt.StateChangedAt()) > coordinationSnapshotStallAfter {

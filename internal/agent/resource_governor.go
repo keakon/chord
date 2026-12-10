@@ -126,14 +126,14 @@ func effectiveOrchestrationConfig(globalCfg, projectCfg *config.Config) config.O
 	if override.MaxBypassRuntimes > 0 {
 		out.MaxBypassRuntimes = override.MaxBypassRuntimes
 	}
-	if override.WaitingMainExpiryTurns > 0 {
-		out.WaitingMainExpiryTurns = override.WaitingMainExpiryTurns
+	if override.WaitingOwnerExpiryTurns > 0 {
+		out.WaitingOwnerExpiryTurns = override.WaitingOwnerExpiryTurns
 	}
-	if override.WaitingMainMinWaitSec > 0 {
-		out.WaitingMainMinWaitSec = override.WaitingMainMinWaitSec
+	if override.WaitingOwnerMinWaitSec > 0 {
+		out.WaitingOwnerMinWaitSec = override.WaitingOwnerMinWaitSec
 	}
-	if override.WaitingMainMaxWaitSec > 0 {
-		out.WaitingMainMaxWaitSec = override.WaitingMainMaxWaitSec
+	if override.WaitingOwnerMaxWaitSec > 0 {
+		out.WaitingOwnerMaxWaitSec = override.WaitingOwnerMaxWaitSec
 	}
 	if override.MaxActiveLLMRequests > 0 {
 		out.MaxActiveLLMRequests = override.MaxActiveLLMRequests

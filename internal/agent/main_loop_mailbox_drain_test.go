@@ -20,7 +20,7 @@ func TestDrainRunnableMailboxWorkDeliversProgressOnlyOwnedQueue(t *testing.T) {
 		TaskID:           ownerTaskID,
 		AgentDefName:     "worker",
 		TaskDesc:         "owner parked while a progress update waits",
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		ResumePolicy:     taskResumePolicyNotify,
 		LatestInstanceID: ownerInstanceID,
 		InstanceHistory:  []string{ownerInstanceID},

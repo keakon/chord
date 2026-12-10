@@ -462,7 +462,7 @@ func TestSidebarOrdersRunningAgentBeforeCompleted(t *testing.T) {
 	sidebar := NewSidebar(uitheme.Default())
 	sidebar.Update([]agent.SubAgentInfo{
 		{InstanceID: "agent-done", State: "completed"},
-		{InstanceID: "agent-wait", State: "waiting_main"},
+		{InstanceID: "agent-wait", State: "waiting_owner"},
 		{InstanceID: "agent-run", State: "running"},
 	}, "main", "builder")
 
@@ -504,7 +504,7 @@ func TestSidebarOrdersClarificationCancelAsCompleted(t *testing.T) {
 			State:                              string(agent.SubAgentStateCancelled),
 			CompletedBeforeClarificationCancel: true,
 		},
-		{InstanceID: "agent-waiting", State: string(agent.SubAgentStateWaitingMain)},
+		{InstanceID: "agent-waiting", State: string(agent.SubAgentStateWaitingOwner)},
 	}, "main", "builder")
 
 	ids := sidebar.AgentIDs()
@@ -521,7 +521,7 @@ func TestStatusIndicatorCoversEveryProducibleStatus(t *testing.T) {
 		want   string
 	}{
 		{string(agent.SubAgentStateRunning), "○"},
-		{string(agent.SubAgentStateWaitingMain), "?"},
+		{string(agent.SubAgentStateWaitingOwner), "?"},
 		{string(agent.SubAgentStateWaitingDescendant), "⇣"},
 		{subAgentStatusDone, "✓"},
 		{string(agent.SubAgentStateCompleted), "✓"},
@@ -545,7 +545,7 @@ func TestSidebarStatusPriorityOrdersEveryProducibleStatus(t *testing.T) {
 	// other terminal states instead of floating above running workers.
 	ascending := []string{
 		string(agent.SubAgentStateRunning),
-		string(agent.SubAgentStateWaitingMain),
+		string(agent.SubAgentStateWaitingOwner),
 		string(agent.SubAgentStateWaitingDescendant),
 		string(agent.SubAgentStateIdle),
 		string(agent.SubAgentStateCompleted),

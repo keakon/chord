@@ -15,6 +15,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Breaking Changes
 
+- The `waiting_main` SubAgent state and `orchestration.waiting_main_*` settings are renamed to `waiting_owner` and `orchestration.waiting_owner_*`. A delegated task waits for its direct owner, which may itself be a SubAgent rather than main; update scripts and configuration that match the old state name or keys.
 - `present` no longer blocks `.chord/` files by default. They follow the same path rules as other files, so a matching wildcard allow can now permit delivery. Add a `present` deny rule for `.chord/**` after broader allows to keep that directory blocked.
 - The default role-switch key changes from `Alt+R` to `Tab`. In Insert mode, slash-command completion and an open `@`-mention picker take precedence; Tab closes the mention picker when it has no candidates. Set `keymap.switch_role: ["alt+r"]` to keep the previous binding.
 - Takeover requires the source and target to use the same transfer protocol. Finish pending transfers before upgrading Chord and the gateway together, and restart old Chord processes before starting another transfer. Custom integrations must pass `--gateway-checkpoint-id` and wait for the [activation acknowledgement](./docs/headless.md#gateway-managed-session-transfers) before opening the route.
@@ -81,6 +82,8 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Fixes
 
 - `on_wait_question` hooks run again when an agent starts waiting for answers to its questions. The hook data lists each pending question's `question_id`, `header`, `question`, option labels, and `multiple`.
+- SubAgents stay waiting while their own background jobs are active and resume with the result, instead of being stopped for not calling a coordination tool.
+- Cancelling a delegated task now stops the background jobs started by that task and its descendants instead of leaving them running. Their terminal results stay durable for the task's next legal activation or later audit, and jobs owned by unrelated sibling tasks keep running.
 - Reasoning headings that mix CJK and Latin text now keep inline emphasis intact and split into separate paragraphs as soon as the next streamed heading is recognizable.
 - Codex WebSocket requests reconnect when the peer is known to have closed the idle connection or explicitly refuses a request because the connection expired. If a submitted request loses its response and its outcome is unknown, Chord reports the error without resending it or switching to HTTP.
 - SubAgents keep retrying when the model server is temporarily unreachable. Connection attempts and scheduled retry waits no longer trigger a false stall, and a cancelled silent request can resume without manual input.

@@ -38,6 +38,7 @@ func buildToolExecContext(
 	tc message.ToolCall,
 	agentID string,
 	taskID string,
+	taskAttempt uint64,
 	sessionDir string,
 	eventSender tools.EventSender,
 	jobAccess tools.JobAccess,
@@ -45,6 +46,7 @@ func buildToolExecContext(
 ) context.Context {
 	agentCtx := tools.WithAgentID(ctx, agentID)
 	agentCtx = tools.WithTaskID(agentCtx, taskID)
+	agentCtx = tools.WithTaskAttempt(agentCtx, taskAttempt)
 	agentCtx = tools.WithEventSender(agentCtx, eventSender)
 	agentCtx = tools.WithSessionDir(agentCtx, sessionDir)
 	agentCtx = tools.WithJobAccess(agentCtx, jobAccess)

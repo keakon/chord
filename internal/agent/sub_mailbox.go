@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keakon/golog/log"
+
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/privatefs"
 	"github.com/keakon/chord/internal/texttruncate"
@@ -106,10 +108,18 @@ type CompletionWorktree struct {
 }
 
 type SubAgentMailboxMessage struct {
-	MessageID      string                  `json:"message_id"`
-	AgentID        string                  `json:"agent_id"`
-	TaskID         string                  `json:"task_id"`
-	Attempt        uint64                  `json:"attempt,omitzero"`
+	MessageID string `json:"message_id"`
+	AgentID   string `json:"agent_id"`
+	TaskID    string `json:"task_id"`
+	Attempt   uint64 `json:"attempt,omitzero"`
+	// BackgroundID names the detached background job whose completion this row
+	// carries. Recovery uses it to prove a pending job wait already has a
+	// durable result row instead of treating the job ID as a lost result.
+	BackgroundID string `json:"background_id,omitempty"`
+	// RetainForOwner marks a parent-cancelled job result kept for its original
+	// task. A terminal owner must not receive it as a wake or forward it to
+	// main; the row stays queued until that task is legally activated again.
+	RetainForOwner bool                    `json:"retain_for_owner,omitzero"`
 	OwnerAgentID   string                  `json:"owner_agent_id,omitempty"`
 	OwnerTaskID    string                  `json:"owner_task_id,omitempty"`
 	InReplyTo      string                  `json:"in_reply_to,omitempty"`
@@ -141,6 +151,10 @@ type SubAgentMailboxMessage struct {
 	ReportOnly     bool `json:"report_only,omitzero"`
 	persistPending bool `json:"-"`
 	persistFailure error
+	// persistFailureRetry marks persistFailure as an uncertain append whose
+	// outcome may be reconciled against the durable log (a complete same-key
+	// row is success). A failure assigned by a caller stays fatal.
+	persistFailureRetry bool
 	// rollbackAppendOffset records where the last persist of this message
 	// appended its mailbox.jsonl line (-1 when none or unknown), so a guarded
 	// settlement that decides the message must not survive can roll the line
@@ -513,6 +527,10 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 		_ = f.Close()
 		return fmt.Errorf("append mailbox ack: %w", err)
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync mailbox ack log: %w", err)
+	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close mailbox ack log: %w", err)
 	}
@@ -524,6 +542,14 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 		a.subAgentMailboxConsumed[record.MessageID] = struct{}{}
 		a.subAgentMailboxIDsMu.Unlock()
 		a.orchestrationMetrics.recordMailboxAck(record.MessageID)
+		// The outbox row is durable evidence until the mailbox row it backs is
+		// durably consumed; only now may it be removed. The stable MessageID
+		// carries the job id, so no extra lookup is needed.
+		if jobID := strings.TrimPrefix(record.MessageID, tools.JobResultMessageIDPrefix); jobID != record.MessageID && jobID != "" {
+			if err := tools.MarkJobResultConsumed(sessionDir, jobID); err != nil {
+				log.Warnf("failed to remove consumed job result outbox message_id=%v error=%v", record.MessageID, err)
+			}
+		}
 	}
 	return nil
 }

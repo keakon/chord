@@ -248,21 +248,21 @@ func TestHandleAgentErrorPersistsRiskAlertMailboxBeforeTerminalCommit(t *testing
 	}
 }
 
-// TestWaitingMainExpiryPersistsRiskAlertMailboxBeforeTerminalCommit pins the
-// same durable ordering for the live-worker branch of the WaitingMain expiry
+// TestWaitingOwnerExpiryPersistsRiskAlertMailboxBeforeTerminalCommit pins the
+// same durable ordering for the live-worker branch of the WaitingOwner expiry
 // sweep: the sweep must persist the expiry risk_alert mailbox before its
 // terminal Cancelled commit, so the owner notification cannot be lost to a
 // crash between the commit and the queued mailbox delivery.
-func TestWaitingMainExpiryPersistsRiskAlertMailboxBeforeTerminalCommit(t *testing.T) {
+func TestWaitingOwnerExpiryPersistsRiskAlertMailboxBeforeTerminalCommit(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	if err := os.MkdirAll(filepath.Join(a.sessionDir, "subagents"), 0o755); err != nil {
 		t.Fatalf("MkdirAll(subagents): %v", err)
 	}
 	sub := newControllableTestSubAgent(t, a, "adhoc-expiry-durable")
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 	a.mailboxDeliveryPaused.Store(true) // keep the expiry mailbox out of a live turn
 
 	a.sweepSubAgentLifecycle()

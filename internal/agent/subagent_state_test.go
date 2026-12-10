@@ -16,7 +16,7 @@ func TestValidateSubAgentStateTransition(t *testing.T) {
 		{name: "initial completed", to: SubAgentStateCompleted, want: true},
 		{name: "initial empty rejected", to: SubAgentState("")},
 		{name: "initial unknown rejected", to: SubAgentState("unknown-state")},
-		{name: "waiting resumes", from: SubAgentStateWaitingMain, to: SubAgentStateRunning, want: true},
+		{name: "waiting resumes", from: SubAgentStateWaitingOwner, to: SubAgentStateRunning, want: true},
 		{name: "waiting descendant completes", from: SubAgentStateWaitingDescendant, to: SubAgentStateCompleted, want: true},
 		{name: "completed does not revive without an explicit reset", from: SubAgentStateCompleted, to: SubAgentStateRunning, want: false},
 		{name: "failed idle reset is not an ordinary transition", from: SubAgentStateFailed, to: SubAgentStateIdle, want: false},
@@ -69,14 +69,14 @@ func TestSubAgentRuntimeStateNewAttemptGoesThroughIdle(t *testing.T) {
 // state.
 func TestSubAgentRuntimeStateSetFromOnlyTransitionsFromExpectedState(t *testing.T) {
 	var state subAgentRuntimeState
-	state.set(SubAgentStateWaitingMain, "waiting")
-	if ok := state.setFrom(SubAgentStateWaitingMain, SubAgentStateRunning, "resumed"); !ok {
+	state.set(SubAgentStateWaitingOwner, "waiting")
+	if ok := state.setFrom(SubAgentStateWaitingOwner, SubAgentStateRunning, "resumed"); !ok {
 		t.Fatal("setFrom from the expected state reported failure")
 	}
 	if got, _ := state.snapshot(); got != SubAgentStateRunning {
 		t.Fatalf("state after setFrom = %q, want running", got)
 	}
-	if ok := state.setFrom(SubAgentStateWaitingMain, SubAgentStateCancelled, "expired"); ok {
+	if ok := state.setFrom(SubAgentStateWaitingOwner, SubAgentStateCancelled, "expired"); ok {
 		t.Fatal("setFrom moved a runtime no longer in the expected state")
 	}
 	if got, _ := state.snapshot(); got != SubAgentStateRunning {
@@ -87,7 +87,7 @@ func TestSubAgentRuntimeStateSetFromOnlyTransitionsFromExpectedState(t *testing.
 func TestSubAgentRuntimeStateSetInvalidTransitionReturnsFalse(t *testing.T) {
 	var state subAgentRuntimeState
 	state.set(SubAgentStateCompleted, "done")
-	if ok := state.set(SubAgentStateWaitingMain, "regress"); ok {
+	if ok := state.set(SubAgentStateWaitingOwner, "regress"); ok {
 		t.Fatal("invalid terminal transition reported success")
 	}
 	got, summary := state.snapshot()
@@ -119,7 +119,7 @@ func TestSubAgentRejectedStateTransitionIsRecorded(t *testing.T) {
 	if got := a.OrchestrationStats().StateTransitionsRejected; got != 0 {
 		t.Fatalf("legal transitions recorded as rejected: %d", got)
 	}
-	sub.setState(SubAgentStateWaitingMain, "illegal regress")
+	sub.setState(SubAgentStateWaitingOwner, "illegal regress")
 	if got := a.OrchestrationStats().StateTransitionsRejected; got != 1 {
 		t.Fatalf("rejected transition count = %d, want 1", got)
 	}
@@ -133,7 +133,7 @@ func TestSubAgentRejectedStateTransitionIsRecorded(t *testing.T) {
 
 func TestSubAgentStateMachineRandomWalkInvariants(t *testing.T) {
 	states := []SubAgentState{
-		"", SubAgentStateRunning, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant,
+		"", SubAgentStateRunning, SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant,
 		SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled, SubAgentStateIdle,
 		SubAgentState("unknown-state"),
 	}

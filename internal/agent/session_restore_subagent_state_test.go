@@ -947,7 +947,7 @@ func TestMailboxReplyChainPersistsAcrossResume(t *testing.T) {
 	a.ctxMgr.Append(message.Message{Role: "user", Content: "resume worker conversation"})
 	sub := newControllableTestSubAgent(t, a, "adhoc-7")
 	sub.agentDefName = "restorer"
-	sub.setState(SubAgentStateWaitingMain, "need decision")
+	sub.setState(SubAgentStateWaitingOwner, "need decision")
 	if err := a.recoveryManager().PersistMessage(sub.instanceID, message.Message{Role: "user", Content: "Investigate issue"}); err != nil {
 		t.Fatalf("PersistMessage(sub): %v", err)
 	}
@@ -1512,7 +1512,7 @@ func TestRestoreSessionSynthesizesRiskAlertForFailedTaskWithLostMailbox(t *testi
 
 // TestRestoreSessionSynthesizesExpiryRiskAlertButNotForUserStop covers the
 // expiry branch of the crash-window synthesis and its discriminator: a task
-// cancelled by the WaitingMain expiry sweep loses its risk_alert to the window
+// cancelled by the WaitingOwner expiry sweep loses its risk_alert to the window
 // between the terminal Cancelled commit and the mailbox delivery and must be
 // re-notified after restart, while a task cancelled by a user stop (which never
 // queues a risk_alert before its terminal commit) must not gain a notification

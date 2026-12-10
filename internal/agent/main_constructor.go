@@ -112,7 +112,7 @@ func NewMainAgent(
 		pathLocator:             pathLocator,
 		subs:                    newSubAgentRegistry(),
 		governor:                governor,
-		waitingMainExpiry:       resolveWaitingMainExpiryPolicy(orchestrationCfg),
+		waitingOwnerExpiry:      resolveWaitingOwnerExpiryPolicy(orchestrationCfg),
 		sem:                     governor.runtimeSlots,
 		fileTrack:               filelock.NewFileTracker(),
 		fileBackups:             newFileBackupManager(sessionDir),

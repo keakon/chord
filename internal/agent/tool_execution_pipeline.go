@@ -44,6 +44,7 @@ type toolExecutionPipeline struct {
 	journalAgentID    string
 	eventAgentID      string
 	taskID            string
+	taskAttempt       uint64
 	sessionDir        string
 	registry          *tools.Registry
 	governor          *resourceGovernor
@@ -571,7 +572,7 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall,
 		execResult.walltimeTarget = p.captureWalltimeTarget()
 	}
 
-	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.sessionDir, p.eventSender, p.jobAccess, p.emit)
+	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.eventSender, p.jobAccess, p.emit)
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
 	}
@@ -832,7 +833,7 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	}
 	execResult.speculativeHooks = hooks
 
-	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.sessionDir, p.eventSender, p.jobAccess, p.emit)
+	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.eventSender, p.jobAccess, p.emit)
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
 	}

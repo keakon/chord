@@ -214,6 +214,7 @@ const (
 	eventSenderKey contextKey = iota
 	sessionDirKey
 	taskIDKey
+	taskAttemptKey
 	imageSinkKey
 	readObservationSinkKey
 	deleteAuditSinkKey
@@ -327,6 +328,25 @@ func TaskIDFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// WithTaskAttempt returns a new context that carries the current durable task
+// attempt. Zero means the caller has no task attempt (the main agent), which
+// keeps main-owned jobs out of SubAgent job waits.
+func WithTaskAttempt(ctx context.Context, attempt uint64) context.Context {
+	if attempt == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, taskAttemptKey, attempt)
+}
+
+// TaskAttemptFromContext extracts the durable task attempt from the context, or
+// zero when absent.
+func TaskAttemptFromContext(ctx context.Context) uint64 {
+	if v, ok := ctx.Value(taskAttemptKey).(uint64); ok {
+		return v
+	}
+	return 0
 }
 
 // WithEventSender returns a new context that carries the given event sender.

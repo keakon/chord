@@ -30,7 +30,7 @@ func TestLifecycleSweepCandidateStaysAliveForStrandedOwnedTerminalMailbox(t *tes
 	}
 
 	// All workers finished; the only residue is the child completion queued in
-	// the terminal owner's owned mailbox. No live runtime, no waiting_main, no
+	// the terminal owner's owned mailbox. No live runtime, no waiting_owner, no
 	// Running worker remains to fire an event on its own.
 	ownerInstanceID, ownerTaskID := "owner-terminal-1", "owner-terminal-task-1"
 	childInstanceID, childTaskID := "child-late-1", "child-late-task-1"
@@ -38,8 +38,8 @@ func TestLifecycleSweepCandidateStaysAliveForStrandedOwnedTerminalMailbox(t *tes
 	seedTerminalOwnerAndLateChild(a, ownerInstanceID, ownerTaskID, childInstanceID, childTaskID)
 	a.enqueueOwnedSubAgentMailbox(lateChildCompletion(ownerInstanceID, ownerTaskID, childInstanceID, childTaskID, messageID))
 
-	if a.waitingMainExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
-		t.Fatal("terminal task records must not be waiting_main expiry candidates")
+	if a.waitingOwnerExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
+		t.Fatal("terminal task records must not be waiting_owner expiry candidates")
 	}
 	if a.hasActiveSubAgentWork() {
 		t.Fatal("terminal parked task records must not count as active subagent work")

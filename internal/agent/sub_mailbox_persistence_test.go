@@ -280,7 +280,7 @@ func TestMailboxAckFailureRequeuesActiveMailbox(t *testing.T) {
 func TestNotifyAckFailureRequeuesOutstandingMailbox(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-1")
-	sub.setState(SubAgentStateWaitingMain, "need decision")
+	sub.setState(SubAgentStateWaitingOwner, "need decision")
 	msg := SubAgentMailboxMessage{
 		MessageID: "msg-1",
 		AgentID:   sub.instanceID,
@@ -302,8 +302,8 @@ func TestNotifyAckFailureRequeuesOutstandingMailbox(t *testing.T) {
 	if len(a.subAgentInbox.urgent) != 1 || a.subAgentInbox.urgent[0].MessageID != msg.MessageID {
 		t.Fatalf("urgent inbox = %#v, want outstanding mailbox restored", a.subAgentInbox.urgent)
 	}
-	if sub.State() != SubAgentStateWaitingMain {
-		t.Fatalf("sub.State() = %q, want waiting_main", sub.State())
+	if sub.State() != SubAgentStateWaitingOwner {
+		t.Fatalf("sub.State() = %q, want waiting_owner", sub.State())
 	}
 	if held, _ := sub.slotState(); held {
 		t.Fatal("worker retained slot after failed Notify")
@@ -313,7 +313,7 @@ func TestNotifyAckFailureRequeuesOutstandingMailbox(t *testing.T) {
 func TestNotifyDefersAckUntilPendingMailboxPersists(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-1")
-	sub.setState(SubAgentStateWaitingMain, "need decision")
+	sub.setState(SubAgentStateWaitingOwner, "need decision")
 	msg := SubAgentMailboxMessage{
 		MessageID:      "msg-1",
 		AgentID:        sub.instanceID,

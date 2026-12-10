@@ -407,7 +407,7 @@ func (s *SubAgent) canPark() bool {
 		return false
 	}
 	switch s.State() {
-	case SubAgentStateIdle, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant, SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled:
+	case SubAgentStateIdle, SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant, SubAgentStateWaitingJob, SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled:
 	default:
 		return false
 	}

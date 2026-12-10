@@ -21,7 +21,7 @@ func TestMCPMountRetainsHintPrefixAcrossRequests(t *testing.T) {
 			a.tools = tools.NewRegistry()
 			sealEmptyMCPMountBaseline(a)
 			a.tools.Register(anchoredManualMCPTool{name: "mcp_sample_lookup", description: "lookup"})
-			a.subs.taskRecords["task-1"] = &DurableTaskRecord{TaskID: "task-1", State: string(SubAgentStateWaitingMain)}
+			a.subs.taskRecords["task-1"] = &DurableTaskRecord{TaskID: "task-1", State: string(SubAgentStateWaitingOwner)}
 			source := []message.Message{{Role: message.RoleUser, Content: "first"}}
 			var previous []message.Message
 			for attempt := range 3 {

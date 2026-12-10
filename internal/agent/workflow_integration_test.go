@@ -726,7 +726,7 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 	if got := a.taskRecordByTaskID(taskID); got.Attempt != 1 || got.RuntimeParked {
 		t.Fatalf("resume replaced the interrupted attempt: %+v", got)
 	}
-	if !sub.setState(SubAgentStateWaitingMain, "Waiting for a reply") || !a.parkSubAgent(sub.instanceID) {
+	if !sub.setState(SubAgentStateWaitingOwner, "Waiting for a reply") || !a.parkSubAgent(sub.instanceID) {
 		t.Fatal("could not park the waiting worker")
 	}
 	dispatchWorkflowTestEvent(t, a, eventWorkflowTaskChanged)
@@ -736,7 +736,7 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 	if _, err := a.reactivateFocusedSubAgentForManualInput(sub, "Resuming the sample"); err == nil {
 		t.Error("reactivation accepted a worker removed by parking")
 	}
-	if got := a.taskRecordByTaskID(taskID); got.Attempt != 1 || !got.RuntimeParked || got.State != string(SubAgentStateWaitingMain) {
+	if got := a.taskRecordByTaskID(taskID); got.Attempt != 1 || !got.RuntimeParked || got.State != string(SubAgentStateWaitingOwner) {
 		t.Fatalf("stale runtime overwrote the parked attempt: %+v", got)
 	}
 	if got := a.runtimeGovernorSnapshot(); got.RuntimeInUse != 0 {
@@ -842,7 +842,7 @@ func TestWorkflowCancellationAfterRestoreWaitsForDetachedChild(t *testing.T) {
 		},
 		"ordinary-parent": {TaskID: "ordinary-parent", Attempt: 1, State: string(SubAgentStateCancelled)},
 		"ordinary-child": {
-			TaskID: "ordinary-child", Attempt: 1, State: string(SubAgentStateWaitingMain),
+			TaskID: "ordinary-child", Attempt: 1, State: string(SubAgentStateWaitingOwner),
 			OwnerTaskID: "ordinary-parent", OwnerAgentID: "worker-ordinary", Depth: 2, RuntimeParked: true,
 		},
 	})

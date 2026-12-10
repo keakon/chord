@@ -21,13 +21,24 @@ const (
 type JobFinishedPayload struct {
 	BackgroundID string
 	AgentID      string
-	SessionDir   string
-	Status       string
-	Message      string
+	// TaskID and TaskAttempt are the durable task attempt that created the
+	// job. They are the ownership identity a SubAgent wait reconciles against;
+	// AgentID is only the runtime instance that happened to start the job.
+	TaskID      string
+	TaskAttempt uint64
+	SessionDir  string
+	Status      string
+	Message     string
 	// UserStopped marks a job the operator stopped from the interface. The
 	// result still reaches the model's transcript, but the completion toast is
 	// suppressed: the operator already knows they stopped it.
 	UserStopped bool
+	// RetainForOwner keeps a parent-cancelled result in its task's durable
+	// retention instead of waking the cancelled task or forwarding to main.
+	RetainForOwner bool
+	// ParentCancelled marks a kill requested by the task's parent/owner, as
+	// opposed to a user stop, deadline, or session teardown.
+	ParentCancelled bool
 }
 
 func (p *JobFinishedPayload) EffectiveID() string {

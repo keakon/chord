@@ -20,6 +20,9 @@ const (
 	ownedMailboxRouteNone ownedMailboxRoute = iota
 	ownedMailboxRouteLiveOwner
 	ownedMailboxRouteWakeParkedOwner
+	// ownedMailboxRouteWakeOwnJob wakes a parked task for a background job
+	// result that belongs to the task itself (not to a descendant owner).
+	ownedMailboxRouteWakeOwnJob
 	ownedMailboxRouteForwardToMain
 	ownedMailboxRouteDiscard
 )
@@ -33,6 +36,18 @@ func (a *MainAgent) resolveOwnedMailboxRoute(msg SubAgentMailboxMessage) (ownedM
 	ownerAgentID := strings.TrimSpace(msg.OwnerAgentID)
 	if ownerAgentID == "" {
 		return ownedMailboxRouteNone, nil, nil
+	}
+	if msg.RetainForOwner {
+		rec := a.taskRecordByInstanceID(ownerAgentID)
+		if rec == nil && strings.TrimSpace(msg.OwnerTaskID) != "" {
+			rec = a.taskRecordByTaskID(msg.OwnerTaskID)
+		}
+		if rec != nil && isTerminalSubAgentState(SubAgentState(strings.TrimSpace(rec.State))) {
+			// The task was cancelled while this result was being produced. The
+			// row is durable retention, not a wake request: it stays queued until
+			// a later activation drains it before the first request.
+			return ownedMailboxRouteNone, nil, rec
+		}
 	}
 	switch msg.Kind {
 	case SubAgentMailboxKindBlocked, SubAgentMailboxKindDecisionRequired, SubAgentMailboxKindRiskAlert, SubAgentMailboxKindDirectionChange:
@@ -49,12 +64,45 @@ func (a *MainAgent) resolveOwnedMailboxRoute(msg SubAgentMailboxMessage) (ownedM
 			return ownedMailboxRouteDiscard, nil, nil
 		}
 	}
+	// A self-owned background result must not resume a task that is waiting on
+	// a joined descendant or on its own pending jobs: live-owner delivery
+	// appends context and calls ContinueFromContext, bypassing those waits. Keep
+	// the durable row in the owned queue; the child completion or the exact
+	// pending job result wakes the task, and the next drain retries this row.
+	if msg.Kind == SubAgentMailboxKindBackgroundResult &&
+		strings.TrimSpace(msg.TaskID) != "" &&
+		strings.TrimSpace(msg.TaskID) == strings.TrimSpace(msg.OwnerTaskID) &&
+		msg.Attempt != 0 {
+		if live := a.subAgentByID(ownerAgentID); live != nil && live.Attempt() == msg.Attempt &&
+			strings.TrimSpace(live.taskID) == strings.TrimSpace(msg.TaskID) {
+			switch live.State() {
+			case SubAgentStateWaitingDescendant, SubAgentStateWaitingJob:
+				return ownedMailboxRouteNone, nil, nil
+			}
+		}
+	}
 	if owner := unsettledMailboxOwner(a.subAgentByID(ownerAgentID)); owner != nil {
 		return ownedMailboxRouteLiveOwner, owner, nil
 	}
 	rec := a.taskRecordByInstanceID(ownerAgentID)
 	if rec == nil {
 		return ownedMailboxRouteNone, nil, nil
+	}
+	// A background job result belongs to the task that started the job, not to
+	// a descendant owner and not to main. Once the wait has no pending jobs,
+	// that result may wake its parked owner even though sender and owner are
+	// the same task; while jobs remain pending the row stays queued so a
+	// partial set cannot resume the task early.
+	if msg.Kind == SubAgentMailboxKindBackgroundResult &&
+		strings.TrimSpace(msg.TaskID) == strings.TrimSpace(rec.TaskID) &&
+		(msg.Attempt == 0 || msg.Attempt == rec.Attempt) &&
+		isNonTerminalTaskState(rec.State) {
+		// waiting_owner is a deliberate pause: even the task's own job result
+		// waits for the owner's reply instead of waking the worker.
+		if SubAgentState(strings.TrimSpace(rec.State)) == SubAgentStateWaitingOwner || len(rec.PendingJobIDs) > 0 {
+			return ownedMailboxRouteNone, nil, rec
+		}
+		return ownedMailboxRouteWakeOwnJob, nil, rec
 	}
 	if !rec.RuntimeParked {
 		// The owner may have been rehydrated under a new instance ID.
@@ -86,7 +134,7 @@ func (a *MainAgent) resolveOwnedMailboxRoute(msg SubAgentMailboxMessage) (ownedM
 // been parked yet. Such a message is forwarded to the main inbox, exactly as it
 // is once only the owner's terminal record remains.
 func unsettledMailboxOwner(sub *SubAgent) *SubAgent {
-	if sub == nil || isTerminalSubAgentState(sub.State()) {
+	if sub == nil || isTerminalSubAgentState(sub.State()) || sub.State() == SubAgentStateWaitingOwner {
 		return nil
 	}
 	return sub
@@ -112,6 +160,18 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 		var err error
 		if owner, _, _, err = a.activateTask(rec, true); err != nil {
 			return false
+		}
+	case ownedMailboxRouteWakeOwnJob:
+		var err error
+		if owner, _, _, err = a.activateTask(rec, false); err != nil {
+			log.Warnf("failed to wake waiting_job task task_id=%v error=%v", rec.TaskID, err)
+			return false
+		}
+		if owner != nil {
+			a.markSubAgentReactivated(owner, waitingJobResumeReason)
+			owner.armStartupWatchdog()
+			a.persistWaitingJobState(owner)
+			a.saveRecoverySnapshot()
 		}
 	case ownedMailboxRouteForwardToMain:
 		// Forward to main as a main-owned message: clear both owner fields so
@@ -376,6 +436,40 @@ func (a *MainAgent) migrateSubAgentOwnerIdentity(previousAgentID, nextAgentID st
 		}
 	}
 	a.subs.mu.Unlock()
+}
+
+// ownedSubAgentMailboxHasRetained reports whether an owner has a durable
+// parent-cancel result waiting in its owned queue. A retained result must be
+// injected before a resumed owner's first request; ordinary descendant
+// mailboxes do not get that treatment because they must not overtake the
+// targeted notification that woke the owner.
+func (a *MainAgent) ownedSubAgentMailboxHasRetained(ownerAgentID string) bool {
+	ownerAgentID = strings.TrimSpace(ownerAgentID)
+	if ownerAgentID == "" {
+		return false
+	}
+	a.subAgentMailboxIDsMu.Lock()
+	queued := append([]SubAgentMailboxMessage(nil), a.ownedSubAgentMailboxes[ownerAgentID]...)
+	spooled := append([]string(nil), a.ownedMailboxSpool[ownerAgentID]...)
+	a.subAgentMailboxIDsMu.Unlock()
+	for _, msg := range queued {
+		if msg.RetainForOwner {
+			return true
+		}
+	}
+	for _, messageID := range spooled {
+		msg, found, err := a.loadSpooledMailbox(messageID)
+		if err != nil {
+			log.Warnf("failed to inspect spooled SubAgent mailbox owner_agent_id=%v message_id=%v error=%v", ownerAgentID, messageID, err)
+			// Let the drain report the row instead of losing the retained
+			// result behind an unread spool entry.
+			return true
+		}
+		if found && msg.RetainForOwner {
+			return true
+		}
+	}
+	return false
 }
 
 // drainOwnedSubAgentMailboxes routes every deliverable message queued under an

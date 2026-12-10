@@ -226,7 +226,7 @@ func TestCoordinationSnapshotListsOnlyActionableTasks(t *testing.T) {
 			TaskID:           "task-waiting",
 			AgentDefName:     "external-worker",
 			LatestInstanceID: "worker-waiting",
-			State:            string(SubAgentStateWaitingMain),
+			State:            string(SubAgentStateWaitingOwner),
 			LastSummary:      "needs a decision",
 		},
 	})

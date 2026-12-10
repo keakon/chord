@@ -548,7 +548,7 @@ func (w *externalWorker) evaluateACPToolPermission(ctx context.Context, request 
 	requestCtx = withRulePathScope(tools.WithTaskID(tools.WithAgentID(requestCtx, w.instanceID), w.taskID), w.pathScope())
 	requestCtx = tools.WithToolCallID(requestCtx, id)
 	if action == permission.ActionAsk {
-		w.setState(SubAgentStateWaitingMain, externalPermissionSummary(call.ExternalName))
+		w.setState(SubAgentStateWaitingOwner, externalPermissionSummary(call.ExternalName))
 		w.persistExternalLifecycleState()
 		confirmCtx, confirmCancel := context.WithTimeout(requestCtx, externalPermissionTimeout)
 		response, err := w.parent.AwaitConfirmWithRuleContext(confirmCtx, call.ChordName, string(call.Args), externalPermissionTimeout,

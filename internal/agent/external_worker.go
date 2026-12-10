@@ -1038,7 +1038,8 @@ func (a *MainAgent) closeExternalWorker(worker *externalWorker, finalState SubAg
 	a.subs.removeRuntime(worker.instanceID)
 	a.releaseRuntimeSlot(worker)
 	a.fileTrack.ReleaseAll(worker.instanceID)
-	tools.StopAllJobsForAgent(worker.instanceID, closedReason)
+	// Closing an external runtime is not an explicit parent cancel. Its
+	// detached jobs keep running and report through the normal completion path.
 	worker.teardown()
 	a.emitActivity(worker.instanceID, ActivityIdle, "")
 	status := string(state)

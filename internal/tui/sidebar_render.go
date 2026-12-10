@@ -311,10 +311,12 @@ func statusIndicator(status string) string {
 	switch status {
 	case "running":
 		return "○"
-	case "waiting_main":
+	case "waiting_owner":
 		return "?"
 	case "waiting_descendant":
 		return "⇣"
+	case "waiting_job":
+		return "⏳"
 	case "done", "completed":
 		return "✓"
 	case "cancelled":

@@ -122,8 +122,8 @@ func TestCreateSubAgentCountsNonTerminalDirectChildrenForLimit(t *testing.T) {
 	if child == nil {
 		t.Fatal("expected first child SubAgent to exist")
 	}
-	child.setState(SubAgentStateWaitingMain, "need decision")
-	a.noteSubAgentStateTransition(child, SubAgentStateWaitingMain)
+	child.setState(SubAgentStateWaitingOwner, "need decision")
+	a.noteSubAgentStateTransition(child, SubAgentStateWaitingOwner)
 	a.syncTaskRecordFromSub(child, "")
 
 	second, err := a.CreateSubAgent(tools.WithTaskID(tools.WithAgentID(context.Background(), parent.instanceID), parent.taskID), tools.SubAgentRequest{Description: "child two", AgentType: "worker"})

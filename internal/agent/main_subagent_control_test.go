@@ -117,7 +117,7 @@ func newRevivalRaceTestMainAgent(t *testing.T) (*MainAgent, *DurableTaskRecord) 
 		TaskID:           "revival-race",
 		AgentDefName:     "restorer",
 		TaskDesc:         "reply after parking",
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		Attempt:          3,
 		ResumePolicy:     taskResumePolicyNotify,
 		LatestInstanceID: "restorer-9",
@@ -143,7 +143,7 @@ func installSnapshotBlockingRecoveryManager(t *testing.T, a *MainAgent) {
 }
 
 // ---------------------------------------------------------------------------
-// WaitingMain expiry trigger, owner notification, and request-expired ledger
+// WaitingOwner expiry trigger, owner notification, and request-expired ledger
 // (regression: expiry previously depended on user speech)
 // ---------------------------------------------------------------------------
 

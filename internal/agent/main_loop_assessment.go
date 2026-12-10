@@ -145,6 +145,21 @@ func (a *MainAgent) hasActiveSubAgentWork() bool {
 			return true
 		}
 	}
+	// A parked waiting_job task is real outstanding work: its runtime is gone,
+	// but the jobs it waits on still owe it results. Only a waiter with an
+	// actually active exact-attempt job blocks idle; once they converge the
+	// wake path removes the wait.
+	for _, rec := range a.subs.taskRecords {
+		if rec == nil || len(rec.PendingJobIDs) == 0 {
+			continue
+		}
+		if SubAgentState(strings.TrimSpace(rec.State)) != SubAgentStateWaitingJob {
+			continue
+		}
+		if len(tools.ActiveJobIDsForTask(rec.TaskID, rec.Attempt)) > 0 {
+			return true
+		}
+	}
 	return false
 }
 

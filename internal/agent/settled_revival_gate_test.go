@@ -115,20 +115,20 @@ func TestFocusedMessageToLiveCompletedWorkerStartsNewAttempt(t *testing.T) {
 	}
 }
 
-// TestLiveWaitingMainExpiryBacksOffWhenWorkerReactivatedFirst pins the expiry
+// TestLiveWaitingOwnerExpiryBacksOffWhenWorkerReactivatedFirst pins the expiry
 // side of the reactivation race (review finding R2-中2): when a manual reply
-// wakes a WaitingMain worker before the expiry sweep commits, the guarded live
+// wakes a WaitingOwner worker before the expiry sweep commits, the guarded live
 // settle must back off instead of cancelling the freshly resumed attempt and
 // reporting a phantom expiry.
-func TestLiveWaitingMainExpiryBacksOffWhenWorkerReactivatedFirst(t *testing.T) {
+func TestLiveWaitingOwnerExpiryBacksOffWhenWorkerReactivatedFirst(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
 	configureNestedDelegationTestRuntime(a, 2)
 	const taskID = "task-expiry-race"
 	sub := newControllableTestSubAgent(t, a, taskID)
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	// The reactivation wins the race: the worker is already running again when
 	// the expiry settle runs.
 	a.markSubAgentReactivated(sub, "reply delivered")
@@ -136,8 +136,8 @@ func TestLiveWaitingMainExpiryBacksOffWhenWorkerReactivatedFirst(t *testing.T) {
 		t.Fatalf("sub.State() after reactivation = %q, want running", got)
 	}
 
-	reason := waitingMainExpiryClosedReasonPrefix + " (no reply within the wait limit)"
-	if a.settleLiveWaitingMainExpiry(sub, reason) {
+	reason := waitingOwnerExpiryClosedReasonPrefix + " (no reply within the wait limit)"
+	if a.settleLiveWaitingOwnerExpiry(sub, reason) {
 		t.Fatal("live expiry committed for a worker that was already reactivated")
 	}
 	if got := sub.State(); got != SubAgentStateRunning {
@@ -148,9 +148,9 @@ func TestLiveWaitingMainExpiryBacksOffWhenWorkerReactivatedFirst(t *testing.T) {
 	}
 }
 
-// TestLiveWaitingMainExpiryCommittedWhenStillWaiting confirms the same guarded
+// TestLiveWaitingOwnerExpiryCommittedWhenStillWaiting confirms the same guarded
 // settle still commits when the worker has not been reactivated.
-func TestLiveWaitingMainExpiryCommittedWhenStillWaiting(t *testing.T) {
+func TestLiveWaitingOwnerExpiryCommittedWhenStillWaiting(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
@@ -160,12 +160,12 @@ func TestLiveWaitingMainExpiryCommittedWhenStillWaiting(t *testing.T) {
 	}
 	const taskID = "task-expiry-plain"
 	sub := newControllableTestSubAgent(t, a, taskID)
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	sub.runtimeState.stateChangedAt = time.Now().Add(-time.Minute)
 
-	reason := waitingMainExpiryClosedReasonPrefix + " (no reply within the wait limit)"
-	if !a.settleLiveWaitingMainExpiry(sub, reason) {
+	reason := waitingOwnerExpiryClosedReasonPrefix + " (no reply within the wait limit)"
+	if !a.settleLiveWaitingOwnerExpiry(sub, reason) {
 		t.Fatal("live expiry backed off while the worker was still waiting")
 	}
 	if got := sub.State(); got != SubAgentStateCancelled {

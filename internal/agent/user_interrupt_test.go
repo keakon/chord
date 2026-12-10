@@ -286,7 +286,7 @@ func TestUserCancelKeepsWaitingDescendantOwnerWithOutstandingChild(t *testing.T)
 			TaskDesc:      "wait for a decision",
 			AgentDefName:  "worker",
 			Attempt:       1,
-			State:         string(SubAgentStateWaitingMain),
+			State:         string(SubAgentStateWaitingOwner),
 			OwnerTaskID:   "task-owner",
 			Depth:         2,
 			JoinToOwner:   true,

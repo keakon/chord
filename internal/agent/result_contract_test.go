@@ -91,8 +91,8 @@ func TestResultContractViolationGetsBoundedRepair(t *testing.T) {
 			if got := sub.completionRepairCountSnapshot(); got != 1 {
 				t.Fatalf("shared repair count = %d, want 1", got)
 			}
-			if got := sub.turn.SubAgentTerminalRecoveryCount; got != 0 {
-				t.Fatalf("terminal recovery count = %d, want 0", got)
+			if got := sub.turn.SubAgentIdleNudgeCount; got != 0 {
+				t.Fatalf("idle nudge count = %d, want 0", got)
 			}
 			rejected := toolResultForCall(t, sub, "call-1")
 			if !strings.HasPrefix(rejected.Content, "Completion rejected:") || !strings.Contains(rejected.Content, tc.wantPath) {

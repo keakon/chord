@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/keakon/chord/internal/filelock"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/privatefs"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tools"
@@ -76,6 +78,8 @@ type loadedSessionState struct {
 	SubAgentStates                       []loadedSubAgentState
 	MailboxMessages                      []SubAgentMailboxMessage
 	MailboxSeqMax                        uint64
+	JobResultOutbox                      []tools.JobResultOutboxEntry
+	JobResultOutboxErr                   error
 	Summary                              *SessionSummary
 }
 
@@ -589,6 +593,7 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	usageLedgerDuration, usageLedgerEventCount = a.restoreSessionEvidence(loaded, sessionPath)
 	if mailboxMsgs, mailboxErr := loadSubAgentMailboxMessages(sessionPath); mailboxErr != nil {
 		log.Warnf("failed to load subagent mailbox log session=%v error=%v", sessionPath, mailboxErr)
+		loaded.MailboxMessages = mailboxMsgs
 	} else {
 		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
 		if compactErr := compactSubAgentMailboxLogs(sessionPath, mailboxMsgs); compactErr != nil {
@@ -600,6 +605,13 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 			mailboxMsgs = compacted
 		}
 		loaded.MailboxMessages = mailboxMsgs
+	}
+	if outbox, outboxErr := tools.LoadJobResultOutbox(sessionPath); outboxErr != nil {
+		log.Warnf("failed to load job result outbox session=%v error=%v", sessionPath, outboxErr)
+		loaded.JobResultOutbox = outbox
+		loaded.JobResultOutboxErr = outboxErr
+	} else {
+		loaded.JobResultOutbox = outbox
 	}
 	if taskRecords, taskErr := loadDurableTaskRecords(sessionPath); taskErr != nil {
 		log.Warnf("failed to load durable task registry session=%v error=%v", sessionPath, taskErr)
@@ -999,6 +1011,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.resetPersistenceHealthForSessionTarget()
 	a.setTaskRecords(loaded.TaskRecords)
 	a.normalizeRestoredExternalTaskRecords()
+	a.reconcileRestoredWaitingJobTasks(loaded.MailboxMessages, loaded.JobResultOutbox, loaded.JobResultOutboxErr)
 	a.resetTaskCoordination(a.sessionEpoch, loaded.TaskSettlements)
 	a.resetAgentRequests(loaded.AgentRequests)
 	a.guardDegradedAgentRequestSeq(loaded.AgentRequestsDegraded)
@@ -1059,6 +1072,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	// Rebuild notifications missing from committed terminal outcomes. A
 	// prepared mailbox without its settlement is not a terminal outcome.
 	a.restoreSynthesizeUndeliveredTerminalMailboxes(loaded.MailboxMessages)
+	a.replayRestoredJobResultOutbox(loaded.MailboxMessages, loaded.JobResultOutbox)
 	a.refreshSubAgentInboxSummary()
 
 	agentCount := a.restoreLoadedSubAgents(loaded.SubAgentStates)
@@ -1147,6 +1161,103 @@ func (a *MainAgent) enqueueRestoredMailboxMessage(msg SubAgentMailboxMessage) {
 	a.deliverSubAgentMailbox(msg)
 }
 
+// replayRestoredJobResultOutbox turns a durable outbox row whose mailbox append
+// never landed into a normal background_result mailbox row. The row is persisted
+// before delivery (durable-first); a failure keeps the outbox row for the next
+// restore instead of losing the result. Rows whose MessageID is already in the
+// mailbox log are left to the normal mailbox replay/dedupe path, and nothing is
+// deleted here: only the consumed boundary may clean an outbox row.
+func (a *MainAgent) replayRestoredJobResultOutbox(mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry) {
+	if a == nil || len(outbox) == 0 {
+		return
+	}
+	persisted := make(map[string]struct{}, len(mailboxMsgs))
+	for _, msg := range mailboxMsgs {
+		if messageID := strings.TrimSpace(msg.MessageID); messageID != "" {
+			persisted[messageID] = struct{}{}
+		}
+	}
+	for _, entry := range outbox {
+		jobID := strings.TrimSpace(entry.Key.JobID)
+		if jobID == "" {
+			continue
+		}
+		payload := entry.Payload
+		if payload.EffectiveID() != jobID {
+			log.Warnf("job result outbox payload id mismatch job_id=%v payload_id=%v", jobID, payload.EffectiveID())
+			continue
+		}
+		if payload.SessionDir != "" && payload.SessionDir != a.SessionDir() {
+			log.Warnf("job result outbox belongs to another session job_id=%v outbox_session=%v active_session=%v", jobID, payload.SessionDir, a.SessionDir())
+			continue
+		}
+		messageID := strings.TrimSpace(entry.MessageID)
+		if messageID == "" {
+			messageID = tools.JobResultMessageID(jobID)
+		}
+		if _, ok := persisted[messageID]; ok {
+			// The mailbox row is already durable. If it was consumed, the outbox
+			// row is only leftover evidence from a crash between the ack and its
+			// unlink; finish that cleanup without replaying the result.
+			if a.isSubAgentMailboxConsumed(messageID) {
+				if err := tools.MarkJobResultConsumed(a.SessionDir(), jobID); err != nil {
+					log.Warnf("failed to finish consumed job result outbox cleanup job_id=%v error=%v", jobID, err)
+				}
+			}
+			continue
+		}
+		attempt := payload.TaskAttempt
+		taskID := strings.TrimSpace(payload.TaskID)
+		ownerTaskID := taskID
+		ownerAgentID := strings.TrimSpace(payload.AgentID)
+		if payload.RetainForOwner && payload.ParentCancelled {
+			// The live retention path resolves the durable record and labels
+			// the row with its canonical task/instance identity; only a missing
+			// payload attempt is replaced from the record. Replay must do the
+			// same, or restore loses the cancelled-attempt marker and attaches
+			// the retained result to a stale task identity.
+			rec := a.taskRecordByTaskID(payload.TaskID)
+			if rec == nil && ownerAgentID != "" {
+				rec = a.taskRecordByInstanceID(payload.AgentID)
+			}
+			if rec != nil {
+				if attempt == 0 {
+					attempt = rec.Attempt
+				}
+				taskID = strings.TrimSpace(rec.TaskID)
+				ownerTaskID = taskID
+				ownerAgentID = strings.TrimSpace(rec.LatestInstanceID)
+				if ownerAgentID == "" {
+					ownerAgentID = strings.TrimSpace(payload.AgentID)
+				}
+			}
+		}
+		msg := SubAgentMailboxMessage{
+			MessageID:      messageID,
+			Kind:           SubAgentMailboxKindBackgroundResult,
+			Priority:       SubAgentMailboxPriorityNotify,
+			MessageType:    AgentMessageTypeNotice,
+			Summary:        retainedJobResultSummary(&payload, attempt),
+			TaskID:         taskID,
+			Attempt:        attempt,
+			BackgroundID:   jobID,
+			RetainForOwner: payload.RetainForOwner,
+			OwnerAgentID:   ownerAgentID,
+			OwnerTaskID:    ownerTaskID,
+			CreatedAt:      entry.CommittedAt,
+		}
+		if msg.CreatedAt.IsZero() {
+			msg.CreatedAt = time.Now()
+		}
+		if err := a.prepareSubAgentMailboxMessage(&msg); err != nil {
+			log.Warnf("failed to restore durable job result; keeping outbox row job_id=%v error=%v", jobID, err)
+			continue
+		}
+		a.markSubAgentMailboxSeen(msg.MessageID)
+		a.deliverSubAgentMailbox(msg)
+	}
+}
+
 // restoreSynthesizeUndeliveredTerminalMailboxes rebuilds notifications for
 // committed outcomes not covered by the mailbox log. Retention preserves each
 // current settlement's consumed terminal message and ack as delivery evidence.
@@ -1184,7 +1295,7 @@ func (a *MainAgent) restoreSynthesizeUndeliveredTerminalMailboxes(mailboxMsgs []
 		case SubAgentStateFailed:
 			kind = SubAgentMailboxKindRiskAlert
 		case SubAgentStateCancelled:
-			if !recordWasWaitingMainExpiry(rec) {
+			if !recordWasWaitingOwnerExpiry(rec) {
 				continue
 			}
 			kind = SubAgentMailboxKindRiskAlert
@@ -1217,7 +1328,7 @@ func (a *MainAgent) restoreSynthesizeUndeliveredTerminalMailboxes(mailboxMsgs []
 // buildRestoredTerminalMailboxMessage rebuilds the terminal notification
 // mailbox a settled task lost to the commit-to-delivery crash window.
 // Completed tasks get their persisted completion envelope; Failed and
-// WaitingMain-expiry records get the risk_alert their producers queue, rebuilt
+// WaitingOwner-expiry records get the risk_alert their producers queue, rebuilt
 // from the durable record alone (the producer-side error value is not durably
 // retained, so the summary comes from the record).
 func (a *MainAgent) buildRestoredTerminalMailboxMessage(rec *DurableTaskRecord, instanceID string, kind SubAgentMailboxKind, completion *CompletionEnvelope, now time.Time) *SubAgentMailboxMessage {
@@ -1275,13 +1386,13 @@ func (a *MainAgent) buildRestoredTerminalMailboxMessage(rec *DurableTaskRecord, 
 			}
 			msg.Payload = payload + "- required_action: inspect the failure and retry, reassign, or report the blocker; do not treat the task as completed."
 		} else {
-			// WaitingMain expiry: reuse the sweep's mailbox template so the
+			// WaitingOwner expiry: reuse the sweep's mailbox template so the
 			// owner sees the same notification as a live expiry.
 			summary := strings.TrimSpace(rec.LastSummary)
 			if summary == "" {
-				summary = waitingMainExpiryClosedReasonPrefix
+				summary = waitingOwnerExpiryClosedReasonPrefix
 			}
-			expiry := a.buildWaitingMainExpiryAlertMailbox(nil, rec, summary)
+			expiry := a.buildWaitingOwnerExpiryAlertMailbox(nil, rec, summary)
 			if expiry == nil {
 				return nil
 			}
@@ -1295,17 +1406,17 @@ func (a *MainAgent) buildRestoredTerminalMailboxMessage(rec *DurableTaskRecord, 
 	return &msg
 }
 
-// recordWasWaitingMainExpiry reports whether a Cancelled task record was
-// cancelled by the WaitingMain expiry sweep rather than by a user stop or a
+// recordWasWaitingOwnerExpiry reports whether a Cancelled task record was
+// cancelled by the WaitingOwner expiry sweep rather than by a user stop or a
 // cascade cancellation. Only the expiry sweep queues a risk_alert mailbox
 // before its terminal commit, so only such cancellations can lose that
 // notification to the commit-to-delivery crash window; the other cancellation
 // producers never notify and must not gain a notification from restore. The
 // sweep records its expiry reason as the terminal ClosedReason (see
-// waitingMainExpiryClosedReasonPrefix); every cancellation variant it writes
+// waitingOwnerExpiryClosedReasonPrefix); every cancellation variant it writes
 // starts with that prefix.
-func recordWasWaitingMainExpiry(rec *DurableTaskRecord) bool {
-	return rec != nil && strings.HasPrefix(strings.TrimSpace(rec.ClosedReason), waitingMainExpiryClosedReasonPrefix)
+func recordWasWaitingOwnerExpiry(rec *DurableTaskRecord) bool {
+	return rec != nil && strings.HasPrefix(strings.TrimSpace(rec.ClosedReason), waitingOwnerExpiryClosedReasonPrefix)
 }
 
 // A missing LastMailboxID is not delivery evidence: it may belong to an earlier
@@ -1354,6 +1465,21 @@ type restoredMailboxAgentState struct {
 	LastSummary string
 }
 
+// MailboxLogCorruptionError reports invalid bytes in the middle of
+// mailbox.jsonl. The loader still returns every valid prefix row; the file is
+// left untouched because deleting unknown data could destroy a durable result.
+type MailboxLogCorruptionError struct {
+	Path   string
+	Offset int64
+	Err    error
+}
+
+func (e *MailboxLogCorruptionError) Error() string {
+	return fmt.Sprintf("subagent mailbox log is corrupt path=%s offset=%d: %v", e.Path, e.Offset, e.Err)
+}
+
+func (e *MailboxLogCorruptionError) Unwrap() error { return e.Err }
+
 func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, error) {
 	path := filepath.Join(sessionPath, "subagents", "mailbox.jsonl")
 	data, err := os.ReadFile(path)
@@ -1363,23 +1489,55 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 		}
 		return nil, err
 	}
-	lines := strings.Split(string(data), "\n")
+	lines := bytes.SplitAfter(data, []byte("\n"))
 	out := make([]SubAgentMailboxMessage, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	var lastValidEnd int64
+	var cursor int64
+	for i, line := range lines {
+		lineStart := cursor
+		cursor += int64(len(line))
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			if len(line) > 0 && line[len(line)-1] == '\n' {
+				lastValidEnd = cursor
+			}
 			continue
 		}
 		var msg SubAgentMailboxMessage
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			return nil, err
+		if err := json.Unmarshal(trimmed, &msg); err != nil {
+			last := true
+			for _, later := range lines[i+1:] {
+				if len(bytes.TrimSpace(later)) > 0 {
+					last = false
+					break
+				}
+			}
+			if !last {
+				// A complete record after the bad bytes proves mid-file damage.
+				// Keep the file intact and report it; the valid prefix still loads.
+				return out, &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: err}
+			}
+			// A torn final record is recoverable only when every prefix row is
+			// valid. Truncate and sync before any later append can join the tail.
+			if truncErr := truncateSubAgentMailboxLog(sessionPath, lastValidEnd); truncErr != nil {
+				return out, &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: errors.Join(err, truncErr)}
+			}
+			log.Warnf("repaired torn SubAgent mailbox tail session=%v offset=%v invalid_bytes=%v", sessionPath, lastValidEnd, len(trimmed))
+			break
 		}
 		normalizeAgentMessageContract(&msg)
 		out = append(out, msg)
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			lastValidEnd = cursor
+		} else if err := appendMailboxLogNewline(sessionPath); err != nil {
+			return out, &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: err}
+		} else {
+			lastValidEnd = cursor + 1
+		}
 	}
 	acks, err := loadSubAgentMailboxAcks(sessionPath)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	out = applyMailboxAcks(out, acks)
 	seen := make(map[string]struct{}, len(out))
@@ -1395,6 +1553,25 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 		deduped = append(deduped, msg)
 	}
 	return deduped, nil
+}
+
+// appendMailboxLogNewline terminates a complete final record that lost only its
+// newline, so a later append cannot join it and make both rows unreachable.
+func appendMailboxLogNewline(sessionDir string) error {
+	path := filepath.Join(sessionDir, "subagents", "mailbox.jsonl")
+	f, err := privatefs.OpenFile(sessionDir, path, os.O_WRONLY|os.O_APPEND)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write([]byte{'\n'}); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func latestMailboxByAgentFromMessages(msgs []SubAgentMailboxMessage) map[string]restoredMailboxAgentState {
@@ -1413,7 +1590,7 @@ func latestMailboxByAgentFromMessages(msgs []SubAgentMailboxMessage) map[string]
 		case SubAgentMailboxKindCompleted:
 			state = SubAgentStateCompleted
 		case SubAgentMailboxKindBlocked, SubAgentMailboxKindDecisionRequired, SubAgentMailboxKindRiskAlert, SubAgentMailboxKindDirectionChange:
-			state = SubAgentStateWaitingMain
+			state = SubAgentStateWaitingOwner
 		}
 		out[msg.AgentID] = restoredMailboxAgentState{
 			State:       state,

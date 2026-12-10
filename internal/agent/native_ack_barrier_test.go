@@ -49,7 +49,7 @@ func TestNativeReceiptPreflightWaitsForAcknowledgement(t *testing.T) {
 				}()
 				var policy *llm.NativeToolPolicy
 				if sub != nil {
-					sub.turn.SubAgentTerminalRecoveryCount = 1
+					sub.turn.SubAgentIdleNudgeCount = maxSubAgentIdleNudges
 					sub.handleLLMResponse(&llmResult{turnID: sub.turn.ID, resp: &message.Response{Content: "Complete", StopReason: "stop", NativeTools: receipt}})
 					policy = sub.nativeRequestPolicy(sub.turn, nil)
 				} else {

@@ -103,6 +103,54 @@ func TestSubAgentNeedsRepairEscalateWaitsForOwner(t *testing.T) {
 	if isTerminalSubAgentState(sub.State()) {
 		t.Fatalf("state = %q, want a non-terminal worker", sub.State())
 	}
+	if got := sub.turn.SubAgentIdleNudgeCount; got != 0 {
+		t.Fatalf("idle nudge count after escalate = %d, want 0: escalate pauses, it does not start a nudge loop", got)
+	}
+}
+
+// TestWaitingOwnerOwnerStaysPausedOnOwnJobResult pins that an accepted escalate
+// is a deliberate pause for every harness-side wake source. Even a background
+// job started by the same task keeps its result queued until the parent replies.
+func TestWaitingOwnerOwnerStaysPausedOnOwnJobResult(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	const (
+		taskID       = "task-waiting-main-job"
+		ownerAgentID = "worker-waiting-main-job"
+	)
+	rec := &DurableTaskRecord{
+		TaskID:           taskID,
+		LatestInstanceID: ownerAgentID,
+		State:            string(SubAgentStateWaitingOwner),
+		ResumePolicy:     taskResumePolicyNotify,
+		RuntimeParked:    true,
+		InstanceHistory:  []string{ownerAgentID},
+	}
+	a.subs.mu.Lock()
+	a.subs.taskRecords[taskID] = rec
+	a.subs.mu.Unlock()
+
+	msg := SubAgentMailboxMessage{
+		MessageID:    "job-result-1",
+		Kind:         SubAgentMailboxKindBackgroundResult,
+		TaskID:       taskID,
+		OwnerAgentID: ownerAgentID,
+		OwnerTaskID:  taskID,
+		BackgroundID: "job-1",
+	}
+	route, owner, got := a.resolveOwnedMailboxRoute(msg)
+	if route != ownedMailboxRouteNone || owner != nil {
+		t.Fatalf("route = %v owner = %v, want the job result queued behind waiting_owner", route, owner)
+	}
+	if got == nil || got.TaskID != taskID {
+		t.Fatalf("resolved record = %#v, want the waiting_owner task", got)
+	}
+	if rec.allowsRehydrate(taskResumeByDescendantMailbox) {
+		t.Fatal("waiting_owner must not be rehydrated by a descendant mailbox")
+	}
+	if !rec.allowsRehydrate(taskResumeByTargetedNotify) {
+		t.Fatal("waiting_owner must remain wakeable by a parent targeted reply")
+	}
 }
 
 func TestSubAgentBlockedEscalateClosesAsBlocked(t *testing.T) {
@@ -166,7 +214,7 @@ func TestSubAgentRefusesEscalateAfterUnansweredBudget(t *testing.T) {
 	if got := lastToolMessage(t, sub).ToolStatus; got != message.ToolStatusError {
 		t.Fatalf("tool status = %q, want error", got)
 	}
-	if sub.State() == SubAgentStateWaitingMain || isTerminalSubAgentState(sub.State()) {
+	if sub.State() == SubAgentStateWaitingOwner || isTerminalSubAgentState(sub.State()) {
 		t.Fatalf("state = %q, want the worker to keep running", sub.State())
 	}
 	noticed := false
@@ -316,7 +364,7 @@ func TestSubAgentDefersEscalateRefusalUntilRegularToolsComplete(t *testing.T) {
 	if sub.pendingEscalateRefusal != nil {
 		t.Fatal("the deferred refusal should be consumed after the batch settles")
 	}
-	if sub.State() == SubAgentStateWaitingMain || isTerminalSubAgentState(sub.State()) {
+	if sub.State() == SubAgentStateWaitingOwner || isTerminalSubAgentState(sub.State()) {
 		t.Fatalf("state = %q, want the worker to keep running", sub.State())
 	}
 	// Every call in the batch must still be answered so the transcript pairing
@@ -413,7 +461,7 @@ func TestNotifyResponseClearsMatchingEscalationBudget(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	configureNestedDelegationTestRuntime(a, 2)
 	sub := newControllableTestSubAgent(t, a, "adhoc-escalation-reply")
-	sub.setState(SubAgentStateWaitingMain, "need a decision")
+	sub.setState(SubAgentStateWaitingOwner, "need a decision")
 
 	a.handleEscalate(Event{SourceID: sub.instanceID, Payload: tools.AgentRequestPayload{
 		Kind: tools.EscalateKindNeedsRepair, Reason: "need a decision",
@@ -456,7 +504,7 @@ func TestNotifyResponseDoesNotClearDifferentEscalation(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	configureNestedDelegationTestRuntime(a, 2)
 	sub := newControllableTestSubAgent(t, a, "adhoc-escalation-other")
-	sub.setState(SubAgentStateWaitingMain, "first")
+	sub.setState(SubAgentStateWaitingOwner, "first")
 	a.handleEscalate(Event{SourceID: sub.instanceID, Payload: tools.AgentRequestPayload{
 		Kind: tools.EscalateKindNeedsRepair, Reason: "first",
 	}})

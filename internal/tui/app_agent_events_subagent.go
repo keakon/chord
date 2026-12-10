@@ -455,8 +455,9 @@ func subAgentStatusSuspendsActivity(status string) bool {
 		string(agent.SubAgentStateCompleted),
 		string(agent.SubAgentStateFailed),
 		string(agent.SubAgentStateCancelled),
-		string(agent.SubAgentStateWaitingMain),
-		string(agent.SubAgentStateWaitingDescendant):
+		string(agent.SubAgentStateWaitingOwner),
+		string(agent.SubAgentStateWaitingDescendant),
+		string(agent.SubAgentStateWaitingJob):
 		return true
 	default:
 		return false

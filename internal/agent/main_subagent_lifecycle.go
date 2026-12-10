@@ -11,63 +11,62 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/config"
-	"github.com/keakon/chord/internal/tools"
 )
 
 // subAgentLifecycleSweepInterval is the coarse wall-clock cadence of the
-// WaitingMain expiry sweep and the Running-worker stall watchdog. Waiting waits
+// WaitingOwner expiry sweep and the Running-worker stall watchdog. Waiting waits
 // are bounded below by the min-wait guard (minutes at the default), and a
 // stalled worker only matters minutes after its heartbeat goes quiet, so a
 // per-minute check keeps reclaim/notify latency negligible without polling the
-// loop any faster. The trigger event is only queued while a waiting_main,
+// loop any faster. The trigger event is only queued while a waiting_owner,
 // live-running, or pending-mailbox-work candidate exists.
 const subAgentLifecycleSweepInterval = time.Minute
 
 // EventSubAgentLifecycleSweep is the loop event the periodic wall-clock trigger
-// dispatches to re-run the WaitingMain expiry sweep without any user message.
+// dispatches to re-run the WaitingOwner expiry sweep without any user message.
 // Kept next to the sweeper because it is lifecycle-internal; dispatch lives in
 // main_loop.go.
 const EventSubAgentLifecycleSweep = "subagent_lifecycle_sweep"
 
-// waitingMainExpiryClosedReasonPrefix is the text prefix every WaitingMain
+// waitingOwnerExpiryClosedReasonPrefix is the text prefix every WaitingOwner
 // expiry records as the task's terminal ClosedReason (see policy.reason and
 // the parked-record default below). The terminal state itself is Cancelled —
 // the same state a user stop or a cascade cancellation writes — so restore
 // uses this prefix to tell an expiry apart from those other cancellations,
 // which never queue a risk_alert mailbox before their terminal commit and must
 // not gain a notification from the restore-side re-synthesis.
-const waitingMainExpiryClosedReasonPrefix = "expired waiting for main reply"
+const waitingOwnerExpiryClosedReasonPrefix = "expired waiting for main reply"
 
-// waitingMainExpiryPolicy is the resolved two-clock policy for abandoning a
+// waitingOwnerExpiryPolicy is the resolved two-clock policy for abandoning a
 // worker that parked waiting for its owner's reply. See the
-// DefaultWaitingMain* constants for why one clock is not enough.
-type waitingMainExpiryPolicy struct {
+// DefaultWaitingOwner* constants for why one clock is not enough.
+type waitingOwnerExpiryPolicy struct {
 	turns   uint64
 	minWait time.Duration
 	maxWait time.Duration
 }
 
-func resolveWaitingMainExpiryPolicy(cfg config.OrchestrationConfig) waitingMainExpiryPolicy {
-	return waitingMainExpiryPolicy{
-		turns:   cfg.EffectiveWaitingMainExpiryTurns(),
-		minWait: cfg.EffectiveWaitingMainMinWait(),
-		maxWait: cfg.EffectiveWaitingMainMaxWait(),
+func resolveWaitingOwnerExpiryPolicy(cfg config.OrchestrationConfig) waitingOwnerExpiryPolicy {
+	return waitingOwnerExpiryPolicy{
+		turns:   cfg.EffectiveWaitingOwnerExpiryTurns(),
+		minWait: cfg.EffectiveWaitingOwnerMinWait(),
+		maxWait: cfg.EffectiveWaitingOwnerMaxWait(),
 	}
 }
 
-// waitingMainExpiryPolicy returns the policy the sweep runs under. It is
+// waitingOwnerExpiryPolicy returns the policy the sweep runs under. It is
 // resolved once from the effective orchestration config when the agent is
 // built, which is the only way a MainAgent that can run a sweep comes into
 // existence; a test that drives the sweep on a hand-built agent sets the same
 // field to the budget it wants to exercise.
-func (a *MainAgent) waitingMainExpiryPolicy() waitingMainExpiryPolicy {
-	return a.waitingMainExpiry
+func (a *MainAgent) waitingOwnerExpiryPolicy() waitingOwnerExpiryPolicy {
+	return a.waitingOwnerExpiry
 }
 
 // expired reports whether a wait that started at (enteredTurn, since) is over.
 // A zero since means the entry time was never recorded, in which case only the
 // turn budget applies so the wait can still be collected.
-func (p waitingMainExpiryPolicy) expired(currentTurn, enteredTurn uint64, since, now time.Time) bool {
+func (p waitingOwnerExpiryPolicy) expired(currentTurn, enteredTurn uint64, since, now time.Time) bool {
 	turnBudgetSpent := currentTurn >= enteredTurn+p.turns
 	if since.IsZero() {
 		return turnBudgetSpent
@@ -81,11 +80,11 @@ func (p waitingMainExpiryPolicy) expired(currentTurn, enteredTurn uint64, since,
 
 // reason describes which clock fired, so the cancellation summary the owner and
 // the user see is not just "expired".
-func (p waitingMainExpiryPolicy) reason(currentTurn, enteredTurn uint64, since, now time.Time) string {
+func (p waitingOwnerExpiryPolicy) reason(currentTurn, enteredTurn uint64, since, now time.Time) string {
 	if since.IsZero() || currentTurn >= enteredTurn+p.turns {
-		return fmt.Sprintf("%s (no reply within %d user turns)", waitingMainExpiryClosedReasonPrefix, p.turns)
+		return fmt.Sprintf("%s (no reply within %d user turns)", waitingOwnerExpiryClosedReasonPrefix, p.turns)
 	}
-	return fmt.Sprintf("%s (no reply within %s)", waitingMainExpiryClosedReasonPrefix, now.Sub(since).Round(time.Minute))
+	return fmt.Sprintf("%s (no reply within %s)", waitingOwnerExpiryClosedReasonPrefix, now.Sub(since).Round(time.Minute))
 }
 
 func (a *MainAgent) noteSubAgentStateTransition(sub *SubAgent, state SubAgentState) {
@@ -113,7 +112,8 @@ func (a *MainAgent) closeSubAgent(agentID string) {
 	}
 	a.releaseSubAgentSlot(sub)
 	a.fileTrack.ReleaseAll(agentID)
-	tools.StopAllJobsForAgent(agentID, "terminated on subagent close")
+	// Generic close leaves detached jobs running; parent cancel is the only
+	// SubAgent lifecycle path that stops them.
 	sub.cancel()
 	sub.closeLLMClient()
 	a.removeSubAgentMailboxState(agentID)
@@ -238,7 +238,7 @@ func (a *MainAgent) parkQuiescentSubAgent(agentID string) bool {
 		}
 		return false
 	}
-	if state := SubAgentState(parkedRecord.State); state == SubAgentStateWaitingMain || state == SubAgentStateWaitingDescendant {
+	if state := SubAgentState(parkedRecord.State); state == SubAgentStateWaitingOwner || state == SubAgentStateWaitingDescendant {
 		a.retireSubTakeoverTask(sub.sessionEpoch, sub.taskID)
 	}
 	a.releaseSubAgentSlot(sub)
@@ -412,7 +412,7 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 	}
 	defer finish()
 	currentTurn := a.explicitUserTurnCount.Load()
-	policy := a.waitingMainExpiryPolicy()
+	policy := a.waitingOwnerExpiryPolicy()
 	now := time.Now()
 	changed := false
 	// One snapshot for both passes below: the expiry pass can only settle
@@ -426,7 +426,7 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 		state := sub.State()
 		enteredTurn := a.subs.stateEnteredTurnFor(sub.instanceID)
 		switch state {
-		case SubAgentStateWaitingMain:
+		case SubAgentStateWaitingOwner:
 			if policy.expired(currentTurn, enteredTurn, sub.StateChangedAt(), now) {
 				reason := policy.reason(currentTurn, enteredTurn, sub.StateChangedAt(), now)
 				// An expiry is an owner-visible failure of the wait contract:
@@ -441,9 +441,9 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 				// (a manual reply waking the worker) or a conflicting
 				// settlement (the worker really completed or was stopped
 				// while the sweep ran) must not leave a phantom expiry
-				// behind (see withdrawPreparedWaitingMainExpiryAlert).
-				alert, alertDurable := a.prepareWaitingMainExpiryAlert(sub, nil, reason)
-				if a.settleLiveWaitingMainExpiry(sub, reason) {
+				// behind (see withdrawPreparedWaitingOwnerExpiryAlert).
+				alert, alertDurable := a.prepareWaitingOwnerExpiryAlert(sub, nil, reason)
+				if a.settleLiveWaitingOwnerExpiry(sub, reason) {
 					// The finalization below mirrors the terminal tail of
 					// handleSubAgentCloseRequestedEvent, which the live expiry
 					// branch cannot reuse because its commit must first win the
@@ -452,15 +452,16 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 					a.emitToTUI(AgentStatusEvent{AgentID: sub.instanceID, Status: "cancelled", Message: reason})
 					a.releaseSubAgentSlot(sub)
 					a.fileTrack.ReleaseAll(sub.instanceID)
-					tools.StopAllJobsForAgent(sub.instanceID, "terminated on waiting-main expiry")
+					// Expiry reclaims the paused runtime, not the jobs it
+					// chose to leave running.
 					a.parkSubAgent(sub.instanceID)
 					if settled := a.taskRecordByTaskID(sub.taskID); settled != nil {
-						a.deliverSettledWaitingMainExpiryAlert(alert, alertDurable, settled)
+						a.deliverSettledWaitingOwnerExpiryAlert(alert, alertDurable, settled)
 					}
 					a.expireAgentRequestsAfterCancellation(sub.taskID)
 					changed = true
 				} else {
-					a.withdrawPreparedWaitingMainExpiryAlert(alert)
+					a.withdrawPreparedWaitingOwnerExpiryAlert(alert)
 				}
 			}
 		case SubAgentStateWaitingDescendant:
@@ -471,7 +472,7 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 	var expiredTaskIDs []string
 	a.subs.mu.RLock()
 	for taskID, rec := range a.subs.taskRecords {
-		if rec == nil || !rec.RuntimeParked || SubAgentState(rec.State) != SubAgentStateWaitingMain {
+		if rec == nil || !rec.RuntimeParked || SubAgentState(rec.State) != SubAgentStateWaitingOwner {
 			continue
 		}
 		if policy.expired(currentTurn, rec.LastUpdatedTurn, rec.UpdatedAt, now) {
@@ -486,12 +487,12 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 	// attempt.
 	stillExpiredParkedWaiting := func(rec *DurableTaskRecord) bool {
 		return rec != nil && rec.RuntimeParked &&
-			SubAgentState(rec.State) == SubAgentStateWaitingMain &&
+			SubAgentState(rec.State) == SubAgentStateWaitingOwner &&
 			policy.expired(currentTurn, rec.LastUpdatedTurn, rec.UpdatedAt, now)
 	}
 	for _, taskID := range expiredTaskIDs {
 		expired := a.taskRecordByTaskID(taskID)
-		reason := waitingMainExpiryClosedReasonPrefix
+		reason := waitingOwnerExpiryClosedReasonPrefix
 		if expired != nil {
 			reason = policy.reason(currentTurn, expired.LastUpdatedTurn, expired.UpdatedAt, now)
 		}
@@ -501,8 +502,8 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 		// the commit can no longer lose the owner notification. Apply and
 		// delivery happen only after the guarded settle wins; when the settle
 		// backs off the prepared alert is withdrawn (see
-		// settleExpiredParkedWaitingMainTask).
-		if a.settleExpiredParkedWaitingMainTask(taskID, expired, reason, stillExpiredParkedWaiting) {
+		// settleExpiredParkedWaitingOwnerTask).
+		if a.settleExpiredParkedWaitingOwnerTask(taskID, expired, reason, stillExpiredParkedWaiting) {
 			a.expireAgentRequestsAfterCancellation(taskID)
 			changed = true
 		}
@@ -591,13 +592,13 @@ func (a *MainAgent) queueRuntimeStallResolved(rt subAgentRuntime) {
 	a.dispatchRuntimeRiskAlert(mailbox, rt)
 }
 
-// startSubAgentLifecycleSweep runs the periodic trigger that keeps WaitingMain
+// startSubAgentLifecycleSweep runs the periodic trigger that keeps WaitingOwner
 // expiry and the Running-worker stall watchdog independent of user speech.
 // Without it the sweep only runs inside handleUserMessage, so a headless or
 // silent session would never reclaim a parked worker or surface a stalled
 // worker. The trigger deliberately avoids the idle/nudge chain so it survives
 // the removal of that dead code; it wakes the loop at most once per interval
-// and only while a waiting_main, live-running, or not-globally-idle candidate
+// and only while a waiting_owner, live-running, or not-globally-idle candidate
 // exists (the last term keeps draining stranded owned mailboxes after every
 // worker is gone).
 func (a *MainAgent) startSubAgentLifecycleSweep(ctx context.Context) {
@@ -621,7 +622,7 @@ func (a *MainAgent) startSubAgentLifecycleSweep(ctx context.Context) {
 }
 
 // hasSubAgentLifecycleSweepCandidates reports whether the periodic sweep could
-// find something to act on: a waiting_main expiry candidate, a live Running
+// find something to act on: a waiting_owner expiry candidate, a live Running
 // worker whose stall/health the sweep must keep watching, a deferred mailbox
 // delivery waiting on its retry, or a loop that is not globally idle. The last
 // two terms keep the cadence alive after every worker has gone terminal: a
@@ -642,7 +643,7 @@ func (a *MainAgent) hasSubAgentLifecycleSweepCandidates() bool {
 			return true
 		}
 	}
-	if a.waitingMainExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
+	if a.waitingOwnerExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
 		return true
 	}
 	if a.hasDeferredMailboxDeliveries() {
@@ -660,20 +661,20 @@ func (a *MainAgent) hasDeferredMailboxDeliveries() bool {
 	return len(a.subAgentInbox.deferredProgress) > 0
 }
 
-// waitingMainExpiryCandidatesAmong reports whether a live worker or a parked
-// task record is currently in waiting_main, i.e. a lifecycle sweep could find
+// waitingOwnerExpiryCandidatesAmong reports whether a live worker or a parked
+// task record is currently in waiting_owner, i.e. a lifecycle sweep could find
 // something to expire. The periodic trigger gates on it so sessions that never
 // delegate do not wake the event loop.
-func (a *MainAgent) waitingMainExpiryCandidatesAmong(subs []*SubAgent) bool {
+func (a *MainAgent) waitingOwnerExpiryCandidatesAmong(subs []*SubAgent) bool {
 	for _, sub := range subs {
-		if sub != nil && sub.State() == SubAgentStateWaitingMain {
+		if sub != nil && sub.State() == SubAgentStateWaitingOwner {
 			return true
 		}
 	}
 	a.subs.mu.RLock()
 	defer a.subs.mu.RUnlock()
 	for _, rec := range a.subs.taskRecords {
-		if rec != nil && rec.RuntimeParked && SubAgentState(rec.State) == SubAgentStateWaitingMain {
+		if rec != nil && rec.RuntimeParked && SubAgentState(rec.State) == SubAgentStateWaitingOwner {
 			return true
 		}
 	}
@@ -808,8 +809,8 @@ func (a *MainAgent) dropSettledTaskQueuedInput(sub *SubAgent, state SubAgentStat
 	a.dispatchSubAgentRiskAlert(mailbox, sub, nil)
 }
 
-// settleLiveWaitingMainExpiry runs the guarded expiry settlement for a still
-// live WaitingMain worker. The expiry may only win while the worker is still
+// settleLiveWaitingOwnerExpiry runs the guarded expiry settlement for a still
+// live WaitingOwner worker. The expiry may only win while the worker is still
 // waiting: a manual reply or resume that reactivated it first means the wait
 // ended normally, so the commit is refused and the prepared alert is withdrawn
 // by the caller. The guard is twofold — the lifecycle lock serializes against
@@ -822,16 +823,16 @@ func (a *MainAgent) dropSettledTaskQueuedInput(sub *SubAgent, state SubAgentStat
 // was committed) as an error too, so the caller checks the committed record to
 // tell the two apart and still runs the expiry closeout for a task that is
 // already Cancelled.
-func (a *MainAgent) settleLiveWaitingMainExpiry(sub *SubAgent, reason string) bool {
+func (a *MainAgent) settleLiveWaitingOwnerExpiry(sub *SubAgent, reason string) bool {
 	if a == nil || sub == nil {
 		return false
 	}
 	sub.lifecycleMu.Lock()
 	defer sub.lifecycleMu.Unlock()
-	if sub.State() != SubAgentStateWaitingMain {
+	if sub.State() != SubAgentStateWaitingOwner {
 		return false
 	}
-	settlement, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingMain, SubAgentStateCancelled, reason, reason, nil)
+	settlement, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingOwner, SubAgentStateCancelled, reason, reason, nil)
 	if err != nil {
 		if !a.taskCommittedToState(sub.taskID, SubAgentStateCancelled) {
 			return false
@@ -844,8 +845,8 @@ func (a *MainAgent) settleLiveWaitingMainExpiry(sub *SubAgent, reason string) bo
 	return true
 }
 
-// settleExpiredParkedWaitingMainTask runs the guarded expiry settlement for
-// one parked WaitingMain record the sweep's collection pass found expired:
+// settleExpiredParkedWaitingOwnerTask runs the guarded expiry settlement for
+// one parked WaitingOwner record the sweep's collection pass found expired:
 // the expiry alert is persisted ahead of the guarded terminal commit
 // (crash-window ordering) and applied/delivered only when the guarded settle
 // wins Cancelled. When the settle backs off — the task was revived or
@@ -854,27 +855,27 @@ func (a *MainAgent) settleLiveWaitingMainExpiry(sub *SubAgent, reason string) bo
 // would otherwise be replayed by a restore after a crash (an unconsumed
 // message whose task later settles as a matching expiry would surface an
 // expiry that never happened). Reports whether the expiry committed.
-func (a *MainAgent) settleExpiredParkedWaitingMainTask(taskID string, expired *DurableTaskRecord, reason string, guard func(*DurableTaskRecord) bool) bool {
-	alert, alertDurable := a.prepareWaitingMainExpiryAlert(nil, expired, reason)
+func (a *MainAgent) settleExpiredParkedWaitingOwnerTask(taskID string, expired *DurableTaskRecord, reason string, guard func(*DurableTaskRecord) bool) bool {
+	alert, alertDurable := a.prepareWaitingOwnerExpiryAlert(nil, expired, reason)
 	outcome := a.settleDetachedTerminalTaskGuarded(taskID, SubAgentStateCancelled, reason, reason, guard)
 	if outcome != SubAgentStateCancelled {
-		a.withdrawPreparedWaitingMainExpiryAlert(alert)
+		a.withdrawPreparedWaitingOwnerExpiryAlert(alert)
 		return false
 	}
 	if settled := a.taskRecordByTaskID(taskID); settled != nil {
-		a.deliverSettledWaitingMainExpiryAlert(alert, alertDurable, settled)
+		a.deliverSettledWaitingOwnerExpiryAlert(alert, alertDurable, settled)
 	}
 	return true
 }
 
-// withdrawPreparedWaitingMainExpiryAlert removes a WaitingMain expiry alert
-// that prepareWaitingMainExpiryAlert persisted but whose guarded terminal
+// withdrawPreparedWaitingOwnerExpiryAlert removes a WaitingOwner expiry alert
+// that prepareWaitingOwnerExpiryAlert persisted but whose guarded terminal
 // settle did not win. The alert was persisted ahead of the settle for
 // crash-window ordering; once the settle loses it must never be delivered in
 // this process nor replayed by a restore, so its mailbox.log line is rolled
 // back (see rollbackSubAgentMailboxMessage). A nil alert or a persist that
 // never appended a line has nothing to roll back.
-func (a *MainAgent) withdrawPreparedWaitingMainExpiryAlert(alert *SubAgentMailboxMessage) {
+func (a *MainAgent) withdrawPreparedWaitingOwnerExpiryAlert(alert *SubAgentMailboxMessage) {
 	if alert == nil {
 		return
 	}
@@ -882,15 +883,15 @@ func (a *MainAgent) withdrawPreparedWaitingMainExpiryAlert(alert *SubAgentMailbo
 	a.rollbackSubAgentMailboxMessage(alert, alert.rollbackAppendOffset)
 }
 
-// buildWaitingMainExpiryAlertMailbox constructs the risk_alert mailbox that
-// surfaces an expired WaitingMain wait to its owner. The expiry sweep (both
+// buildWaitingOwnerExpiryAlertMailbox constructs the risk_alert mailbox that
+// surfaces an expired WaitingOwner wait to its owner. The expiry sweep (both
 // branches) and the restore-side re-synthesis of an alert lost to the
 // terminal-commit crash window build through this helper so the delivered
 // notification stays identical across paths.
-func (a *MainAgent) buildWaitingMainExpiryAlertMailbox(sub *SubAgent, record *DurableTaskRecord, reason string) *SubAgentMailboxMessage {
+func (a *MainAgent) buildWaitingOwnerExpiryAlertMailbox(sub *SubAgent, record *DurableTaskRecord, reason string) *SubAgentMailboxMessage {
 	summary := strings.TrimSpace(reason)
 	if summary == "" {
-		summary = waitingMainExpiryClosedReasonPrefix
+		summary = waitingOwnerExpiryClosedReasonPrefix
 	}
 	mailbox := newSubAgentRiskAlertMailbox(sub, record, agentMessageSubtypeWaitingExpiry, summary, "")
 	if mailbox == nil {
@@ -909,8 +910,8 @@ func (a *MainAgent) buildWaitingMainExpiryAlertMailbox(sub *SubAgent, record *Du
 	return mailbox
 }
 
-// prepareWaitingMainExpiryAlert persists the expiry risk_alert mailbox for an
-// expired WaitingMain wait ahead of its guarded terminal settle, without
+// prepareWaitingOwnerExpiryAlert persists the expiry risk_alert mailbox for an
+// expired WaitingOwner wait ahead of its guarded terminal settle, without
 // applying it. Both sweep branches deliberately defer the apply until the
 // guarded settle wins: applying would refresh the parked record's update
 // clock through syncTaskRecordFromMailbox and make the settle's re-run of the
@@ -918,9 +919,9 @@ func (a *MainAgent) buildWaitingMainExpiryAlertMailbox(sub *SubAgent, record *Du
 // message is not marked seen, so the queued delivery event retries the write
 // through its own persist path. The message carries the offset of its
 // mailbox.jsonl line so a settle that backs off can roll the line back (see
-// withdrawPreparedWaitingMainExpiryAlert).
-func (a *MainAgent) prepareWaitingMainExpiryAlert(sub *SubAgent, record *DurableTaskRecord, reason string) (*SubAgentMailboxMessage, bool) {
-	mailbox := a.buildWaitingMainExpiryAlertMailbox(sub, record, reason)
+// withdrawPreparedWaitingOwnerExpiryAlert).
+func (a *MainAgent) prepareWaitingOwnerExpiryAlert(sub *SubAgent, record *DurableTaskRecord, reason string) (*SubAgentMailboxMessage, bool) {
+	mailbox := a.buildWaitingOwnerExpiryAlertMailbox(sub, record, reason)
 	if mailbox == nil {
 		return nil, false
 	}
@@ -935,14 +936,14 @@ func (a *MainAgent) prepareWaitingMainExpiryAlert(sub *SubAgent, record *Durable
 	return mailbox, true
 }
 
-// deliverSettledWaitingMainExpiryAlert applies and delivers the expiry
-// risk_alert mailbox that prepareWaitingMainExpiryAlert persisted before the
+// deliverSettledWaitingOwnerExpiryAlert applies and delivers the expiry
+// risk_alert mailbox that prepareWaitingOwnerExpiryAlert persisted before the
 // parked task's guarded settle won. Applying only now is safe: the record is
 // already terminal Cancelled, so refreshing its LastMailboxID and summary
 // cannot make an expiry guard back off. When the pre-settle persist failed the
 // message was not marked seen, so the queued delivery event performs the
 // apply, persistence retry, and delivery by itself.
-func (a *MainAgent) deliverSettledWaitingMainExpiryAlert(mailbox *SubAgentMailboxMessage, durable bool, settled *DurableTaskRecord) {
+func (a *MainAgent) deliverSettledWaitingOwnerExpiryAlert(mailbox *SubAgentMailboxMessage, durable bool, settled *DurableTaskRecord) {
 	if mailbox == nil {
 		return
 	}
@@ -969,7 +970,7 @@ func (a *MainAgent) queueRuntimeStallAlert(rt subAgentRuntime, reason string) {
 	a.dispatchRuntimeRiskAlert(mailbox, rt)
 }
 
-// expireAgentRequestsAfterCancellation records a WaitingMain expiry in the
+// expireAgentRequestsAfterCancellation records a WaitingOwner expiry in the
 // durable request ledger. Without this write the "expired" state has no writer:
 // a pending escalation request whose source task was just expiry-cancelled
 // would otherwise stay pending forever until a later Notify marks it orphaned.

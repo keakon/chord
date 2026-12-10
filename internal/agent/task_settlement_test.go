@@ -380,7 +380,7 @@ func TestSettleDetachedTerminalTaskWritesSettlement(t *testing.T) {
 		"task-parked": {
 			TaskID:            "task-parked",
 			Attempt:           1,
-			State:             string(SubAgentStateWaitingMain),
+			State:             string(SubAgentStateWaitingOwner),
 			RuntimeParked:     true,
 			LifecycleRevision: 3,
 		},
@@ -773,11 +773,11 @@ func TestLiveGuardedCommitRollsBackJournalWhenReactivationWins(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-live-cas-rollback")
-	sub.setState(SubAgentStateWaitingMain, "needs main reply")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "needs main reply")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	a.subs.mu.Lock()
 	if rec := a.subs.taskRecords[sub.taskID]; rec != nil {
-		rec.State = string(SubAgentStateWaitingMain)
+		rec.State = string(SubAgentStateWaitingOwner)
 	}
 	a.subs.mu.Unlock()
 
@@ -786,7 +786,7 @@ func TestLiveGuardedCommitRollsBackJournalWhenReactivationWins(t *testing.T) {
 		a.terminalCommitGuardHook = nil
 		sub.setState(SubAgentStateRunning, "owner resumed the worker")
 	}
-	_, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingMain, SubAgentStateCancelled, "expired", "expired", nil)
+	_, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingOwner, SubAgentStateCancelled, "expired", "expired", nil)
 	if err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("guarded terminal commit error = %v, want the reactivation to refuse the expiry", err)
 	}
@@ -797,8 +797,8 @@ func TestLiveGuardedCommitRollsBackJournalWhenReactivationWins(t *testing.T) {
 	if len(settlements) != 0 {
 		t.Fatalf("settlement journal after refused live guard = %#v, want the Cancelled append rolled back", settlements)
 	}
-	if rec := a.taskRecordByTaskID(sub.taskID); rec == nil || rec.State != string(SubAgentStateWaitingMain) {
-		t.Fatalf("record after refused live guard = %#v, want untouched waiting_main", rec)
+	if rec := a.taskRecordByTaskID(sub.taskID); rec == nil || rec.State != string(SubAgentStateWaitingOwner) {
+		t.Fatalf("record after refused live guard = %#v, want untouched waiting_owner", rec)
 	}
 	// A later genuine completion of the same attempt must not hit a
 	// conflicting phantom Cancelled left by the refused expiry.
@@ -818,7 +818,7 @@ func TestLiveGuardedCommitRollsBackJournalWhenReactivationWins(t *testing.T) {
 // commitTerminalTaskFrom commits the journal, the runtime, and the in-memory
 // record before it attempts the durable task-registry write, so a tasks.json
 // write failure is a durability degradation, not a refused commit. The live
-// WaitingMain expiry must still report the settle as committed and continue its
+// WaitingOwner expiry must still report the settle as committed and continue its
 // closeout; treating the error as "not committed" withdrew the prepared alert
 // and skipped the requests/children/external-event closeout of a task that was
 // already Cancelled.
@@ -828,17 +828,17 @@ func TestLiveExpirySettleStaysCommittedWhenRegistryWriteDegraded(t *testing.T) {
 	hooks := &synchronizedTaskHookRecorder{}
 	a.hookEngine = hooks
 	sub := newControllableTestSubAgent(t, a, "task-live-expiry-degraded")
-	sub.setState(SubAgentStateWaitingMain, "needs main reply")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "needs main reply")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 	a.subs.mu.Lock()
 	if rec := a.subs.taskRecords[sub.taskID]; rec != nil {
-		rec.State = string(SubAgentStateWaitingMain)
+		rec.State = string(SubAgentStateWaitingOwner)
 	}
 	a.subs.mu.Unlock()
-	reason := waitingMainExpiryClosedReasonPrefix + " (no reply within the wait limit)"
+	reason := waitingOwnerExpiryClosedReasonPrefix + " (no reply within the wait limit)"
 
 	restore := barrierTaskRegistryWrite(t, a.sessionDir)
-	committed := a.settleLiveWaitingMainExpiry(sub, reason)
+	committed := a.settleLiveWaitingOwnerExpiry(sub, reason)
 	restore()
 	if !committed {
 		t.Fatal("live expiry backed off although the terminal state committed (a degraded registry write is not a refused commit)")

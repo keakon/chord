@@ -39,7 +39,7 @@ func sidebarMainStatus(activity agent.ActivityType) string {
 	case "", agent.ActivityIdle:
 		return string(agent.SubAgentStateIdle)
 	case agent.ActivityWaitingInput:
-		return string(agent.SubAgentStateWaitingMain)
+		return string(agent.SubAgentStateWaitingOwner)
 	default:
 		return string(agent.SubAgentStateRunning)
 	}

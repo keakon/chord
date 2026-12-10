@@ -15,6 +15,7 @@
 
 ### 不兼容变更
 
+- SubAgent 的 `waiting_main` 状态与 `orchestration.waiting_main_*` 配置项分别重命名为 `waiting_owner` 与 `orchestration.waiting_owner_*`。委托任务等待的是它的直接 owner，而 owner 本身也可能是 SubAgent，不一定是 main；匹配旧状态名或配置键的脚本需要同步更新。
 - `present` 不再默认拒绝交付 `.chord/` 下的文件。这些文件与其他文件一样按路径规则判断，匹配的通配允许规则也可放行。要继续阻止交付，请在较宽泛的允许规则之后为 `.chord/**` 添加 `present` 拒绝规则。
 - role 切换的默认键位从 `Alt+R` 改为 `Tab`。Insert 模式下，slash 命令补全和打开的 `@` mention 选择器优先处理 Tab；mention 选择器没有候选时，Tab 会关闭它。要保留原键位，可设置 `keymap.switch_role: ["alt+r"]`。
 - 会话接管要求源端和目标端使用同一移交协议。先完成现有移交，再配套升级 Chord 和网关；发起新的移交前须重启仍用旧版本的 Chord 进程。自建集成须传入 `--gateway-checkpoint-id`，收到[激活回执](./docs/headless_CN.md#网关管理的会话接管)后才开放路由。
@@ -81,6 +82,8 @@
 ### 修复
 
 - Agent 开始等待问题的回答时，`on_wait_question` hook 会重新触发。hook 数据列出每个待答问题的 `question_id`、`header`、`question`、选项文字和 `multiple`。
+- SubAgent 所属的后台 job 仍在运行时会继续保持等待，任务会在收到结果后恢复，不再因当前轮未调用协调工具而被提前终止。
+- 取消一个被委托的任务时，该任务及其后代启动的后台 job 会被停止，不再继续运行；它们的终态结果会持久保留，供该任务后续合法激活或审计使用，而无关兄弟任务启动的 job 会继续运行。
 - 混合中日韩文字与拉丁文字的推理标题现在会保留行内强调，并在流式输出识别到下一个标题时及时分段。
 - Codex WebSocket 已确认空闲连接断开，或服务端明确因连接到期拒绝请求时，会重新建连。若已提交的请求失去响应、结果未知，Chord 会报告错误，不会原样重发或改走 HTTP。
 - 模型服务暂时连不上时，SubAgent 会继续重试，不再把重新连接或等待下次重试误判为停滞。真正没有响应的请求被取消后，也能自动继续，无需手动触发。

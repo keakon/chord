@@ -142,10 +142,10 @@ worker 在 `complete.summary` 中汇报实际运行的检查和结果，用 `rem
 
 `escalate` 是 SubAgent 向 owner 求助的方式，必须用 `kind` 声明是哪一种：
 
-- `needs_repair`：任务卡在只有 owner 才能决定或提供的事情上。请求作为 mailbox 消息投递，worker 停在 `WaitingMain` 等你答复，任务继续存活。
+- `needs_repair`：任务卡在只有 owner 才能决定或提供的事情上。请求作为 mailbox 消息投递，worker 停在 `WaitingOwner` 等你答复，任务继续存活。
 - `blocked`：worker 判断这次尝试走不通。任务以失败收口并带上它给出的原因（owner 视图的 **AGENT BLOCKED** 卡片、`risk_alert` mailbox、`on_agent_error` hook 的 `error_kind: blocked`），而不是继续等待。
 
-同一个任务最多留下两次未获答复的 `needs_repair` 升级；第三次会被拒绝并退回给 worker（escalate 卡片显示 error），同时提示它自己推进能做的部分，或用 `complete` 收口。这条上限是唯一的收敛手段：每次升级都会重新进入 `WaitingMain` 并重置生命周期计时器，卡死超时永远抓不到这个循环。owner 答复了那次升级后额度清零，其他投递不清零。
+同一个任务最多留下两次未获答复的 `needs_repair` 升级；第三次会被拒绝并退回给 worker（escalate 卡片显示 error），同时提示它自己推进能做的部分，或用 `complete` 收口。这条上限是唯一的收敛手段：每次升级都会重新进入 `WaitingOwner` 并重置生命周期计时器，卡死超时永远抓不到这个循环。owner 答复了那次升级后额度清零，其他投递不清零。
 
 ### 通知与请求回复
 

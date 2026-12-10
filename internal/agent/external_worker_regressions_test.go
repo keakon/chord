@@ -37,7 +37,7 @@ func TestNormalizeRestoredExternalTaskRecords(t *testing.T) {
 			ExternalSession: &ExternalTaskSession{Backend: config.BackendKindClaudeCode},
 		},
 		"ended": {
-			TaskID: "ended", Attempt: 1, State: string(SubAgentStateWaitingMain),
+			TaskID: "ended", Attempt: 1, State: string(SubAgentStateWaitingOwner),
 			LatestInstanceID: "external-2", RuntimeParked: false,
 			ExternalSession: &ExternalTaskSession{Backend: config.BackendKindClaudeCode, ProcessEnded: true},
 		},

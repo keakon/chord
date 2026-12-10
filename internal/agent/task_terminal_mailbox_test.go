@@ -145,7 +145,7 @@ func TestRestoreDoesNotReplayExpiryWithdrawnByResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	sub := newControllableTestSubAgent(t, a, "task-waiting")
-	sub.setState(SubAgentStateWaitingMain, "Choose an option")
+	sub.setState(SubAgentStateWaitingOwner, "Choose an option")
 	request, err := a.createAgentRequest(sub, tools.AgentRequestPayload{Reason: "Choose an option"})
 	if err != nil {
 		t.Fatal(err)
@@ -155,8 +155,8 @@ func TestRestoreDoesNotReplayExpiryWithdrawnByResponse(t *testing.T) {
 		t.Fatal("failed to park waiting worker")
 	}
 	before := a.taskRecordByTaskID(sub.taskID)
-	reason := waitingMainExpiryClosedReasonPrefix + " (no reply within the wait limit)"
-	prepared, durable := a.prepareWaitingMainExpiryAlert(nil, before, reason)
+	reason := waitingOwnerExpiryClosedReasonPrefix + " (no reply within the wait limit)"
+	prepared, durable := a.prepareWaitingOwnerExpiryAlert(nil, before, reason)
 	if !durable {
 		t.Fatal("expiry notice was not durably prepared")
 	}
@@ -167,7 +167,7 @@ func TestRestoreDoesNotReplayExpiryWithdrawnByResponse(t *testing.T) {
 		t.Fatalf("correlated response did not revive the task: %#v, %v", handle, err)
 	}
 	if state := a.settleDetachedTerminalTaskGuarded(sub.taskID, SubAgentStateCancelled, reason, reason, func(rec *DurableTaskRecord) bool {
-		return rec.RuntimeParked && rec.State == string(SubAgentStateWaitingMain)
+		return rec.RuntimeParked && rec.State == string(SubAgentStateWaitingOwner)
 	}); state != "" {
 		t.Fatalf("stale expiry won after the response: %q", state)
 	}
@@ -181,7 +181,7 @@ func TestRestoreDoesNotReplayExpiryWithdrawnByResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, alert := range restoredRiskAlertsForTask(restored, sub.taskID) {
-		if alert.MessageID == prepared.MessageID || strings.Contains(alert.Summary, waitingMainExpiryClosedReasonPrefix) {
+		if alert.MessageID == prepared.MessageID || strings.Contains(alert.Summary, waitingOwnerExpiryClosedReasonPrefix) {
 			t.Fatalf("uncommitted expiry was replayed: %#v", alert)
 		}
 	}
@@ -196,9 +196,9 @@ func TestRestoreDoesNotReplayExpiryWithdrawnByResponse(t *testing.T) {
 func TestExpiryNotificationRequiresItsOwnSettlement(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
-	msg := a.buildWaitingMainExpiryAlertMailbox(nil, &DurableTaskRecord{
+	msg := a.buildWaitingOwnerExpiryAlertMailbox(nil, &DurableTaskRecord{
 		TaskID: "task", LatestInstanceID: "agent", Attempt: 2,
-	}, waitingMainExpiryClosedReasonPrefix+" (wait limit)")
+	}, waitingOwnerExpiryClosedReasonPrefix+" (wait limit)")
 	msg.Attempt = 2
 	settlement := &TaskSettlement{TaskID: "task", Attempt: 2, Outcome: string(SubAgentStateCancelled), Summary: "Stopped by owner"}
 	if terminalMailboxMatchesSettlement(*msg, settlement) {

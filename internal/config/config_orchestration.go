@@ -28,11 +28,11 @@ const (
 	// seconds ago just because the user held five quick exchanges with the main
 	// agent, and would never fire at all in a headless run or while the user is
 	// away. The wait expires when the turn budget is spent AND at least
-	// WaitingMainMinWait has passed, or unconditionally after
-	// WaitingMainMaxWait.
-	DefaultWaitingMainExpiryTurns = 5
-	DefaultWaitingMainMinWait     = 5 * time.Minute
-	DefaultWaitingMainMaxWait     = time.Hour
+	// WaitingOwnerMinWait has passed, or unconditionally after
+	// WaitingOwnerMaxWait.
+	DefaultWaitingOwnerExpiryTurns = 5
+	DefaultWaitingOwnerMinWait     = 5 * time.Minute
+	DefaultWaitingOwnerMaxWait     = time.Hour
 )
 
 // OrchestrationConfig controls process-local multi-agent resource admission.
@@ -52,33 +52,33 @@ type OrchestrationConfig struct {
 	SubAgentQueueBytes              int            `json:"subagent_queue_bytes,omitzero" yaml:"subagent_queue_bytes,omitempty"`
 	MailboxMemoryMessages           int            `json:"mailbox_memory_messages,omitzero" yaml:"mailbox_memory_messages,omitempty"`
 	MailboxMemoryBytes              int            `json:"mailbox_memory_bytes,omitzero" yaml:"mailbox_memory_bytes,omitempty"`
-	WaitingMainExpiryTurns          int            `json:"waiting_main_expiry_turns,omitzero" yaml:"waiting_main_expiry_turns,omitempty"`
-	WaitingMainMinWaitSec           int            `json:"waiting_main_min_wait_sec,omitzero" yaml:"waiting_main_min_wait_sec,omitempty"`
-	WaitingMainMaxWaitSec           int            `json:"waiting_main_max_wait_sec,omitzero" yaml:"waiting_main_max_wait_sec,omitempty"`
+	WaitingOwnerExpiryTurns         int            `json:"waiting_owner_expiry_turns,omitzero" yaml:"waiting_owner_expiry_turns,omitempty"`
+	WaitingOwnerMinWaitSec          int            `json:"waiting_owner_min_wait_sec,omitzero" yaml:"waiting_owner_min_wait_sec,omitempty"`
+	WaitingOwnerMaxWaitSec          int            `json:"waiting_owner_max_wait_sec,omitzero" yaml:"waiting_owner_max_wait_sec,omitempty"`
 }
 
-func (c OrchestrationConfig) EffectiveWaitingMainExpiryTurns() uint64 {
-	if c.WaitingMainExpiryTurns > 0 {
-		return uint64(c.WaitingMainExpiryTurns)
+func (c OrchestrationConfig) EffectiveWaitingOwnerExpiryTurns() uint64 {
+	if c.WaitingOwnerExpiryTurns > 0 {
+		return uint64(c.WaitingOwnerExpiryTurns)
 	}
-	return DefaultWaitingMainExpiryTurns
+	return DefaultWaitingOwnerExpiryTurns
 }
 
-func (c OrchestrationConfig) EffectiveWaitingMainMinWait() time.Duration {
-	if c.WaitingMainMinWaitSec > 0 {
-		return time.Duration(c.WaitingMainMinWaitSec) * time.Second
+func (c OrchestrationConfig) EffectiveWaitingOwnerMinWait() time.Duration {
+	if c.WaitingOwnerMinWaitSec > 0 {
+		return time.Duration(c.WaitingOwnerMinWaitSec) * time.Second
 	}
-	return DefaultWaitingMainMinWait
+	return DefaultWaitingOwnerMinWait
 }
 
-// EffectiveWaitingMainMaxWait never returns less than the min wait: a config
+// EffectiveWaitingOwnerMaxWait never returns less than the min wait: a config
 // that inverts the two would otherwise make the unconditional clock fire before
 // the guarded one, cancelling escalations the min wait exists to protect.
-func (c OrchestrationConfig) EffectiveWaitingMainMaxWait() time.Duration {
-	if c.WaitingMainMaxWaitSec > 0 {
-		return max(time.Duration(c.WaitingMainMaxWaitSec)*time.Second, c.EffectiveWaitingMainMinWait())
+func (c OrchestrationConfig) EffectiveWaitingOwnerMaxWait() time.Duration {
+	if c.WaitingOwnerMaxWaitSec > 0 {
+		return max(time.Duration(c.WaitingOwnerMaxWaitSec)*time.Second, c.EffectiveWaitingOwnerMinWait())
 	}
-	return max(DefaultWaitingMainMaxWait, c.EffectiveWaitingMainMinWait())
+	return max(DefaultWaitingOwnerMaxWait, c.EffectiveWaitingOwnerMinWait())
 }
 
 func (c OrchestrationConfig) EffectiveSubAgentQueueMessages() int {
@@ -155,11 +155,11 @@ func (c OrchestrationConfig) EffectiveMaxActiveLLMRequests() int {
 // max_bypass_runtimes) are independent capacity tiers with a strictly ordered
 // fallback (runtime → borrow → bypass → refuse), so no arithmetic relation
 // between them is required; the only cross-field constraint in the section is
-// the waiting_main clock pair below.
+// the waiting_owner clock pair below.
 
 // orchestrationConfigLoadError reports orchestration configurations whose
-// explicitly set values contradict each other. A waiting_main_max_wait_sec
-// below waiting_main_min_wait_sec would force the effective-value layer to
+// explicitly set values contradict each other. A waiting_owner_max_wait_sec
+// below waiting_owner_min_wait_sec would force the effective-value layer to
 // silently raise the explicit maximum (or, when only one side is set, rewrite
 // the default line), hiding a likely unit or meaning mistake. Both clocks must
 // therefore be explicit and inverted for the load to fail; a single-sided
@@ -168,8 +168,8 @@ func (c OrchestrationConfig) EffectiveMaxActiveLLMRequests() int {
 // default.
 func orchestrationConfigLoadError(cfg *Config) error {
 	orch := cfg.Orchestration
-	if orch.WaitingMainMinWaitSec > 0 && orch.WaitingMainMaxWaitSec > 0 && orch.WaitingMainMaxWaitSec < orch.WaitingMainMinWaitSec {
-		return fmt.Errorf("orchestration: waiting_main_max_wait_sec %d is below waiting_main_min_wait_sec %d; the unconditional expiry clock must not run before the guarded one — raise the maximum or lower the minimum", orch.WaitingMainMaxWaitSec, orch.WaitingMainMinWaitSec)
+	if orch.WaitingOwnerMinWaitSec > 0 && orch.WaitingOwnerMaxWaitSec > 0 && orch.WaitingOwnerMaxWaitSec < orch.WaitingOwnerMinWaitSec {
+		return fmt.Errorf("orchestration: waiting_owner_max_wait_sec %d is below waiting_owner_min_wait_sec %d; the unconditional expiry clock must not run before the guarded one — raise the maximum or lower the minimum", orch.WaitingOwnerMaxWaitSec, orch.WaitingOwnerMinWaitSec)
 	}
 	return nil
 }
@@ -196,8 +196,8 @@ func orchestrationScalarLeafValues(o OrchestrationConfig) []orchestrationScalarL
 		{[]string{"orchestration", "subagent_queue_bytes"}, o.SubAgentQueueBytes},
 		{[]string{"orchestration", "mailbox_memory_messages"}, o.MailboxMemoryMessages},
 		{[]string{"orchestration", "mailbox_memory_bytes"}, o.MailboxMemoryBytes},
-		{[]string{"orchestration", "waiting_main_expiry_turns"}, o.WaitingMainExpiryTurns},
-		{[]string{"orchestration", "waiting_main_min_wait_sec"}, o.WaitingMainMinWaitSec},
-		{[]string{"orchestration", "waiting_main_max_wait_sec"}, o.WaitingMainMaxWaitSec},
+		{[]string{"orchestration", "waiting_owner_expiry_turns"}, o.WaitingOwnerExpiryTurns},
+		{[]string{"orchestration", "waiting_owner_min_wait_sec"}, o.WaitingOwnerMinWaitSec},
+		{[]string{"orchestration", "waiting_owner_max_wait_sec"}, o.WaitingOwnerMaxWaitSec},
 	}
 }

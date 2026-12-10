@@ -11,11 +11,11 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
-func TestSendMessageToWaitingMainWorkerResumesExecution(t *testing.T) {
+func TestSendMessageToWaitingOwnerWorkerResumesExecution(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-1")
-	sub.setState(SubAgentStateWaitingMain, "need approval")
+	sub.setState(SubAgentStateWaitingOwner, "need approval")
 	a.enqueueSubAgentMailbox(SubAgentMailboxMessage{
 		MessageID:   "worker-1-1",
 		AgentID:     sub.instanceID,
@@ -96,7 +96,7 @@ func TestNotifySubAgentConsumedMessageCarriesMailboxMetadata(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-notify")
-	sub.setState(SubAgentStateWaitingMain, "need approval")
+	sub.setState(SubAgentStateWaitingOwner, "need approval")
 
 	handle, err := a.NotifySubAgent(context.Background(), sub.taskID, "continue with option B", "follow_up")
 	if err != nil {
@@ -141,7 +141,7 @@ func TestNotifySubAgentDoesNotAckMailboxWhenSlotUnavailable(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-slot")
-	sub.setState(SubAgentStateWaitingMain, "need approval")
+	sub.setState(SubAgentStateWaitingOwner, "need approval")
 	a.enqueueSubAgentMailbox(SubAgentMailboxMessage{
 		MessageID:   "worker-1-2",
 		AgentID:     sub.instanceID,
@@ -174,7 +174,7 @@ func TestNotifySubAgentQueueRejectionLeavesWaitingWorkerAndMailboxUnchanged(t *t
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-queue-reject")
-	sub.setState(SubAgentStateWaitingMain, "need approval")
+	sub.setState(SubAgentStateWaitingOwner, "need approval")
 	sub.queueByteLimit = 1
 	a.enqueueSubAgentMailbox(SubAgentMailboxMessage{
 		MessageID:   "worker-1-queue-reject",
@@ -189,8 +189,8 @@ func TestNotifySubAgentQueueRejectionLeavesWaitingWorkerAndMailboxUnchanged(t *t
 	if _, err := a.NotifySubAgent(context.Background(), sub.taskID, "continue with option D", "reply"); err == nil {
 		t.Fatal("expected NotifySubAgent to reject the oversized resume message")
 	}
-	if sub.State() != SubAgentStateWaitingMain {
-		t.Fatalf("sub.State() = %q, want waiting_main", sub.State())
+	if sub.State() != SubAgentStateWaitingOwner {
+		t.Fatalf("sub.State() = %q, want waiting_owner", sub.State())
 	}
 	if held, _ := sub.slotState(); held {
 		t.Fatal("queue rejection left the waiting worker holding a runtime slot")
@@ -214,7 +214,7 @@ func TestOwnedMailboxQueueRejectionRollsBackReactivation(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	owner := newControllableTestSubAgent(t, a, "adhoc-owner-queue-reject")
-	owner.setState(SubAgentStateWaitingMain, "waiting")
+	owner.setState(SubAgentStateWaitingOwner, "waiting")
 	owner.queueByteLimit = 1
 
 	if a.routeOwnedSubAgentMailbox(SubAgentMailboxMessage{
@@ -228,8 +228,8 @@ func TestOwnedMailboxQueueRejectionRollsBackReactivation(t *testing.T) {
 	}) {
 		t.Fatal("oversized owned mailbox unexpectedly delivered")
 	}
-	if owner.State() != SubAgentStateWaitingMain {
-		t.Fatalf("owner state = %q, want waiting_main", owner.State())
+	if owner.State() != SubAgentStateWaitingOwner {
+		t.Fatalf("owner state = %q, want waiting_owner", owner.State())
 	}
 	if held, _ := owner.slotState(); held {
 		t.Fatal("rejected owned mailbox left the owner holding a runtime slot")
@@ -800,7 +800,7 @@ func TestNotifySubAgentUsesEventLoopWhenStarted(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	startMainAgentLoopForTest(t, a)
 	sub := newControllableTestSubAgent(t, a, "adhoc-loop")
-	sub.setState(SubAgentStateWaitingMain, "need approval")
+	sub.setState(SubAgentStateWaitingOwner, "need approval")
 	a.enqueueSubAgentMailbox(SubAgentMailboxMessage{
 		MessageID:   "worker-1-3",
 		AgentID:     sub.instanceID,
@@ -1027,12 +1027,12 @@ func TestHandleAgentNotifyIgnoresLateNotifyForTerminalRuntime(t *testing.T) {
 }
 
 // TestHandleAgentNotifyResumesWaitingForMainRuntime pins the legal side of the
-// terminal barrier: a worker parked in waiting_main (or quiescent in idle)
+// terminal barrier: a worker parked in waiting_owner (or quiescent in idle)
 // that reports continued progress must still resume to Running and queue its
 // progress mailbox for the main inbox.
 func TestHandleAgentNotifyResumesWaitingForMainRuntime(t *testing.T) {
 	t.Parallel()
-	for _, resumed := range []SubAgentState{SubAgentStateWaitingMain, SubAgentStateIdle} {
+	for _, resumed := range []SubAgentState{SubAgentStateWaitingOwner, SubAgentStateIdle} {
 		t.Run(string(resumed), func(t *testing.T) {
 			a := newTestMainAgent(t, t.TempDir())
 			sub := newControllableTestSubAgent(t, a, "adhoc-resume-notify")

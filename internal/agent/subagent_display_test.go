@@ -49,7 +49,7 @@ func TestSubAgentDisplayEmptySummaryAndStaleAttempt(t *testing.T) {
 		attempt uint64
 		want    bool
 	}{{attempt + 1, false}, {attempt, true}} {
-		a.handleSubAgentStateChangedEvent(Event{SourceID: sub.instanceID, Payload: &SubAgentStateChangedPayload{InstanceID: sub.instanceID, TaskID: sub.taskID, Attempt: tc.attempt, State: SubAgentStateWaitingMain}})
+		a.handleSubAgentStateChangedEvent(Event{SourceID: sub.instanceID, Payload: &SubAgentStateChangedPayload{InstanceID: sub.instanceID, TaskID: sub.taskID, Attempt: tc.attempt, State: SubAgentStateWaitingOwner}})
 		found := false
 		for len(a.outputCh) > 0 {
 			if _, ok := (<-a.outputCh).(SubAgentDisplayChangedEvent); ok {

@@ -66,6 +66,30 @@ func (m *Model) activeJobs() []tools.JobState {
 	return m.activeJobsSnapshot
 }
 
+// jobOwnerEnded reports whether a running job's SubAgent has already reached a
+// terminal state. Such a job is still readable and stoppable by main, but the
+// row must not imply that the worker is waiting for it. Waiting states are not
+// terminal: a waiting_job owner is expected to resume when the job finishes.
+func (m *Model) jobOwnerEnded(job tools.JobState) bool {
+	if strings.TrimSpace(job.AgentID) == "" {
+		return false
+	}
+	status, ok := m.sidebar.FindStatus(job.AgentID)
+	if !ok {
+		return false
+	}
+	switch status {
+	case subAgentStatusDone,
+		subAgentStatusError,
+		string(agent.SubAgentStateCompleted),
+		string(agent.SubAgentStateFailed),
+		string(agent.SubAgentStateCancelled):
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Model) refreshJobSnapshotIfStale() {
 	if m.jobsSnapshotValid && m.jobsSnapshotFrame == m.renderFrameGeneration {
 		return
@@ -223,9 +247,12 @@ type jobRowLayout struct {
 }
 
 // renderJobRow renders "<label> [<quiet> ]<elapsed>[ x]", with the quiet field
-// only when includeQuiet is true. The label is truncated last: visible timing
-// fields and the stop affordance stay available however long the label is.
-func renderJobRow(contentWidth int, job tools.JobState, now time.Time, styles jobRowStyles, includeQuiet bool) jobRowLayout {
+// only when includeQuiet is true. When ownerEnded is set, an inline marker
+// follows the label so a long-running job from a settled worker is not mistaken
+// for one its owner is still waiting on. The label is truncated last: visible
+// timing fields and the stop affordance stay available however long the label
+// is.
+func renderJobRow(contentWidth int, job tools.JobState, ownerEnded bool, now time.Time, styles jobRowStyles, includeQuiet bool) jobRowLayout {
 	if contentWidth <= 0 {
 		return jobRowLayout{}
 	}
@@ -286,6 +313,17 @@ func renderJobRow(contentWidth int, job tools.JobState, now time.Time, styles jo
 	if quietWidth > 0 {
 		reserved += quietWidth + 1
 	}
+	ownerSuffix := ""
+	if ownerEnded {
+		ownerSuffix = "(owner ended)"
+		if reserved+ansi.StringWidth(ownerSuffix)+1 >= contentWidth {
+			// Leave at least one label cell; a marker without its job name is
+			// less useful than the job name itself.
+			ownerSuffix = ""
+		} else {
+			reserved += ansi.StringWidth(ownerSuffix) + 1
+		}
+	}
 	availLabel := max(contentWidth-reserved, 0)
 	if availLabel > 0 {
 		label = terminaltext.TruncateOneLine(label, availLabel)
@@ -300,6 +338,10 @@ func renderJobRow(contentWidth int, job tools.JobState, now time.Time, styles jo
 		b.WriteString(styles.gapStyle.Render(strings.Repeat(" ", labelPad)))
 	}
 	b.WriteString(styles.gapStyle.Render(" "))
+	if ownerSuffix != "" {
+		b.WriteString(styles.elapsedStyle.Render(ownerSuffix))
+		b.WriteString(styles.gapStyle.Render(" "))
+	}
 	if quiet != "" {
 		b.WriteString(styles.elapsedStyle.Render(quiet))
 		b.WriteString(styles.gapStyle.Render(" "))

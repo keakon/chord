@@ -188,7 +188,7 @@ func TestWorktreeSessionHoldersDetectsWorkerCheckout(t *testing.T) {
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatalf("mkdir nested: %v", err)
 	}
-	seedWorkerInCheckout(t, sessionDir, "worker-2", nested, "waiting_main")
+	seedWorkerInCheckout(t, sessionDir, "worker-2", nested, "waiting_owner")
 	if holders := newWorktreeSessionHolders(pl, contentRoot)(&worktree.Info{Name: "worker", Path: workerCheckout}); len(holders) != 1 {
 		t.Fatalf("holders = %v, want the nested worker to hold the checkout", holders)
 	}

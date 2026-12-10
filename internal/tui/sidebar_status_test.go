@@ -17,7 +17,7 @@ func TestSidebarStatusCategories(t *testing.T) {
 		t.Fatal("empty child list")
 	}
 	for _, state := range []string{
-		"running", "waiting_main", "waiting_descendant", "completed", "done",
+		"running", "waiting_owner", "waiting_descendant", "completed", "done",
 		"failed", "error", "cancelled", "idle", "", "unexpected",
 	} {
 		s.agents = append(s.agents, SidebarEntry{ID: state, Status: state})
@@ -41,7 +41,7 @@ func TestSidebarMainStatusTracksActivity(t *testing.T) {
 		want     string
 	}{
 		{activity: agent.ActivityIdle, want: string(agent.SubAgentStateIdle)},
-		{activity: agent.ActivityWaitingInput, want: string(agent.SubAgentStateWaitingMain)},
+		{activity: agent.ActivityWaitingInput, want: string(agent.SubAgentStateWaitingOwner)},
 		{activity: agent.ActivityExecuting, want: string(agent.SubAgentStateRunning)},
 		{activity: agent.ActivityCompacting, want: string(agent.SubAgentStateRunning)},
 	} {
@@ -57,7 +57,7 @@ func TestSidebarRowsRenderStateAsIconOnly(t *testing.T) {
 		text   string
 	}{
 		{"running", "running"},
-		{"waiting_main", "awaiting owner"},
+		{"waiting_owner", "awaiting owner"},
 		{"waiting_descendant", "awaiting child"},
 		{"completed", "delivered"},
 		{"failed", "failed"},
@@ -123,11 +123,11 @@ func TestSidebarCompletedBeforeClarificationCancelUsesDisplayStatus(t *testing.T
 	}
 }
 
-func TestSidebarWaitingMainRendersSingleRow(t *testing.T) {
+func TestSidebarWaitingOwnerRendersSingleRow(t *testing.T) {
 	s := NewSidebar(uitheme.Default())
 	s.Update([]agent.SubAgentInfo{{
 		InstanceID:  "worker",
-		State:       string(agent.SubAgentStateWaitingMain),
+		State:       string(agent.SubAgentStateWaitingOwner),
 		TaskDesc:    "Migration",
 		LastSummary: "Choose null handling",
 	}}, "worker", "orchestrator")
@@ -145,7 +145,7 @@ func TestSidebarWaitingMainRendersSingleRow(t *testing.T) {
 
 func TestSidebarDefaultPanelPreservesNestedNames(t *testing.T) {
 	rowWidth := rightPanelWidth - 2 - 2
-	for _, state := range []string{string(agent.SubAgentStateWaitingMain), string(agent.SubAgentStateWaitingDescendant)} {
+	for _, state := range []string{string(agent.SubAgentStateWaitingOwner), string(agent.SubAgentStateWaitingDescendant)} {
 		for _, depth := range []int{1, 2, 3} {
 			entry := SidebarEntry{ID: "worker", TaskDesc: "Implement API", Status: state, TreeDepth: depth}
 			line := sidebarEntryText(entry, false, rowWidth)

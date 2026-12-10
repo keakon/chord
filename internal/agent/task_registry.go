@@ -146,6 +146,10 @@ type DurableTaskRecord struct {
 	LastCompletion          *CompletionEnvelope         `json:"last_completion,omitzero"`
 	PendingCompletion       *CompletionEnvelope         `json:"pending_completion,omitzero"`
 	PendingRejection        *completionRejectionPending `json:"pending_completion_rejection,omitzero"`
+	// PendingJobIDs is the exact job set a waiting_job task is parked on. It is
+	// empty in every other state: terminal settlement, an attempt bump and an
+	// explicit cancel converge the wait instead of leaving stale IDs behind.
+	PendingJobIDs []string `json:"pending_job_ids,omitempty"`
 	// ExternalSession addresses a task executed by an external coding-agent
 	// backend. Chord owns the session id; the external CLI owns the transcript.
 	ExternalSession           *ExternalTaskSession `json:"external_session,omitzero"`
@@ -212,6 +216,7 @@ func cloneDurableTaskRecord(in *DurableTaskRecord) *DurableTaskRecord {
 	out.PendingCompletion = normalizeCompletionEnvelope(out.PendingCompletion)
 	out.PendingRejection = cloneCompletionRejectionPending(out.PendingRejection)
 	out.ExternalSession = cloneExternalTaskSession(out.ExternalSession)
+	out.PendingJobIDs = normalizePendingJobIDs(out.PendingJobIDs)
 	out.SuspectedStallReason = strings.TrimSpace(out.SuspectedStallReason)
 	out.Persistence.State = normalizePersistenceHealthState(out.Persistence.State)
 	out.Persistence.LastError = strings.TrimSpace(out.Persistence.LastError)
@@ -247,6 +252,33 @@ func normalizeSkillNames(names []string) []string {
 		out = append(out, name)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// normalizePendingJobIDs returns the canonical durable form of a waiting
+// task's job set: trimmed, deduplicated and sorted so registry rewrites are
+// byte-stable and the wait predicate cannot depend on scan order.
+func normalizePendingJobIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
 
@@ -341,7 +373,7 @@ func persistDurableTaskRecords(sessionDir string, records map[string]*DurableTas
 // durableTaskResumePolicy maps a task's restored state to the trigger policy
 func durableTaskResumePolicy(state SubAgentState) string {
 	switch state {
-	case SubAgentStateIdle, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant, SubAgentStateCompleted:
+	case SubAgentStateIdle, SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant, SubAgentStateCompleted:
 		return taskResumePolicyNotify
 	case SubAgentStateFailed, SubAgentStateCancelled:
 		return taskResumePolicyExplicitOnly
@@ -358,22 +390,21 @@ func (r *DurableTaskRecord) allowsRehydrate(trigger taskResumeTrigger) bool {
 	switch trigger {
 	case taskResumeByDescendantMailbox:
 		// A descendant mailbox (a child completion or a child request for a
-		// decision) is exactly the input a parked owner is waiting on, so it
-		// may wake any parked non-terminal owner. waiting_descendant is the
-		// classic case; an owner parked in waiting_main or idle (for example
-		// escalated to main while one of its children later finished) would
-		// otherwise strand the child's completion in its owned queue forever.
-		// Terminal states stay excluded: their mailboxes are forwarded to the
-		// main inbox instead of being rehydrated.
+		// decision) may wake an idle owner or one already waiting on that
+		// child. waiting_owner is a deliberate pause: the worker escalated to
+		// its owner and must stay parked until the owner replies, so a child
+		// result stays queued and is drained by that reply. Terminal states
+		// stay excluded as well: their mailboxes are forwarded to the main
+		// inbox instead of being rehydrated.
 		switch state {
-		case SubAgentStateIdle, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant:
+		case SubAgentStateIdle, SubAgentStateWaitingDescendant:
 			return true
 		}
 		return false
 	case taskResumeByTargetedNotify:
 		switch strings.TrimSpace(r.ResumePolicy) {
 		case taskResumePolicyNotify:
-			return state == SubAgentStateIdle || state == SubAgentStateWaitingMain ||
+			return state == SubAgentStateIdle || state == SubAgentStateWaitingOwner ||
 				state == SubAgentStateWaitingDescendant || state == SubAgentStateCompleted
 		case taskResumePolicyExplicitOnly:
 			// A targeted follow-up is the explicit act this policy waits for.
@@ -765,10 +796,15 @@ func buildTaskRecordFromSub(sub *SubAgent, previous *DurableTaskRecord, closedRe
 	rec.LastUpdatedTurn = currentTurn
 	rec.UpdatedAt = now
 	rec.RuntimeParked = false
+	if state == SubAgentStateWaitingJob {
+		rec.PendingJobIDs = normalizePendingJobIDs(sub.pendingJobIDsSnapshot())
+	} else {
+		rec.PendingJobIDs = nil
+	}
 	rec.skillSnapshot = nil
 	if strings.TrimSpace(closedReason) != "" {
 		rec.ClosedReason = strings.TrimSpace(closedReason)
-	} else if state == SubAgentStateRunning || state == SubAgentStateWaitingMain || state == SubAgentStateIdle {
+	} else if state == SubAgentStateRunning || state == SubAgentStateWaitingOwner || state == SubAgentStateIdle {
 		rec.ClosedReason = ""
 	}
 	return rec
@@ -933,6 +969,9 @@ func mergeDurableTaskRecords(base map[string]*DurableTaskRecord, extra ...map[st
 					next.LatestSettlement = prev.LatestSettlement
 					next.SettlementDurable = prev.SettlementDurable
 				}
+				// PendingJobIDs is full-state, not identity: an empty set means the
+				// wait already converged, so falling back to prev would resurrect a
+				// wait whose job finished. The later record always wins here.
 			}
 			out[taskID] = next
 		}

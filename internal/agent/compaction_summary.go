@@ -1062,7 +1062,7 @@ func isFinishedTodoStatus(status string) bool {
 
 func subAgentStateNeedsPromptContext(state string) bool {
 	switch strings.TrimSpace(state) {
-	case string(SubAgentStateRunning), string(SubAgentStateIdle), string(SubAgentStateWaitingMain), string(SubAgentStateWaitingDescendant):
+	case string(SubAgentStateRunning), string(SubAgentStateIdle), string(SubAgentStateWaitingOwner), string(SubAgentStateWaitingDescendant), string(SubAgentStateWaitingJob):
 		return true
 	default:
 		return false
@@ -1071,9 +1071,9 @@ func subAgentStateNeedsPromptContext(state string) bool {
 
 func subAgentPromptPriority(state string) int {
 	switch strings.TrimSpace(state) {
-	case string(SubAgentStateWaitingMain):
+	case string(SubAgentStateWaitingOwner):
 		return 0
-	case string(SubAgentStateWaitingDescendant):
+	case string(SubAgentStateWaitingDescendant), string(SubAgentStateWaitingJob):
 		return 1
 	case string(SubAgentStateRunning):
 		return 2

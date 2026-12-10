@@ -269,7 +269,7 @@ func (a *MainAgent) appendSubAgentMailboxLog(sessionDir, path string, msg SubAge
 // rollbackSubAgentMailboxMessage truncates the mailbox.jsonl entry that
 // persistSubAgentMailboxMessageWithOffset appended at offset, mirroring the
 // guarded-settlement journal rollback (truncateTaskSettlementJournal in
-// task_settlement.go). It withdraws a mailbox message (a WaitingMain expiry
+// task_settlement.go). It withdraws a mailbox message (a WaitingOwner expiry
 // alert) whose guarded terminal settle backed off, so neither this process
 // nor a restore after a crash can deliver an expiry that never happened. Both
 // the append and the rollback run synchronously on the event-loop goroutine —

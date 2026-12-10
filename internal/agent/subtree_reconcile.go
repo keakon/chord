@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/keakon/golog/log"
-
-	"github.com/keakon/chord/internal/tools"
 )
 
 func (a *MainAgent) reconcileTerminalTaskChildren(parentTaskID string, parentState SubAgentState, reason string) bool {
@@ -115,7 +113,8 @@ func (a *MainAgent) cancelTaskTreeNode(taskID, reason string) {
 		// input in flight — this block is the only cleanup on that path.
 		a.releaseSubAgentSlot(sub)
 		a.fileTrack.ReleaseAll(sub.instanceID)
-		tools.StopAllJobsForAgent(sub.instanceID, "terminated with ancestor task")
+		// Terminal cascade is not an explicit cancel. Keep the jobs the
+		// worker left running; their completion is retained for the task.
 		a.emitToTUI(AgentStatusEvent{AgentID: sub.instanceID, Status: string(status), Message: reason})
 		a.parkSubAgent(sub.instanceID)
 		return
@@ -160,6 +159,7 @@ func repairRestoredTaskTree(records map[string]*DurableTaskRecord, cancellingRoo
 		if rec.JoinToOwner {
 			rec.State = string(SubAgentStateCancelled)
 			rec.ResumePolicy = taskResumePolicyExplicitOnly
+			rec.PendingJobIDs = nil
 			rec.LastSummary = "cancelled during recovery because joined owner is terminal or missing"
 			rec.ClosedReason = rec.LastSummary
 			rec.RuntimeParked = true
@@ -186,6 +186,7 @@ func repairRestoredTaskTree(records map[string]*DurableTaskRecord, cancellingRoo
 		if !hasJoinedChild {
 			rec.State = string(SubAgentStateIdle)
 			rec.ResumePolicy = taskResumePolicyNotify
+			rec.PendingJobIDs = nil
 			rec.LastSummary = "recovered from waiting_descendant without active joined children"
 			rec.UpdatedAt = time.Now()
 			changed = true

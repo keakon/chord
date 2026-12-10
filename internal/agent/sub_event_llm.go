@@ -74,7 +74,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		if result.requestTimedOut {
 			s.noteMissingContextUsageForModel(result.requestTimedOutModelRef)
 		}
-		if !llm.IsContextLengthExceeded(result.err) && s.recoverTerminalResponse(s.interruptedRequestRecoveryInstruction(), result.err) {
+		if !llm.IsContextLengthExceeded(result.err) && s.recoverTransportResponse(s.interruptedRequestRecoveryInstruction(), result.err) {
 			return
 		}
 		if isTransientSubAgentTransportError(result.err) {
@@ -448,7 +448,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			break
 		}
 		// A needs_repair escalation parks the worker until its owner answers, so a
-		// worker looping on the same unanswered blocker re-enters waiting_main and
+		// worker looping on the same unanswered blocker re-enters waiting_owner and
 		// resets the very timers that would expire it. The durable budget is the
 		// only thing that stops the spin.
 		if !s.parent.subAgentEscalationAllowed(s.taskID) {
@@ -501,16 +501,23 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		if s.continueLLMIfPendingUserMessages() {
 			return
 		}
-		if s.recoverTerminalResponse(subAgentTerminalCoordinationRecoveryInstruction(), nil) {
+		if completeRejection == nil && escalateRefusal == nil && s.enterWaitingJobIfActive() {
 			return
 		}
-		if s.turn.SubAgentTerminalRecoveryCount > 0 {
-			s.sendEvent(Event{
-				Type:    EventAgentError,
-				Payload: fmt.Errorf("SubAgent stopped without a coordination tool after terminal recovery"),
-			})
+		if completeRejection == nil && escalateRefusal == nil {
+			if outstanding := s.parent.outstandingJoinChildTaskIDs(s.taskID); len(outstanding) > 0 {
+				s.enterWaitingDescendant(deferredCompleteResult(len(outstanding)))
+				return
+			}
+		}
+		if completeRejection == nil && escalateRefusal == nil && s.enterIdleNudge() {
 			return
 		}
+		s.sendEvent(Event{
+			Type:    EventAgentError,
+			Payload: fmt.Errorf("SubAgent stopped without a coordination tool after terminal recovery"),
+		})
+		return
 	}
 
 	// Complete only, no other tools → trigger done immediately. The discard
@@ -565,6 +572,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 
 	// Dispatching tools for parallel execution is real activity too: a long
 	// tool batch is not a stall even though its result only arrives later.
+	s.resetIdleNudgeBudget()
 	s.markActivity()
 
 	// Dispatch concurrency-safe finalize-time batches.
@@ -691,11 +699,11 @@ func (s *SubAgent) preserveInterruptedPartial() {
 	s.persistMessageAsync(msg, "interrupted assistant message", nil)
 }
 
-func (s *SubAgent) recoverTerminalResponse(instruction string, cause error) bool {
-	if s == nil || s.turn == nil {
+func (s *SubAgent) recoverTransportResponse(instruction string, cause error) bool {
+	if s == nil || s.turn == nil || cause == nil {
 		return false
 	}
-	if cause != nil && !isTransientSubAgentTransportError(cause) {
+	if !isTransientSubAgentTransportError(cause) {
 		return false
 	}
 	// The previous request may already have run. Only a continuation from
@@ -704,19 +712,10 @@ func (s *SubAgent) recoverTerminalResponse(instruction string, cause error) bool
 		(!llm.IsPreservableStreamInterruption(cause) || strings.TrimSpace(s.turn.peekPartialText()) == "") {
 		return false
 	}
-	// A transport interruption and a reply that stopped at plain text are
-	// different failures with different budgets; charge the right one.
-	if cause != nil {
-		if s.turn.SubAgentStreamResumeCount >= maxSubAgentStreamResumes {
-			return false
-		}
-		s.turn.SubAgentStreamResumeCount++
-	} else {
-		if s.turn.SubAgentTerminalRecoveryCount >= 1 {
-			return false
-		}
-		s.turn.SubAgentTerminalRecoveryCount++
+	if s.turn.SubAgentStreamResumeCount >= maxSubAgentStreamResumes {
+		return false
 	}
+	s.turn.SubAgentStreamResumeCount++
 	s.preserveInterruptedPartial()
 	s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "terminal_recovery")
 	s.appendPendingUserMessage(pendingUserMessage{Content: instruction})

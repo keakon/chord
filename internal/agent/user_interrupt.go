@@ -44,7 +44,7 @@ func (a *MainAgent) interruptSubAgentTurnsForUserCancel() bool {
 		}
 		interrupted := sub.interruptCurrentTurnWithStatus(message.ToolStatusError, context.Canceled, true)
 		state := sub.State()
-		if interrupted || state == SubAgentStateRunning || state == SubAgentStateIdle || state == SubAgentStateWaitingMain || state == SubAgentStateWaitingDescendant {
+		if interrupted || state == SubAgentStateRunning || state == SubAgentStateIdle || state == SubAgentStateWaitingOwner || state == SubAgentStateWaitingDescendant || state == SubAgentStateWaitingJob {
 			// A task-backed SubAgent must settle its terminal state: collect
 			// and retention only trust settlements, so a bare record flip
 			// would leave task.collect(wait) blocked until timeout and the

@@ -17,7 +17,14 @@ func (a *MainAgent) prepareSubAgentMailboxMessage(msg *SubAgentMailboxMessage) e
 		return nil
 	}
 	if msg.persistFailure != nil {
-		return msg.persistFailure
+		if !msg.persistFailureRetry {
+			return msg.persistFailure
+		}
+		if err := a.reconcileUncertainMailboxAppend(msg); err != nil {
+			return err
+		}
+		msg.persistFailure = nil
+		msg.persistFailureRetry = false
 	}
 	a.normalizeSubAgentMailboxMessage(msg)
 	if err := validateAgentMessageContract(msg); err != nil {
@@ -28,6 +35,28 @@ func (a *MainAgent) prepareSubAgentMailboxMessage(msg *SubAgentMailboxMessage) e
 	}
 	a.applyPersistedSubAgentMailboxMessage(msg)
 	return nil
+}
+
+// reconcileUncertainMailboxAppend decides whether an append whose rollback
+// failed can be retried. A complete row with the same MessageID is success; a
+// torn tail behind a valid prefix is repaired by the loader; mid-file damage
+// stays an explicit failure so no durable evidence is deleted.
+func (a *MainAgent) reconcileUncertainMailboxAppend(msg *SubAgentMailboxMessage) error {
+	if a == nil || msg == nil {
+		return nil
+	}
+	sessionDir := strings.TrimSpace(a.sessionDir)
+	if sessionDir == "" {
+		return nil
+	}
+	rows, err := loadSubAgentMailboxMessages(sessionDir)
+	messageID := strings.TrimSpace(msg.MessageID)
+	for _, row := range rows {
+		if messageID != "" && strings.TrimSpace(row.MessageID) == messageID {
+			return nil
+		}
+	}
+	return err
 }
 
 func (a *MainAgent) applyPersistedSubAgentMailboxMessage(msg *SubAgentMailboxMessage) {
@@ -448,6 +477,7 @@ func (a *MainAgent) ensureSubAgentMailboxPersisted(msg *SubAgentMailboxMessage) 
 func (msg *SubAgentMailboxMessage) noteUncertainAppend(err error) {
 	if write, ok := errors.AsType[*recovery.PersistWriteError](err); ok && !write.RetrySafe {
 		msg.persistFailure = err
+		msg.persistFailureRetry = true
 	}
 }
 

@@ -789,7 +789,7 @@ func (a *MainAgent) handleEscalate(evt Event) {
 	a.handleSubAgentStateChangedEvent(Event{
 		Type:     EventSubAgentStateChanged,
 		SourceID: evt.SourceID,
-		Payload:  &SubAgentStateChangedPayload{State: SubAgentStateWaitingMain, Summary: reason, InstanceID: sub.instanceID, TaskID: sub.taskID},
+		Payload:  &SubAgentStateChangedPayload{State: SubAgentStateWaitingOwner, Summary: reason, InstanceID: sub.instanceID, TaskID: sub.taskID},
 	})
 	ownerAgentID, ownerTaskID, _, _ := sub.ownerSnapshot()
 	a.releaseSubAgentSlot(sub)
@@ -825,11 +825,16 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 		return
 	}
 	backgroundID := payload.EffectiveID()
-	// The notification is consumed here, or deliberately dropped below; either
-	// way it stops being a pending wake once this handler has made its
-	// decision, which is what lets headless running_jobs report the final
-	// count after the JOB RESULT is durable.
-	defer tools.AckJobFinishedNotification(backgroundID)
+	// The notification is consumed here, or deliberately kept pending below;
+	// either way it stops being a pending wake once this handler has made its
+	// decision, which is what lets headless running_jobs report the final count
+	// after the JOB RESULT is durable.
+	ackNotification := true
+	defer func() {
+		if ackNotification {
+			tools.AckJobFinishedNotification(backgroundID)
+		}
+	}()
 
 	// A job that finished after a session switch must not be written into the
 	// new session's transcript. The completion event carries the session the
@@ -848,6 +853,31 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 		return
 	}
 
+	// A parent-cancelled job stops because its task is about to settle, so its
+	// terminal result must not wake that task or forward its full output into
+	// main. Keep it in the task's owned mailbox for a later legal activation.
+	if payload.RetainForOwner && payload.ParentCancelled {
+		if retained, durable := a.retainParentCancelledJobResult(payload, backgroundID); retained {
+			if !durable {
+				ackNotification = false
+			}
+			return
+		}
+	}
+
+	// This exact job may be what a waiting_job task is parked on. Its result
+	// belongs to that task's own transcript — not to the main inbox and not to
+	// another owner — and the wait is over only once every pending job has
+	// finished. The mailbox row must be durable before the pending ID is
+	// removed or the notification is acked; a failed append keeps both and
+	// parks the result for retry.
+	if waitRecord := a.waitingJobRecordFor(payload, backgroundID); waitRecord != nil {
+		if !a.deliverWaitingJobResult(payload, backgroundID, waitRecord) {
+			ackNotification = false
+		}
+		return
+	}
+
 	// Resolve the owner: "" and the main agent's own instanceID belong to the
 	// main transcript, a live sub-agent owns its own AgentID, and an owner that
 	// already terminated falls back to the main transcript below.
@@ -855,7 +885,22 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 	if payload.AgentID != "" && payload.AgentID != a.instanceID {
 		sub = a.subs.subAgent(payload.AgentID)
 	}
-	if sub == nil && payload.AgentID != "" && payload.AgentID != a.instanceID {
+	// A waiting_owner task is parked until its owner decides, so it has no live
+	// runtime while the jobs it detached keep finishing. A completion that
+	// names that task's exact attempt is still the task's own result: it belongs
+	// in the owner's durable queue, where a later activation drains it, instead
+	// of being forwarded into main's transcript as an orphaned result.
+	waitingOwner := a.waitingOwnerJobRecord(payload, sub)
+	// An owner reply rehydrates the same task and attempt under a new instance,
+	// so a job the previous instance detached still reports that old AgentID.
+	// Attribute it to the current runtime instead of main, but only when the old
+	// instance belongs to this exact task attempt's durable history and the
+	// replacement runtime still accepts the result at the same attempt.
+	var rehydratedOwner *SubAgent
+	if sub == nil && waitingOwner == nil {
+		rehydratedOwner = a.rehydratedOwnerRuntimeForJobResult(payload)
+	}
+	if sub == nil && waitingOwner == nil && rehydratedOwner == nil && payload.AgentID != "" && payload.AgentID != a.instanceID {
 		// A parked owner has no live runtime by design; its detached job
 		// outlives the park and the completion reports here. Only an
 		// unexpectedly missing owner (no durable record either) stays a
@@ -875,24 +920,120 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 	// transcript append is durable, so a queued-but-undelivered result shows up
 	// in the pending area instead of as a card with no backing message.
 	mailbox := SubAgentMailboxMessage{
+		MessageID:   tools.JobResultMessageID(backgroundID),
 		Kind:        SubAgentMailboxKindBackgroundResult,
 		Priority:    SubAgentMailboxPriorityNotify,
 		MessageType: AgentMessageTypeNotice,
 		Summary:     backgroundResultContent(payload),
 	}
 	if sub != nil {
-		mailbox.OwnerAgentID = sub.instanceID
-		mailbox.OwnerTaskID = taskIDForSub(sub)
+		// The job producer stamps the durable task attempt that started the
+		// job from the runtime's own tool context, so this live runtime is
+		// self-owned only when the payload names its exact task and attempt.
+		// A mismatch means an older attempt's completion arrived after the same
+		// runtime was revived in place: it has no live-owner route (which would
+		// bypass the current wait via ContinueFromContext) and falls back to the
+		// generic main inbox without borrowing the current attempt's identity.
+		payloadTaskID := strings.TrimSpace(payload.TaskID)
+		if payloadTaskID != "" && payloadTaskID == strings.TrimSpace(sub.taskID) &&
+			payload.TaskAttempt != 0 && payload.TaskAttempt == sub.Attempt() {
+			mailbox.OwnerAgentID = sub.instanceID
+			mailbox.OwnerTaskID = taskIDForSub(sub)
+			mailbox.TaskID = payloadTaskID
+			mailbox.Attempt = sub.Attempt()
+			mailbox.BackgroundID = backgroundID
+		}
 	}
-	if !payload.UserStopped {
+	if waitingOwner != nil {
+		mailbox.TaskID = waitingOwner.TaskID
+		mailbox.Attempt = waitingOwner.Attempt
+		mailbox.BackgroundID = backgroundID
+		mailbox.OwnerTaskID = waitingOwner.TaskID
+		mailbox.OwnerAgentID = strings.TrimSpace(waitingOwner.LatestInstanceID)
+		if mailbox.OwnerAgentID == "" {
+			mailbox.OwnerAgentID = strings.TrimSpace(payload.AgentID)
+		}
+	}
+	if rehydratedOwner != nil {
+		mailbox.TaskID = strings.TrimSpace(payload.TaskID)
+		mailbox.Attempt = payload.TaskAttempt
+		mailbox.BackgroundID = backgroundID
+		mailbox.OwnerAgentID = rehydratedOwner.instanceID
+		mailbox.OwnerTaskID = strings.TrimSpace(payload.TaskID)
+	}
+	if !payload.UserStopped && !payload.RetainForOwner {
 		// The operator already knows they stopped it, so the completion toast
 		// would only repeat what they just did; the result still lands in the
 		// transcript as a mailbox row below.
 		a.emitToTUI(ToastEvent{Message: fmt.Sprintf("Background job %s finished", backgroundID), Level: backgroundCompletionToastLevel(payload.Status), AgentID: payload.AgentID})
 	}
 	a.enqueueSubAgentMailbox(mailbox)
-	if sub == nil && a.turn == nil && !a.mailboxDeliveryPaused.Load() {
+	if strings.TrimSpace(mailbox.OwnerAgentID) == "" && a.turn == nil && !a.mailboxDeliveryPaused.Load() {
 		a.drainSubAgentInbox()
+	}
+}
+
+// waitingOwnerJobRecord returns the durable record of the exact waiting_owner
+// task and attempt that owns a finished background job, or nil. The record may
+// be parked or may already have a context-only rehydrated runtime that still
+// reports waiting_owner; either way the job's missing original runtime is not
+// evidence that the result belongs to main. Attribution requires the payload
+// to name the record's exact task and attempt, which keeps a stale, replayed,
+// or foreign completion from borrowing the owner's queue.
+func (a *MainAgent) waitingOwnerJobRecord(payload *tools.JobFinishedPayload, live *SubAgent) *DurableTaskRecord {
+	if a == nil || payload == nil || live != nil {
+		return nil
+	}
+	taskID := strings.TrimSpace(payload.TaskID)
+	if taskID == "" || payload.TaskAttempt == 0 {
+		return nil
+	}
+	rec := a.taskRecordByTaskID(taskID)
+	if rec == nil || strings.TrimSpace(rec.TaskID) != taskID || rec.Attempt != payload.TaskAttempt {
+		return nil
+	}
+	if SubAgentState(strings.TrimSpace(rec.State)) != SubAgentStateWaitingOwner {
+		return nil
+	}
+	return rec
+}
+
+// rehydratedOwnerRuntimeForJobResult returns the current runtime of the exact
+// task attempt that produced a finished job when the job's original instance is
+// gone but remains in the task's durable instance history. An owner reply
+// rehydrates the same task and attempt under a new instance, so a job the
+// previous instance detached still reports the old AgentID; that result belongs
+// in the current runtime's queue instead of main. Stale, replayed, or foreign
+// completions are rejected: the payload must name the record's exact task and
+// attempt, its AgentID must be part of that record's history, and the
+// replacement runtime must still be at the same attempt. A waiting_owner
+// runtime is handled by waitingOwnerJobRecord instead; terminal runtimes reject
+// the result, and the owned-mailbox router holds a self-owned result while the
+// runtime is waiting on a descendant or job.
+func (a *MainAgent) rehydratedOwnerRuntimeForJobResult(payload *tools.JobFinishedPayload) *SubAgent {
+	if a == nil || payload == nil {
+		return nil
+	}
+	taskID := strings.TrimSpace(payload.TaskID)
+	if taskID == "" || payload.TaskAttempt == 0 {
+		return nil
+	}
+	rec := a.taskRecordByTaskID(taskID)
+	if rec == nil || strings.TrimSpace(rec.TaskID) != taskID || rec.Attempt != payload.TaskAttempt {
+		return nil
+	}
+	if !durableTaskRecordIncludesInstance(rec, payload.AgentID) {
+		return nil
+	}
+	runtime := a.subs.subAgentByTaskID(taskID)
+	if runtime == nil || strings.TrimSpace(runtime.taskID) != taskID || runtime.Attempt() != payload.TaskAttempt {
+		return nil
+	}
+	switch runtime.State() {
+	case SubAgentStateRunning, SubAgentStateIdle, SubAgentStateWaitingDescendant, SubAgentStateWaitingJob:
+		return runtime
+	default:
+		return nil
 	}
 }
 

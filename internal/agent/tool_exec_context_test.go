@@ -19,6 +19,7 @@ func TestBuildToolExecContextInjectsProgressReporter(t *testing.T) {
 		message.ToolCall{ID: "call-1", Name: "delete"},
 		"agent-1",
 		"adhoc-1",
+		1,
 		"/tmp/session",
 		toolExecContextEventSender{},
 		tools.JobAccess{MainAgentID: "main-1"},

@@ -8,6 +8,11 @@ func (a *MainAgent) stageNextSubAgentMailboxBatch() bool {
 	if a.mailboxDeliveryPaused.Load() || nativeMessagesTurnPending(a.ctxMgr) {
 		return false
 	}
+	// A job result whose owned-mailbox append failed keeps its pending wait and
+	// unacked notification; retry the same handshake before taking new mail so
+	// a transient error cannot lose the result or route it to main.
+	a.retryPendingWaitingJobResults()
+	a.retryPendingRetainedJobResults()
 	// One staging cycle drains the whole routable main-inbox backlog — every
 	// urgent/normal queue message (FIFO within its priority class, urgent
 	// first) plus every current progress snapshot — so the next request carries
@@ -137,18 +142,21 @@ func (a *MainAgent) drainSubAgentInbox() {
 		// the post-decision drain delivers the backlog.
 		return
 	}
-	if a.turn != nil {
+	if a.currentTurn() != nil {
 		return
 	}
 	if !a.stageNextSubAgentMailboxBatch() {
 		return
 	}
 	a.newTurn("")
+	turn := a.currentTurn()
+	if turn == nil {
+		// A concurrent idle transition already consumed the staged batch.
+		return
+	}
 	// A dispatching request: any parked user queue rides it too, in FIFO order.
 	a.flushParkedPendingUserMessages()
-	turnID := a.turn.ID
-	turnCtx := a.turn.Ctx
-	a.beginMainLLMAfterPreparation(turnCtx, turnID, "main")
+	a.beginMainLLMAfterPreparation(turn.Ctx, turn.ID, "main")
 }
 
 func (a *MainAgent) markActiveSubAgentMailboxAck(ack bool) {

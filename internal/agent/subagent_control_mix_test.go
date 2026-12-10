@@ -206,8 +206,8 @@ func TestSubAgentDefersEscalateUntilRegularToolsComplete(t *testing.T) {
 	if sub.pendingEscalateRequest == nil || sub.pendingEscalateRequest.Reason != "need help" {
 		t.Fatalf("pendingEscalateRequest = %#v, want reason %q", sub.pendingEscalateRequest, "need help")
 	}
-	if sub.State() == SubAgentStateWaitingMain {
-		t.Fatal("worker entered waiting_main before regular tool batch completed")
+	if sub.State() == SubAgentStateWaitingOwner {
+		t.Fatal("worker entered waiting_owner before regular tool batch completed")
 	}
 	sub.handleToolResult(&toolResult{
 		CallID:   "call-2",

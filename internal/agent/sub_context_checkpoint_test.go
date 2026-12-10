@@ -87,9 +87,9 @@ func TestSubAgentStructuredCheckpointDoesNotRepeatFailedApproach(t *testing.T) {
 func TestSubAgentStructuredCheckpointPreservesOpenBlocker(t *testing.T) {
 	t.Parallel()
 	_, sub := newMixedBatchTestSubAgent(t)
-	sub.runtimeState.set(SubAgentStateWaitingMain, "waiting for owner to confirm the migration order")
+	sub.runtimeState.set(SubAgentStateWaitingOwner, "waiting for owner to confirm the migration order")
 	checkpoint := buildSubAgentStructuredCheckpoint(sub, nil, 4, "proactive", "archives/sub-4.md")
-	if !strings.Contains(checkpoint, "Open blocker: waiting_main: waiting for owner to confirm the migration order") {
+	if !strings.Contains(checkpoint, "Open blocker: waiting_owner: waiting for owner to confirm the migration order") {
 		t.Errorf("open blocker lost: %s", checkpoint)
 	}
 	sub.cancel()

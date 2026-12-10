@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -296,7 +297,7 @@ func TestSubAgentRestoreMessagesRebuildsFileAttribution(t *testing.T) {
 	}
 }
 
-func TestSubAgentPureTextGetsSingleTerminalRecoveryRequest(t *testing.T) {
+func TestSubAgentPureTextGetsSingleIdleNudge(t *testing.T) {
 	t.Parallel()
 	_, sub := newMixedBatchTestSubAgent(t)
 	providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
@@ -317,16 +318,19 @@ func TestSubAgentPureTextGetsSingleTerminalRecoveryRequest(t *testing.T) {
 	}
 	last := seen[0][len(seen[0])-1]
 	if last.Role != "user" || !strings.HasPrefix(last.Content, "System note: ") || !strings.Contains(last.Content, "call `complete`") {
-		t.Fatalf("terminal recovery message = %#v", last)
+		t.Fatalf("idle nudge message = %#v", last)
 	}
-	if sub.turn.SubAgentTerminalRecoveryCount != 1 {
-		t.Fatalf("terminal recovery count = %d, want 1", sub.turn.SubAgentTerminalRecoveryCount)
+	if !strings.Contains(last.Content, fmt.Sprintf("idle prompt 1 of %d", maxSubAgentIdleNudges)) {
+		t.Fatalf("idle nudge message = %q, want it to name the prompt budget", last.Content)
+	}
+	if sub.turn.SubAgentIdleNudgeCount != 1 {
+		t.Fatalf("idle nudge count = %d, want 1", sub.turn.SubAgentIdleNudgeCount)
 	}
 }
 
-func TestSubAgentUnparseableThinkingToolcallGetsTerminalRecoveryRequest(t *testing.T) {
+func TestSubAgentUnparseableThinkingToolcallGetsIdleNudge(t *testing.T) {
 	t.Parallel()
-	parent, sub := newMixedBatchTestSubAgent(t)
+	_, sub := newMixedBatchTestSubAgent(t)
 	enabled := true
 	providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
 		Type: config.ProviderTypeChatCompletions,
@@ -337,7 +341,10 @@ func TestSubAgentUnparseableThinkingToolcallGetsTerminalRecoveryRequest(t *testi
 			"model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
 		},
 	}, []string{"key"})
-	provider := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{mustJSONToolCall(t, "complete-1", "complete", map[string]any{"summary": "done"})})}}}}
+	provider := &blockingStreamProvider{calls: []scriptedStreamCall{
+		{resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{mustJSONToolCall(t, "complete-1", "complete", map[string]any{"summary": "done"})})}},
+		{resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{mustJSONToolCall(t, "complete-2", "complete", map[string]any{"summary": "done"})})}},
+	}}
 	sub.llmClient = llm.NewClient(providerCfg, provider, "model", 1024, "sys")
 
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{
@@ -353,31 +360,24 @@ func TestSubAgentUnparseableThinkingToolcallGetsTerminalRecoveryRequest(t *testi
 	}
 	last := seen[0][len(seen[0])-1]
 	if last.Role != "user" || !strings.HasPrefix(last.Content, "System note: ") || !strings.Contains(last.Content, "call `complete`") {
-		t.Fatalf("terminal recovery message = %#v", last)
+		t.Fatalf("idle nudge message = %#v", last)
 	}
-	if sub.turn.SubAgentTerminalRecoveryCount != 1 {
-		t.Fatalf("terminal recovery count = %d, want 1", sub.turn.SubAgentTerminalRecoveryCount)
+	if sub.turn.SubAgentIdleNudgeCount != 1 {
+		t.Fatalf("idle nudge count = %d, want 1", sub.turn.SubAgentIdleNudgeCount)
 	}
-	// The terminal recovery budget is one per turn: a second text-only reply
-	// must fail with EventAgentError for owner notification instead of
-	// parking in an idle wait.
+
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{Content: "still not calling a coordination tool"}})
-	// The unparseable-drift recovery above already emitted an agent_log event;
-	// skip unrelated events queued before the terminal failure.
-	deadline := time.After(time.Second)
-	for {
-		select {
-		case evt := <-parent.eventCh:
-			if evt.Type != EventAgentError || evt.SourceID != sub.instanceID {
-				continue
-			}
-			if err, ok := evt.Payload.(error); !ok || !strings.Contains(err.Error(), "without a coordination tool") {
-				t.Fatalf("error payload = %#v", evt.Payload)
-			}
-			return
-		case <-deadline:
-			t.Fatal("timed out waiting for text-only terminal failure after recovery")
-		}
+	waitForSubAgentLLMResult(t, sub, time.Second)
+	seen, _ = provider.snapshot()
+	if len(seen) != 2 {
+		t.Fatalf("provider request count = %d, want a second idle nudge", len(seen))
+	}
+	if sub.turn.SubAgentIdleNudgeCount != 2 {
+		t.Fatalf("idle nudge count = %d, want 2", sub.turn.SubAgentIdleNudgeCount)
+	}
+	last = seen[1][len(seen[1])-1]
+	if !strings.Contains(last.Content, fmt.Sprintf("idle prompt 2 of %d", maxSubAgentIdleNudges)) {
+		t.Fatalf("second idle nudge message = %q", last.Content)
 	}
 }
 
@@ -433,7 +433,7 @@ func TestSubAgentRequestCarriesTurnResponsesState(t *testing.T) {
 	}
 }
 
-func TestSubAgentInterruptedStreamGetsSingleTerminalRecoveryRequest(t *testing.T) {
+func TestSubAgentInterruptedStreamGetsSingleTransportRecoveryRequest(t *testing.T) {
 	t.Parallel()
 	_, sub := newMixedBatchTestSubAgent(t)
 	providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
@@ -460,11 +460,14 @@ func TestSubAgentInterruptedStreamGetsSingleTerminalRecoveryRequest(t *testing.T
 	if last.Role != "user" || !strings.Contains(last.Content, "transient transport error") {
 		t.Fatalf("transport recovery message = %#v", last)
 	}
+	if got := sub.turn.SubAgentStreamResumeCount; got != 1 {
+		t.Fatalf("stream resume count = %d, want 1", got)
+	}
 }
 
-// Terminal recovery issues an LLM request from inside handleLLMResponse,
-// after runLoop's finishLLMRequest already cleared the in-flight gate. It must
-// re-arm it: otherwise runLoop sees an idle
+// Transport recovery and idle nudges issue an LLM request from inside
+// handleLLMResponse, after runLoop's finishLLMRequest already cleared the
+// in-flight gate. They must re-arm it: otherwise runLoop sees an idle
 // sub-agent and can consume queued input — newTurn then cancels the recovery
 // request's context and its result is silently dropped — or park the sub-agent
 // mid-request.
@@ -475,13 +478,13 @@ func TestSubAgentRecoveryRequestsKeepInFlightGateClosed(t *testing.T) {
 		trigger func(t *testing.T, sub *SubAgent)
 	}{
 		{
-			name: "terminal recovery after pure text",
+			name: "idle nudge after pure text",
 			trigger: func(t *testing.T, sub *SubAgent) {
 				sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{Content: "I finished the work."}})
 			},
 		},
 		{
-			name: "terminal recovery after interrupted stream",
+			name: "transport recovery after interrupted stream",
 			trigger: func(t *testing.T, sub *SubAgent) {
 				sub.handleLLMResponse(&llmResult{turnID: 1, err: io.ErrUnexpectedEOF})
 			},
@@ -530,11 +533,10 @@ func TestSubAgentRecoveryRequestsKeepInFlightGateClosed(t *testing.T) {
 	}
 }
 
-func TestSubAgentTerminalRecoveryIsBounded(t *testing.T) {
+func TestSubAgentTransportRecoveryIsBounded(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
-	// Transport interruptions draw on their own budget, so exhaust that one:
-	// the terminal nudge is reserved for a reply that stopped at plain text.
+	// Transport interruptions draw on their own budget, so exhaust that one.
 	sub.turn.SubAgentStreamResumeCount = maxSubAgentStreamResumes
 	sub.handleLLMResponse(&llmResult{turnID: 1, err: io.ErrUnexpectedEOF})
 
@@ -545,25 +547,6 @@ func TestSubAgentTerminalRecoveryIsBounded(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for bounded recovery failure")
-	}
-}
-
-func TestSubAgentSecondPureTextFailsForOwnerNotification(t *testing.T) {
-	t.Parallel()
-	parent, sub := newMixedBatchTestSubAgent(t)
-	sub.turn.SubAgentTerminalRecoveryCount = 1
-	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{Content: "still no coordination tool"}})
-
-	select {
-	case evt := <-parent.eventCh:
-		if evt.Type != EventAgentError || evt.SourceID != sub.instanceID {
-			t.Fatalf("event = %#v, want SubAgent EventAgentError", evt)
-		}
-		if err, ok := evt.Payload.(error); !ok || !strings.Contains(err.Error(), "without a coordination tool") {
-			t.Fatalf("error payload = %#v", evt.Payload)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for text-only terminal failure")
 	}
 }
 
@@ -846,7 +829,7 @@ func TestCoordinationSnapshotOmitsCompletionDeliveredByInjectedMailbox(t *testin
 	}
 }
 
-func TestCoordinationSnapshotMarksRunningWorkerStallButNotWaitingMain(t *testing.T) {
+func TestCoordinationSnapshotMarksRunningWorkerStallButNotWaitingOwner(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	running := newControllableTestSubAgent(t, a, "task-running")
@@ -859,7 +842,7 @@ func TestCoordinationSnapshotMarksRunningWorkerStallButNotWaitingMain(t *testing
 		TaskID:           "task-waiting",
 		AgentDefName:     "worker",
 		LatestInstanceID: "worker-waiting",
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		LastSummary:      "needs decision",
 		LastUpdatedTurn:  a.explicitUserTurnCount.Load(),
 	}
@@ -879,7 +862,7 @@ func TestCoordinationSnapshotMarksRunningWorkerStallButNotWaitingMain(t *testing
 	}
 	waitingSection := block[idx:]
 	if strings.Contains(waitingSection, "suspected_stall:") && !strings.Contains(waitingSection, "task_id: task-running") {
-		t.Fatalf("waiting_main should not be marked stalled:\n%s", block)
+		t.Fatalf("waiting_owner should not be marked stalled:\n%s", block)
 	}
 	// The aligned labels render as a per-record header suffix, so pin the exact
 	// formatted substring to lock agent_type/agent_id values and order.
@@ -1135,8 +1118,8 @@ func TestSubAgentInvalidCompleteGetsRejectedToolResultAndBoundedFollowUp(t *test
 			if got := sub.completionRepairCountSnapshot(); got != 1 {
 				t.Fatalf("completion recovery count = %d, want 1", got)
 			}
-			if got := sub.turn.SubAgentTerminalRecoveryCount; got != 0 {
-				t.Fatalf("terminal (pure-text) recovery count = %d, want 0 (rejected Complete must not consume the wrap-up nudge)", got)
+			if got := sub.turn.SubAgentIdleNudgeCount; got != 0 {
+				t.Fatalf("idle nudge count = %d, want 0 (rejected Complete must not consume an idle prompt)", got)
 			}
 
 			// The rejected Complete call got a tool result so the transcript keeps
@@ -1168,12 +1151,11 @@ func TestSubAgentInvalidCompleteGetsRejectedToolResultAndBoundedFollowUp(t *test
 	}
 }
 
-func TestSubAgentInvalidCompleteRetryHasOwnBudgetAfterPureTextRecovery(t *testing.T) {
+func TestSubAgentInvalidCompleteRetryHasOwnBudgetAfterIdleNudge(t *testing.T) {
 	t.Parallel()
-	// The pure-text wrap-up nudge and the rejected-Complete follow-up used to
-	// share one budget, so a text-only reply followed by a rejected Complete
-	// failed with a "after retry" error that was actually the first attempt.
-	// Each recovery class now gets its own single follow-up.
+	// The idle-nudge budget and the rejected-Complete follow-up must stay
+	// independent, so a text-only reply followed by a rejected Complete still
+	// gets its own bounded repair attempt.
 	parent, sub := newMixedBatchTestSubAgent(t)
 	providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
 		Type:   config.ProviderTypeChatCompletions,
@@ -1181,8 +1163,8 @@ func TestSubAgentInvalidCompleteRetryHasOwnBudgetAfterPureTextRecovery(t *testin
 	}, []string{"key"})
 	provider := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{mustJSONToolCall(t, "retry-1", "complete", map[string]any{"summary": "done"})})}}}}
 	sub.llmClient = llm.NewClient(providerCfg, provider, "model", 1024, "sys")
-	// Simulate a text-only reply that already spent the wrap-up nudge.
-	sub.turn.SubAgentTerminalRecoveryCount = 1
+	// Simulate a text-only reply that already spent an idle prompt.
+	sub.turn.SubAgentIdleNudgeCount = 1
 
 	sub.handleLLMResponse(&llmResult{turnID: 1, resp: &message.Response{ToolCalls: convertCalls([]messageToolCall{
 		mustJSONToolCall(t, "call-1", "complete", map[string]any{"summary": "   "}),

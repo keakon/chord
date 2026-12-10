@@ -1380,9 +1380,9 @@ orchestration:
   subagent_queue_bytes: 4194304       # 4 MiB
   mailbox_memory_messages: 512
   mailbox_memory_bytes: 8388608       # 8 MiB
-  waiting_main_expiry_turns: 5
-  waiting_main_min_wait_sec: 300      # 5 分钟
-  waiting_main_max_wait_sec: 3600     # 1 小时
+  waiting_owner_expiry_turns: 5
+  waiting_owner_min_wait_sec: 300      # 5 分钟
+  waiting_owner_max_wait_sec: 3600     # 1 小时
 ```
 
 | 字段 | 默认值 | 说明 |
@@ -1400,9 +1400,9 @@ orchestration:
 | `subagent_queue_bytes` | `4194304` | 每个 SubAgent 待处理输入的估算字节数上限。这是内存准入限制，不会溢写到磁盘 spool。 |
 | `mailbox_memory_messages` | `512` | MainAgent inbox 和按 owner 分类的 mailbox 在内存中保留的 SubAgent 消息总数上限。 |
 | `mailbox_memory_bytes` | `8388608` | 上述内存 mailbox 的估算总字节数上限。超过内存预算的持久化非 progress 消息会通过磁盘 mailbox spool 引用；progress 更新可能在内存中合并或省略。 |
-| `waiting_main_expiry_turns` | `5` | SubAgent 停在 `waiting_main`、等待 owner 回复时允许经过的用户回合数。只有同时满足 `waiting_main_min_wait_sec` 后，这条回合数限制才会让任务过期；`waiting_main_max_wait_sec` 仍会无条件结束等待。 |
-| `waiting_main_min_wait_sec` | `300` | 回合数限制可以让 `waiting_main` 任务过期前必须经过的最短墙钟时间，单位为秒。 |
-| `waiting_main_max_wait_sec` | `3600` | `waiting_main` 任务最多等待的墙钟时间，单位为秒。达到后不论用户回合数如何都会过期；实际值不会小于 `waiting_main_min_wait_sec`。若两者都显式配置且该最大值小于最小值，配置加载会直接失败，而不是静默钳制。 |
+| `waiting_owner_expiry_turns` | `5` | SubAgent 停在 `waiting_owner`、等待 owner 回复时允许经过的用户回合数。只有同时满足 `waiting_owner_min_wait_sec` 后，这条回合数限制才会让任务过期；`waiting_owner_max_wait_sec` 仍会无条件结束等待。 |
+| `waiting_owner_min_wait_sec` | `300` | 回合数限制可以让 `waiting_owner` 任务过期前必须经过的最短墙钟时间，单位为秒。 |
+| `waiting_owner_max_wait_sec` | `3600` | `waiting_owner` 任务最多等待的墙钟时间，单位为秒。达到后不论用户回合数如何都会过期；实际值不会小于 `waiting_owner_min_wait_sec`。若两者都显式配置且该最大值小于最小值，配置加载会直接失败，而不是静默钳制。 |
 
 ### 优先级和值规则
 
@@ -1420,7 +1420,7 @@ orchestration:
 - 在内存有限的主机上，逐步降低 mailbox 消息数/字节数限制。overflow 使用持久化存储，因此更低的内存限制会以更多磁盘 I/O 为代价。
 - 只有消息生产方能够处理入队拒绝，才降低 SubAgent 队列限制。这些队列不会溢写到磁盘，限制过小可能中断父子 Agent 协作。
 - `max_borrowed_runtimes` 应保持较小的正数。借用槽位用于解除编排推进停滞，不用于提高普通吞吐量。
-- `waiting_main` 任务会在「回合数限制与最短等待时间都满足」或「达到最长等待时间」时过期。owner 需要更多时间回复时，可提高回合数限制或最短等待时间；只有希望任务更久保持可恢复状态时，才提高最长等待时间。
+- `waiting_owner` 任务会在「回合数限制与最短等待时间都满足」或「达到最长等待时间」时过期。owner 需要更多时间回复时，可提高回合数限制或最短等待时间；只有希望任务更久保持可恢复状态时，才提高最长等待时间。
 - 子代理与主代理统一使用 `context.compaction.threshold` 和模型定义中的 `compaction.threshold`，也会采用目录建议。阈值越低，压缩越早；阈值越高，保留的上下文越多。有效阈值为 `0` 时，主代理和子代理都关闭自动压缩。自动压缩开启时，两类代理都会在服务商返回上下文超限后尝试恢复；阈值为 `0` 时，主代理停止请求并提示使用 `/compact`，子代理则返回服务商错误。子代理保留同模型 usage 估算供界面显示，并使用轻量 checkpoint；与主代理一样，压力提醒和阈值压缩只依据服务商实际回报的 usage。
 - 提高并发不一定更快：provider 限流、模型延迟、本地内存压力和 workspace lease 竞争都可能降低实际吞吐。应依据排队/拒绝指标和端到端延迟调参，而不是只看 CPU 数量。
 

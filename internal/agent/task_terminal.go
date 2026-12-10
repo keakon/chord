@@ -79,7 +79,7 @@ func (a *MainAgent) commitTerminalTaskFrom(sub *SubAgent, from, state SubAgentSt
 
 // commitTerminalTaskFromCommit is commitTerminalTask with an optional runtime-state
 // precondition: when from is non-empty the runtime must still be in that state
-// for the commit to land. A guarded terminal commit — the live WaitingMain
+// for the commit to land. A guarded terminal commit — the live WaitingOwner
 // expiry — must not cancel a worker that a concurrent manual reactivation
 // already moved back to Running: losing that race would cancel a freshly
 // resumed attempt and report an expiry that never happened. The
@@ -240,6 +240,7 @@ func (a *MainAgent) commitTerminalTaskFromCommit(sub *SubAgent, from, state SubA
 	}
 	rec.State = settlement.Outcome
 	rec.ResumePolicy = durableTaskResumePolicy(state)
+	rec.PendingJobIDs = nil
 	rec.LastSummary = settlement.Summary
 	rec.LastCompletion = normalizeCompletionEnvelope(settlement.Completion)
 	rec.LastArtifactRefs = mergeArtifactRefs(rec.LastArtifactRefs, settlement.ArtifactRefs)
@@ -350,7 +351,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 // optional precondition. The guard re-runs against the current record under
 // settlementJournalMu — once after the record is read and again inside the
 // final registry commit — so a caller that decided to settle from a stale
-// scan (the WaitingMain expiry sweep) backs off when the task was revived
+// scan (the WaitingOwner expiry sweep) backs off when the task was revived
 // in between instead of minting a cancel for a live attempt.
 func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) SubAgentState {
 	taskID = strings.TrimSpace(taskID)
@@ -475,6 +476,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 	}
 	next.State = settlement.Outcome
 	next.ResumePolicy = durableTaskResumePolicy(SubAgentState(settlement.Outcome))
+	next.PendingJobIDs = nil
 	if settlement.Summary != "" {
 		next.LastSummary = settlement.Summary
 	}

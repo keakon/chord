@@ -63,7 +63,7 @@ func (a *MainAgent) Run(ctx context.Context) error {
 	a.initializeInputDelivery()
 	a.reconcileWorkflowRuns()
 
-	// WaitingMain expiry must not depend on user speech: parked workers are
+	// WaitingOwner expiry must not depend on user speech: parked workers are
 	// reclaimed by an independent wall-clock trigger (see
 	// startSubAgentLifecycleSweep), not only when a user message arrives.
 	a.startSubAgentLifecycleSweep(ctx)
@@ -240,6 +240,8 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.handleSubAgentMailboxEvent(evt)
 	case EventSubAgentStateChanged:
 		a.handleSubAgentStateChangedEvent(evt)
+	case EventSubAgentIdleNudgesExhausted:
+		a.handleSubAgentIdleNudgesExhaustedEvent(evt)
 	case EventSubAgentCloseRequested:
 		a.handleSubAgentCloseRequestedEvent(evt)
 	case EventSubAgentProgressUpdated:
@@ -282,10 +284,11 @@ func (a *MainAgent) dispatch(evt Event) {
 			// The periodic sweep is also the reclaim/retry net for owned
 			// mailbox residue once every worker is gone (see
 			// hasSubAgentLifecycleSweepCandidates): drain first so a queued
-			// descendant mailbox still wakes its parked owner before the
-			// WaitingMain expiry below could cancel that owner, and stranded
-			// terminal-owner mailboxes route to the main inbox instead of
-			// waiting for the next user message.
+			// descendant mailbox still wakes an idle or waiting_descendant
+			// owner before the WaitingOwner expiry below could cancel it, and
+			// stranded terminal-owner mailboxes route to the main inbox
+			// instead of waiting for the next user message. waiting_owner stays
+			// paused; its parent reply drains that owner's queue.
 			a.drainRunnableMailboxWork()
 			a.sweepSubAgentLifecycle()
 		}

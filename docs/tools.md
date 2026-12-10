@@ -144,10 +144,10 @@ A compaction checkpoint carries up to 128 observed paths. If there are more, it 
 
 `escalate` is the SubAgent-side way to ask its owner for help, and a required `kind` says which of two things it means:
 
-- `needs_repair` — the task is stuck on something only the owner can decide or provide. The request is delivered as a mailbox message and the worker parks in `WaitingMain` until you answer; the task keeps running.
+- `needs_repair` — the task is stuck on something only the owner can decide or provide. The request is delivered as a mailbox message and the worker parks in `WaitingOwner` until you answer; the task keeps running.
 - `blocked` — the worker judged the attempt a dead end. The task closes as failed with the stated reason (owner card **AGENT BLOCKED**, `risk_alert` mailbox, `on_agent_error` hook with `error_kind: blocked`) instead of parking.
 
-A task may leave two `needs_repair` escalations unanswered; a third is refused back to the worker (the escalate card reports an error) with a notice to make progress independently or close out with `complete`. That limit is the only convergence for a worker stuck re-escalating the same blocker: every escalation re-enters `WaitingMain` and resets the lifecycle timers, so the stall timeout never catches the loop. Answering that escalation clears the budget; other deliveries to the worker do not.
+A task may leave two `needs_repair` escalations unanswered; a third is refused back to the worker (the escalate card reports an error) with a notice to make progress independently or close out with `complete`. That limit is the only convergence for a worker stuck re-escalating the same blocker: every escalation re-enters `WaitingOwner` and resets the lifecycle timers, so the stall timeout never catches the loop. Answering that escalation clears the budget; other deliveries to the worker do not.
 
 ### Notifications and replies
 

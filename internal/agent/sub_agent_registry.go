@@ -390,7 +390,7 @@ func (r *subAgentRegistry) noteStateEnteredTurn(instanceID string, state SubAgen
 	switch state {
 	case SubAgentStateRunning:
 		delete(r.stateEnteredTurn, instanceID)
-	case SubAgentStateWaitingMain, SubAgentStateWaitingDescendant, SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled:
+	case SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant, SubAgentStateWaitingJob, SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled:
 		r.stateEnteredTurn[instanceID] = turn
 	}
 }

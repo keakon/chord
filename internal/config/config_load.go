@@ -132,7 +132,7 @@ func collectSemanticIssues(cfg *Config) []string {
 // fatal error; unknown keys, wrong types, and semantically invalid values are
 // logged and treated as not configured while valid siblings still apply.
 // Contradictory orchestration clocks (an explicitly configured
-// waiting_main_max_wait_sec below waiting_main_min_wait_sec) are a fatal
+// waiting_owner_max_wait_sec below waiting_owner_min_wait_sec) are a fatal
 // error too: the effective-value layer would otherwise have to silently
 // rewrite one of the two explicit values.
 func loadConfigData(path string, data []byte, withDefaults bool, diagnostics *[]Diagnostic) (*Config, error) {

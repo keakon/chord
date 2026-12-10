@@ -43,7 +43,7 @@ func TestAgentRequestRoundTripRestoresLedgerAndSequence(t *testing.T) {
 func TestAgentResponseResumesSourceWithCorrelatedMailboxMetadata(t *testing.T) {
 	t.Parallel()
 	a, sub, request := createMainOwnedTestRequest(t)
-	sub.setState(SubAgentStateWaitingMain, "choose an API")
+	sub.setState(SubAgentStateWaitingOwner, "choose an API")
 
 	handle, err := a.NotifySubAgentMessage(context.Background(), tools.AgentResponseRequest{
 		TargetTaskID: sub.taskID, CorrelationID: request.CorrelationID, Message: "preserve compatibility", Kind: "reply",

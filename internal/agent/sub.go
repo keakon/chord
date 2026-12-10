@@ -110,10 +110,14 @@ type SubAgent struct {
 	directoryPreparation  *directoryInstructionPreparation
 	directoryPreparedCh   chan directoryInstructionsPrepared
 
-	skillPublisher  skillDiscoveryPublisher
-	skillPublishCh  chan skillDiscoveryPublishEvent
-	instanceID      string // immutable, from NextInstanceID()
-	taskID          string // plan task ID or "adhoc-N"
+	skillPublisher skillDiscoveryPublisher
+	skillPublishCh chan skillDiscoveryPublishEvent
+	instanceID     string // immutable, from NextInstanceID()
+	taskID         string // plan task ID or "adhoc-N"
+	// taskAttempt is the durable attempt this runtime works on. It is stamped
+	// into every job the worker starts, so a wait record can distinguish this
+	// attempt's jobs from an earlier attempt's leftovers (see task_registry.go).
+	taskAttempt     atomic.Uint64
 	agentDefName    string // agent definition name (e.g. "backend-coder")
 	taskDesc        string // task description (from Plan or ad-hoc)
 	planTaskRef     string
@@ -642,8 +646,11 @@ const maxSubAgentLLMSilentRecoveries = 1
 
 // SubAgentConfig holds the parameters for creating a new SubAgent.
 type SubAgentConfig struct {
-	InstanceID   string
-	TaskID       string
+	InstanceID string
+	TaskID     string
+	// Attempt is the durable task attempt this runtime executes. It is
+	// immutable for the runtime's life; a new attempt is a new runtime.
+	Attempt      uint64
 	AgentDefName string
 	TaskDesc     string
 	PlanTaskRef  string
@@ -846,6 +853,7 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 		wakeCh:                make(chan struct{}, 1),
 	}
 	s.setRuleset(cfg.Ruleset)
+	s.taskAttempt.Store(max(cfg.Attempt, 1))
 	if !s.setState(SubAgentStateRunning, "") {
 		panic(fmt.Sprintf("new SubAgent %s rejected initial running state", s.instanceID))
 	}

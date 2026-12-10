@@ -235,7 +235,7 @@ applied:
 
 // TestNotifyBlockedKindDoesNotParkRecord pins the blocked half of S2: a notify
 // whose kind claims the worker is blocked must not move the running task's
-// record into waiting_main; only the escalation mailbox (handleEscalate) does.
+// record into waiting_owner; only the escalation mailbox (handleEscalate) does.
 func TestNotifyBlockedKindDoesNotParkRecord(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())

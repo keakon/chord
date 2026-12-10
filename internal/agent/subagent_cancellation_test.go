@@ -72,7 +72,7 @@ func TestDetachedCancellationSettlementPersistsNotice(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-cancel-parked")
-	sub.setState(SubAgentStateWaitingMain, "waiting")
+	sub.setState(SubAgentStateWaitingOwner, "waiting")
 	a.syncTaskRecordFromSub(sub, "")
 	a.subs.removeRuntime(sub.instanceID)
 

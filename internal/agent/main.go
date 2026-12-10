@@ -631,53 +631,75 @@ type MainAgent struct {
 	// workflowEngine owns declarative workflow runs. It is initialized with
 	// the session and a thin adapter; all advancement happens on the main
 	// event loop through workflowEvents, never on a background goroutine.
-	workflowEngine           *workflow.Engine
-	workflowAdapter          *workflowExecutor
-	workflowCatalog          *workflow.Catalog
-	orchestrationMetrics     orchestrationRuntimeMetrics
-	governor                 *resourceGovernor
-	waitingMainExpiry        waitingMainExpiryPolicy // resolved once; see waitingMainExpiryPolicy()
-	admissionMu              sync.Mutex
-	admissionEpoch           atomic.Uint64
-	admissionPaused          atomic.Bool
-	subAgentMetaPersistMu    sync.Mutex
-	taskRegistryPersistMu    sync.Mutex
-	taskUsageCache           taskUsageCache
-	settlementJournalMu      sync.Mutex
-	agentRequestPersistMu    sync.Mutex
-	taskRegistryPersistHook  func()                   // test-only barrier after snapshot, before durable write
-	taskRegistryCommitHook   func()                   // test-only barrier after durable write, before the registry memory commit, with taskRegistryPersistMu held
-	rehydrateCommitHook      func()                   // test-only barrier between rehydrate attempt decision and final commit
-	terminalCommitGuardHook  func()                   // test-only barrier between settlement journal append and runtime CAS
-	sem                      chan struct{}            // compatibility view of governor normal runtime slots
-	fileTrack                *filelock.FileTracker    // file write conflict detection
-	fileBackups              *fileBackupManager       // session-scoped risky write backups
-	runtimeStartedAt         time.Time                // when this agent runtime started; drift warnings omit mtimes predating it
-	sessionLock              *recovery.SessionLock    // cross-process exclusive ownership of sessionDir
-	sessionArtifactsDirFn    func() string            // active session artifacts directory for exports / dumps
-	sessionTargetChangedFn   func(string)             // notified after active sessionDir changes
-	focusedAgent             atomic.Pointer[SubAgent] // currently focused SubAgent (nil = main)
-	focusedTaskMu            sync.RWMutex
-	focusedTaskID            string // focused durable task when its runtime is parked
-	subAgentInbox            subAgentInbox
-	ownedSubAgentMailboxes   map[string][]SubAgentMailboxMessage // owner agentID -> descendant mailbox waiting for owner-local delivery
-	ownedMailboxSpool        map[string][]string                 // owner agentID -> durable mailbox IDs outside the memory budget
-	subAgentMailboxIDsMu     sync.Mutex
-	spoolAppendMu            sync.Mutex          // serializes mailbox.jsonl append/rollback so a recorded spool-index byte span bounds one record
-	mailboxAckMu             sync.Mutex          // serializes ack state checks and durable appends
-	subAgentMailboxIDs       map[string]struct{} // session-scoped idempotency keys for persisted and live mailbox events
-	subAgentMailboxConsumed  map[string]struct{} // consumed mailbox IDs loaded once and updated with ack writes
-	mailboxDeliveryPaused    atomic.Bool
-	mailboxRestoreHeld       bool // owner-loop only; a live result can release only this hold
-	pendingSubAgentMailboxes []*SubAgentMailboxMessage
-	activeSubAgentMailboxes  []*SubAgentMailboxMessage
-	activeSubAgentMailbox    *SubAgentMailboxMessage
-	activeSubAgentMailboxAck bool
-	closingMailboxBatch      bool // protected by subAgentMailboxIDsMu
-	subAgentMailboxSeq       atomic.Uint64
-	subAgentInboxSummaryMu   sync.RWMutex
-	subAgentUrgentCounts     map[string]int
-	explicitUserTurnCount    atomic.Uint64
+	workflowEngine        *workflow.Engine
+	workflowAdapter       *workflowExecutor
+	workflowCatalog       *workflow.Catalog
+	orchestrationMetrics  orchestrationRuntimeMetrics
+	governor              *resourceGovernor
+	waitingOwnerExpiry    waitingOwnerExpiryPolicy // resolved once; see waitingOwnerExpiryPolicy()
+	admissionMu           sync.Mutex
+	admissionEpoch        atomic.Uint64
+	admissionPaused       atomic.Bool
+	subAgentMetaPersistMu sync.Mutex
+	taskRegistryPersistMu sync.Mutex
+	// jobWaitMu serializes a waiting_job registration with the job-finished
+	// reconciliation that reads the same record: the gate publishes the wait
+	// before releasing it, and a finish either sees the wait or the gate sees
+	// that the job already ended. It is always acquired first; nested code may
+	// take subs.mu, the mailbox locks, and the job registry, never jobWaitMu.
+	jobWaitMu sync.Mutex
+	// waitingJobResults holds job completions whose owned-mailbox append failed.
+	// The durable wait ID and the unacked notification stay in place until the
+	// retry lands, so a transient append error can never lose or misroute the
+	// only copy of the result.
+	waitingJobResultsMu sync.Mutex
+	waitingJobResults   map[string]*waitingJobResultRetry
+	// waitingJobResultPersistHook lets tests force the owned-mailbox append to
+	// fail. Production leaves it nil.
+	waitingJobResultPersistHook func(*SubAgentMailboxMessage) error
+	// retainedJobResults holds parent-cancelled completions whose retained
+	// mailbox append failed. The outbox row and unacked notification stay in
+	// place until the retry lands, so a transient append error cannot drop the
+	// result before the owner is activated again.
+	retainedJobResultsMu         sync.Mutex
+	retainedJobResults           map[string]*retainedJobResultRetry
+	retainedJobResultPersistHook func(*SubAgentMailboxMessage) error // test-only
+	taskUsageCache               taskUsageCache
+	settlementJournalMu          sync.Mutex
+	agentRequestPersistMu        sync.Mutex
+	taskRegistryPersistHook      func()                   // test-only barrier after snapshot, before durable write
+	taskRegistryCommitHook       func()                   // test-only barrier after durable write, before the registry memory commit, with taskRegistryPersistMu held
+	rehydrateCommitHook          func()                   // test-only barrier between rehydrate attempt decision and final commit
+	terminalCommitGuardHook      func()                   // test-only barrier between settlement journal append and runtime CAS
+	sem                          chan struct{}            // compatibility view of governor normal runtime slots
+	fileTrack                    *filelock.FileTracker    // file write conflict detection
+	fileBackups                  *fileBackupManager       // session-scoped risky write backups
+	runtimeStartedAt             time.Time                // when this agent runtime started; drift warnings omit mtimes predating it
+	sessionLock                  *recovery.SessionLock    // cross-process exclusive ownership of sessionDir
+	sessionArtifactsDirFn        func() string            // active session artifacts directory for exports / dumps
+	sessionTargetChangedFn       func(string)             // notified after active sessionDir changes
+	focusedAgent                 atomic.Pointer[SubAgent] // currently focused SubAgent (nil = main)
+	focusedTaskMu                sync.RWMutex
+	focusedTaskID                string // focused durable task when its runtime is parked
+	subAgentInbox                subAgentInbox
+	ownedSubAgentMailboxes       map[string][]SubAgentMailboxMessage // owner agentID -> descendant mailbox waiting for owner-local delivery
+	ownedMailboxSpool            map[string][]string                 // owner agentID -> durable mailbox IDs outside the memory budget
+	subAgentMailboxIDsMu         sync.Mutex
+	spoolAppendMu                sync.Mutex          // serializes mailbox.jsonl append/rollback so a recorded spool-index byte span bounds one record
+	mailboxAckMu                 sync.Mutex          // serializes ack state checks and durable appends
+	subAgentMailboxIDs           map[string]struct{} // session-scoped idempotency keys for persisted and live mailbox events
+	subAgentMailboxConsumed      map[string]struct{} // consumed mailbox IDs loaded once and updated with ack writes
+	mailboxDeliveryPaused        atomic.Bool
+	mailboxRestoreHeld           bool // owner-loop only; a live result can release only this hold
+	pendingSubAgentMailboxes     []*SubAgentMailboxMessage
+	activeSubAgentMailboxes      []*SubAgentMailboxMessage
+	activeSubAgentMailbox        *SubAgentMailboxMessage
+	activeSubAgentMailboxAck     bool
+	closingMailboxBatch          bool // protected by subAgentMailboxIDsMu
+	subAgentMailboxSeq           atomic.Uint64
+	subAgentInboxSummaryMu       sync.RWMutex
+	subAgentUrgentCounts         map[string]int
+	explicitUserTurnCount        atomic.Uint64
 
 	// mcpServerCache maps scoped server keys to connections. Main-agent servers
 	// are registered as sentinels (Mgr==nil); SubAgent-exclusive servers are

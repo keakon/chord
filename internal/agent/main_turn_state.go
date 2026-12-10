@@ -122,10 +122,11 @@ type Turn struct {
 	// like partialText.
 	partialResponsesOutputMu sync.Mutex
 	partialResponsesOutput   []message.ResponsesOutputItem
-	// SubAgent terminal recovery is intentionally bounded to one additional
-	// request so a text-only reply that never calls a coordination tool cannot
-	// spin forever.
-	SubAgentTerminalRecoveryCount int
+	// SubAgentIdleNudgeCount counts consecutive plain-text stops in this turn.
+	// It is bounded so a worker that never calls a coordination tool cannot
+	// spin forever, but it is not a terminal-retry budget: real progress clears
+	// it, and exhaustion escalates to the owner instead of failing the task.
+	SubAgentIdleNudgeCount int
 	// Resuming a preserved stream interruption has its own budget: it is a
 	// transport failure, not a model that refuses to finish, and the client
 	// already paces each restart behind a credential cooldown. Sharing the

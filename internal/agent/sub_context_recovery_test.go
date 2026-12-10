@@ -277,7 +277,7 @@ func TestSubAgentContextLengthRecoveryDisabledThreshold(t *testing.T) {
 	}
 }
 
-func TestSubAgentTimeoutRecordsMissingUsageBeforeTerminalRecovery(t *testing.T) {
+func TestSubAgentTimeoutRecordsMissingUsageBeforeTransportRecovery(t *testing.T) {
 	t.Parallel()
 	_, sub := newMixedBatchTestSubAgent(t)
 	sub.parent.globalConfig = config.DefaultConfig()
@@ -323,8 +323,8 @@ func TestSubAgentContextLengthRecoveryIsBounded(t *testing.T) {
 	default:
 		t.Fatal("bounded context recovery did not report AgentError")
 	}
-	if sub.turn.SubAgentTerminalRecoveryCount != 0 {
-		t.Fatalf("terminal recovery count = %d, want 0 for context-length error", sub.turn.SubAgentTerminalRecoveryCount)
+	if sub.turn.SubAgentIdleNudgeCount != 0 {
+		t.Fatalf("idle nudge count = %d, want 0 for context-length error", sub.turn.SubAgentIdleNudgeCount)
 	}
 }
 

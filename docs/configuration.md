@@ -1745,9 +1745,9 @@ orchestration:
   subagent_queue_bytes: 4194304       # 4 MiB
   mailbox_memory_messages: 512
   mailbox_memory_bytes: 8388608       # 8 MiB
-  waiting_main_expiry_turns: 5
-  waiting_main_min_wait_sec: 300      # 5 minutes
-  waiting_main_max_wait_sec: 3600     # 1 hour
+  waiting_owner_expiry_turns: 5
+  waiting_owner_min_wait_sec: 300      # 5 minutes
+  waiting_owner_max_wait_sec: 3600     # 1 hour
 ```
 
 | Field | Default | Description |
@@ -1765,9 +1765,9 @@ orchestration:
 | `subagent_queue_bytes` | `4194304` | Maximum estimated bytes of pending input for each SubAgent. This is an in-memory admission bound, not a disk spool. |
 | `mailbox_memory_messages` | `512` | Maximum SubAgent mailbox messages retained in memory across the MainAgent inbox and owner-specific mailboxes. |
 | `mailbox_memory_bytes` | `8388608` | Maximum estimated bytes retained by those in-memory mailboxes. Durable non-progress messages that exceed the memory budget are referenced through the on-disk mailbox spool; progress updates may be coalesced or omitted from memory. |
-| `waiting_main_expiry_turns` | `5` | User-turn budget for a SubAgent parked while waiting for its owner. The turn budget expires only after `waiting_main_min_wait_sec` has also elapsed; `waiting_main_max_wait_sec` still expires the wait unconditionally. |
-| `waiting_main_min_wait_sec` | `300` | Minimum wall-clock wait, in seconds, before the turn budget can expire a `waiting_main` task. |
-| `waiting_main_max_wait_sec` | `3600` | Maximum wall-clock wait, in seconds, after which a `waiting_main` task expires regardless of user-turn activity. The effective value is never below `waiting_main_min_wait_sec`; when both clocks are set explicitly and this maximum is below the minimum, loading fails instead of clamping. |
+| `waiting_owner_expiry_turns` | `5` | User-turn budget for a SubAgent parked while waiting for its owner. The turn budget expires only after `waiting_owner_min_wait_sec` has also elapsed; `waiting_owner_max_wait_sec` still expires the wait unconditionally. |
+| `waiting_owner_min_wait_sec` | `300` | Minimum wall-clock wait, in seconds, before the turn budget can expire a `waiting_owner` task. |
+| `waiting_owner_max_wait_sec` | `3600` | Maximum wall-clock wait, in seconds, after which a `waiting_owner` task expires regardless of user-turn activity. The effective value is never below `waiting_owner_min_wait_sec`; when both clocks are set explicitly and this maximum is below the minimum, loading fails instead of clamping. |
 
 ### Precedence and value rules
 
@@ -1785,7 +1785,7 @@ orchestration:
 - On a memory-constrained host, reduce mailbox byte/message limits gradually. Overflow uses durable storage, so lower limits trade memory for additional disk I/O.
 - Reduce SubAgent queue limits only when producers can handle enqueue rejection. These queues do not spill to disk, and overly small limits can interrupt parent/child coordination.
 - Keep `max_borrowed_runtimes` small but positive. Borrowed slots exist to break orchestration progress stalls, not to increase ordinary throughput.
-- A `waiting_main` task expires when its turn budget and minimum wait are both satisfied, or when the maximum wait is reached. Increase the turn budget or minimum wait when owners need more time to respond; increase the maximum only when parked tasks should remain recoverable for longer.
+- A `waiting_owner` task expires when its turn budget and minimum wait are both satisfied, or when the maximum wait is reached. Increase the turn budget or minimum wait when owners need more time to respond; increase the maximum only when parked tasks should remain recoverable for longer.
 - SubAgents use the same `context.compaction.threshold` and model-level `compaction.threshold` as the main agent, including catalog recommendations. Lower thresholds compact earlier; higher thresholds retain more context. Setting the effective threshold to `0` disables automatic compaction for both agent types. When automatic compaction is enabled, both can recover from provider context-length errors; with threshold `0`, the main agent stops oversized requests and suggests `/compact`, and SubAgents return the provider error. SubAgents keep same-model usage estimates for display and use a lightweight checkpoint; pressure reminders and threshold compaction require provider-reported usage, as for the main agent.
 - Increasing concurrency is not automatically faster: provider throttling, model latency, local memory pressure, and workspace lease contention can reduce effective throughput. Change limits using observed queue/rejection metrics and end-to-end latency rather than CPU count alone.
 

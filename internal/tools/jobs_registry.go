@@ -2,9 +2,12 @@ package tools
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,7 +55,18 @@ const (
 // can tell "the operator stopped it" apart from a deadline or session switch.
 type jobStopOrigin string
 
-const jobStopOriginUser jobStopOrigin = "user"
+const (
+	jobStopOriginUser         jobStopOrigin = "user"
+	jobStopOriginParentCancel jobStopOrigin = "parent_cancel"
+)
+
+// TaskAttempt is the durable task identity a job belongs to. Cancellation and
+// start-gating use it so a rehydrated runtime or a stale attempt cannot bypass
+// a parent's explicit cancel.
+type TaskAttempt struct {
+	TaskID  string
+	Attempt uint64
+}
 
 type jobStartRequest struct {
 	Command     string
@@ -74,8 +88,14 @@ type jobStartRequest struct {
 }
 
 type job struct {
-	ID            string
-	AgentID       string
+	ID      string
+	AgentID string
+	// TaskID and TaskAttempt are the durable task identity that created the
+	// job. They are immutable for the job's life and let a SubAgent wait on
+	// exact jobs across park/rehydrate: AgentID names a runtime instance and
+	// changes on every rehydration, so it must not decide ownership.
+	TaskID        string
+	TaskAttempt   uint64
 	SessionDir    string
 	eventSender   EventSender
 	Command       string
@@ -128,11 +148,19 @@ type job struct {
 	// yet. Until the agent acks it, consumers that gate on "no work left"
 	// (headless running_jobs) must keep counting the job.
 	notifyPending bool
+	// outboxPending marks a detached job between the terminal transition and
+	// its durable result outbox commit (or while that commit is being retried).
+	// A waiting-job reconciler must not read such a job as having no result.
+	outboxPending bool
 	reported      bool
 	// stopOrigin records who cancelled the job; empty when it was not stopped.
 	// It travels with the completion event so a user stop is distinguishable
 	// from a deadline, a job_kill, or a session-switch teardown.
 	stopOrigin jobStopOrigin
+	// retainResult makes the terminal result durable even when the cancel
+	// suppresses the completion event. Parent cancel uses it to stop a
+	// subtree's jobs without waking the cancelled task or losing their result.
+	retainResult bool
 	// readers holds one cursor and anti-polling streak per reading agent. A
 	// job is deliberately readable by more than its owner - job_list offers the
 	// main agent's jobs and the caller's owner's jobs - and the incremental read
@@ -164,11 +192,26 @@ type JobRegistry struct {
 	// without it a notification replayed after a resume is delivered twice.
 	claimed      map[string]struct{}
 	claimedOrder []string
+	// cancelledTasks closes the job-start race for an explicitly cancelled
+	// task attempt. It is checked under mu by start and written under mu before
+	// StopAllJobsForTaskTree scans, so a job cannot slip in after cancellation.
+	cancelledTasks map[TaskAttempt]struct{}
 
 	// pruneMu guards the rate-limit state of the job-log retention sweep.
 	pruneMu      sync.Mutex
 	lastPruneAt  time.Time
 	lastPruneDir string
+
+	// outboxMu guards the in-process retry queue for job result outbox commits
+	// that failed. A failed commit keeps the completion notification pending and
+	// is retried until it lands; a process exit before that point leaves the
+	// result lost by design.
+	outboxMu      sync.Mutex
+	outboxRetries map[string]*jobResultOutboxRetry
+	outboxStarted bool
+	outboxStop    chan struct{}
+	outboxWake    chan struct{}
+	outboxDone    chan struct{}
 }
 
 var globalJobRegistry = &JobRegistry{jobs: make(map[string]*job)}
@@ -202,6 +245,18 @@ func (r *JobRegistry) maybePruneJobLogs(dir string) {
 	pruneJobLogs(dir)
 }
 
+// nextJobID returns an id that stays unique across process restarts and
+// concurrent registries. The previous job-%d counter restarted at 1 and could
+// reuse an id, which would collide with a durable result outbox entry.
+func (r *JobRegistry) nextJobID() string {
+	seq := r.seq.Add(1)
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err == nil {
+		return fmt.Sprintf("job-%d-%s-%d", time.Now().UnixNano(), hex.EncodeToString(suffix[:]), seq)
+	}
+	return fmt.Sprintf("job-%d-%d-%d", os.Getpid(), time.Now().UnixNano(), seq)
+}
+
 // commandWaitDelay bounds how long cmd.Wait keeps draining a command's I/O
 // after the command's own process has exited (see cmd.WaitDelay in
 // RunLocalShellCapture). Jobs do not use it: the job registry owns the command's
@@ -228,6 +283,8 @@ var jobOutputDrainGrace = time.Second
 var jobGroupMembers = processGroupMembers
 
 func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, error) {
+	taskID := strings.TrimSpace(TaskIDFromContext(ctx))
+	taskAttempt := TaskAttemptFromContext(ctx)
 	// The sweep does directory I/O outside r.mu so it cannot block concurrent
 	// job_output / job_list calls.
 	r.maybePruneJobLogs(req.LogDir)
@@ -236,7 +293,7 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	// must not serialize behind a slow filesystem. A capacity rejection below
 	// merely skips one id and leaves an empty log file for the retention sweep
 	// to reclaim.
-	id := fmt.Sprintf("job-%d", r.seq.Add(1))
+	id := r.nextJobID()
 	var (
 		logWriter *rotatingJobLog
 		logPath   string
@@ -251,6 +308,16 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 		logWriter = writer
 	}
 	r.mu.Lock()
+	if taskID != "" && taskAttempt != 0 {
+		if _, cancelled := r.cancelledTasks[TaskAttempt{TaskID: taskID, Attempt: taskAttempt}]; cancelled {
+			r.mu.Unlock()
+			if logWriter != nil {
+				_ = logWriter.Close()
+				_ = os.Remove(logPath)
+			}
+			return nil, fmt.Errorf("task %s attempt %d was cancelled; refusing to start a background job", taskID, taskAttempt)
+		}
+	}
 	r.evictFinishedLocked()
 	if len(r.jobs) >= maxJobs {
 		r.mu.Unlock()
@@ -270,6 +337,8 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	j := &job{
 		ID:           id,
 		AgentID:      AgentIDFromContext(ctx),
+		TaskID:       taskID,
+		TaskAttempt:  taskAttempt,
 		SessionDir:   jobSessionDir,
 		eventSender:  EventSenderFromContext(ctx),
 		Command:      req.Command,
@@ -779,42 +848,224 @@ func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr er
 	j.detail = detail
 	j.exitErr = exitErr
 	notify := j.detached
-	j.notifyPending = notify && j.eventSender != nil
+	retain := j.retainResult
+	// A retained parent-cancel result still travels through the completion
+	// event path: the handler persists it as a mailbox row without waking the
+	// cancelled task. The flags keep a suppressed notification distinct from
+	// a lost result.
+	deliver := notify || retain
+	j.notifyPending = deliver && j.eventSender != nil
+	j.outboxPending = deliver
 	// A recorded user stop only counts when the kill actually took effect: a
 	// process that exited on its own between the stop request and the cancel
 	// being consumed finishes as completed, and must neither be reported to the
 	// model as a user stop nor lose its completion toast.
 	userStopped := j.stopOrigin == jobStopOriginUser && status == jobStatusKilled
+	parentCancelled := j.stopOrigin == jobStopOriginParentCancel
 	j.mu.Unlock()
 	sender := j.eventSender
-	if notify && sender == nil {
-		// A detached job that finished without a sender would silently lose its
-		// result, and the model would wait forever on a notification that can
-		// never arrive. Log it so the missing wiring is diagnosable. Emit it
-		// before closing done: a caller that joins on done must be guaranteed
-		// the run goroutine has no more log writes to make.
-		log.Warnf("job finished with no event sender id=%v agent_id=%v status=%v", j.ID, j.AgentID, status)
+	if deliver && sender == nil {
+		// A detached or retained job that finished without a sender would
+		// silently lose its result, and the model would wait forever on a
+		// notification that can never arrive. Log it so the missing wiring is
+		// diagnosable. Emit it before closing done: a caller that joins on done
+		// must be guaranteed the run goroutine has no more log writes to make.
+		log.Warnf("job finished with no event sender id=%v agent_id=%v status=%v retain=%v", j.ID, j.AgentID, status, retain)
 	}
 	close(j.done)
 	if j.logWriter != nil {
 		_ = j.logWriter.Close()
 	}
-	if !notify || sender == nil {
+	if !deliver {
 		return
 	}
 	statusText := j.statusText()
-	sender.SendAgentEvent(
-		EventBackgroundObjectFinished,
-		j.AgentID,
-		&JobFinishedPayload{
-			BackgroundID: j.ID,
-			AgentID:      j.AgentID,
-			SessionDir:   j.SessionDir,
-			Status:       statusText,
-			Message:      j.completionMessage(status, statusText),
-			UserStopped:  userStopped,
-		},
-	)
+	payload := &JobFinishedPayload{
+		BackgroundID:    j.ID,
+		AgentID:         j.AgentID,
+		TaskID:          j.TaskID,
+		TaskAttempt:     j.TaskAttempt,
+		SessionDir:      j.SessionDir,
+		Status:          statusText,
+		Message:         j.completionMessage(status, statusText),
+		UserStopped:     userStopped,
+		RetainForOwner:  retain,
+		ParentCancelled: parentCancelled,
+	}
+	// The durable outbox row is committed before the agent can claim or ack the
+	// completion: a crash after this point leaves the full payload recoverable,
+	// and a failed commit keeps the notification pending instead of losing it.
+	if err := r.commitJobResultOutbox(payload); err != nil {
+		r.deferJobResultOutbox(payload, sender, err)
+		return
+	}
+	j.mu.Lock()
+	j.outboxPending = false
+	j.mu.Unlock()
+	if sender == nil {
+		return
+	}
+	sender.SendAgentEvent(EventBackgroundObjectFinished, j.AgentID, payload)
+}
+
+type jobResultOutboxRetry struct {
+	payload *JobFinishedPayload
+	sender  EventSender
+	delay   time.Duration
+	halted  bool
+}
+
+const (
+	jobResultOutboxRetryInitialDelay = 100 * time.Millisecond
+	jobResultOutboxRetryMaxDelay     = 30 * time.Second
+)
+
+// commitJobResultOutbox follows the user-approved storage policy: a detached
+// job whose session directory is known must have a durable result row before
+// its completion event exists. A sessionless test or legacy job keeps the
+// in-memory event path because there is no durable owner to restore into.
+func (r *JobRegistry) commitJobResultOutbox(payload *JobFinishedPayload) error {
+	if payload == nil || strings.TrimSpace(payload.SessionDir) == "" {
+		return nil
+	}
+	_, err := WriteJobResultOutbox(payload)
+	return err
+}
+
+func (r *JobRegistry) deferJobResultOutbox(payload *JobFinishedPayload, sender EventSender, err error) {
+	if payload == nil {
+		return
+	}
+	jobID := payload.EffectiveID()
+	log.Warnf("job result outbox commit failed; keeping completion pending job_id=%v task_id=%v attempt=%v error=%v", jobID, payload.TaskID, payload.TaskAttempt, err)
+	if jobID == "" {
+		return
+	}
+	r.outboxMu.Lock()
+	if r.outboxRetries == nil {
+		r.outboxRetries = make(map[string]*jobResultOutboxRetry)
+	}
+	if _, ok := r.outboxRetries[jobID]; !ok {
+		r.outboxRetries[jobID] = &jobResultOutboxRetry{payload: payload, sender: sender, delay: jobResultOutboxRetryInitialDelay}
+	}
+	r.startOutboxRetrierLocked()
+	wake := r.outboxWake
+	r.outboxMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *JobRegistry) startOutboxRetrierLocked() {
+	if r.outboxStarted {
+		return
+	}
+	r.outboxStarted = true
+	r.outboxStop = make(chan struct{})
+	r.outboxWake = make(chan struct{}, 1)
+	r.outboxDone = make(chan struct{})
+	go r.retryJobResultOutboxLoop(r.outboxStop, r.outboxWake, r.outboxDone)
+}
+
+// retryJobResultOutboxLoop retries failed commits for the life of the process.
+// It never drops an entry on a storage error; a same-key payload conflict is
+// halted (fail closed) but still keeps the completion pending.
+func (r *JobRegistry) retryJobResultOutboxLoop(stop <-chan struct{}, wake <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+	for {
+		delay, any := r.nextJobResultOutboxDelay()
+		if !any {
+			delay = time.Hour
+		}
+		timer.Reset(delay)
+		select {
+		case <-stop:
+			return
+		case <-wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+			r.retryJobResultOutboxOnce()
+		}
+	}
+}
+
+func (r *JobRegistry) nextJobResultOutboxDelay() (time.Duration, bool) {
+	r.outboxMu.Lock()
+	defer r.outboxMu.Unlock()
+	var delay time.Duration
+	any := false
+	for _, entry := range r.outboxRetries {
+		if entry == nil || entry.halted {
+			continue
+		}
+		any = true
+		if delay == 0 || entry.delay < delay {
+			delay = entry.delay
+		}
+	}
+	return delay, any
+}
+
+func (r *JobRegistry) retryJobResultOutboxOnce() {
+	r.outboxMu.Lock()
+	entries := make(map[string]*jobResultOutboxRetry, len(r.outboxRetries))
+	maps.Copy(entries, r.outboxRetries)
+	r.outboxMu.Unlock()
+	for id, entry := range entries {
+		if entry == nil || entry.payload == nil || entry.halted {
+			continue
+		}
+		if _, err := WriteJobResultOutbox(entry.payload); err != nil {
+			log.Warnf("job result outbox commit still failing; keeping completion pending job_id=%v error=%v", id, err)
+			_, conflict := errors.AsType[*JobResultOutboxConflictError](err)
+			r.outboxMu.Lock()
+			if current := r.outboxRetries[id]; current != nil {
+				if conflict {
+					current.halted = true
+				} else {
+					current.delay = min(current.delay*2, jobResultOutboxRetryMaxDelay)
+				}
+			}
+			r.outboxMu.Unlock()
+			continue
+		}
+		r.outboxMu.Lock()
+		delete(r.outboxRetries, id)
+		r.outboxMu.Unlock()
+		if j, ok := r.get(id); ok {
+			j.mu.Lock()
+			j.outboxPending = false
+			j.mu.Unlock()
+		}
+		if entry.sender != nil {
+			entry.sender.SendAgentEvent(EventBackgroundObjectFinished, entry.payload.AgentID, entry.payload)
+		}
+	}
+}
+
+func (r *JobRegistry) stopOutboxRetrier() {
+	r.outboxMu.Lock()
+	if !r.outboxStarted {
+		r.outboxMu.Unlock()
+		return
+	}
+	stop, done := r.outboxStop, r.outboxDone
+	r.outboxStarted = false
+	r.outboxStop, r.outboxWake, r.outboxDone = nil, nil, nil
+	r.outboxMu.Unlock()
+	close(stop)
+	<-done
 }
 
 // detach converts a still-running foreground job into a background one and
@@ -836,7 +1087,7 @@ func (j *job) detach() bool {
 // records who asked for the stop; empty leaves the recorded origin untouched.
 // setDetached overwrites j.detached in the same critical section when
 // non-nil, so the canceller goroutine can never observe a half-applied stop.
-func (j *job) beginStop(reason string, origin jobStopOrigin, setDetached *bool) bool {
+func (j *job) beginStop(reason string, origin jobStopOrigin, setDetached *bool, retain bool) bool {
 	j.mu.Lock()
 	if j.finished {
 		j.mu.Unlock()
@@ -850,6 +1101,9 @@ func (j *job) beginStop(reason string, origin jobStopOrigin, setDetached *bool) 
 	}
 	if setDetached != nil {
 		j.detached = *setDetached
+	}
+	if retain {
+		j.retainResult = true
 	}
 	j.mu.Unlock()
 	select {
@@ -871,8 +1125,12 @@ func (j *job) beginStop(reason string, origin jobStopOrigin, setDetached *bool) 
 // is going away, and job_kill reports the outcome itself. Either way the
 // terminal state is delivered as a foreground result or not at all, never
 // twice, and never to a session that no longer owns the job.
-func (j *job) requestCancel(reason string, notify bool) bool {
-	return j.beginStop(reason, "", &notify)
+func (j *job) requestCancel(reason string, notify, retain bool) bool {
+	origin := jobStopOrigin("")
+	if retain {
+		origin = jobStopOriginParentCancel
+	}
+	return j.beginStop(reason, origin, &notify, retain)
 }
 
 // stopByUser is the operator-initiated stop. Unlike requestCancel it never
@@ -882,7 +1140,7 @@ func (j *job) requestCancel(reason string, notify bool) bool {
 // user stop origin lets finish() mark the completion event so the agent can
 // suppress the redundant toast.
 func (j *job) stopByUser(reason string) bool {
-	return j.beginStop(reason, jobStopOriginUser, nil)
+	return j.beginStop(reason, jobStopOriginUser, nil, false)
 }
 
 // finishedTime reports when a terminal job finished. The finished flag and the
@@ -960,6 +1218,8 @@ func (j *job) stateLocked() JobState {
 	return JobState{
 		ID:            j.ID,
 		AgentID:       j.AgentID,
+		TaskID:        j.TaskID,
+		TaskAttempt:   j.TaskAttempt,
 		Description:   j.Description,
 		Command:       j.Command,
 		StartedAt:     j.StartedAt,
@@ -974,6 +1234,7 @@ func (j *job) stateLocked() JobState {
 		// that delivery, until the agent consumes the event.
 		NotifiesOnFinish:    !j.finished && j.detached && j.eventSender != nil,
 		NotificationPending: j.notifyPending,
+		ResultPending:       j.outboxPending,
 	}
 }
 
@@ -1203,10 +1464,10 @@ func (w *commandWait) isDone() bool {
 // shared deadline. Waiting per job would multiply the SIGTERM→SIGKILL grace
 // period by the number of stuck jobs, blocking session switch and shutdown for
 // tens of seconds.
-func (r *JobRegistry) cancelAll(ids []string, reason string) {
+func (r *JobRegistry) cancelAll(ids []string, reason string, retain bool) {
 	targets := make([]*job, 0, len(ids))
 	for _, id := range ids {
-		if j, ok := r.get(id); ok && j.requestCancel(reason, false) {
+		if j, ok := r.get(id); ok && j.requestCancel(reason, false, retain) {
 			targets = append(targets, j)
 		}
 	}
@@ -1231,7 +1492,7 @@ func (r *JobRegistry) kill(id string, reason string) bool {
 	if !ok {
 		return false
 	}
-	return j.requestCancel(reason, false)
+	return j.requestCancel(reason, false, false)
 }
 
 func (r *JobRegistry) get(id string) (*job, bool) {
@@ -1370,8 +1631,12 @@ func StopJobByUser(id, reason string) bool {
 }
 
 type JobState struct {
-	ID            string
-	AgentID       string
+	ID      string
+	AgentID string
+	// TaskID and TaskAttempt identify the durable task attempt that created
+	// the job. Attempt is zero for jobs started outside a SubAgent task (main).
+	TaskID        string
+	TaskAttempt   uint64
 	Description   string
 	Command       string
 	StartedAt     time.Time
@@ -1394,6 +1659,10 @@ type JobState struct {
 	// completion notification has not been consumed by the agent yet: the
 	// event is queued or being handled, so the result is not delivered.
 	NotificationPending bool
+	// ResultPending reports that a detached job has finished but its durable
+	// result outbox entry is still being committed or retried. A waiting-job
+	// reconciler must keep the wait while this is true.
+	ResultPending bool
 }
 
 // Active reports whether the job is still running or being stopped, i.e. part
@@ -1539,6 +1808,43 @@ func SnapshotJobs() []JobState {
 	return globalJobRegistry.snapshotStates()
 }
 
+// JobStateByID returns the current state of one job. ok is false for an id the
+// registry never knew or has already evicted; a terminal job that is still
+// retained stays visible.
+func JobStateByID(id string) (JobState, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return JobState{}, false
+	}
+	for _, state := range globalJobRegistry.snapshotStates() {
+		if state.ID == id {
+			return state, true
+		}
+	}
+	return JobState{}, false
+}
+
+// ActiveJobIDsForTask returns the sorted IDs of jobs that are still running or
+// stopping and belong to exactly this durable task attempt. Terminal jobs and
+// notification-pending jobs are excluded: a completion notification that has
+// not been consumed is not an active obligation. The identity match is exact —
+// a job of another task, another attempt, or the main agent never qualifies.
+func ActiveJobIDsForTask(taskID string, attempt uint64) []string {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || attempt == 0 {
+		return nil
+	}
+	var ids []string
+	for _, state := range globalJobRegistry.snapshotStates() {
+		if !state.Active() || state.TaskID != taskID || state.TaskAttempt != attempt {
+			continue
+		}
+		ids = append(ids, state.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // PendingWakeJobs counts the jobs of the session in sessionDir that still owe
 // their agent a completion notification (see JobState.PendingWake). Jobs
 // attributed to another session are excluded; jobs without a session
@@ -1613,6 +1919,9 @@ func (j *job) displayPeek(maxTailBytes int) JobDisplayPeek {
 	return peek
 }
 
+// StopAllJobsForAgent is only for session teardown and Chord exit. SubAgent
+// lifecycle close must not stop its jobs; an explicit parent cancel goes
+// through StopAllJobsForTaskTree instead.
 func StopAllJobsForAgent(agentID string, reason string) int {
 	return globalJobRegistry.stopForAgent(agentID, reason)
 }
@@ -1634,7 +1943,7 @@ func (r *JobRegistry) stopForAgent(agentID string, reason string) int {
 		}
 	}
 	r.mu.Unlock()
-	r.cancelAll(ids, reason)
+	r.cancelAll(ids, reason, false)
 	return len(ids)
 }
 
@@ -1647,7 +1956,52 @@ func (r *JobRegistry) stopAll(reason string) int {
 		}
 	}
 	r.mu.Unlock()
-	r.cancelAll(ids, reason)
+	r.cancelAll(ids, reason, false)
+	return len(ids)
+}
+
+// StopAllJobsForTaskTree registers every supplied task attempt before it scans
+// the live jobs, so a job starting concurrently cannot slip past the stop. The
+// job scan matches by TaskID across attempts: a terminal task attempt may
+// leave an orphan job from an older attempt that still needs to die.
+func StopAllJobsForTaskTree(tasks []TaskAttempt, reason string, retain bool) int {
+	return globalJobRegistry.stopForTaskTree(tasks, reason, retain)
+}
+
+func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain bool) int {
+	taskIDs := make(map[string]struct{}, len(tasks))
+	r.mu.Lock()
+	if len(tasks) > 0 && r.cancelledTasks == nil {
+		r.cancelledTasks = make(map[TaskAttempt]struct{}, len(tasks))
+	}
+	for _, task := range tasks {
+		taskID := strings.TrimSpace(task.TaskID)
+		if taskID == "" || task.Attempt == 0 {
+			continue
+		}
+		task.TaskID = taskID
+		r.cancelledTasks[task] = struct{}{}
+		taskIDs[taskID] = struct{}{}
+	}
+	if len(taskIDs) == 0 {
+		r.mu.Unlock()
+		return 0
+	}
+	ids := make([]string, 0)
+	for id, j := range r.jobs {
+		if _, ok := taskIDs[j.TaskID]; !ok || j.isFinished() {
+			continue
+		}
+		ids = append(ids, id)
+		// The job may belong to an older attempt than the record that named
+		// the task. Register its exact attempt too, or a concurrent start from
+		// a stale runtime could slip in after this scan.
+		if j.TaskAttempt != 0 {
+			r.cancelledTasks[TaskAttempt{TaskID: j.TaskID, Attempt: j.TaskAttempt}] = struct{}{}
+		}
+	}
+	r.mu.Unlock()
+	r.cancelAll(ids, reason, retain)
 	return len(ids)
 }
 
@@ -1699,8 +2053,11 @@ func ExecuteJobForTest(ctx context.Context, command, description string, timeout
 
 func ResetJobRegistryForTest() func() {
 	old := globalJobRegistry
+	old.stopOutboxRetrier()
 	globalJobRegistry = &JobRegistry{jobs: make(map[string]*job)}
+	current := globalJobRegistry
 	return func() {
+		current.stopOutboxRetrier()
 		globalJobRegistry = old
 	}
 }

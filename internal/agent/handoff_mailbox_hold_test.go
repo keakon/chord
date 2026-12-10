@@ -6,7 +6,6 @@ import (
 
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
-	"github.com/keakon/chord/internal/tools"
 )
 
 // deliverMainOwnedMailboxEvent drives the production mailbox-event path for a
@@ -309,52 +308,46 @@ func TestPendingHandoffKeepsLiveOwnerMailboxRouting(t *testing.T) {
 }
 
 // TestPendingHandoffKeepsParkedOwnerWakeRouting pins the other owner-side leg:
-// a descendant completion still wakes a parked owner while the handoff wait is
-// open, so the wake path is not accidentally held with the main-inbox path.
+// a descendant completion still wakes an owner parked in waiting_descendant
+// while the handoff wait is open, so the wake path is not accidentally held
+// with the main-inbox path. waiting_owner is deliberately excluded: escalate is
+// a pause that only the parent reply may end.
 func TestPendingHandoffKeepsParkedOwnerWakeRouting(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	setupHandoffTurn(t, a, "docs/plans/example.md")
 	configureNestedDelegationTestRuntime(a, 2)
 
-	owner := newControllableTestSubAgent(t, a, "adhoc-held-parked-owner")
-	owner.instanceID = "owner-parked-hold-1"
-	a.subs.mu.Lock()
-	delete(a.subs.subAgents, "worker-1")
-	a.subs.subAgents[owner.instanceID] = owner
-	a.subs.mu.Unlock()
-	a.syncTaskRecordFromSub(owner, "")
-
-	child := newControllableTestSubAgent(t, a, "adhoc-held-parked-child")
-	child.instanceID = "child-parked-hold-1"
-	child.ownerAgentID = owner.instanceID
-	child.ownerTaskID = owner.taskID
-	child.depth = 2
-	child.joinToOwner = true
-	child.setState(SubAgentStateRunning, "working on the child task")
-	a.subs.mu.Lock()
-	delete(a.subs.subAgents, "worker-1")
-	a.subs.subAgents[child.instanceID] = child
-	a.subs.mu.Unlock()
-	a.syncTaskRecordFromSub(child, "")
-
-	a.handleEscalate(Event{
-		Type:     EventEscalate,
-		SourceID: owner.instanceID,
-		Payload:  tools.AgentRequestPayload{Reason: "awaiting a main decision before integrating the child result"},
-	})
-	if rec := a.taskRecordByTaskID(owner.taskID); rec == nil || !rec.RuntimeParked {
-		t.Fatalf("owner task record = %#v, want it parked before the child completion", rec)
+	const (
+		ownerTaskID     = "adhoc-held-parked-owner"
+		ownerInstanceID = "owner-parked-hold-1"
+		childTaskID     = "adhoc-held-parked-child"
+		messageID       = "mailbox-parked-hold-1"
+	)
+	owner := &DurableTaskRecord{
+		TaskID:           ownerTaskID,
+		AgentDefName:     "worker",
+		TaskDesc:         "waiting for the child result",
+		State:            string(SubAgentStateWaitingDescendant),
+		ResumePolicy:     taskResumePolicyNotify,
+		LatestInstanceID: ownerInstanceID,
+		InstanceHistory:  []string{ownerInstanceID},
+		RuntimeParked:    true,
 	}
-
-	const messageID = "mailbox-parked-hold-1"
-	msg := lateChildCompletion(owner.instanceID, owner.taskID, child.instanceID, child.taskID, messageID)
-	a.handleSubAgentMailboxEvent(Event{Type: EventSubAgentMailbox, SourceID: child.instanceID, Payload: &msg})
-
-	if queued := a.ownedSubAgentMailboxes[owner.instanceID]; len(queued) != 0 {
-		t.Fatalf("owned queue = %#v, want the descendant completion to wake the parked owner", queued)
+	child := &DurableTaskRecord{
+		TaskID:       childTaskID,
+		OwnerTaskID:  ownerTaskID,
+		OwnerAgentID: ownerInstanceID,
+		State:        string(SubAgentStateCompleted),
 	}
-	live := a.subAgentByTaskID(owner.taskID)
+	a.setTaskRecords(map[string]*DurableTaskRecord{ownerTaskID: owner, childTaskID: child})
+
+	msg := lateChildCompletion(ownerInstanceID, ownerTaskID, "child-parked-hold-1", childTaskID, messageID)
+	// Enqueue may route immediately or leave the completion in the owned queue;
+	// the drain below covers the queued case.
+	a.enqueueSubAgentMailbox(msg)
+	a.drainOwnedSubAgentMailboxes(ownerInstanceID)
+	live := a.subAgentByTaskID(ownerTaskID)
 	if live == nil || live.State() != SubAgentStateRunning {
 		t.Fatalf("parked owner was not woken by its descendant completion during the handoff wait: %#v", live)
 	}

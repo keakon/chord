@@ -38,16 +38,20 @@ const (
 	EventSubAgentProgressUpdated = "subagent_progress_updated"
 	EventSubAgentSendMessage     = "subagent_send_message"
 	EventSubAgentStop            = "subagent_stop"
-	eventExternalNavigationReady = "external_navigation_ready"
-	EventAgentLog                = "agent_log"                 // Informational log from SubAgent (e.g. buffer overflow warning)
-	EventSubAgentRequestBoundary = "subagent_request_boundary" // SubAgent LLM request finished; apply deferred routing changes
-	EventJobFinished             = tools.EventBackgroundObjectFinished
-	EventContinue                = "continue"              // re-run LLM with existing context (no new user message)
-	EventHandoffResolve          = "handoff_resolve"       // user decision for a pending handoff (payload: *handoffResolvePayload)
-	EventLoopAssessment          = "loop_assessment"       // internal loop-controller decision point after a completed assistant round
-	EventLLMFallbackBoundary     = "llm_fallback_boundary" // update a pending fallback request before provider dispatch
-	EventLLMRetryBoundary        = "llm_retry_boundary"    // update a request before the first target attempt of a retry round
-	eventProgressNoticeDispatch  = "progress_notice_dispatch"
+	// EventSubAgentIdleNudgesExhausted reports a worker that stopped after the
+	// bounded idle prompts. The main loop parks it as idle and raises an
+	// owner-visible risk alert instead of failing the task.
+	EventSubAgentIdleNudgesExhausted = "subagent_idle_nudges_exhausted"
+	eventExternalNavigationReady     = "external_navigation_ready"
+	EventAgentLog                    = "agent_log"                 // Informational log from SubAgent (e.g. buffer overflow warning)
+	EventSubAgentRequestBoundary     = "subagent_request_boundary" // SubAgent LLM request finished; apply deferred routing changes
+	EventJobFinished                 = tools.EventBackgroundObjectFinished
+	EventContinue                    = "continue"              // re-run LLM with existing context (no new user message)
+	EventHandoffResolve              = "handoff_resolve"       // user decision for a pending handoff (payload: *handoffResolvePayload)
+	EventLoopAssessment              = "loop_assessment"       // internal loop-controller decision point after a completed assistant round
+	EventLLMFallbackBoundary         = "llm_fallback_boundary" // update a pending fallback request before provider dispatch
+	EventLLMRetryBoundary            = "llm_retry_boundary"    // update a request before the first target attempt of a retry round
+	eventProgressNoticeDispatch      = "progress_notice_dispatch"
 
 	// Durable compaction (async worker); payloads are *compactionDraft / error.
 	EventCompactionReady           = "compaction_ready"
@@ -205,6 +209,17 @@ type SubAgentStateChangedPayload struct {
 	InstanceID string
 	TaskID     string
 	Attempt    uint64
+}
+
+// SubAgentIdleNudgesExhaustedPayload reports a worker whose plain-text stops
+// outlived the bounded idle prompts. It never represents a terminal task
+// outcome; the main loop parks the task as idle and alerts its owner.
+type SubAgentIdleNudgesExhaustedPayload struct {
+	TaskID     string
+	InstanceID string
+	Attempt    uint64
+	Count      int
+	Reason     string
 }
 
 type SubAgentCloseRequestedPayload struct {

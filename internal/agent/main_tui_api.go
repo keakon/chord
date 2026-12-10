@@ -151,7 +151,7 @@ func (a *MainAgent) SendUserMessageToTarget(conversation ConversationTarget, con
 	}
 	if focused := target.sub; focused != nil {
 		kind := "follow_up"
-		if focused.State() == SubAgentStateWaitingMain {
+		if focused.State() == SubAgentStateWaitingOwner {
 			kind = "reply"
 		} else if isTerminalSubAgentState(focused.State()) {
 			// A finished worker still holding its runtime (settlement landed

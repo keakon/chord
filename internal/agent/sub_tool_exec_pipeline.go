@@ -41,6 +41,7 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 		journalAgentID:    s.instanceID,
 		eventAgentID:      s.instanceID,
 		taskID:            s.taskID,
+		taskAttempt:       s.Attempt(),
 		sessionDir:        s.sessionDir,
 		registry:          s.tools,
 		governor:          s.parent.governor,

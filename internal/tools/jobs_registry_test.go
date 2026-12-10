@@ -515,7 +515,7 @@ func TestRequestCancelClearsPromotedDetach(t *testing.T) {
 	if !j.detached {
 		t.Fatal("detach must mark the job background-owned")
 	}
-	if !j.requestCancel("terminated on session switch", false) {
+	if !j.requestCancel("terminated on session switch", false, false) {
 		t.Fatal("requestCancel on a running job must report true")
 	}
 	if j.detached {
@@ -563,7 +563,7 @@ func TestJobStateNotifiesOnFinishTracksCompletionDelivery(t *testing.T) {
 	}
 
 	killed := newJob(true)
-	if !killed.requestCancel("cancelled by job_kill", false) {
+	if !killed.requestCancel("cancelled by job_kill", false, false) {
 		t.Fatal("requestCancel on a running job must report true")
 	}
 	if state := killed.state(); state.Status != string(jobStatusStopping) || state.NotifiesOnFinish {

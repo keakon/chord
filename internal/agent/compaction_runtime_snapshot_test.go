@@ -67,7 +67,7 @@ func TestFormatSubAgentsAsBulletsReportsNoActiveTasksWhenOnlyHistoricalRemain(t 
 func TestSubAgentPromptOrderingKeepsWaitingTasksFirstAndDeterministic(t *testing.T) {
 	subs := []SubAgentInfo{
 		{InstanceID: "w1", TaskID: "t-w1", State: string(SubAgentStateRunning)},
-		{InstanceID: "w2", TaskID: "t-w2", State: string(SubAgentStateWaitingMain)},
+		{InstanceID: "w2", TaskID: "t-w2", State: string(SubAgentStateWaitingOwner)},
 		{InstanceID: "w3", TaskID: "t-w3", State: string(SubAgentStateIdle)},
 		{InstanceID: "w4", TaskID: "t-w4", State: string(SubAgentStateWaitingDescendant)},
 	}

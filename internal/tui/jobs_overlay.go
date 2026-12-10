@@ -225,7 +225,7 @@ func (m *Model) renderJobsOverlayDialog() string {
 		if start+i == m.jobsOverlay.cursor {
 			rowStyles = selectedStyles
 		}
-		contentLines = append(contentLines, renderJobRow(innerWidth, job, now, rowStyles, true).text)
+		contentLines = append(contentLines, renderJobRow(innerWidth, job, m.jobOwnerEnded(job), now, rowStyles, true).text)
 	}
 	content := strings.Join(contentLines, "\n")
 	// The fixed frame width keeps the stop-zone columns independent of row labels.

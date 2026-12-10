@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,17 +15,22 @@ type SubAgentState string
 
 const (
 	SubAgentStateRunning           SubAgentState = "running"
-	SubAgentStateWaitingMain       SubAgentState = "waiting_main"
+	SubAgentStateWaitingOwner      SubAgentState = "waiting_owner"
 	SubAgentStateWaitingDescendant SubAgentState = "waiting_descendant"
-	SubAgentStateCompleted         SubAgentState = "completed"
-	SubAgentStateFailed            SubAgentState = "failed"
-	SubAgentStateCancelled         SubAgentState = "cancelled"
-	SubAgentStateIdle              SubAgentState = "idle"
+	// SubAgentStateWaitingJob is a parked, recoverable wait on one or more
+	// background jobs created by this exact durable task attempt. It is
+	// nonterminal: the job completion or an explicit control action resumes
+	// the same task. No deadline or turn budget expires it.
+	SubAgentStateWaitingJob SubAgentState = "waiting_job"
+	SubAgentStateCompleted  SubAgentState = "completed"
+	SubAgentStateFailed     SubAgentState = "failed"
+	SubAgentStateCancelled  SubAgentState = "cancelled"
+	SubAgentStateIdle       SubAgentState = "idle"
 )
 
 func isKnownSubAgentState(state SubAgentState) bool {
 	switch state {
-	case SubAgentStateRunning, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant,
+	case SubAgentStateRunning, SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant, SubAgentStateWaitingJob,
 		SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled, SubAgentStateIdle:
 		return true
 	default:
@@ -59,7 +65,7 @@ func validSubAgentStateTransition(from, to SubAgentState) bool {
 		return false
 	}
 	switch to {
-	case SubAgentStateRunning, SubAgentStateIdle, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant, SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled:
+	case SubAgentStateRunning, SubAgentStateIdle, SubAgentStateWaitingOwner, SubAgentStateWaitingDescendant, SubAgentStateWaitingJob, SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled:
 		return true
 	default:
 		return false
@@ -84,11 +90,16 @@ type subAgentRuntimeState struct {
 	lastReplySummary     string
 	lastArtifact         tools.ArtifactRef
 	pendingComplete      *AgentResult
+	// pendingJobIDs is the durable wait's in-memory mirror: the exact
+	// background job IDs (sorted) this task attempt still waits on. It is
+	// cleared when the job results converge, when the attempt changes, and on
+	// terminal settlement.
+	pendingJobIDs []string
 	// stateChangedAt is the worker's activity metric: it is refreshed both on
 	// state transitions (set) and on real progress (markActivity), so the
 	// coordination layer can tell a busy worker that merely stays in Running
 	// from one that has produced no state change and no activity for a long
-	// wall-clock window. WaitingMain expiry reads the same clock as its
+	// wall-clock window. WaitingOwner expiry reads the same clock as its
 	// wait-since anchor; waiting workers do not generate activity, so the two
 	// uses stay coherent.
 	stateChangedAt   time.Time
@@ -108,6 +119,7 @@ func (s *subAgentRuntimeState) set(state SubAgentState, summary string) bool {
 	}
 	s.state = state
 	s.stateChangedAt = time.Now()
+	s.syncPendingJobsForStateLocked(state)
 	if summary != "" {
 		s.lastSummary = summary
 	}
@@ -140,6 +152,7 @@ func (s *subAgentRuntimeState) restore(state SubAgentState, summary string) {
 	defer s.mu.Unlock()
 	s.state = state
 	s.stateChangedAt = time.Now()
+	s.syncPendingJobsForStateLocked(state)
 	if summary != "" {
 		s.lastSummary = summary
 	}
@@ -168,6 +181,7 @@ func (s *subAgentRuntimeState) resetForAttempt(summary string) bool {
 	}
 	s.state = SubAgentStateIdle
 	s.stateChangedAt = time.Now()
+	s.pendingJobIDs = nil
 	if summary != "" {
 		s.lastSummary = summary
 	}
@@ -182,6 +196,7 @@ func (s *subAgentRuntimeState) rollback(expected, state SubAgentState, summary s
 	}
 	s.state = state
 	s.stateChangedAt = time.Now()
+	s.syncPendingJobsForStateLocked(state)
 	if summary != "" {
 		s.lastSummary = summary
 	}
@@ -226,6 +241,28 @@ func (s *subAgentRuntimeState) pendingCompleteSnapshot() *AgentResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return cloneAgentResult(s.pendingComplete)
+}
+
+func (s *subAgentRuntimeState) setPendingJobIDs(ids []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingJobIDs = normalizePendingJobIDs(ids)
+}
+
+// syncPendingJobsForStateLocked enforces the wait record's state invariant:
+// pending job IDs exist only while the task is parked in waiting_job. Any
+// other target (reactivation, terminal settlement, rollback) converges the
+// wait, so a stale set can never outlive it.
+func (s *subAgentRuntimeState) syncPendingJobsForStateLocked(state SubAgentState) {
+	if state != SubAgentStateWaitingJob {
+		s.pendingJobIDs = nil
+	}
+}
+
+func (s *subAgentRuntimeState) pendingJobIDsSnapshot() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.pendingJobIDs)
 }
 
 func (s *subAgentRuntimeState) snapshot() (SubAgentState, string) {

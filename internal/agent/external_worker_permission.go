@@ -187,7 +187,7 @@ func (w *externalWorker) beginExternalPermission(event externalclaude.Event) {
 		outcome.frame, outcome.done = frame, true
 		pruneExternalPermissionOutcomesLocked(w.permissionOutcomes)
 		resumed := false
-		if len(w.permissionRequests) == 0 && w.permissionWrites == 0 && w.State() == SubAgentStateWaitingMain {
+		if len(w.permissionRequests) == 0 && w.permissionWrites == 0 && w.State() == SubAgentStateWaitingOwner {
 			resumed = w.setState(SubAgentStateRunning, "external agent running")
 		}
 		w.permissionMu.Unlock()
@@ -299,7 +299,7 @@ func (w *externalWorker) evaluateExternalPermission(ctx context.Context, event e
 	ctx = withRulePathScope(tools.WithTaskID(tools.WithAgentID(ctx, w.instanceID), w.taskID), w.pathScope())
 	ctx = tools.WithToolCallID(ctx, request.ToolUseID)
 	if action == permission.ActionAsk || evaluationName == "ExitPlanMode" {
-		w.setState(SubAgentStateWaitingMain, externalPermissionSummary(request.ToolName))
+		w.setState(SubAgentStateWaitingOwner, externalPermissionSummary(request.ToolName))
 		w.persistExternalLifecycleState()
 		// The 5-minute bound must cover waiting in the global confirm queue too,
 		// not only the modal wait that starts after the queue admits this
@@ -330,7 +330,7 @@ func (w *externalWorker) evaluateExternalPermission(ctx context.Context, event e
 	}
 	updatedInput := request.Input
 	if evaluationName == tools.NameQuestion {
-		w.setState(SubAgentStateWaitingMain, externalPermissionSummary(request.ToolName))
+		w.setState(SubAgentStateWaitingOwner, externalPermissionSummary(request.ToolName))
 		var err error
 		updatedInput, err = w.answerExternalQuestion(ctx, request.Input)
 		if err != nil {

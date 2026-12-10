@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	"github.com/keakon/golog/log"
-
-	"github.com/keakon/chord/internal/tools"
 )
 
 func (a *MainAgent) handleSubAgentStateChangedEvent(evt Event) {
@@ -55,10 +53,12 @@ func (a *MainAgent) handleSubAgentStateChangedEvent(evt Event) {
 	case SubAgentStateCompleted:
 		a.loopState.markProgress()
 		a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: "done", Message: payload.Summary})
-	case SubAgentStateWaitingMain:
-		a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: "waiting_main", Message: payload.Summary})
+	case SubAgentStateWaitingOwner:
+		a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: "waiting_owner", Message: payload.Summary})
 	case SubAgentStateWaitingDescendant:
 		a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: string(SubAgentStateWaitingDescendant), Message: payload.Summary})
+	case SubAgentStateWaitingJob:
+		a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: string(SubAgentStateWaitingJob), Message: payload.Summary})
 	case SubAgentStateRunning:
 		a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: "running", Message: payload.Summary})
 	case SubAgentStateFailed:
@@ -159,8 +159,55 @@ func (a *MainAgent) handleSubAgentCloseRequestedEvent(evt Event) {
 	a.emitToTUI(AgentStatusEvent{AgentID: evt.SourceID, Status: status, Message: reason})
 	a.releaseSubAgentSlot(sub)
 	a.fileTrack.ReleaseAll(evt.SourceID)
-	tools.StopAllJobsForAgent(evt.SourceID, "terminated on subagent stop")
+	// A generic close is not a parent cancel. Detached jobs the worker chose
+	// not to kill keep running; only the explicit cancel entry point stops a
+	// task subtree's jobs.
 	a.parkSubAgent(evt.SourceID)
+}
+
+func (a *MainAgent) handleSubAgentIdleNudgesExhaustedEvent(evt Event) {
+	payload, ok := evt.Payload.(*SubAgentIdleNudgesExhaustedPayload)
+	if !ok || payload == nil {
+		return
+	}
+	sub := a.subAgentByID(evt.SourceID)
+	if sub == nil {
+		return
+	}
+	if payload.InstanceID != "" && payload.InstanceID != sub.instanceID {
+		return
+	}
+	if payload.TaskID != "" && payload.TaskID != sub.taskID {
+		return
+	}
+	if payload.Attempt != 0 && payload.Attempt != sub.Attempt() {
+		return
+	}
+	reason := strings.TrimSpace(payload.Reason)
+	if reason == "" {
+		reason = fmt.Sprintf("stopped without completing or reporting a blocker after %d idle prompts", maxSubAgentIdleNudges)
+	}
+	if !sub.setState(SubAgentStateIdle, reason) {
+		return
+	}
+	a.noteSubAgentStateTransition(sub, SubAgentStateIdle)
+	a.releaseSubAgentSlot(sub)
+	a.emitActivity(sub.instanceID, ActivityIdle, "")
+	a.emitToTUI(AgentStatusEvent{AgentID: sub.instanceID, Status: string(SubAgentStateIdle), Message: reason})
+	a.emitToTUI(SubAgentDisplayChangedEvent{})
+	a.syncSubAgentPersists(sub, "")
+	if a.recoveryManager() != nil {
+		a.saveRecoverySnapshot()
+	}
+	mailbox := sub.idleNudgeRiskAlert(reason)
+	if err := a.prepareSubAgentMailboxMessage(mailbox); err != nil {
+		log.Warnf("idle-nudge risk alert durability degraded task_id=%v agent_id=%v error=%v", sub.taskID, sub.instanceID, err)
+		mailbox.noteUncertainAppend(err)
+	} else if messageID := strings.TrimSpace(mailbox.MessageID); messageID != "" {
+		a.markSubAgentMailboxSeen(messageID)
+	}
+	a.queueLoopEvent(Event{Type: EventSubAgentMailbox, SourceID: sub.instanceID, Payload: mailbox})
+	a.parkSubAgent(sub.instanceID)
 }
 
 func firstReplyMessageID(sub *SubAgent) string {

@@ -672,7 +672,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 		})
 		return
 	}
-	if s.State() == SubAgentStateWaitingMain {
+	if s.State() == SubAgentStateWaitingOwner {
 		return
 	}
 

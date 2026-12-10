@@ -133,7 +133,7 @@ func TestHandleSwitchAgentEscapesVanishedSubAgentToMain(t *testing.T) {
 }
 
 func TestStoppedSubAgentRemainsSwitchableUntilCompletion(t *testing.T) {
-	for _, status := range []string{"waiting_main", "cancelled"} {
+	for _, status := range []string{"waiting_owner", "cancelled"} {
 		t.Run(status, func(t *testing.T) {
 			backend := &sessionControlAgent{
 				events:      make(chan agent.AgentEvent, 1),

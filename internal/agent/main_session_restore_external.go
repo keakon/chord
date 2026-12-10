@@ -51,6 +51,7 @@ func (a *MainAgent) normalizeRestoredExternalTaskRecords() {
 		}
 		rec.State = string(SubAgentStateFailed)
 		rec.ResumePolicy = durableTaskResumePolicy(SubAgentStateFailed)
+		rec.PendingJobIDs = nil
 		rec.RuntimeParked = true
 		rec.ClosedReason = externalTaskInterruptedReason
 		if strings.TrimSpace(rec.LastSummary) == "" {

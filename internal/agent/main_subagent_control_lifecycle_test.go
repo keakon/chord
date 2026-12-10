@@ -497,7 +497,7 @@ func TestRehydrateDecidesAttemptFromCurrentRecordNotStaleSnapshot(t *testing.T) 
 	a, record := newRevivalRaceTestMainAgent(t)
 	// The sweep settles the attempt after the caller took its snapshot but
 	// before rehydration begins: the current record is terminal even though
-	// the snapshot still says waiting_main.
+	// the snapshot still says waiting_owner.
 	if got := a.settleDetachedTerminalTask(record.TaskID, SubAgentStateCancelled, "expired waiting for main reply", "expired"); got != SubAgentStateCancelled {
 		t.Fatalf("settleDetachedTerminalTask = %q, want cancelled", got)
 	}
@@ -563,7 +563,7 @@ func TestRehydrateBacksOffWhenTaskSettlesDuringCommit(t *testing.T) {
 func TestSubAgentWakeReevaluatesInputAfterRunningTransition(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-wake-transition")
-	sub.setState(SubAgentStateWaitingMain, "waiting")
+	sub.setState(SubAgentStateWaitingOwner, "waiting")
 	sub.startRunLoop()
 	t.Cleanup(sub.cancel)
 
@@ -657,23 +657,23 @@ func TestOwnerMailboxQueuesDurablyWhenOwnerParksDuringDelivery(t *testing.T) {
 	}
 }
 
-func TestWaitingMainLifecycleExpiresAfterUserTurns(t *testing.T) {
+func TestWaitingOwnerLifecycleExpiresAfterUserTurns(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	// The turn budget only expires a wait once the minimum wall-clock wait has
 	// also elapsed; this case exercises the turn clock, so the wall-clock guard
 	// is disabled rather than slept through.
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: config.DefaultWaitingMainExpiryTurns, minWait: 0, maxWait: time.Hour}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: config.DefaultWaitingOwnerExpiryTurns, minWait: 0, maxWait: time.Hour}
 	sub := newControllableTestSubAgent(t, a, "adhoc-6")
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 
-	for range a.waitingMainExpiry.turns {
+	for range a.waitingOwnerExpiry.turns {
 		a.explicitUserTurnCount.Add(1)
 	}
 	a.sweepSubAgentLifecycle()
 
 	if got := a.subAgentByID(sub.instanceID); got != nil {
-		t.Fatal("expected expired waiting_main worker to be parked")
+		t.Fatal("expected expired waiting_owner worker to be parked")
 	}
 	rec := a.taskRecordByTaskID(sub.taskID)
 	if rec == nil || rec.State != string(SubAgentStateCancelled) || !rec.RuntimeParked {
@@ -684,36 +684,36 @@ func TestWaitingMainLifecycleExpiresAfterUserTurns(t *testing.T) {
 	}
 }
 
-func TestWaitingMainLifecycleKeepsWorkerBeforeMinimumWait(t *testing.T) {
+func TestWaitingOwnerLifecycleKeepsWorkerBeforeMinimumWait(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	// A user holding several quick exchanges with the main agent must not
 	// cancel a worker that escalated moments ago.
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 2, minWait: time.Hour, maxWait: 24 * time.Hour}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 2, minWait: time.Hour, maxWait: 24 * time.Hour}
 	sub := newControllableTestSubAgent(t, a, "adhoc-min-wait")
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 
 	a.explicitUserTurnCount.Add(10)
 	a.sweepSubAgentLifecycle()
 
 	if got := a.subAgentByID(sub.instanceID); got == nil {
-		t.Fatal("waiting_main worker was cancelled before the minimum wall-clock wait elapsed")
+		t.Fatal("waiting_owner worker was cancelled before the minimum wall-clock wait elapsed")
 	}
 }
 
-func TestWaitingMainLifecycleExpiresOnMaxWaitWithoutUserTurns(t *testing.T) {
+func TestWaitingOwnerLifecycleExpiresOnMaxWaitWithoutUserTurns(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	// Headless runs and an absent user produce no explicit turns at all, so the
 	// unconditional clock is the only thing that can collect the wait.
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 	sub := newControllableTestSubAgent(t, a, "adhoc-max-wait")
-	sub.setState(SubAgentStateWaitingMain, "need answer")
-	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingMain)
+	sub.setState(SubAgentStateWaitingOwner, "need answer")
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
 
 	a.sweepSubAgentLifecycle()
 
 	if got := a.subAgentByID(sub.instanceID); got != nil {
-		t.Fatal("waiting_main worker outlived the unconditional maximum wait")
+		t.Fatal("waiting_owner worker outlived the unconditional maximum wait")
 	}
 	if rec := a.taskRecordByTaskID(sub.taskID); rec == nil || rec.State != string(SubAgentStateCancelled) {
 		t.Fatalf("task record = %#v, want cancelled task", rec)
@@ -932,7 +932,7 @@ func TestParkBarrierConcurrentFocusedInputPreventsParkingAndPreservesMessage(t *
 func TestParkReactivatesWaitingSubAgentWhenInputArrivesBeforeFinalCheck(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-park-waiting-input")
-	sub.setState(SubAgentStateWaitingMain, "waiting")
+	sub.setState(SubAgentStateWaitingOwner, "waiting")
 	a.releaseSubAgentSlot(sub)
 	a.syncTaskRecordFromSub(sub, "")
 
@@ -980,7 +980,7 @@ func TestTerminalSubAgentsRemainAvailableAfterLifecycleSweep(t *testing.T) {
 	cancelled.setState(SubAgentStateCancelled, "cancelled by user")
 	a.noteSubAgentStateTransition(cancelled, SubAgentStateCancelled)
 
-	a.explicitUserTurnCount.Add(config.DefaultWaitingMainExpiryTurns + 1)
+	a.explicitUserTurnCount.Add(config.DefaultWaitingOwnerExpiryTurns + 1)
 	a.sweepSubAgentLifecycle()
 
 	if got := a.subAgentByID(failed.instanceID); got != failed {
@@ -1027,21 +1027,21 @@ func TestRehydrateSnapshotPersistFailureDoesNotLeakSlot(t *testing.T) {
 	}
 }
 
-// TestWaitingMainLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresRequest
+// TestWaitingOwnerLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresRequest
 // is the end-to-end regression for the "expiry depends on user speech" defect:
 // a delegated worker parks waiting for the main agent, wall clock advances past
 // maxWait with no user message, and the independent lifecycle-sweep event must
 // reclaim the task, deliver a risk_alert mailbox to the owner, and move the
 // durable escalation request to expired.
-func TestWaitingMainLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresRequest(t *testing.T) {
+func TestWaitingOwnerLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresRequest(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-expiry-e2e")
 	sub.agentDefName = "worker"
 
 	// A delegated worker asks its owner (the main agent) for a decision through
-	// the production escalate path, which parks the worker in waiting_main and
+	// the production escalate path, which parks the worker in waiting_owner and
 	// writes a pending durable agent request.
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: config.DefaultWaitingMainExpiryTurns, minWait: 5 * time.Minute, maxWait: time.Hour}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: config.DefaultWaitingOwnerExpiryTurns, minWait: 5 * time.Minute, maxWait: time.Hour}
 	a.handleEscalate(Event{
 		Type:     EventEscalate,
 		SourceID: sub.instanceID,
@@ -1049,8 +1049,8 @@ func TestWaitingMainLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresReq
 	})
 
 	rec := a.taskRecordByTaskID(sub.taskID)
-	if rec == nil || SubAgentState(rec.State) != SubAgentStateWaitingMain || !rec.RuntimeParked {
-		t.Fatalf("after escalate task record = %#v, want parked waiting_main worker", rec)
+	if rec == nil || SubAgentState(rec.State) != SubAgentStateWaitingOwner || !rec.RuntimeParked {
+		t.Fatalf("after escalate task record = %#v, want parked waiting_owner worker", rec)
 	}
 	if live := a.subAgentByTaskID(sub.taskID); live != nil {
 		t.Fatal("worker must be parked (no live runtime) while waiting for main")
@@ -1063,7 +1063,7 @@ func TestWaitingMainLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresReq
 	// Wall clock advances past maxWait while the user stays silent, then the
 	// periodic trigger fires its sweep event. No EventUserMessage is involved.
 	a.mailboxDeliveryPaused.Store(true)
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 	a.dispatch(Event{Type: EventSubAgentLifecycleSweep})
 
 	rec = a.taskRecordByTaskID(sub.taskID)
@@ -1101,11 +1101,11 @@ func TestWaitingMainLifecycleSweepReclaimsParkedWorkerNotifiesOwnerAndExpiresReq
 	}
 }
 
-// TestWaitingMainLifecycleSweepNotifiesAndExpiresForLiveWaitingMainWorker covers
+// TestWaitingOwnerLifecycleSweepNotifiesAndExpiresForLiveWaitingOwnerWorker covers
 // the same notification contract for the live-worker branch of the sweep: a
-// worker still registered in waiting_main (park refused or never attempted)
+// worker still registered in waiting_owner (park refused or never attempted)
 // must alert its owner and expire its pending request when collected.
-func TestWaitingMainLifecycleSweepNotifiesAndExpiresForLiveWaitingMainWorker(t *testing.T) {
+func TestWaitingOwnerLifecycleSweepNotifiesAndExpiresForLiveWaitingOwnerWorker(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "adhoc-live-expiry")
 	sub.agentDefName = "worker"
@@ -1115,18 +1115,18 @@ func TestWaitingMainLifecycleSweepNotifiesAndExpiresForLiveWaitingMainWorker(t *
 	a.handleSubAgentStateChangedEvent(Event{
 		Type:     EventSubAgentStateChanged,
 		SourceID: sub.instanceID,
-		Payload:  &SubAgentStateChangedPayload{State: SubAgentStateWaitingMain, Summary: "need a decision"},
+		Payload:  &SubAgentStateChangedPayload{State: SubAgentStateWaitingOwner, Summary: "need a decision"},
 	})
 	if live := a.subAgentByTaskID(sub.taskID); live == nil {
-		t.Fatal("worker must stay live for the live-waiting_main sweep branch")
+		t.Fatal("worker must stay live for the live-waiting_owner sweep branch")
 	}
 
 	a.mailboxDeliveryPaused.Store(true)
-	a.waitingMainExpiry = waitingMainExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
+	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 	a.dispatch(Event{Type: EventSubAgentLifecycleSweep})
 
 	if live := a.subAgentByTaskID(sub.taskID); live != nil {
-		t.Fatal("live waiting_main worker survived the lifecycle sweep")
+		t.Fatal("live waiting_owner worker survived the lifecycle sweep")
 	}
 	rec := a.taskRecordByTaskID(sub.taskID)
 	if rec == nil || SubAgentState(rec.State) != SubAgentStateCancelled || !rec.RuntimeParked {
@@ -1149,37 +1149,37 @@ func TestWaitingMainLifecycleSweepNotifiesAndExpiresForLiveWaitingMainWorker(t *
 	}
 }
 
-// TestWaitingMainLifecycleSweepCandidatesPinsLiveAndParkedWaits pins the gate
-// the periodic trigger relies on: only live or parked waiting_main state counts
+// TestWaitingOwnerLifecycleSweepCandidatesPinsLiveAndParkedWaits pins the gate
+// the periodic trigger relies on: only live or parked waiting_owner state counts
 // as a candidate, so the trigger stays silent for sessions that never delegate.
-func TestWaitingMainLifecycleSweepCandidatesPinsLiveAndParkedWaits(t *testing.T) {
+func TestWaitingOwnerLifecycleSweepCandidatesPinsLiveAndParkedWaits(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
-	if a.waitingMainExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
+	if a.waitingOwnerExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
 		t.Fatal("empty session must not produce expiry candidates")
 	}
 	live := newControllableTestSubAgent(t, a, "adhoc-candidate-live")
-	live.setState(SubAgentStateWaitingMain, "waiting")
-	if !a.waitingMainExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
-		t.Fatal("live waiting_main worker not detected as candidate")
+	live.setState(SubAgentStateWaitingOwner, "waiting")
+	if !a.waitingOwnerExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
+		t.Fatal("live waiting_owner worker not detected as candidate")
 	}
 	live.setState(SubAgentStateRunning, "")
 	rec := &DurableTaskRecord{
 		TaskID:        "adhoc-candidate-parked",
 		AgentDefName:  "worker",
-		State:         string(SubAgentStateWaitingMain),
+		State:         string(SubAgentStateWaitingOwner),
 		RuntimeParked: true,
 		Attempt:       1,
 	}
 	a.subs.mu.Lock()
 	a.subs.taskRecords[rec.TaskID] = rec
 	a.subs.mu.Unlock()
-	if !a.waitingMainExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
-		t.Fatal("parked waiting_main record not detected as candidate")
+	if !a.waitingOwnerExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
+		t.Fatal("parked waiting_owner record not detected as candidate")
 	}
 	a.subs.mu.Lock()
 	a.subs.taskRecords[rec.TaskID].State = string(SubAgentStateCancelled)
 	a.subs.mu.Unlock()
-	if a.waitingMainExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
+	if a.waitingOwnerExpiryCandidatesAmong(a.subs.snapshotSubAgents()) {
 		t.Fatal("terminal parked record must not remain an expiry candidate")
 	}
 }

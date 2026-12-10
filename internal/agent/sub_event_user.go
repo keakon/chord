@@ -48,6 +48,12 @@ func (s *SubAgent) dropLateUserInput(input pendingUserMessage) {
 
 func (s *SubAgent) appendPendingUserMessage(input pendingUserMessage) {
 
+	// A message from the owner/user is real progress: the next plain-text stop
+	// starts a fresh idle-nudge budget. Internal recovery prompts deliberately
+	// do not clear it.
+	if input.FromUser || input.Mailbox != nil {
+		s.resetIdleNudgeBudget()
+	}
 	content := pendingUserMessageText(input)
 	msg := message.Message{InputID: input.InputID, InputRequestID: input.RequestID, Role: "user", Content: content, Mailbox: input.Mailbox, Kind: input.Kind}
 	if input.InputID != "" {

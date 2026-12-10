@@ -265,7 +265,7 @@ func TestSessionTakeoverResumesSubTasksUnderCapacityLimit(t *testing.T) {
 				return testLLMClientWithProvider(p)
 			})
 
-			states := map[string]SubAgentState{"task-a": SubAgentStateRunning, "task-b": SubAgentStateRunning, "waiting": SubAgentStateWaitingMain, "stopped": SubAgentStateCancelled}
+			states := map[string]SubAgentState{"task-a": SubAgentStateRunning, "task-b": SubAgentStateRunning, "waiting": SubAgentStateWaitingOwner, "stopped": SubAgentStateCancelled}
 			records := make(map[string]*DurableTaskRecord, len(states))
 			sessionDir := a.SessionDir()
 			for id, state := range states {
@@ -353,7 +353,7 @@ func TestSessionTakeoverResumesSubTasksUnderCapacityLimit(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Fatalf("first request inputs = %q, want %q", got, want)
 			}
-			for task, state := range map[string]string{"task-b": queuedBefore.State, "waiting": string(SubAgentStateWaitingMain), "stopped": string(SubAgentStateCancelled)} {
+			for task, state := range map[string]string{"task-b": queuedBefore.State, "waiting": string(SubAgentStateWaitingOwner), "stopped": string(SubAgentStateCancelled)} {
 				record := a.taskRecordByTaskID(task)
 				if a.subAgentByTaskID(task) != nil || record == nil || record.State != state {
 					t.Fatalf("task %s changed while the slot was occupied: %+v", task, record)

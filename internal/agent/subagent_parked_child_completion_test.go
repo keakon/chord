@@ -51,16 +51,15 @@ func TestParkedOwnerWakeUnderCapacityPressure(t *testing.T) {
 	}
 }
 
-// TestDescendantCompletionWakesParkedWaitingMainOwner pins the parked-owner
-// wake fix at the mailbox-routing level: an owner subagent parks in
-// waiting_main (production escalate path, exactly as the waiting_main
+// TestDescendantCompletionStaysQueuedForParkedWaitingOwnerOwner pins the pause
+// boundary at the mailbox-routing level: an owner subagent parks in
+// waiting_owner (production escalate path, exactly as the waiting_owner
 // lifecycle sweep tests do) while one of its children is still live, and that
-// child then completes. A child completion is a decision point the parked
-// owner needs, so the descendant mailbox must wake the owner: the completion
-// is delivered to a rehydrated owner runtime instead of being stranded in the
-// owned queue (which used to suppress global idle forever), and it is not
-// forwarded to the main inbox.
-func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
+// child then completes. Escalate is a deliberate pause, so the descendant
+// completion must stay queued and must not wake the owner; the parent reply is
+// the only wake path, and it drains the queued completion into the rehydrated
+// owner.
+func TestDescendantCompletionStaysQueuedForParkedWaitingOwnerOwner(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	// Waking a parked owner rehydrates its durable task record, which needs the
@@ -95,7 +94,7 @@ func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
 	}
 
 	// Reachability leg 1: the owner escalates through the production path and is
-	// parked in waiting_main while its child is still live and running.
+	// parked in waiting_owner while its child is still live and running.
 	a.handleEscalate(Event{
 		Type:     EventEscalate,
 		SourceID: owner.instanceID,
@@ -103,8 +102,8 @@ func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
 	})
 
 	rec := a.taskRecordByTaskID(owner.taskID)
-	if rec == nil || SubAgentState(rec.State) != SubAgentStateWaitingMain || !rec.RuntimeParked {
-		t.Fatalf("owner task record after escalate = %#v, want parked waiting_main", rec)
+	if rec == nil || SubAgentState(rec.State) != SubAgentStateWaitingOwner || !rec.RuntimeParked {
+		t.Fatalf("owner task record after escalate = %#v, want parked waiting_owner", rec)
 	}
 	if live := a.subAgentByTaskID(owner.taskID); live != nil {
 		t.Fatal("owner must be parked (no live runtime) while waiting for the main decision")
@@ -115,7 +114,7 @@ func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
 
 	// Reachability leg 2: the child completes while the owner is still parked.
 	// The completion travels through the production mailbox-event path and must
-	// wake the waiting_main owner instead of spooling under its owned queue.
+	// stay in the owned queue: waiting_owner is paused until the parent replies.
 	completedID := "mailbox-woken-owner-1"
 	a.handleSubAgentMailboxEvent(Event{
 		Type:     EventSubAgentMailbox,
@@ -133,29 +132,64 @@ func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
 		},
 	})
 
-	// Delivered: the owned queue drained into a freshly rehydrated owner runtime
-	// that is now running on the completion, so nothing stays spooled.
-	if queued := a.ownedSubAgentMailboxes[owner.instanceID]; len(queued) != 0 {
-		t.Fatalf("owned completion queue = %#v, want empty after the descendant completion woke the owner", queued)
+	// Paused: the completion stays queued under the parked owner and no runtime
+	// is rehydrated. The owner is waiting for its parent's reply, not for the
+	// child.
+	if queued := a.ownedSubAgentMailboxes[owner.instanceID]; len(queued) != 1 || queued[0].MessageID != completedID {
+		t.Fatalf("owned completion queue = %#v, want the completion parked under the waiting_owner owner", queued)
 	}
 	if queued := a.ownedMailboxSpool[owner.instanceID]; len(queued) != 0 {
-		t.Fatalf("owned completion spool = %#v, want empty after the descendant completion woke the owner", queued)
+		t.Fatalf("owned completion spool = %#v, want the completion in the in-memory queue", queued)
 	}
+	if live := a.subAgentByTaskID(owner.taskID); live != nil {
+		t.Fatal("the descendant completion woke a waiting_owner owner; only a parent reply may wake it")
+	}
+	rec = a.taskRecordByTaskID(owner.taskID)
+	if rec == nil || !rec.RuntimeParked || SubAgentState(rec.State) != SubAgentStateWaitingOwner {
+		t.Fatalf("owner task record after child completion = %#v, want parked waiting_owner", rec)
+	}
+
+	// Not forwarded to main: the completion belongs to the paused owner, so the
+	// main inbox and its staging must stay empty and no main turn may start.
+	for _, msg := range append(append([]SubAgentMailboxMessage{}, a.subAgentInbox.urgent...), a.subAgentInbox.normal...) {
+		if msg.MessageID == completedID {
+			t.Fatalf("child completion was forwarded to the main inbox: %#v", msg)
+		}
+	}
+	if len(a.subAgentInbox.spoolUrgent)+len(a.subAgentInbox.spoolNormal) != 0 {
+		t.Fatalf("main inbox spool = urgent:%v normal:%v, want empty", a.subAgentInbox.spoolUrgent, a.subAgentInbox.spoolNormal)
+	}
+	if len(a.pendingSubAgentMailboxes) != 0 || len(a.activeSubAgentMailboxes) != 0 || a.activeSubAgentMailbox != nil {
+		t.Fatalf("main mailbox staging not empty: pending=%v active=%v current=%#v", a.pendingSubAgentMailboxes, a.activeSubAgentMailboxes, a.activeSubAgentMailbox)
+	}
+	if a.currentTurn() != nil {
+		t.Fatal("a paused owner's completion must not start a main turn")
+	}
+
+	// A later drain must leave the completion queued while the owner stays
+	// paused.
+	if a.drainOwnedSubAgentMailboxes(owner.instanceID) {
+		t.Fatal("drain reported progress for a completion while the owner stays paused")
+	}
+
+	// Parent reply is the only wake path. It rehydrates the owner, and the
+	// queued completion is delivered to that new runtime.
+	if _, err := a.sendMessageToSubAgentNow("", "", owner.taskID, "go ahead", string(SubAgentMailboxKindDirectionChange)); err != nil {
+		t.Fatalf("sendMessageToSubAgentNow: %v", err)
+	}
+	// The reply migrated the owned queue to the fresh runtime; the next main
+	// loop drain delivers it.
+	a.drainRunnableMailboxWork()
 	live := a.subAgentByTaskID(owner.taskID)
 	if live == nil {
-		t.Fatal("the descendant completion did not wake the parked waiting_main owner")
+		t.Fatal("the parent reply did not wake the parked waiting_owner owner")
 	}
 	if live.instanceID == owner.instanceID {
 		t.Fatal("woken owner must be a fresh runtime instance, not the parked one")
 	}
 	if live.State() != SubAgentStateRunning {
-		t.Fatalf("woken owner.State() = %q, want running on the child completion", live.State())
+		t.Fatalf("woken owner.State() = %q, want running on the parent reply", live.State())
 	}
-	// Delivered and consumed: the wake rehydrates a full owner runtime whose own
-	// run loop is already live, so the completion is taken out of inputCh into
-	// a turn as soon as the owner runs — probing inputCh directly would race
-	// that loop. Observe delivery through the woken owner's context instead,
-	// mirroring the rehydration wake tests.
 	deadline := time.Now().Add(time.Second)
 	consumed := false
 	for time.Now().Before(deadline) {
@@ -170,48 +204,37 @@ func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if !consumed {
-		t.Fatal("expected the child completion to be consumed by the woken owner runtime")
+	// The woken runtime may still be finishing the parent-reply turn when the
+	// completion is routed; either already in context or queued on its input
+	// channel counts as delivered, because the owned queue was the stranded
+	// state this path must eliminate.
+	if !consumed && !live.hasPendingUserInput() {
+		t.Fatal("expected the parent reply wake to deliver the queued child completion")
+	}
+	if queued := a.ownedSubAgentMailboxes[owner.instanceID]; len(queued) != 0 {
+		t.Fatalf("owned completion queue after parent reply = %#v, want empty", queued)
 	}
 	rec = a.taskRecordByTaskID(owner.taskID)
 	if rec == nil || rec.RuntimeParked || SubAgentState(rec.State) != SubAgentStateRunning {
-		t.Fatalf("owner task record after wake = %#v, want live running", rec)
+		t.Fatalf("owner task record after parent reply = %#v, want live running", rec)
 	}
 
-	// Not forwarded to main: the completion belongs to the woken owner, so the
-	// main inbox and its staging must stay empty and no main turn may start.
-	for _, msg := range append(append([]SubAgentMailboxMessage{}, a.subAgentInbox.urgent...), a.subAgentInbox.normal...) {
-		if msg.MessageID == completedID {
-			t.Fatalf("child completion was forwarded to the main inbox: %#v", msg)
-		}
-	}
-	if len(a.subAgentInbox.spoolUrgent)+len(a.subAgentInbox.spoolNormal) != 0 {
-		t.Fatalf("main inbox spool = urgent:%v normal:%v, want empty", a.subAgentInbox.spoolUrgent, a.subAgentInbox.spoolNormal)
-	}
-	if len(a.pendingSubAgentMailboxes) != 0 || len(a.activeSubAgentMailboxes) != 0 || a.activeSubAgentMailbox != nil {
-		t.Fatalf("main mailbox staging not empty: pending=%v active=%v current=%#v", a.pendingSubAgentMailboxes, a.activeSubAgentMailboxes, a.activeSubAgentMailbox)
-	}
-	if a.currentTurn() != nil {
-		t.Fatal("the woken owner's completion must not start a main turn")
-	}
-
-	// A later drain must find nothing left to route or re-route for the owner.
-	if a.drainOwnedSubAgentMailboxes(owner.instanceID) {
-		t.Fatal("drain reported progress for a completion that was already delivered")
-	}
-
-	// The durable gate behind the wake: any parked non-terminal owner state
-	// (idle, waiting_main, waiting_descendant) is rehydratable by a descendant
-	// mailbox, while terminal states keep the forward-to-main behavior.
+	// The durable gate behind the pause: waiting_owner is not rehydratable by a
+	// descendant mailbox, while idle and waiting_descendant are.
 	descendantRecord := cloneDurableTaskRecord(rec)
 	descendantRecord.LatestInstanceID = owner.instanceID
 	descendantRecord.InstanceHistory = []string{owner.instanceID}
-	for _, state := range []SubAgentState{SubAgentStateIdle, SubAgentStateWaitingMain, SubAgentStateWaitingDescendant} {
+	for _, state := range []SubAgentState{SubAgentStateIdle, SubAgentStateWaitingDescendant} {
 		probe := cloneDurableTaskRecord(descendantRecord)
 		probe.State = string(state)
 		if !probe.allowsRehydrate(taskResumeByDescendantMailbox) {
 			t.Fatalf("parked owner in %s must be rehydratable by a descendant mailbox", state)
 		}
+	}
+	probe := cloneDurableTaskRecord(descendantRecord)
+	probe.State = string(SubAgentStateWaitingOwner)
+	if probe.allowsRehydrate(taskResumeByDescendantMailbox) {
+		t.Fatal("waiting_owner must stay paused until the parent replies")
 	}
 	for _, state := range []SubAgentState{SubAgentStateCompleted, SubAgentStateFailed, SubAgentStateCancelled} {
 		probe := cloneDurableTaskRecord(descendantRecord)
@@ -226,7 +249,7 @@ func TestDescendantCompletionWakesParkedWaitingMainOwner(t *testing.T) {
 // half of the parked-owner wake fix: an owned mailbox that routing refuses is
 // "temporarily unroutable", not runnable mailbox work, so it must not keep
 // hasRunnableMailboxWork (and therefore global idle) suppressed forever. A
-// parked waiting_main owner holds a completion whose sender is no descendant of
+// parked waiting_owner owner holds a completion whose sender is no descendant of
 // it, so routing refuses on every drain; global idle must still fire.
 func TestUnroutableOwnedMailboxDoesNotSuppressGlobalIdle(t *testing.T) {
 	t.Parallel()
@@ -239,7 +262,7 @@ func TestUnroutableOwnedMailboxDoesNotSuppressGlobalIdle(t *testing.T) {
 		TaskID:           ownerTaskID,
 		AgentDefName:     "worker",
 		TaskDesc:         "nested owner parked while awaiting a main decision",
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		ResumePolicy:     taskResumePolicyNotify,
 		LatestInstanceID: ownerInstanceID,
 		InstanceHistory:  []string{ownerInstanceID},
@@ -312,10 +335,8 @@ func TestUnroutableOwnedMailboxDoesNotSuppressGlobalIdle(t *testing.T) {
 		}
 	}
 
-	// Control: the very same message becomes routable once its sender is a
-	// genuine descendant of the parked owner (a durable child record naming
-	// this owner's task and instance), proving the unroutable verdict above is
-	// about the sender relationship, not about the parked waiting_main state.
+	// Control: even a genuine descendant completion stays unroutable while the
+	// owner is parked in waiting_owner. Only the parent reply may wake it.
 	child := &DurableTaskRecord{
 		TaskID:           childTaskID,
 		AgentDefName:     "worker",
@@ -330,20 +351,20 @@ func TestUnroutableOwnedMailboxDoesNotSuppressGlobalIdle(t *testing.T) {
 	a.subs.mu.Lock()
 	a.subs.taskRecords[childTaskID] = child
 	a.subs.mu.Unlock()
-	if !a.ownedMailboxMessageRoutable(msg) {
-		t.Fatal("a descendant completion of the same parked waiting_main owner must be routable")
+	if a.ownedMailboxMessageRoutable(msg) {
+		t.Fatal("a descendant completion must not wake a waiting_owner owner before the parent replies")
 	}
-	if !a.hasRunnableMailboxWork() {
-		t.Fatal("hasRunnableMailboxWork() = false while a routable descendant completion is queued")
+	if a.hasRunnableMailboxWork() {
+		t.Fatal("a paused owner's queued completion must not count as runnable mailbox work")
 	}
 }
 
-// TestNonDescendantMailboxStaysQueuedForParkedWaitingMainOwner pins the wake
+// TestNonDescendantMailboxStaysQueuedForParkedWaitingOwnerOwner pins the wake
 // boundary with the strongest form of the mismatch: the sender's durable task
 // record exists but names a different owner task, so the mailbox is not a
 // descendant message of the parked owner. Routing must refuse it, the owner
 // must stay parked, and the message must remain queued (and unroutable).
-func TestNonDescendantMailboxStaysQueuedForParkedWaitingMainOwner(t *testing.T) {
+func TestNonDescendantMailboxStaysQueuedForParkedWaitingOwnerOwner(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 
@@ -354,7 +375,7 @@ func TestNonDescendantMailboxStaysQueuedForParkedWaitingMainOwner(t *testing.T) 
 	parked := &DurableTaskRecord{
 		TaskID:           ownerTaskID,
 		AgentDefName:     "worker",
-		State:            string(SubAgentStateWaitingMain),
+		State:            string(SubAgentStateWaitingOwner),
 		ResumePolicy:     taskResumePolicyNotify,
 		LatestInstanceID: ownerInstanceID,
 		InstanceHistory:  []string{ownerInstanceID},
@@ -407,7 +428,7 @@ func TestNonDescendantMailboxStaysQueuedForParkedWaitingMainOwner(t *testing.T) 
 		t.Fatal("hasRunnableMailboxWork() = true while only the foreign completion is queued")
 	}
 	rec := a.taskRecordByTaskID(ownerTaskID)
-	if rec == nil || SubAgentState(rec.State) != SubAgentStateWaitingMain || !rec.RuntimeParked {
-		t.Fatalf("owner task record = %#v, want still parked waiting_main", rec)
+	if rec == nil || SubAgentState(rec.State) != SubAgentStateWaitingOwner || !rec.RuntimeParked {
+		t.Fatalf("owner task record = %#v, want still parked waiting_owner", rec)
 	}
 }
