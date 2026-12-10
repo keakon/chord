@@ -201,6 +201,12 @@ func (a *MainAgent) parkedSubAgentInfo(rec *DurableTaskRecord) SubAgentInfo {
 	if len(rec.LastArtifactRefs) > 0 {
 		artifact = tools.NormalizeArtifactRef(rec.LastArtifactRefs[0])
 	}
+	a.stateMu.RLock()
+	color := ""
+	if cfg := a.agentConfigs[strings.TrimSpace(rec.AgentDefName)]; cfg != nil {
+		color = strings.TrimSpace(cfg.Color)
+	}
+	a.stateMu.RUnlock()
 	selectedRef := a.restoredSubAgentModelRef(rec)
 	runningRef := restoredRunningModelRef(rec, selectedRef)
 	backend := ""
@@ -223,6 +229,7 @@ func (a *MainAgent) parkedSubAgentInfo(rec *DurableTaskRecord) SubAgentInfo {
 		AgentDefName:     rec.AgentDefName,
 		TaskDesc:         rec.TaskDesc,
 		Persistence:      rec.Persistence,
+		Color:            color,
 		SelectedRef:      selectedRef,
 		Backend:          backend,
 		RunningRef:       runningRef,

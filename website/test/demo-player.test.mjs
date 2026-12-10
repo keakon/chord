@@ -13,6 +13,7 @@ const EDGE_RECT = { top: VIEWPORT.height, bottom: VIEWPORT.height + 400, left: 0
 
 const SCRIPT = {
   charMs: 1,
+  initialGit: 'main ↑1',
   mainModel: 'sample/main',
   subagentModel: 'sample/sub',
   mainSpeed: { tps: 10, ttft: 1 },
@@ -100,6 +101,7 @@ function createRoot() {
     let node = nodes.get(selector);
     if (!node) {
       node = new FakeElement();
+      if (selector === '[data-git]') node.hidden = true;
       nodes.set(selector, node);
     }
     return node;
@@ -193,6 +195,7 @@ globalThis.requestAnimationFrame = (callback) => {
 };
 
 const { Player } = await import('../src/components/landing/demo-player.ts');
+const { demoScript } = await import('../src/components/landing/demo-script.ts');
 
 function createPlayer({ reduced = false } = {}) {
   window.matchMedia = () => ({ matches: reduced });
@@ -219,6 +222,173 @@ function frame(now) {
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('subagent rows retain role colours after completion', () => {
+  const { player } = createPlayer();
+
+  player.setAgent('main', 'builder', 'idle');
+  player.setAgent('coder', 'Implement tests', 'running', 'coder');
+  player.setAgent('reviewer', 'Review tests', 'running', 'reviewer');
+  const coder = player.agentRows.get('coder').row;
+  const reviewer = player.agentRows.get('reviewer').row;
+  assert.equal(coder.style.color, '#5fd7ff');
+  assert.equal(reviewer.style.color, '#5faf00');
+
+  player.setAgent('coder', 'Implement tests', 'done', 'coder');
+  player.setAgent('reviewer', 'Review tests', 'done', 'reviewer');
+  assert.equal(coder.style.color, '#5fd7ff');
+  assert.equal(reviewer.style.color, '#5faf00');
+});
+
+test('focused subagent colours the status bar and main agent stays default', async () => {
+  const { player } = createPlayer();
+  player.gen++;
+  player.cancelWaits();
+  player.instant = true;
+  player.setAgent('main', 'builder', 'idle');
+  player.setAgent('a1', 'Implement tests', 'running', 'coder');
+
+  await player.exec({ t: 'focus', view: 'a1', name: 'coder' });
+  assert.equal(player.agentName.textContent, 'coder');
+  assert.equal(player.agentViewing.style.color, '#5fd7ff');
+  assert.equal(player.agentName.style.color, '#5fd7ff');
+
+  await player.exec({ t: 'focus', view: 'main', name: 'builder' });
+  assert.equal(player.agentName.textContent, 'builder');
+  assert.equal(player.agentViewing.style.color, '');
+  assert.equal(player.agentName.style.color, '');
+});
+
+test('demo opens delegated tasks with Enter and cycles back with Shift+Tab', () => {
+  for (const lang of ['en', 'zh']) {
+    const focusSteps = demoScript(lang).steps.filter((step) => step.t === 'focus');
+    assert.deepEqual(
+      focusSteps.map((step) => [step.view, step.key]),
+      [
+        ['a1', 'enter'],
+        ['main', 'shift-tab'],
+        ['a2', 'enter'],
+        ['main', 'shift-tab'],
+      ],
+    );
+  }
+});
+
+test('reviewer delegation states the goal without prescribing the procedure', () => {
+  for (const lang of ['en', 'zh']) {
+    const steps = demoScript(lang).steps;
+    const delegate = steps.find((step) => step.t === 'tool' && step.id === 'd2');
+    const brief = steps.find((step) => step.t === 'brief' && step.view === 'a2');
+    for (const text of [delegate.args, brief.text]) {
+      assert.doesNotMatch(text, /go test|git status|git diff|第一步|第二步|run tests|运行测试|coder-1/i);
+    }
+    assert.match(brief.text, /uncommitted|未提交/);
+    assert.match(brief.text, /cmd\/root\.go/);
+    assert.match(brief.text, /internal\/output\/json\.go/);
+    assert.match(brief.text, /internal\/output\/json_test\.go/);
+
+    const report = steps.find((step) => step.t === 'mail' && step.from === 'coder-1');
+    for (const file of ['cmd/root.go', 'internal/output/json.go', 'internal/output/json_test.go']) {
+      assert.ok(report.text.includes(file), `coder report should mention ${file}`);
+    }
+  }
+});
+
+test('subagents complete before the builder receives their result', () => {
+  for (const lang of ['en', 'zh']) {
+    const steps = demoScript(lang).steps;
+    for (const [view, id, from] of [
+      ['a1', 'c1', 'coder-1'],
+      ['a2', 'r1', 'reviewer-2'],
+    ]) {
+      const complete = steps.find((step) => step.t === 'tool' && step.id === id);
+      const mail = steps.find((step) => step.t === 'mail' && step.from === from);
+      assert.equal(complete.view, view);
+      assert.equal(complete.name, 'complete');
+      assert.ok(steps.indexOf(complete) < steps.indexOf(mail));
+      assert.equal(mail.text, complete.args);
+    }
+  }
+});
+
+test('reviewer starts tests before inspecting Git status and the diff', async () => {
+  const { player, root } = createPlayer();
+  const steps = demoScript('en').steps;
+  const findStep = (predicate) => steps.findIndex(predicate);
+  const tests = findStep((step) => step.t === 'tool' && step.args === 'go test ./...');
+  const status = findStep((step) => step.t === 'tool' && step.args === 'git status --short --branch');
+  const diff = findStep((step) => step.t === 'tool' && step.args.startsWith('git diff --'));
+  assert.ok(tests >= 0 && tests < status && status < diff, 'tests should start before review reads Git status and the diff');
+  assert.ok(steps.some((step) => step.t === 'out' && step.id === 's2' && step.lines.some((line) => line.includes('WriteJSON'))));
+
+  const gitStep = steps.find((step) => step.t === 'git' && step.status === 'main ↑1 !3');
+  await player.exec(gitStep);
+  assert.equal(root.querySelector('[data-git]').hidden, false);
+  assert.equal(root.querySelector('[data-git-status]').textContent, 'main ↑1 !3');
+});
+
+test('git status tracks file changes as the coder makes them', () => {
+  for (const lang of ['en', 'zh']) {
+    const script = demoScript(lang);
+    assert.equal(script.initialGit, 'main ↑1');
+    for (const [file, status] of [
+      ['root.go', 'main ↑1 !1'],
+      ['json.go', 'main ↑1 !2'],
+      ['json_test.go', 'main ↑1 !3'],
+    ]) {
+      const fileStep = script.steps.findIndex((step) => step.t === 'file' && step.name === file);
+      const gitStep = script.steps.findIndex((step) => step.t === 'git' && step.status === status);
+      assert.ok(fileStep >= 0 && gitStep > fileStep, `${file} should update Git before the next file change`);
+    }
+  }
+});
+
+test('reset restores the initial Git status', async () => {
+  const { player, root } = createPlayer();
+  const git = root.querySelector('[data-git]');
+  const status = root.querySelector('[data-git-status]');
+
+  await player.exec({ t: 'git', status: 'main ↑1 !3' });
+  assert.equal(git.hidden, false);
+  assert.equal(status.textContent, 'main ↑1 !3');
+
+  player.reset();
+  assert.equal(git.hidden, false);
+  assert.equal(status.textContent, 'main ↑1');
+});
+
+test('reviewer queues test completion and delivers the card before the next request', async () => {
+  const steps = demoScript('en').steps;
+  const findStep = (predicate) => steps.findIndex(predicate);
+  const read = findStep((step) => step.t === 'tool' && step.id === 's4');
+  const jobDone = findStep((step) => step.t === 'jobDone' && step.id === 'job-1');
+  const deliver = findStep((step) => step.t === 'deliver' && step.view === 'a2');
+  const previousSay = steps.findLastIndex((step, i) => i < deliver && step.t === 'say' && step.view === 'a2');
+  const complete = findStep((step) => step.t === 'tool' && step.id === 'r1');
+  const mail = findStep((step) => step.t === 'mail' && step.from === 'reviewer-2');
+  assert.ok(read >= 0 && read < jobDone && jobDone < previousSay, 'test completion should be queued after the file read and before the final review text');
+  assert.ok(jobDone >= 0 && jobDone < deliver, 'test completion should be queued during review');
+  assert.ok(deliver < complete && complete < mail, 'delivered result should precede completion and the builder notification');
+  assert.notEqual(steps[previousSay].more, true, 'the review response should close before delivery');
+  assert.equal(steps[complete].args, steps[mail].text, 'complete summary should be what the builder receives');
+
+  const { player } = createPlayer();
+  player.gen++;
+  player.cancelWaits();
+  player.instant = true;
+  player.focused = 'a2';
+  player.setAgent('a2', 'Review the change', 'running', 'reviewer');
+  await player.exec({ t: 'tool', view: 'a2', id: 's3', name: 'shell', args: 'go test ./...', meta: 'background', more: true });
+  await player.exec({ t: 'job', card: 's3', id: 'job-1', label: 'go test ./...' });
+  await player.exec({ t: 'done', id: 's3' });
+  await player.exec({ t: 'jobDone', id: 'job-1', output: ['ok   example.com/my-cli/internal/output  0.11s'] });
+  assert.equal(player.queued.get('a2')?.length, 1);
+  assert.match(player.queue.textContent, /\[mailbox 1\].*waiting/);
+  const cardsBefore = player.view('a2').children.length;
+  await player.exec({ t: 'deliver', view: 'a2' });
+  assert.equal(player.queued.has('a2'), false);
+  assert.equal(player.view('a2').children.length, cardsBefore + 1);
+});
 
 test('initial partial view without intent stays stopped', async () => {
   const { player, caret, observer } = createPlayer();

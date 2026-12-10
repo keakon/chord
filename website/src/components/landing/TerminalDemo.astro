@@ -13,20 +13,20 @@ const { lang } = Astro.props;
 
 const strings = {
   en: {
-    chapters: ['Delegate', 'Switch agents', 'Streaming patch', 'Review and test', 'Wrap up'],
+    chapters: ['Delegate', 'Open task', 'Streaming patch', 'Review patch and test', 'Wrap up'],
     chaptersLabel: 'Demo chapters',
     pause: 'Pause animation',
     play: 'Play animation',
     description:
-      'Animation of a Chord session: the user asks for a --json flag with tests; the main agent delegates the change to a coder subagent; Shift+Tab switches to coder, whose apply_patch diffs stream in line by line; coder reports back, and the main agent delegates a review; the reviewer subagent runs go test and reports the result; back in the main agent view, it summarizes.',
+      'Animation of a Chord session: the user asks for a --json flag with tests; the main agent delegates the change to a coder subagent and presses Enter on the delegate card to open coder; apply_patch diffs stream in line by line; coder reports back, and the main agent delegates a review and opens reviewer with Enter; reviewer checks git status, reads the change diff and implementation, then runs go test; Shift+Tab cycles back to the main agent, which summarizes.',
   },
   zh: {
-    chapters: ['委派', '切换 Agent', '流式补丁', '审查测试', '汇总'],
+    chapters: ['委派', '打开任务', '流式补丁', '审查改动并测试', '汇总'],
     chaptersLabel: '演示章节',
     pause: '暂停动画',
     play: '播放动画',
     description:
-      'Chord 会话动画：用户要求为 CLI 加上 --json 输出并补测试；主 Agent 把改动委派给 coder 子 Agent；按 Shift+Tab 切到 coder，apply_patch 的 diff 逐行流式出现；coder 完成后通知主 Agent，主 Agent 再委派 reviewer 审查；reviewer 运行 go test 并反馈结果；回到主 Agent 视图，由它汇总。',
+      'Chord 会话动画：用户要求为 CLI 加上 --json 输出并补测试；主 Agent 把改动委派给 coder 子 Agent，再按 Enter 打开委派任务进入 coder 视图，apply_patch 的 diff 逐行流式出现；coder 完成后通知主 Agent，主 Agent 再委派 reviewer 并按 Enter 打开任务；reviewer 查看 Git 状态，阅读改动 diff 和实现，再运行 go test 并反馈结果，最后按 Shift+Tab 切回主 Agent 视图并汇总。',
   },
 }[lang];
 ---
@@ -90,6 +90,9 @@ const strings = {
           <h4>▼ AGENTS · <span data-agents-count></span></h4>
           <ul class="agents" data-agents-list></ul>
         </section>
+        <section data-git hidden>
+          <h4>▶ GIT · <span data-git-status></span></h4>
+        </section>
         <section data-jobs hidden>
           <h4>▼ JOBS · <span data-jobs-count></span></h4>
           <ul class="jobs" data-jobs-list></ul>
@@ -103,7 +106,7 @@ const strings = {
       <div class="status">
         <span class="left">
           <span class="mode" data-mode>INSERT</span>
-          <span>● <b data-agent-name>builder</b></span>
+          <span data-agent-viewing>● <b data-agent-name>builder</b></span>
           <span class="dim">· esc → <span data-esc>normal mode</span></span>
         </span>
         <span class="center dim" data-stream></span>

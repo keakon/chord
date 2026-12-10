@@ -175,6 +175,8 @@ export class Player {
   private readonly agents: HTMLElement;
   private readonly agentsList: HTMLElement;
   private readonly agentsCount: HTMLElement;
+  private readonly git: HTMLElement;
+  private readonly gitStatus: HTMLElement;
   private readonly jobsSection: HTMLElement;
   private readonly jobsList: HTMLElement;
   private readonly jobsCount: HTMLElement;
@@ -196,6 +198,7 @@ export class Player {
   private readonly msgs: HTMLElement;
   private readonly usageFields: Record<string, HTMLElement>;
   private readonly mode: HTMLElement;
+  private readonly agentViewing: HTMLElement;
   private readonly agentName: HTMLElement;
   private readonly stream: HTMLElement;
   private readonly esc: HTMLElement;
@@ -218,6 +221,7 @@ export class Player {
   private viewEls = new Map<string, HTMLElement>();
   private cards = new Map<string, { view: string; mark: HTMLElement; meta: HTMLElement; body: HTMLElement }>();
   private agentRows = new Map<string, { row: HTMLElement; status: AgentStatus }>();
+  private agentColors = new Map<string, string>();
   private cardSeq = new Map<string, number>();
   private focused = 'main';
   private clock = 0;
@@ -245,6 +249,8 @@ export class Player {
     this.agents = q('[data-agents]');
     this.agentsList = q('[data-agents-list]');
     this.agentsCount = q('[data-agents-count]');
+    this.git = q('[data-git]');
+    this.gitStatus = q('[data-git-status]');
     this.jobsSection = q('[data-jobs]');
     this.jobsList = q('[data-jobs-list]');
     this.jobsCount = q('[data-jobs-count]');
@@ -271,6 +277,7 @@ export class Player {
       ]),
     );
     this.mode = q('[data-mode]');
+    this.agentViewing = q('[data-agent-viewing]');
     this.agentName = q('[data-agent-name]');
     this.stream = q('[data-stream]');
     this.esc = q('[data-esc]');
@@ -473,6 +480,8 @@ export class Player {
     this.agentsList.replaceChildren();
     this.filesList.replaceChildren();
     this.agents.hidden = true;
+    this.git.hidden = !this.script.initialGit;
+    this.gitStatus.textContent = this.script.initialGit ?? '';
     this.files.hidden = true;
     this.typed.textContent = '';
     this.keyHint.hidden = true;
@@ -685,14 +694,19 @@ export class Player {
       case 'agent':
         this.setAgent(step.id, step.label, step.status, step.role);
         return this.sleep(200);
+      case 'git':
+        this.gitStatus.textContent = step.status;
+        this.git.hidden = false;
+        return;
       case 'focus': {
+        this.keyHint.textContent = step.key === 'enter' ? 'enter ↠ open task' : 'Shift+Tab';
         this.keyHint.hidden = false;
         await this.sleep(700);
         this.viewEls.forEach((v, id) => (v.hidden = id !== step.view));
         this.view(step.view).hidden = false;
         this.focused = step.view;
         this.followOutput();
-        this.agentName.textContent = step.name;
+        this.renderAgentName(step.view, step.name);
         this.renderFocusedUsage();
         this.renderStream();
         this.renderQueue();
@@ -823,10 +837,14 @@ export class Player {
     if (!entry) {
       const row = el('li');
       row.dataset.label = label;
-      if (role && ROLE_COLOR[role]) row.style.color = ROLE_COLOR[role];
       entry = { row, status };
       this.agentRows.set(id, entry);
       this.agentsList.append(row);
+    }
+    if (role && ROLE_COLOR[role]) {
+      const color = ROLE_COLOR[role];
+      entry.row.dataset.roleColor = color;
+      this.agentColors.set(id, color);
     }
     entry.status = status;
     // Like the TUI, AGENTS appears only once a subagent exists.
@@ -838,8 +856,16 @@ export class Player {
 
   private renderAgent(id: string, row: HTMLElement, status: AgentStatus) {
     const focused = id === this.focused;
+    row.style.color = row.dataset.roleColor ?? '';
     row.className = `${focused ? 'focused' : ''} ${status}`;
     row.textContent = `${focused ? '▸' : ' '} ${STATUS_MARK[status]} ${row.dataset.label}`;
+  }
+
+  private renderAgentName(view: string, name: string) {
+    this.agentName.textContent = name;
+    const color = this.agentColors.get(view) ?? '';
+    this.agentViewing.style.color = color;
+    this.agentName.style.color = color;
   }
 
   private addCtx(view: string, tokens: number) {

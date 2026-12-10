@@ -130,18 +130,7 @@ func sidebarRenderedName(entry SidebarEntry, maxWidth int) string {
 func sidebarEntryStyle(entry SidebarEntry, focused bool) lipgloss.Style {
 	color := strings.TrimSpace(entry.Color)
 	if color == "" {
-		switch entry.AgentDefName {
-		case "orchestrator":
-			color = "45"
-		case "expert":
-			color = "214"
-		case "coder":
-			color = "81"
-		case "reviewer":
-			color = "70"
-		case "explorer":
-			color = "141"
-		}
+		color = sidebarAgentRoleColor(entry.AgentDefName)
 	}
 	if focused {
 		style := currentStyles.SidebarFocusedStyle
@@ -160,18 +149,7 @@ func sidebarEntryStyle(entry SidebarEntry, focused bool) lipgloss.Style {
 func infoPanelAgentRowStyle(entry SidebarEntry, focused bool) lipgloss.Style {
 	color := strings.TrimSpace(entry.Color)
 	if color == "" {
-		switch entry.AgentDefName {
-		case "orchestrator":
-			color = "45"
-		case "expert":
-			color = "214"
-		case "coder":
-			color = "81"
-		case "reviewer":
-			color = "70"
-		case "explorer":
-			color = "141"
-		}
+		color = sidebarAgentRoleColor(entry.AgentDefName)
 	}
 	if focused {
 		style := currentStyles.InfoPanelAgentFocusedStyle
@@ -185,6 +163,23 @@ func infoPanelAgentRowStyle(entry SidebarEntry, focused bool) lipgloss.Style {
 		style = style.Foreground(lipgloss.Color(color))
 	}
 	return style
+}
+
+func sidebarAgentRoleColor(role string) string {
+	switch role {
+	case "orchestrator":
+		return "45"
+	case "expert":
+		return "214"
+	case "coder":
+		return "81"
+	case "reviewer":
+		return "70"
+	case "explorer":
+		return "141"
+	default:
+		return ""
+	}
 }
 
 type sidebarRenderedLine struct {

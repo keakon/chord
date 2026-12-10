@@ -428,6 +428,48 @@ func TestStatusBarViewingPillUsesFocusedAgentColor(t *testing.T) {
 	}
 }
 
+func TestStatusBarViewingPillKeepsMainAgentUncolored(t *testing.T) {
+	for _, role := range []string{"coder", "reviewer", "orchestrator"} {
+		t.Run(role, func(t *testing.T) {
+			backend := &sessionControlAgent{
+				events:      make(chan agent.AgentEvent, 1),
+				currentRole: role,
+			}
+			m := NewModelWithSize(backend, 100, 24)
+			m.refreshSidebar()
+
+			got := m.renderStatusBar()
+			want := renderStatusBarViewingPill(role, "")
+			if !strings.Contains(got, want) {
+				t.Fatalf("status bar = %q, want uncolored main-agent pill %q", got, want)
+			}
+		})
+	}
+}
+
+func TestStatusBarViewingPillUsesFocusedAgentRoleColorFallback(t *testing.T) {
+	for role, color := range map[string]string{"coder": "81", "reviewer": "70"} {
+		t.Run(role, func(t *testing.T) {
+			backend := &sessionControlAgent{
+				events: make(chan agent.AgentEvent, 1),
+				subAgents: []agent.SubAgentInfo{{
+					InstanceID:   "agent-1",
+					AgentDefName: role,
+				}},
+			}
+			m := NewModelWithSize(backend, 100, 24)
+			m.refreshSidebar()
+			m.setFocusedAgent("agent-1")
+
+			got := m.renderStatusBar()
+			want := renderStatusBarViewingPill("agent-1", color)
+			if !strings.Contains(got, want) {
+				t.Fatalf("status bar = %q, want colored focused-agent pill %q", got, want)
+			}
+		})
+	}
+}
+
 func TestStatusBarViewingPillColorRefreshesWhenFocusedAgentChanges(t *testing.T) {
 	backend := &sessionControlAgent{
 		events:      make(chan agent.AgentEvent, 1),
