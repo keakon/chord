@@ -47,6 +47,13 @@ func (s *SubAgent) runLoop() {
 			}
 		}
 		s.trySessionPauseCaptures()
+		// A stop request makes every queued message unreadable, and a non-empty
+		// queue keeps canPark false forever. Re-drain here as well: turn.Cancel
+		// wakes this loop synchronously, but the select that was already armed
+		// can consume one message before the drain that the stopper ran.
+		if s.isStopping() {
+			s.drainStoppedUserInput()
+		}
 		s.refillInputChannelFromOverflow()
 		s.refillContextAppendChannelFromOverflow()
 		// Issue a queued silence-recovery request as soon as the aborted
@@ -57,7 +64,7 @@ func (s *SubAgent) runLoop() {
 			if s.parentCtx.Err() != nil {
 				s.pendingLLMSilenceRecovery = ""
 				s.llmSilenceEscalatedAt = time.Time{}
-			} else if !s.llmRequestInFlight.Load() && s.State() == SubAgentStateRunning && s.turn != nil {
+			} else if !s.isStopping() && !s.llmRequestInFlight.Load() && s.State() == SubAgentStateRunning && s.turn != nil {
 				s.issueLLMSilenceRecovery()
 				continue
 			}
@@ -383,7 +390,8 @@ func (s *SubAgent) finishLLMRequest() {
 }
 
 func (s *SubAgent) canStartUserTurn() bool {
-	if s == nil || s.sessionExecutionPaused() || s.State() != SubAgentStateRunning || s.llmRequestInFlight.Load() {
+	if s == nil || s.sessionExecutionPaused() || s.rejectsNewTurns() ||
+		s.State() != SubAgentStateRunning || s.llmRequestInFlight.Load() {
 		return false
 	}
 	if s.turn == nil {
@@ -504,6 +512,12 @@ func (s *SubAgent) handleContinueSignal(msg continueMsg) {
 	if s.handleSessionPauseControl(msg) {
 		return
 	}
+	if s.rejectsNewTurns() {
+		// The signal is consumed here so continueCh empties out and the runtime
+		// can park; honoring it would start a request on a settled task.
+		s.pendingContinue = nil
+		return
+	}
 	if msg.takeover && !slices.Contains(s.parent.takeoverTaskMarkers(), s.taskID) {
 		return
 	}
@@ -525,7 +539,7 @@ func (s *SubAgent) handleContinueSignal(msg continueMsg) {
 }
 
 func (s *SubAgent) tryHandlePendingContinue() bool {
-	if s.sessionExecutionPaused() || s.pendingContinue == nil || s.llmRequestInFlight.Load() || (s.turn != nil && s.turn.deliveryPending.Load()) {
+	if s.sessionExecutionPaused() || s.rejectsNewTurns() || s.pendingContinue == nil || s.llmRequestInFlight.Load() || (s.turn != nil && s.turn.deliveryPending.Load()) {
 		return false
 	}
 	msg := *s.pendingContinue

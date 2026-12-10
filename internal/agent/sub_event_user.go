@@ -10,6 +10,10 @@ import (
 )
 
 func (s *SubAgent) handleUserInput(input pendingUserMessage) {
+	if s.rejectsNewTurns() {
+		s.dropLateUserInput(input)
+		return
+	}
 	if input.DrainContextAppends {
 		s.drainContextAppendsBeforeTurn()
 	}
@@ -19,6 +23,27 @@ func (s *SubAgent) handleUserInput(input pendingUserMessage) {
 	s.appendPendingUserMessage(input)
 
 	s.asyncCallLLMWithFlightMarked(turn)
+}
+
+// dropLateUserInput discards a message that reached the loop after the task
+// stopped accepting turns (a stop request landed, or the runtime already
+// settled). Starting a turn for it is exactly what ran a full LLM request 72
+// seconds after the owner cancelled the task.
+//
+// The message never reaches the transcript, so nothing will ever ack its
+// mailbox. Release the acceptance mark as well: leaving it set would make every
+// later delivery of that message look like a duplicate and drop it for good,
+// turning a cancelled turn into silent instruction loss.
+func (s *SubAgent) dropLateUserInput(input pendingUserMessage) {
+	if s == nil {
+		return
+	}
+	if mailboxID := pendingUserMailboxID(input); mailboxID != "" {
+		s.inputQueueMu.Lock()
+		delete(s.acceptedMailboxIDs, mailboxID)
+		s.inputQueueMu.Unlock()
+	}
+	log.Warnf("SubAgent dropped queued input that arrived after the task stopped accepting turns agent=%v task_id=%v state=%v mailbox_id=%v", s.instanceID, s.taskID, s.State(), pendingUserMailboxID(input))
 }
 
 func (s *SubAgent) appendPendingUserMessage(input pendingUserMessage) {

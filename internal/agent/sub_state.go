@@ -280,6 +280,29 @@ func (s *SubAgent) StateChangedAt() time.Time {
 	return changedAt
 }
 
+// requestStop closes this runtime's turn-admission gate. Every caller that is
+// about to settle a task calls it before cancelling the active turn, so no
+// queued message can start a request while the settlement is being committed.
+func (s *SubAgent) requestStop() {
+	if s == nil {
+		return
+	}
+	s.stopping.Store(true)
+}
+
+func (s *SubAgent) isStopping() bool {
+	return s != nil && s.stopping.Load()
+}
+
+// rejectsNewTurns reports whether this task has stopped accepting new turns: a
+// stop was requested, or the runtime already reached a terminal state. It is
+// the single gate every turn-admission entry shares (user input, continue
+// signals, queued continues, silence recovery, input reservations), so no entry
+// can start an LLM request on a task that has settled or is about to.
+func (s *SubAgent) rejectsNewTurns() bool {
+	return s != nil && (s.stopping.Load() || isTerminalSubAgentState(s.State()))
+}
+
 func (s *SubAgent) setState(state SubAgentState, summary string) bool {
 	if !s.runtimeState.set(state, summary) {
 		// A rejected transition is an invariant violation in the coordination

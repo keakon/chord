@@ -1254,6 +1254,16 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 
 	cascadeFailures := a.cancelDescendantTasks(sub.instanceID, sub.taskID)
 
+	// Close the turn-admission gate before cancelling the turn, then drop what
+	// the task can no longer read. turn.Cancel() wakes the run loop
+	// synchronously; without the gate a message already sitting in inputCh
+	// starts a fresh turn on a task that is about to settle.
+	sub.requestStop()
+	if dropped := sub.drainStoppedUserInput(); dropped > 0 {
+		log.Warnf("dropping messages queued for a cancelled SubAgent agent_id=%v task_id=%v dropped=%v", sub.instanceID, sub.taskID, dropped)
+		a.noteCancellationDroppedInputs(sub.taskID, dropped)
+	}
+
 	// Cancel synchronously for deterministic shutdown and tests.
 	sub.cancelCurrentTurnFromLoop()
 	a.releaseSubAgentSlot(sub)
@@ -1280,6 +1290,25 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 		AgentID: sub.instanceID,
 		Message: appendCascadeFailures("worker stopped", cascadeFailures),
 	}, nil
+}
+
+// noteCancellationDroppedInputs records how many messages a cancel discarded so
+// the cancellation notice can tell the owner they were never read. It must run
+// before the terminal commit: the notice is appended from the committed record,
+// and a later write would never reach it.
+func (a *MainAgent) noteCancellationDroppedInputs(taskID string, dropped int) {
+	if a == nil || dropped <= 0 {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	a.subs.mu.Lock()
+	if rec := a.subs.taskRecords[taskID]; rec != nil && rec.CancellationDroppedInputs < dropped {
+		rec.CancellationDroppedInputs = dropped
+	}
+	a.subs.mu.Unlock()
 }
 
 // cancelDescendantTasks cancels every direct child of ownerTaskID and returns a

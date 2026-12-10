@@ -13,6 +13,20 @@ import (
 // sibling tools settle. New input invalidates delivery before checking child
 // joins.
 func (s *SubAgent) finishCompletion(callID string, result *AgentResult) {
+	if s.rejectsNewTurns() {
+		// The task is settling (cancel or close requested) or already settled.
+		// Accepting the completion here is what produced a successful Complete
+		// and a `completed` notice for a task the owner had cancelled, so the
+		// call is refused instead. The text must forbid a retry: the model sees
+		// an error result and would otherwise keep calling Complete.
+		reason := "the task is being stopped"
+		if state := s.State(); isTerminalSubAgentState(state) {
+			reason = "the task already ended as " + string(state)
+		}
+		s.appendCompleteToolResult(callID, "Completion rejected: "+reason+" and no longer accepts a completion; do not retry.", message.ToolStatusError)
+		s.clearPendingCompleteIntent()
+		return
+	}
 	if s.sessionExecutionPaused() && s.hasQueuedPauseInput() {
 		// Accepted inputs stay queued for the target's first request.
 		s.appendCompleteToolResult(callID, "Completion deferred: received new user input before completion.", message.ToolStatusSuccess)

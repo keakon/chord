@@ -58,6 +58,94 @@ func TestTerminalParentCancelsJoinedDescendants(t *testing.T) {
 	}
 }
 
+func TestTerminalParentCascadeClosesJoinedChildGateBeforeSettlement(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 3)
+	parent := newSubtreeTestSubAgent(t, a, "worker-parent", "parent-task")
+	child := newSubtreeTestSubAgent(t, a, "worker-child", "child-task")
+	if !parent.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set parent runtime running")
+	}
+	if !child.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set child runtime running")
+	}
+	child.ownerMu.Lock()
+	child.ownerAgentID = parent.instanceID
+	child.ownerTaskID = parent.taskID
+	child.depth = 2
+	child.joinToOwner = true
+	child.ownerMu.Unlock()
+	a.syncTaskRecordFromSub(child, "")
+	if !child.enqueueUserMessage(pendingUserMessage{Content: "follow up"}) {
+		t.Fatal("failed to queue child input")
+	}
+
+	if _, _, err := a.commitTerminalTask(parent, SubAgentStateFailed, "parent failed", "parent failed", nil); err != nil {
+		t.Fatalf("commit parent failure: %v", err)
+	}
+
+	hookCalls := 0
+	a.terminalCommitGuardHook = func() {
+		record := a.taskRecordByTaskID(child.taskID)
+		if record == nil {
+			t.Error("child task record is missing at settlement hook")
+			return
+		}
+		settlements, err := loadTaskSettlements(a.sessionDir)
+		if err != nil {
+			t.Errorf("load settlements at hook: %v", err)
+			return
+		}
+		settlement := settlements[taskAttemptKey{TaskID: child.taskID, Attempt: record.Attempt}]
+		if settlement == nil {
+			return
+		}
+		hookCalls++
+		if got := child.State(); got != SubAgentStateRunning {
+			t.Errorf("child state at settlement hook = %q, want running", got)
+		}
+		if !child.isStopping() {
+			t.Error("child turn-admission gate remained open at settlement hook")
+		}
+		if child.canStartUserTurn() {
+			t.Error("canStartUserTurn() = true at settlement hook")
+		}
+		if child.hasPendingUserInput() {
+			t.Error("queued child input survived until the settlement hook")
+		}
+		if record.State != string(SubAgentStateRunning) {
+			t.Errorf("child task record state at settlement hook = %q, want running", record.State)
+		}
+		if record.CancellationDroppedInputs != 1 {
+			t.Errorf("cancellation_dropped_inputs at settlement hook = %d, want 1", record.CancellationDroppedInputs)
+		}
+		if settlement.Outcome != string(SubAgentStateCancelled) {
+			t.Errorf("child settlement at hook = %#v, want appended cancelled settlement", settlement)
+		}
+	}
+
+	a.handleSubAgentCloseRequestedEvent(Event{SourceID: parent.instanceID, Payload: &SubAgentCloseRequestedPayload{
+		Reason: "parent failed", ClosedReason: "parent failed", FinalState: SubAgentStateFailed,
+	}})
+
+	if hookCalls != 1 {
+		t.Fatalf("terminal commit hook calls = %d, want 1 for joined-child cascade", hookCalls)
+	}
+	if got := child.State(); got != SubAgentStateCancelled {
+		t.Fatalf("child runtime state = %q, want cancelled", got)
+	}
+	record := a.taskRecordByTaskID(child.taskID)
+	if record == nil || record.State != string(SubAgentStateCancelled) ||
+		!record.SettlementDurable || record.LatestSettlement == nil ||
+		record.LatestSettlement.Outcome != string(SubAgentStateCancelled) {
+		t.Fatalf("child task record = %#v, want durable cancelled settlement", record)
+	}
+	if !record.RuntimeParked || a.subAgentByTaskID(child.taskID) != nil {
+		t.Fatalf("child runtime/park state = (parked=%v, live=%v), want parked with no live runtime", record.RuntimeParked, a.subAgentByTaskID(child.taskID) != nil)
+	}
+}
+
 func TestTerminalParentReparentsDetachedChildToMain(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())

@@ -99,6 +99,11 @@ func (a *MainAgent) cancelTaskTreeNode(taskID, reason string) {
 		return
 	}
 	if sub := a.subAgentByTaskID(taskID); sub != nil {
+		sub.requestStop()
+		if dropped := sub.drainStoppedUserInput(); dropped > 0 {
+			log.Warnf("dropping messages queued for a cancelled SubAgent agent_id=%v task_id=%v dropped=%v", sub.instanceID, sub.taskID, dropped)
+			a.noteCancellationDroppedInputs(sub.taskID, dropped)
+		}
 		sub.cancelCurrentTurnFromLoop()
 		_, _, err := a.commitTerminalTask(sub, SubAgentStateCancelled, reason, reason, nil)
 		if err != nil {

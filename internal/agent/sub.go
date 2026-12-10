@@ -144,6 +144,13 @@ type SubAgent struct {
 	deferredLSPFollowupFrom  int
 	deferredLSPFollowup      bool
 	llmRequestInFlight       atomic.Bool
+	// stopping closes the turn-admission gate for the rest of this runtime's
+	// life. A cancel is only a request until its settlement is durable, so the
+	// state machine cannot be the gate: turn.Cancel() wakes the run loop
+	// synchronously, and a message already sitting in inputCh would otherwise
+	// start a fresh turn on a task that is about to settle. The runtime is
+	// never reused for a new attempt, so the flag needs no reset.
+	stopping atomic.Bool
 	// llmRequestSeq counts this agent's LLM request goroutines. It is written
 	// only by the run loop before spawning one, so the goroutine can capture a
 	// stable streaming-segment identity (see StreamSegmentEndedEvent).

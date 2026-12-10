@@ -180,7 +180,7 @@ type subAgentInputReservation struct {
 }
 
 func (s *SubAgent) reserveUserMessage(input pendingUserMessage) *subAgentInputReservation {
-	if s == nil {
+	if s == nil || s.rejectsNewTurns() {
 		return nil
 	}
 	s.inputQueueMu.Lock()
@@ -223,6 +223,13 @@ func (r *subAgentInputReservation) Commit() bool {
 	s.inputQueueReservedBytes -= r.bytes
 	s.signalWake()
 	if s.parentCtx.Err() != nil {
+		return false
+	}
+	// A reservation is taken while the task still accepts turns and committed
+	// later. Refuse here as well: committing would enqueue the message and mark
+	// its mailbox accepted on a task that can never read it, which both blocks
+	// parking and hides the message from every later delivery attempt.
+	if s.rejectsNewTurns() {
 		return false
 	}
 	s.inputQueueBytes += r.bytes
@@ -418,6 +425,28 @@ func (s *SubAgent) discardPendingUserInput() int {
 	return len(s.takePendingUserMessagesLocked())
 }
 
+// drainStoppedUserInput drops every message a stopped task can no longer read
+// and reports how many were dropped. It differs from discardPendingUserInput in
+// the mailbox contract: these messages were dropped by a cancel, not because the
+// task had already settled and its owner was told so, so the acceptance mark is
+// released too. A dropped message never reaches the transcript, so nothing will
+// ever ack its mailbox; keeping the mark would make every later delivery of that
+// message look like a duplicate and drop it for good.
+func (s *SubAgent) drainStoppedUserInput() int {
+	if s == nil {
+		return 0
+	}
+	s.inputQueueMu.Lock()
+	defer s.inputQueueMu.Unlock()
+	dropped := s.takePendingUserMessagesLocked()
+	for _, input := range dropped {
+		if mailboxID := pendingUserMailboxID(input); mailboxID != "" {
+			delete(s.acceptedMailboxIDs, mailboxID)
+		}
+	}
+	return len(dropped)
+}
+
 func (s *SubAgent) removeInitialUserMessage() {
 	if s == nil {
 		return
@@ -575,6 +604,9 @@ func (s *SubAgent) continueWithContextAppends(drainContextAppends, restartStoppe
 // handleContinue starts a new turn and calls LLM without appending a new
 // user message. Runs on the SubAgent's event loop goroutine.
 func (s *SubAgent) handleContinue(takeover bool) {
+	if s.rejectsNewTurns() {
+		return
+	}
 	var recoveryNote string
 	if takeover {
 		switch s.State() {
