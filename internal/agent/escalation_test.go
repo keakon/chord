@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -404,5 +405,111 @@ func TestBlockedCompletionClosesTaskThroughFailurePath(t *testing.T) {
 
 	if rec := a.taskRecordByTaskID(sub.taskID); rec == nil || rec.State != string(SubAgentStateFailed) {
 		t.Fatalf("task record = %#v, want failed", rec)
+	}
+}
+
+func TestNotifyResponseClearsMatchingEscalationBudget(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 2)
+	sub := newControllableTestSubAgent(t, a, "adhoc-escalation-reply")
+	sub.setState(SubAgentStateWaitingMain, "need a decision")
+
+	a.handleEscalate(Event{SourceID: sub.instanceID, Payload: tools.AgentRequestPayload{
+		Kind: tools.EscalateKindNeedsRepair, Reason: "need a decision",
+	}})
+	rec := a.taskRecordByTaskID(sub.taskID)
+	if rec == nil || rec.EscalationCount != 1 || rec.EscalationMailboxID == "" {
+		t.Fatalf("record after escalate = %#v, want one unanswered escalation", rec)
+	}
+	escalationMailbox := rec.EscalationMailboxID
+	var corrID string
+	for id, request := range a.subs.agentRequests {
+		if request.RequestMessageID == escalationMailbox {
+			corrID = id
+		}
+	}
+	if corrID == "" {
+		t.Fatalf("no durable request for mailbox %q", escalationMailbox)
+	}
+
+	// A later ack writes an unrelated reply thread before the response is
+	// delivered. The budget clear must not depend on that volatile field.
+	sub.setReplyThread("reply-unrelated", "unrelated-mailbox", "progress", "unrelated")
+
+	if _, err := a.NotifySubAgentMessage(context.Background(), tools.AgentResponseRequest{
+		TargetTaskID: sub.taskID, CorrelationID: corrID, Message: "keep holding", Kind: "clarification",
+	}); err != nil {
+		t.Fatalf("NotifySubAgentMessage: %v", err)
+	}
+	rec = a.taskRecordByTaskID(sub.taskID)
+	if rec == nil || rec.EscalationCount != 0 || rec.EscalationMailboxID != "" {
+		t.Fatalf("record after reply = count %d mailbox %q, want cleared", rec.EscalationCount, rec.EscalationMailboxID)
+	}
+	if !a.subAgentEscalationAllowed(sub.taskID) {
+		t.Fatal("answered escalation must allow another escalate")
+	}
+}
+
+func TestNotifyResponseDoesNotClearDifferentEscalation(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 2)
+	sub := newControllableTestSubAgent(t, a, "adhoc-escalation-other")
+	sub.setState(SubAgentStateWaitingMain, "first")
+	a.handleEscalate(Event{SourceID: sub.instanceID, Payload: tools.AgentRequestPayload{
+		Kind: tools.EscalateKindNeedsRepair, Reason: "first",
+	}})
+	first := a.taskRecordByTaskID(sub.taskID)
+	if first == nil || first.EscalationCount != 1 {
+		t.Fatalf("record = %#v, want one escalation", first)
+	}
+
+	// A response for a different (non-escalation) request must not clear it.
+	other, err := a.createAgentRequest(sub, tools.AgentRequestPayload{Reason: "unrelated decision"})
+	if err != nil {
+		t.Fatalf("createAgentRequest: %v", err)
+	}
+	if _, err := a.NotifySubAgentMessage(context.Background(), tools.AgentResponseRequest{
+		TargetTaskID: sub.taskID, CorrelationID: other.CorrelationID, Message: "answer", Kind: "reply",
+	}); err != nil {
+		t.Fatalf("NotifySubAgentMessage: %v", err)
+	}
+	rec := a.taskRecordByTaskID(sub.taskID)
+	if rec == nil || rec.EscalationCount != 1 || rec.EscalationMailboxID != first.EscalationMailboxID {
+		t.Fatalf("record after unrelated reply = %#v, want escalation preserved", rec)
+	}
+}
+
+func TestTakeOutstandingMailboxPrefersExactIDWithoutFallback(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-preferred-mailbox")
+	older := &SubAgentMailboxMessage{MessageID: "worker-older", AgentID: sub.instanceID, TaskID: sub.taskID, Kind: SubAgentMailboxKindProgress}
+	newer := &SubAgentMailboxMessage{MessageID: "worker-escalation", AgentID: sub.instanceID, TaskID: sub.taskID, Kind: SubAgentMailboxKindDecisionRequired}
+	a.activeSubAgentMailboxes = []*SubAgentMailboxMessage{older, newer}
+	a.activeSubAgentMailbox = older
+	a.pendingSubAgentMailboxes = []*SubAgentMailboxMessage{older, newer}
+
+	msg, targetID := a.takeOutstandingMailboxForSub(sub, "worker-escalation")
+	if msg == nil || msg.MessageID != "worker-escalation" || targetID != "worker-escalation" {
+		t.Fatalf("claim = (%v, %q), want the exact preferred mailbox", msg, targetID)
+	}
+	if len(a.activeSubAgentMailboxes) != 1 || a.activeSubAgentMailboxes[0].MessageID != "worker-older" {
+		t.Fatalf("active queue = %#v, want older mailbox retained", a.activeSubAgentMailboxes)
+	}
+	if len(a.pendingSubAgentMailboxes) != 1 || a.pendingSubAgentMailboxes[0].MessageID != "worker-older" {
+		t.Fatalf("pending queue = %#v, want older mailbox retained", a.pendingSubAgentMailboxes)
+	}
+
+	// When the preferred mailbox is absent, claim nothing and keep the target;
+	// never fall back to the FIFO head or LastMailboxID.
+	sub.setLastMailboxID("worker-last")
+	msg, targetID = a.takeOutstandingMailboxForSub(sub, "worker-gone")
+	if msg != nil || targetID != "worker-gone" {
+		t.Fatalf("absent preferred claim = (%v, %q), want (nil, worker-gone)", msg, targetID)
+	}
+	if len(a.activeSubAgentMailboxes) != 1 || a.activeSubAgentMailboxes[0].MessageID != "worker-older" {
+		t.Fatalf("active queue changed after absent preferred: %#v", a.activeSubAgentMailboxes)
 	}
 }

@@ -233,7 +233,7 @@ func TestTakeOutstandingMailboxForSubPreservesSiblingCompletedMailboxes(t *testi
 	a.activeSubAgentMailbox = a.activeSubAgentMailboxes[0]
 	a.pendingSubAgentMailboxes = append([]*SubAgentMailboxMessage(nil), a.activeSubAgentMailboxes...)
 
-	got, _ := a.takeOutstandingMailboxForSub(subA)
+	got, _ := a.takeOutstandingMailboxForSub(subA, "")
 	if got == nil || got.MessageID != "a-1" {
 		t.Fatalf("takeOutstandingMailboxForSub() = %#v, want mailbox a-1", got)
 	}
@@ -270,7 +270,7 @@ func TestIdleAckOwnsMailboxBeforeJournalAppend(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	ready := a.subAgentMailboxSeq.Load() != before
-	claimed, targetID := a.takeOutstandingMailboxForSub(sub)
+	claimed, targetID := a.takeOutstandingMailboxForSub(sub, "")
 	a.mailboxAckMu.Unlock()
 	select {
 	case <-done:
@@ -566,7 +566,7 @@ func TestConcurrentMailboxQueueDeliveryKeepsStateConsistent(t *testing.T) {
 	}
 	wg.Go(func() {
 		for range messagesPerProducer * producerAgents {
-			if msg, _ := a.takeOutstandingMailboxForSub(sub); msg != nil {
+			if msg, _ := a.takeOutstandingMailboxForSub(sub, ""); msg != nil {
 				removed.Add(1)
 			}
 		}
@@ -618,7 +618,7 @@ func TestRequeueActiveSubAgentMailboxSkipsClaimedMessages(t *testing.T) {
 	a.activeSubAgentMailboxAck = false
 
 	// The manual-delivery path claims m1 for the worker's follow-up reply.
-	if got, _ := a.takeOutstandingMailboxForSub(sub); got != m1 {
+	if got, _ := a.takeOutstandingMailboxForSub(sub, ""); got != m1 {
 		t.Fatalf("takeOutstandingMailboxForSub() = %#v, want m1", got)
 	}
 

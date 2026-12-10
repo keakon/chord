@@ -375,6 +375,10 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		}
 		return tools.TaskHandle{}, err
 	}
+	// The response reached the worker. Clear a matching escalation budget now,
+	// keyed on the durable request id rather than the reply thread, which later
+	// mailbox acks may overwrite before the record is synced.
+	a.clearEscalationBudgetForRequest(request.SourceTaskID, request.RequestMessageID)
 	handle := tools.TaskHandle{Status: status, TaskID: sub.taskID, AgentID: sub.instanceID, Message: statusMessage}
 	if rehydrated {
 		handle.Status = "rehydrated"

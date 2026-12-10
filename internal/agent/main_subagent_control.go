@@ -177,19 +177,23 @@ func respondSubAgentControl(reply chan subAgentControlResult, handle tools.TaskH
 	reply <- subAgentControlResult{Handle: handle, Err: err}
 }
 
-func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) (*SubAgentMailboxMessage, string) {
+func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent, preferredID string) (*SubAgentMailboxMessage, string) {
 	if a == nil || sub == nil {
 		return nil, ""
 	}
+	preferredID = strings.TrimSpace(preferredID)
 	match := func(msg *SubAgentMailboxMessage) bool {
 		if msg == nil {
 			return false
 		}
 		return msg.AgentID == sub.instanceID || (strings.TrimSpace(msg.TaskID) != "" && msg.TaskID == sub.taskID)
 	}
-	removeFirstMatch := func(batch []*SubAgentMailboxMessage) ([]*SubAgentMailboxMessage, *SubAgentMailboxMessage) {
+	exactMatch := func(msg *SubAgentMailboxMessage) bool {
+		return preferredID != "" && match(msg) && strings.TrimSpace(msg.MessageID) == preferredID
+	}
+	removeBy := func(batch []*SubAgentMailboxMessage, want func(*SubAgentMailboxMessage) bool) ([]*SubAgentMailboxMessage, *SubAgentMailboxMessage) {
 		for i, msg := range batch {
-			if !match(msg) {
+			if !want(msg) {
 				continue
 			}
 			found := msg
@@ -198,12 +202,63 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) (*SubAgentMailbo
 		}
 		return batch, nil
 	}
+	removeFirstMatch := func(batch []*SubAgentMailboxMessage) ([]*SubAgentMailboxMessage, *SubAgentMailboxMessage) {
+		return removeBy(batch, match)
+	}
 	// The staged batch and the main-inbox queues are shared with the mailbox
 	// delivery paths running on the event loop, so the whole claim runs under
 	// subAgentMailboxIDsMu and the summary refresh happens after it.
 	var msg *SubAgentMailboxMessage
 	a.subAgentMailboxIDsMu.Lock()
-	if !a.closingMailboxBatch && (len(a.activeSubAgentMailboxes) > 0 || match(a.activeSubAgentMailbox)) {
+	if preferredID != "" {
+		// A response names the exact escalation it answers. Claim that mailbox
+		// only; never substitute a FIFO neighbour or LastMailboxID, which may
+		// belong to a different request and would misattribute the reply.
+		if !a.closingMailboxBatch {
+			a.activeSubAgentMailboxes, msg = removeBy(a.activeSubAgentMailboxes, exactMatch)
+			if msg == nil && exactMatch(a.activeSubAgentMailbox) {
+				msg = a.activeSubAgentMailbox
+			}
+			if msg != nil {
+				activeID := strings.TrimSpace(msg.MessageID)
+				a.pendingSubAgentMailboxes, _ = removeBy(a.pendingSubAgentMailboxes, func(m *SubAgentMailboxMessage) bool {
+					return m != nil && strings.TrimSpace(m.MessageID) == activeID
+				})
+				if len(a.activeSubAgentMailboxes) > 0 {
+					a.activeSubAgentMailbox = a.activeSubAgentMailboxes[0]
+				} else {
+					a.activeSubAgentMailbox = nil
+					a.activeSubAgentMailboxAck = false
+				}
+			} else {
+				a.pendingSubAgentMailboxes, msg = removeBy(a.pendingSubAgentMailboxes, exactMatch)
+			}
+			if msg == nil {
+				for i := len(a.subAgentInbox.urgent) - 1; i >= 0; i-- {
+					if !exactMatch(&a.subAgentInbox.urgent[i]) {
+						continue
+					}
+					taken := a.subAgentInbox.urgent[i]
+					a.subAgentInbox.urgent = append(a.subAgentInbox.urgent[:i], a.subAgentInbox.urgent[i+1:]...)
+					a.releaseMailboxMemory(taken)
+					msg = &taken
+					break
+				}
+			}
+			if msg == nil {
+				for i := len(a.subAgentInbox.normal) - 1; i >= 0; i-- {
+					if !exactMatch(&a.subAgentInbox.normal[i]) {
+						continue
+					}
+					taken := a.subAgentInbox.normal[i]
+					a.subAgentInbox.normal = append(a.subAgentInbox.normal[:i], a.subAgentInbox.normal[i+1:]...)
+					a.releaseMailboxMemory(taken)
+					msg = &taken
+					break
+				}
+			}
+		}
+	} else if !a.closingMailboxBatch && (len(a.activeSubAgentMailboxes) > 0 || match(a.activeSubAgentMailbox)) {
 		var taken *SubAgentMailboxMessage
 		a.activeSubAgentMailboxes, taken = removeFirstMatch(a.activeSubAgentMailboxes)
 		if taken == nil && match(a.activeSubAgentMailbox) {
@@ -220,10 +275,10 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) (*SubAgentMailbo
 			msg = taken
 		}
 	}
-	if !a.closingMailboxBatch && msg == nil && len(a.pendingSubAgentMailboxes) > 0 {
+	if preferredID == "" && !a.closingMailboxBatch && msg == nil && len(a.pendingSubAgentMailboxes) > 0 {
 		a.pendingSubAgentMailboxes, msg = removeFirstMatch(a.pendingSubAgentMailboxes)
 	}
-	if msg == nil {
+	if preferredID == "" && msg == nil {
 		for i := len(a.subAgentInbox.urgent) - 1; i >= 0; i-- {
 			if !match(&a.subAgentInbox.urgent[i]) {
 				continue
@@ -235,7 +290,7 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) (*SubAgentMailbo
 			break
 		}
 	}
-	if msg == nil {
+	if preferredID == "" && msg == nil {
 		for i := len(a.subAgentInbox.normal) - 1; i >= 0; i-- {
 			if !match(&a.subAgentInbox.normal[i]) {
 				continue
@@ -248,7 +303,9 @@ func (a *MainAgent) takeOutstandingMailboxForSub(sub *SubAgent) (*SubAgentMailbo
 		}
 	}
 	var targetID string
-	if msg != nil {
+	if preferredID != "" {
+		targetID = preferredID
+	} else if msg != nil {
 		targetID = strings.TrimSpace(msg.MessageID)
 	} else {
 		targetID = strings.TrimSpace(sub.LastMailboxID())
@@ -569,7 +626,11 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 	var targetMailboxID string
 	var targetMailbox *SubAgentMailboxMessage
 	if trackReply {
-		targetMailbox, targetMailboxID = a.takeOutstandingMailboxForSub(sub)
+		preferred := ""
+		if metadata != nil && metadata.MessageType == string(AgentMessageTypeResponse) {
+			preferred = strings.TrimSpace(metadata.InReplyTo)
+		}
+		targetMailbox, targetMailboxID = a.takeOutstandingMailboxForSub(sub, preferred)
 	}
 	if targetMailbox != nil {
 		if !a.ensureSubAgentMailboxPersisted(targetMailbox) {

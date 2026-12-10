@@ -100,6 +100,35 @@ func (a *MainAgent) recordSubAgentEscalation(sub *SubAgent, mailboxID string) {
 	a.syncTaskRecordFromSub(sub, "")
 }
 
+// clearEscalationBudgetForRequest marks the escalation carried by
+// requestMessageID as answered by its owner. The decision keys on the durable
+// request the owner actually responded to, not on the worker's reply-thread
+// field: that single field is written by every later mailbox ack, including
+// main-turn closeout of an unrelated mailbox, so a reply-thread-only check can
+// miss the answer and strand a still-waiting task. Clearing is idempotent and
+// touches only the current unanswered escalation of the task.
+func (a *MainAgent) clearEscalationBudgetForRequest(taskID, requestMessageID string) {
+	if a == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	requestMessageID = strings.TrimSpace(requestMessageID)
+	if taskID == "" || requestMessageID == "" {
+		return
+	}
+	a.subs.mu.Lock()
+	rec := a.subs.taskRecords[taskID]
+	if rec == nil || rec.EscalationMailboxID != requestMessageID {
+		a.subs.mu.Unlock()
+		return
+	}
+	rec.EscalationCount = 0
+	rec.EscalationMailboxID = ""
+	a.subs.notifyTaskChangeLocked()
+	a.subs.mu.Unlock()
+	_ = a.persistTaskRegistry()
+}
+
 // rejectInvalidEscalateArguments answers a malformed escalate call and closes
 // the task. Escalate is an internal control tool whose arguments the engine must
 // be able to route, and a worker that cannot name an escalation kind reliably is
