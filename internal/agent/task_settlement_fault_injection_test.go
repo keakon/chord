@@ -3,11 +3,11 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -117,6 +117,14 @@ func (m *settlementFaultModel) journalLines() []string {
 			lines = append(lines, string(bytes.TrimSpace(line)))
 		}
 	}
+	// A crash tail is not a journal entry: the next append truncates it, so
+	// counting it would hide the line that append writes.
+	if n := len(lines); n > 0 {
+		var settlement TaskSettlement
+		if err := json.Unmarshal([]byte(lines[n-1]), &settlement); err != nil {
+			lines = lines[:n-1]
+		}
+	}
 	return lines
 }
 
@@ -198,13 +206,38 @@ func (m *settlementFaultModel) commit(crashWindow bool) error {
 	}
 	settlement, durable, err := m.agent.commitTerminalTask(m.sub, outcome, summary, "model closed", nil)
 
-	if winner != nil && (winner.Outcome != string(outcome) || winner.Summary != summary) {
-		if err == nil || !strings.Contains(err.Error(), "conflicting terminal settlement") {
-			return fmt.Errorf("expected conflicting terminal settlement, got err=%v", err)
+	supersedes := winner != nil && (winner.Outcome != string(outcome) || winner.Summary != summary)
+	if supersedes && outcome == SubAgentStateCancelled {
+		// A cancel is a request, not an observation: a settled attempt keeps its
+		// outcome and the journal is untouched.
+		if err != nil {
+			return fmt.Errorf("cancel of a settled attempt failed: %v", err)
+		}
+		if !taskSettlementContentEqual(settlement, winner) {
+			return fmt.Errorf("cancel of a settled attempt diverged from the winner")
 		}
 		if len(m.journalLines()) != linesBefore {
-			return fmt.Errorf("conflict mutated journal: %d -> %d lines", linesBefore, len(m.journalLines()))
+			return fmt.Errorf("cancel of a settled attempt mutated journal: %d -> %d lines", linesBefore, len(m.journalLines()))
 		}
+		return nil
+	}
+	if supersedes {
+		// A later observation supersedes the settled one: exactly one line is
+		// appended and it becomes the attempt's winner.
+		if crashWindow {
+			if !durable {
+				return fmt.Errorf("crash-window superseding commit: err=%v durable=%v", err, durable)
+			}
+		} else if err != nil {
+			return fmt.Errorf("superseding commit attempt %d failed: %v", attempt, err)
+		}
+		if len(m.journalLines()) != linesBefore+1 {
+			return fmt.Errorf("superseding commit journal lines: %d -> %d, want one new line", linesBefore, len(m.journalLines()))
+		}
+		if settlement == nil || settlement.Outcome != string(outcome) {
+			return fmt.Errorf("superseding settlement = %#v, want outcome %q", settlement, outcome)
+		}
+		m.winner[attempt] = cloneTaskSettlement(settlement)
 		return nil
 	}
 	if winner == nil && !crashWindow && err != nil {

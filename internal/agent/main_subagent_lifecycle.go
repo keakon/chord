@@ -831,10 +831,15 @@ func (a *MainAgent) settleLiveWaitingMainExpiry(sub *SubAgent, reason string) bo
 	if sub.State() != SubAgentStateWaitingMain {
 		return false
 	}
-	if _, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingMain, SubAgentStateCancelled, reason, reason, nil); err != nil {
+	settlement, _, err := a.commitTerminalTaskFrom(sub, SubAgentStateWaitingMain, SubAgentStateCancelled, reason, reason, nil)
+	if err != nil {
 		if !a.taskCommittedToState(sub.taskID, SubAgentStateCancelled) {
 			return false
 		}
+	} else if settlement != nil && settlement.Outcome != string(SubAgentStateCancelled) {
+		// The attempt already settled as something else; the expiry did not
+		// happen, so the caller withdraws the alert it prepared.
+		return false
 	}
 	return true
 }

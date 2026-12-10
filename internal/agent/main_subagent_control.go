@@ -1239,13 +1239,18 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 	}
 
 	state := sub.State()
-	if state == SubAgentStateCancelled {
-		a.appendSubAgentCancellationNotice(sub.instanceID, sub.taskID, 0)
+	if isTerminalSubAgentState(state) {
+		// A cancel is a request with a precondition: it only applies to a task
+		// that has not settled. Committing here would rewrite a real completion
+		// (and its report) into a cancel, so report the actual outcome instead.
+		if state == SubAgentStateCancelled {
+			a.appendSubAgentCancellationNotice(sub.instanceID, sub.taskID, 0)
+		}
 		return tools.TaskHandle{
-			Status:  "cancelled",
+			Status:  string(state),
 			TaskID:  sub.taskID,
 			AgentID: sub.instanceID,
-			Message: "worker already cancelled",
+			Message: fmt.Sprintf("worker already %s", state),
 		}, nil
 	}
 	if reason == "" {
@@ -1284,11 +1289,22 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 	})
 	a.saveRecoverySnapshot()
 
+	// Report the committed outcome rather than the requested one: a completion
+	// that landed concurrently wins, and announcing a cancel for it would
+	// contradict the record the owner reads.
+	status := SubAgentStateCancelled
+	message := appendCascadeFailures("worker stopped", cascadeFailures)
+	if record := a.taskRecordByTaskID(sub.taskID); record != nil {
+		if committed := SubAgentState(strings.TrimSpace(record.State)); isTerminalSubAgentState(committed) && committed != SubAgentStateCancelled {
+			status = committed
+			message = appendCascadeFailures(fmt.Sprintf("worker already %s", committed), cascadeFailures)
+		}
+	}
 	return tools.TaskHandle{
-		Status:  "cancelled",
+		Status:  string(status),
 		TaskID:  sub.taskID,
 		AgentID: sub.instanceID,
-		Message: appendCascadeFailures("worker stopped", cascadeFailures),
+		Message: message,
 	}, nil
 }
 

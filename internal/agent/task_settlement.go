@@ -113,6 +113,12 @@ func taskSettlementContentEqual(left, right *TaskSettlement) bool {
 	return leftErr == nil && rightErr == nil && bytes.Equal(leftCanonical, rightCanonical)
 }
 
+// loadTaskSettlements reads the settlement journal. A task attempt may carry
+// several settlements: a later terminal observation supersedes an earlier one
+// (a completion that arrives after a cancel is the real outcome, and a cancel
+// never overwrites a settled outcome), so the last line appended for a key is
+// the current settlement and the earlier lines stay as history. Only
+// undecodable or invalid lines are corruption.
 func loadTaskSettlements(sessionDir string) (map[taskAttemptKey]*TaskSettlement, error) {
 	path := taskSettlementJournalPath(sessionDir)
 	if path == "" {
@@ -139,18 +145,10 @@ func loadTaskSettlements(sessionDir string) (map[taskAttemptKey]*TaskSettlement,
 			}
 			return out, &taskSettlementJournalCorruptionError{err: fmt.Errorf("decode task settlement journal line %d: %w", i+1, err)}
 		}
-		canonical, err := canonicalTaskSettlement(&settlement)
-		if err != nil {
+		if _, err := canonicalTaskSettlement(&settlement); err != nil {
 			return out, &taskSettlementJournalCorruptionError{err: fmt.Errorf("validate task settlement journal line %d: %w", i+1, err)}
 		}
 		key := taskAttemptKey{TaskID: strings.TrimSpace(settlement.TaskID), Attempt: settlement.Attempt}
-		if existing := out[key]; existing != nil {
-			existingCanonical, _ := canonicalTaskSettlement(existing)
-			if !bytes.Equal(existingCanonical, canonical) {
-				return out, &taskSettlementJournalCorruptionError{err: fmt.Errorf("conflicting task settlements for task %s attempt %d", key.TaskID, key.Attempt)}
-			}
-			continue
-		}
 		out[key] = cloneTaskSettlement(&settlement)
 	}
 	if len(out) == 0 {

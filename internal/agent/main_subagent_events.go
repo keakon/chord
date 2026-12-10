@@ -129,10 +129,16 @@ func (a *MainAgent) handleSubAgentCloseRequestedEvent(evt Event) {
 	}
 	statusState := finalState
 	if isTerminalSubAgentState(finalState) {
-		_, _, err := a.commitTerminalTask(sub, finalState, reason, closedReason, payload.Completion)
+		settlement, _, err := a.commitTerminalTask(sub, finalState, reason, closedReason, payload.Completion)
 		if err != nil {
 			log.Warnf("terminal settlement failed agent=%v task_id=%v error=%v", sub.instanceID, sub.taskID, err)
 			statusState = a.terminalStatusAfterCommit(sub, finalState, err)
+		} else if settlement != nil && settlement.Outcome != string(finalState) {
+			// The commit kept an outcome that already settled this attempt (a
+			// cancel request that lost to a real completion). Reporting the
+			// requested state would contradict the record the owner reads and
+			// reconcile the children against an outcome that never happened.
+			statusState = SubAgentState(settlement.Outcome)
 		}
 	} else {
 		if !sub.setState(finalState, reason) {

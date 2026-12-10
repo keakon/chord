@@ -152,17 +152,26 @@ func (a *MainAgent) commitTerminalTaskFromCommit(sub *SubAgent, from, state SubA
 	durable := false
 	var persistErr error
 	journalRollbackOffset := int64(-1)
-	if existing != nil {
-		if !taskSettlementContentEqual(existing, settlement) {
-			return nil, false, fmt.Errorf("conflicting terminal settlement for task %s attempt %d", taskID, previous.Attempt)
-		}
+	switch {
+	case existing != nil && taskSettlementContentEqual(existing, settlement):
+		// Re-committing the same outcome: no new terminal fact, so nothing is
+		// appended. The candidate carries the existing revision, which is what
+		// makes the comparison above ignore a re-derived revision.
 		settlement = existing
 		durable = previous.SettlementDurable
 		if !durable {
 			journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 			durable = persistErr == nil
 		}
-	} else {
+	case existing != nil && state == SubAgentStateCancelled:
+		// A cancel is a request, not an observation: it only applies while the
+		// attempt has no terminal outcome. Rewriting a settled outcome here is
+		// how a real completion (and its report) turned into a cancel.
+		return a.keepSettledTaskOutcome(sub, existing, previous.SettlementDurable)
+	default:
+		if existing != nil {
+			settlement.TerminalRevision = existing.TerminalRevision + 1
+		}
 		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 		durable = persistErr == nil
 	}
@@ -194,9 +203,17 @@ func (a *MainAgent) commitTerminalTaskFromCommit(sub *SubAgent, from, state SubA
 	}
 
 	stateChanged := false
-	if from != "" {
+	switch {
+	case existing != nil && from == "" && sub.State() != state && isTerminalSubAgentState(sub.State()):
+		// The settlement, not the state machine, is the authority for terminal
+		// outcomes: a later observation (a completion that raced a cancel)
+		// supersedes the settled one. The runtime stays inside the terminal set,
+		// so forcing the transition cannot resurrect the attempt.
+		sub.restoreState(state, summary)
+		stateChanged = true
+	case from != "":
 		stateChanged = sub.setStateFrom(from, state, summary)
-	} else {
+	default:
 		stateChanged = sub.setState(state, summary)
 	}
 	if !stateChanged {
@@ -293,6 +310,19 @@ func (a *MainAgent) taskCommittedToState(taskID string, state SubAgentState) boo
 	return rec != nil && rec.State == string(state) && rec.LatestSettlement != nil
 }
 
+// keepSettledTaskOutcome returns the settlement that already decided this
+// attempt's outcome and pins the runtime to it. A cancel request that loses to a
+// settled outcome must not touch the journal: the earlier observation is the
+// truth, and a second line would only make a restore re-derive the same
+// decision.
+func (a *MainAgent) keepSettledTaskOutcome(sub *SubAgent, settled *TaskSettlement, durable bool) (*TaskSettlement, bool, error) {
+	outcome := SubAgentState(settled.Outcome)
+	if sub != nil && sub.State() != outcome && !sub.setState(outcome, settled.Summary) {
+		log.Warnf("settled task outcome could not be applied to runtime agent=%v task_id=%v state=%v", sub.instanceID, sub.TaskID(), outcome)
+	}
+	return cloneTaskSettlement(settled), durable, nil
+}
+
 // settleDetachedTerminalTask commits a terminal outcome for a task whose
 // SubAgent runtime is gone (parked or already released). It maintains the
 // invariant that a terminal record state always has a matching settlement —
@@ -354,46 +384,75 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 		existing = cloneTaskSettlement(previous.LatestSettlement)
 	}
 
+	// A cancel is a request with a precondition: it only applies while the
+	// attempt has no terminal outcome. A settled outcome keeps its own,
+	// otherwise the sweep or a parked-worker stop would rewrite a real
+	// completion into a cancel.
+	settleState := state
+	if state == SubAgentStateCancelled {
+		if existing != nil && existing.Outcome != string(state) {
+			return SubAgentState(existing.Outcome)
+		}
+		// A terminal record without a settlement is a durability gap (for
+		// example a completion mailbox replayed after a crash), not a live
+		// task: mint the settlement from the record's own outcome so a later
+		// cancel or sweep cannot rewrite a real completion — the same rule the
+		// existing settlement above gets.
+		if existing == nil {
+			if recorded := SubAgentState(strings.TrimSpace(previous.State)); isTerminalSubAgentState(recorded) && recorded != state {
+				settleState = recorded
+				summary = strings.TrimSpace(previous.LastSummary)
+			}
+		}
+	}
+
 	settlement := existing
 	durable := previous.SettlementDurable
-	var persistErr error
-	journalRollbackOffset := int64(-1)
+	minted := false
 	if settlement == nil {
 		settlement = &TaskSettlement{
 			TaskID:           taskID,
 			Attempt:          attempt,
 			TerminalRevision: previous.LifecycleRevision + 1,
+			Outcome:          string(settleState),
+			Summary:          summary,
+			SettledAt:        time.Now(),
+		}
+		minted = true
+	} else if settlement.Outcome != string(state) {
+		// The last settlement wins, but only for a real observation: the cancel
+		// guard above already refused to rewrite a settled outcome, so a
+		// different outcome here is a later completed/failed fact.
+		settlement = &TaskSettlement{
+			TaskID:           taskID,
+			Attempt:          attempt,
+			TerminalRevision: existing.TerminalRevision + 1,
 			Outcome:          string(state),
 			Summary:          summary,
 			SettledAt:        time.Now(),
 		}
-		// A terminal record without a settlement is a durability gap (for
-		// example a completion mailbox replayed after a crash), not a live
-		// task: mint the settlement from the record's own outcome so a later
-		// cancel or sweep cannot rewrite a real completion — the same
-		// existing-wins rule applied when a settlement survives.
-		if recorded := SubAgentState(previous.State); isTerminalSubAgentState(recorded) && recorded != state {
-			settlement.Outcome = previous.State
-			settlement.Summary = strings.TrimSpace(previous.LastSummary)
-		}
+		minted = true
+		durable = false
+	}
+	if minted {
 		// closeExternalWorker persists the completion envelope on the record
 		// before minting the settlement. A new settlement must carry that
 		// envelope forward: replacing it with nil would erase result_type,
 		// result_ref, files_changed and the checkout baseline from the durable
-		// record that restore and coordination read.
-		if settlement.Completion == nil {
-			settlement.Completion = normalizeCompletionEnvelope(previous.LastCompletion)
-		}
-		if len(settlement.ArtifactRefs) == 0 {
-			settlement.ArtifactRefs = mergeArtifactRefs(nil, previous.LastArtifactRefs)
-		}
+		// record that restore and coordination read. This applies to a
+		// superseding settlement too — an external worker that reports a
+		// completion after its attempt settled as cancelled still owns the
+		// report the record is holding for it.
+		settlement.Completion = normalizeCompletionEnvelope(previous.LastCompletion)
+		settlement.ArtifactRefs = mergeArtifactRefs(nil, previous.LastArtifactRefs)
 		if settlement.Completion != nil && settlement.Completion.ResultRef != nil {
 			ref := *settlement.Completion.ResultRef
 			settlement.ResultRef = &ref
 		}
-		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
-		durable = persistErr == nil
-	} else if !durable {
+	}
+	var persistErr error
+	journalRollbackOffset := int64(-1)
+	if !durable {
 		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 		durable = persistErr == nil
 	}

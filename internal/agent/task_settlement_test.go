@@ -42,17 +42,27 @@ func TestTaskSettlementJournalRoundTripAndDuplicate(t *testing.T) {
 	}
 }
 
-func TestTaskSettlementJournalRejectsConflictingAttempt(t *testing.T) {
+// A later settlement for the same attempt supersedes the earlier one: a
+// completion that lands after a cancel is the real outcome, and the earlier
+// line stays in the journal as history.
+func TestTaskSettlementJournalLastSettlementWins(t *testing.T) {
 	dir := t.TempDir()
 	if err := appendTaskSettlement(dir, testSettlement("task-a", 1, 3)); err != nil {
 		t.Fatal(err)
 	}
-	conflict := testSettlement("task-a", 1, 4)
-	if err := appendTaskSettlement(dir, conflict); err != nil {
+	superseding := testSettlement("task-a", 1, 4)
+	superseding.Outcome = string(SubAgentStateCancelled)
+	superseding.Summary = "stopped"
+	if err := appendTaskSettlement(dir, superseding); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadTaskSettlements(dir); err == nil {
-		t.Fatal("expected conflicting settlement error")
+	got, err := loadTaskSettlements(dir)
+	if err != nil {
+		t.Fatalf("loadTaskSettlements: %v", err)
+	}
+	loaded := got[taskAttemptKey{TaskID: "task-a", Attempt: 1}]
+	if loaded == nil || loaded.TerminalRevision != 4 || loaded.Outcome != string(SubAgentStateCancelled) || loaded.Summary != "stopped" {
+		t.Fatalf("loaded settlement = %#v", loaded)
 	}
 }
 
@@ -325,21 +335,41 @@ func TestCommitTerminalTaskIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestCommitTerminalTaskRejectsConflictingCompletion(t *testing.T) {
+// A later observation of the same attempt supersedes the settled one: the last
+// settlement wins. Re-committing the same outcome stays idempotent, so a retry
+// never grows the journal.
+func TestCommitTerminalTaskSupersedesWithLaterObservation(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-terminal")
-	if _, _, err := a.commitTerminalTask(sub, SubAgentStateCompleted, "done", "task completed", &CompletionEnvelope{
+	first, _, err := a.commitTerminalTask(sub, SubAgentStateCompleted, "done", "task completed", &CompletionEnvelope{
 		Summary:              "done",
 		ReportedFilesChanged: []string{"internal/a.go"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.commitTerminalTask(sub, SubAgentStateCompleted, "done", "task completed", &CompletionEnvelope{
+	settlement, _, err := a.commitTerminalTask(sub, SubAgentStateCompleted, "done", "task completed", &CompletionEnvelope{
 		Summary:              "done",
 		ReportedFilesChanged: []string{"internal/b.go"},
-	}); err == nil || !strings.Contains(err.Error(), "conflicting terminal settlement") {
-		t.Fatalf("conflicting completion error = %v", err)
+	})
+	if err != nil {
+		t.Fatalf("superseding commitTerminalTask: %v", err)
+	}
+	if settlement.TerminalRevision != first.TerminalRevision+1 {
+		t.Fatalf("superseding settlement revision = %d, want %d", settlement.TerminalRevision, first.TerminalRevision+1)
+	}
+	rec := a.taskRecordByTaskID("task-terminal")
+	if rec == nil || rec.LastCompletion == nil || len(rec.LastCompletion.ReportedFilesChanged) != 1 ||
+		rec.LastCompletion.ReportedFilesChanged[0] != "internal/b.go" {
+		t.Fatalf("task record completion = %#v, want the later envelope", rec)
+	}
+	loaded, err := loadTaskSettlements(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadTaskSettlements: %v", err)
+	}
+	if got := loaded[taskAttemptKey{TaskID: "task-terminal", Attempt: 1}]; got == nil || got.TerminalRevision != settlement.TerminalRevision {
+		t.Fatalf("journal settlement = %#v, want the superseding revision", got)
 	}
 }
 
@@ -589,26 +619,77 @@ func TestUserCancelKeepsAlreadySettledOutcome(t *testing.T) {
 	}
 }
 
-func TestTerminalStatusAfterCommitMirrorsSettledRecord(t *testing.T) {
+// A cancel request that reaches a settled attempt is a no-op: the live commit
+// keeps the settled outcome, appends nothing, and reports that outcome back.
+func TestLiveCommitKeepsSettledOutcomeOnCancel(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-mirror")
 	if _, _, err := a.commitTerminalTask(sub, SubAgentStateCompleted, "done", "task completed", nil); err != nil {
 		t.Fatalf("commitTerminalTask: %v", err)
 	}
-	_, _, err := a.commitTerminalTask(sub, SubAgentStateCancelled, "stop", "stop", nil)
-	if err == nil {
-		t.Fatal("expected a conflicting settlement error")
+	settlement, durable, err := a.commitTerminalTask(sub, SubAgentStateCancelled, "stop", "stop", nil)
+	if err != nil {
+		t.Fatalf("cancel of a settled task must be a no-op, got %v", err)
 	}
-	if got := a.terminalStatusAfterCommit(sub, SubAgentStateCancelled, err); got != SubAgentStateCompleted {
-		t.Fatalf("status after conflict = %v, want completed mirrored from the record", got)
+	if !durable || settlement == nil || settlement.Outcome != string(SubAgentStateCompleted) {
+		t.Fatalf("settlement = %#v durable=%v, want the completed outcome preserved", settlement, durable)
 	}
-	if got := a.terminalStatusAfterCommit(sub, SubAgentStateCancelled, nil); got != SubAgentStateCancelled {
-		t.Fatalf("status after success = %v, want the requested state", got)
+	rec := a.taskRecordByTaskID("task-mirror")
+	if rec == nil || rec.State != string(SubAgentStateCompleted) || rec.ClosedReason != "task completed" {
+		t.Fatalf("task record = %#v, want completed preserved", rec)
+	}
+	loaded, err := loadTaskSettlements(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadTaskSettlements: %v", err)
+	}
+	if got := loaded[taskAttemptKey{TaskID: "task-mirror", Attempt: 1}]; got == nil || got.Outcome != string(SubAgentStateCompleted) {
+		t.Fatalf("journal settlement = %#v, want a single completed line", got)
 	}
 }
 
-func TestTerminalStatusAfterCommitMirrorsMatchingSettlementWithStaleRunningRecord(t *testing.T) {
+// The completion that raced a cancel is the real outcome: it supersedes the
+// cancelled settlement on the same attempt even though the runtime is already
+// terminal, and the record keeps the report.
+func TestLateCompletionSupersedesCancelledSettlement(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "task-late")
+	cancelled, _, err := a.commitTerminalTask(sub, SubAgentStateCancelled, "stopped by main agent", "stopped by main agent", nil)
+	if err != nil {
+		t.Fatalf("commitTerminalTask(cancelled): %v", err)
+	}
+	report := &CompletionEnvelope{Summary: "built and verified"}
+	settlement, _, err := a.commitTerminalTask(sub, SubAgentStateCompleted, "built and verified", "task completed", report)
+	if err != nil {
+		t.Fatalf("late completion: %v", err)
+	}
+	if settlement.Outcome != string(SubAgentStateCompleted) || settlement.Completion == nil {
+		t.Fatalf("settlement = %#v, want the late completion", settlement)
+	}
+	if settlement.TerminalRevision != cancelled.TerminalRevision+1 {
+		t.Fatalf("revision = %d, want %d", settlement.TerminalRevision, cancelled.TerminalRevision+1)
+	}
+	if sub.State() != SubAgentStateCompleted {
+		t.Fatalf("runtime state = %v, want completed", sub.State())
+	}
+	rec := a.taskRecordByTaskID("task-late")
+	if rec == nil || rec.State != string(SubAgentStateCompleted) || rec.LastCompletion == nil || rec.LastCompletion.Summary != "built and verified" {
+		t.Fatalf("task record = %#v, want completed with the report", rec)
+	}
+	loaded, err := loadTaskSettlements(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadTaskSettlements: %v", err)
+	}
+	if got := loaded[taskAttemptKey{TaskID: "task-late", Attempt: 1}]; got == nil || got.Outcome != string(SubAgentStateCompleted) {
+		t.Fatalf("journal settlement = %#v, want the completion last", got)
+	}
+}
+
+// A later failure observation supersedes a cancelled settlement, even when the
+// record projection still shows the attempt running: within one attempt the
+// settlement, not the state machine, decides the terminal outcome.
+func TestLaterObservationSupersedesSettledOutcome(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	sub := newControllableTestSubAgent(t, a, "task-stale-projection")
@@ -633,18 +714,18 @@ func TestTerminalStatusAfterCommitMirrorsMatchingSettlementWithStaleRunningRecor
 		{TaskID: sub.taskID, Attempt: 1}: settlement,
 	})
 
-	_, _, err := a.commitTerminalTask(sub, SubAgentStateFailed, "blocked", "subagent failed", nil)
-	if err == nil {
-		t.Fatal("expected a conflicting settlement error")
+	committed, _, err := a.commitTerminalTask(sub, SubAgentStateFailed, "blocked", "subagent failed", nil)
+	if err != nil {
+		t.Fatalf("superseding failure commit: %v", err)
 	}
-	if got := a.terminalStatusAfterCommit(sub, SubAgentStateFailed, err); got != SubAgentStateCancelled {
-		t.Fatalf("status after conflict = %v, want cancelled from the matching settlement", got)
+	if committed.Outcome != string(SubAgentStateFailed) || committed.TerminalRevision != 3 {
+		t.Fatalf("settlement = %#v, want failed at revision 3", committed)
 	}
 	record = a.taskRecordByTaskID(sub.taskID)
-	if record == nil || record.State != string(SubAgentStateCancelled) ||
-		record.ResumePolicy != durableTaskResumePolicy(SubAgentStateCancelled) ||
-		record.LastSummary != settlement.Summary || sub.State() != SubAgentStateCancelled {
-		t.Fatalf("settled state was not restored from the matching settlement: record=%+v runtime=%v", record, sub.State())
+	if record == nil || record.State != string(SubAgentStateFailed) ||
+		record.ResumePolicy != durableTaskResumePolicy(SubAgentStateFailed) ||
+		record.LastSummary != "blocked" || sub.State() != SubAgentStateFailed {
+		t.Fatalf("record did not take the later observation: record=%+v runtime=%v", record, sub.State())
 	}
 }
 
@@ -775,5 +856,48 @@ func TestLiveExpirySettleStaysCommittedWhenRegistryWriteDegraded(t *testing.T) {
 	}
 	if got := hooks.snapshot(hook.OnTaskComplete); len(got) != 1 || got[0].Data.(map[string]any)["task_id"] != sub.taskID {
 		t.Fatalf("completion after registry write failure = %#v, want one for %q", got, sub.taskID)
+	}
+}
+
+// A completion that supersedes a settled cancel must keep the report the record
+// already holds for it. closeExternalWorker persists the envelope before
+// settling, so a superseding settlement that minted itself without it would
+// clear result_ref and files_changed from the record the owner reads.
+func TestSettleDetachedTerminalTaskCarriesCompletionWhenSuperseding(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "task-late-external")
+	cancelled, _, err := a.commitTerminalTask(sub, SubAgentStateCancelled, "stopped by main agent", "stopped by main agent", nil)
+	if err != nil {
+		t.Fatalf("commitTerminalTask(cancelled): %v", err)
+	}
+	a.subs.mu.Lock()
+	a.subs.taskRecords["task-late-external"].LastCompletion = &CompletionEnvelope{
+		Summary:              "built and verified",
+		ReportedFilesChanged: []string{"internal/a.go"},
+	}
+	a.subs.mu.Unlock()
+
+	if got := a.settleDetachedTerminalTask("task-late-external", SubAgentStateCompleted, "built and verified", "task completed"); got != SubAgentStateCompleted {
+		t.Fatalf("settle outcome = %q, want the late completion", got)
+	}
+	record := a.taskRecordByTaskID("task-late-external")
+	if record == nil || record.State != string(SubAgentStateCompleted) {
+		t.Fatalf("task record = %#v, want completed", record)
+	}
+	if record.LastCompletion == nil || record.LastCompletion.Summary != "built and verified" ||
+		len(record.LastCompletion.ReportedFilesChanged) != 1 {
+		t.Fatalf("record completion = %#v, want the report carried forward", record.LastCompletion)
+	}
+	loaded, err := loadTaskSettlements(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadTaskSettlements: %v", err)
+	}
+	settlement := loaded[taskAttemptKey{TaskID: "task-late-external", Attempt: 1}]
+	if settlement == nil || settlement.Outcome != string(SubAgentStateCompleted) || settlement.TerminalRevision != cancelled.TerminalRevision+1 {
+		t.Fatalf("journal settlement = %#v, want completed at revision %d", settlement, cancelled.TerminalRevision+1)
+	}
+	if settlement.Completion == nil || settlement.Completion.Summary != "built and verified" {
+		t.Fatalf("settlement completion = %#v, want the report", settlement.Completion)
 	}
 }
