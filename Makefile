@@ -11,6 +11,9 @@ PKGS ?= ./...
 # GO_TESTFLAGS="-run 'Compaction|Memory' -v". The preflight gate clears it.
 GO_TESTFLAGS ?=
 LOCAL ?= github.com/keakon/chord
+# --default-temp lets the runner use os.TempDir(): on Unix an explicit TMPDIR
+# selects the parent base, on Windows native TMP/TEMP pass through, and
+# scripts/test_tmpdir.sh is never invoked.
 RUN_GO = CHORD_GO='$(GO)' bash scripts/run_tests.sh --default-temp
 
 GOIMPORTS ?= goimports
@@ -38,9 +41,10 @@ preflight: override GO_TESTFLAGS :=
 build:
 	CGO_ENABLED=0 $(RUN_GO) $(GO) build -trimpath -ldflags "-s -w" -o chord ./cmd/chord/
 
-# Same release-style build as `build`, with test-fast's temp-dir selection.
-build-fast:
-	CGO_ENABLED=0 CHORD_GO='$(GO)' bash scripts/run_tests.sh --isolated-build-temp $(GO) build -trimpath -ldflags "-s -w" -o chord ./cmd/chord/
+# Kept as a separate entry point, but it deliberately uses the same default
+# managed build route as `build`; only `test-fast` auto-selects the measured
+# memory temp.
+build-fast: build
 
 # fmt / fmt-check cover every Go file Git tracks or would add. Ignored private
 # trees (for example .chord/) must never block the gate or get rewritten by it.
@@ -79,10 +83,11 @@ stress:
 race:
 	CHORD_GO='$(GO)' ./scripts/check_ci_race.sh $(PKGS)
 
-# Local race gate: same script and checks as CI, with a memory-backed temp dir
-# when one is available. Use `make race` to reproduce the default-temp path.
+# Local race gate: same script and checks as CI through the managed cache
+# runner. It does not invoke the automatic RAM temp resolver; only `test-fast`
+# auto-selects the measured memory-backed temp directory.
 race-fast:
-	@CHORD_GO='$(GO)' bash scripts/run_tests.sh --isolated-build-temp ./scripts/check_ci_race.sh $(PKGS)
+	@CHORD_GO='$(GO)' bash scripts/run_tests.sh --default-temp ./scripts/check_ci_race.sh $(PKGS)
 
 vet:
 	$(RUN_GO) $(GO) vet $(PKGS)

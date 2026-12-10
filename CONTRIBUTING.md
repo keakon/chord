@@ -24,8 +24,13 @@ make build
 ```
 
 `go build ./...` checks that every package compiles; `make build` writes `./chord` with cgo disabled, `-trimpath`, and stripped symbols.
-`make build-fast` uses the same build command and output, with the memory-backed
-temp directory selection used by `make test-fast` when one is available.
+`make build-fast` is a separate entry point with the same build command and
+output; it uses the same default Go temp route as `make build`. It does not
+auto-select the memory-backed temp directory used by `make test-fast`. It
+respects your OS temp setting: on Unix, an explicit `TMPDIR` chooses the parent
+directory; on Windows, the inherited native `TMP`/`TEMP` pass through. Neither
+command inspects physical media, so a temp directory you point at RAM stays in
+use.
 
 ## Homebrew releases
 
@@ -111,8 +116,8 @@ make preflight     # Same Go gates as the pre-push hook; docs checks depend on c
 make fmt-check
 make deps-check
 make test-cover    # CI requires total coverage >= 80.0%.
-make race-fast     # Race gate with a memory-backed temp dir (local default).
-make race          # Same race gate with the default temp dir (CI parity).
+make race-fast     # Race gate through the managed cache runner without the automatic RAM temp resolver.
+make race          # Same race gate and temp path via the CI entry script.
 make stress        # Full lifecycle repetition and resource-leak checks.
 make vet
 make staticcheck
@@ -138,25 +143,30 @@ All six checks passed; the SSD median was 18.31 s and the RAM median was
 persistent cache in memory. System caching may affect the difference; treat it
 as a local reference, not a prediction for other hardware or cold caches.
 
-`make build` and `make build-fast` were compared in separate copies of the same
-`git archive HEAD` source snapshot, two runs each in alternating order with a
-warm Go build cache. RAM scratch showed no end-to-end gain, and both produced
-byte-identical binaries. Cold builds were not measured, so this local result
-does not establish cold-build performance.
+`make build` and `make build-fast` build through the same default temp route
+selected by Go from the OS temp setting. They never call the automatic
+`test-fast` RAM resolver and do not inspect physical media, so an explicitly
+chosen temp directory may itself be RAM-backed. A comparison in separate copies
+of the same `git archive HEAD` source snapshot, two runs each in alternating
+order with a warm Go build cache, found no end-to-end gain from RAM scratch;
+both produced byte-identical binaries. Cold builds were not measured, so this
+local result does not establish cold-build performance.
 
 The test temp tree described in
-[Speeding up local test runs](#speeding-up-local-test-runs) is the measured
+[Speeding up local test runs](#speeding-up-local-test-runs) is the only measured
 exception: the suite's durable, fsync-heavy writes dominate wall time, and a
 memory-backed `TMPDIR` removes that latency for the test code paths. The same
 fsync calls and durability checks still execute, but this does not make the
 underlying filesystem's persistence or semantics equivalent: temporary files
 last only as long as the chosen memory-backed filesystem remains mounted, and
 I/O errors, filesystem quirks, capacity limits, and `noexec` mounts can still
-differ. Build scratch is separate: the warm-build A/B above found no
-end-to-end gain from RAM scratch, and cold builds were not measured. Capacity
-checks and disk-backed fallback remain required for both. Any new RAM-disk use
-needs its own end-to-end measurement; availability or a mounted volume alone
-does not justify it.
+differ. Build scratch does not use this exception: `make build` and
+`make build-fast` keep Go's default temp route under the OS temp setting, and
+the warm-build A/B above found no end-to-end gain from RAM scratch. They do not
+inspect physical media. Capacity checks and disk-backed fallback remain
+required for the test temp tree used by `make test-fast`, which stays the only
+measured exception. Any new RAM-disk use needs its own end-to-end measurement;
+availability or a mounted volume alone does not justify it.
 
 ### Speeding up local test runs
 
@@ -166,13 +176,17 @@ parallelism. Running its temp dir on a memory-backed filesystem cuts that
 latency while keeping the same code paths and the same durability checks
 executing. `internal/agent`, the slowest package, drops from ~70s to ~20s.
 
-`make build-fast`, `make test-fast`, and `make race-fast` use a memory-backed
-temp directory when one is available and otherwise fall back to the default
-temp dir. `make build-fast` produces the same release-style `chord` binary as
-`make build`:
+Only `make test-fast` uses a memory-backed temp directory when one is available
+and otherwise falls back to the default temp dir. `make build-fast` produces
+the same release-style `chord` binary as `make build` from the same default
+temp route; `make race-fast` keeps the managed cache runner but also uses the
+default temp route. These targets do not call `scripts/test_tmpdir.sh` and do
+not inspect physical media. They respect your OS temp setting: on Unix, an
+explicit `TMPDIR` chooses the parent directory for managed work; on Windows,
+the inherited native `TMP`/`TEMP` pass through. That location may itself be
+RAM-backed:
 
 ```bash
-make build-fast
 make test-fast
 make test-fast PKGS=./internal/agent
 make test-fast PKGS=./internal/agent GO_TESTFLAGS="-run 'Compaction|Memory' -v"
@@ -210,22 +224,29 @@ return that memory to the system. Repeated writes and deletes can therefore
 leave `diskimages-helper` using much more memory than the remaining files.
 A small disk fails with `no space left on device` while building.
 
-On Unix, `make build-fast`, `make test-fast`, and `make race-fast` create a
+On Unix, managed build and test commands create a
 `chord-test-runs/run-<id>` directory for each command. The runner keeps that
-run's supervision receipts and locks there. It sets `TMPDIR`, `TMP`, and `TEMP`
-to the stable shared work root `chord-test-runs/work`. `make test-fast` also
-keeps `GOTMPDIR` there so Go test-result caching can reuse unchanged packages.
-`make build-fast` and `make race-fast` use
-`chord-test-runs/run-<id>/build` for `GOTMPDIR`, and the supervisor removes that
-directory after the process group exits and both output streams close. The Go
-build cache stays separate. Concurrent runs share the work root while keeping
-their own run directories. The last run to exit removes the shared work root
+run's supervision receipts and locks there. It sets `TMPDIR`, `TMP`, `TEMP`,
+and `GOTMPDIR` to the stable shared work root `chord-test-runs/work`, so Go
+test-result caching can reuse unchanged packages. `make test-fast` selects the
+memory-backed test temp tree as the base; the other managed commands, including
+`make build`, `make build-fast`, and `make race-fast`, let the runner's
+`os.TempDir()` choose the base from the caller's environment (explicit
+`TMPDIR` when set, otherwise the platform default) and never invoke the RAM
+resolver. No command inspects physical media, so that base may itself be
+RAM-backed. The Go build cache stays separate. Concurrent runs share the work root while keeping their own
+run directories. The last run to exit removes the shared work root
 when no other run directory remains. A later run recreates it at the same
 path. If the runner is killed, its supervisor attempts to remove the run's
 records as soon as it proves the process group exited and both output streams
 reached EOF. A busy lock or failed cleanup leaves the records for a later
 startup or an explicit reclamation command to retry. The shared work root
 remains until every run is recorded as exited or reclaimed.
+
+On Windows, managed commands run directly. `--default-temp` preserves the
+inherited `TMP`, `TEMP`, and `GOTMPDIR`. `make test-fast` sets `TMPDIR`, `TMP`,
+`TEMP`, and `GOTMPDIR` only when `scripts/test_tmpdir.sh` selects a directory;
+when it selects none, the native `TMP`/`TEMP` environment stays in effect.
 
 To reclaim runner-owned work explicitly without starting tests, run:
 
@@ -240,8 +261,9 @@ nothing to reclaim and exits successfully. An explicit path must be absolute.
 The command invokes the runner's existing reclamation logic only. It does not
 create or probe a RAM volume, eject a disk, start tests, or remove unowned or
 unverified work. Recheck free space with `df -h <test-temp-root>` when needed.
-It can reclaim proven orphan work from `build-fast`, `test-fast`, or
-`race-fast`; runs without cleanup proof remain untouched.
+It can reclaim proven orphan work from managed build and test runs under the
+given root, including `build-fast`, `test-fast`, and `race-fast`; runs without
+cleanup proof remain untouched.
 
 The runner executable is built for the host and cached under
 `GOCACHE/chord-test-runner` before the test workspace is created.
@@ -328,8 +350,7 @@ space used by managed work while leaving the shared disk mounted. Files outside
 the runner's managed directories are left alone; remove them only after
 confirming that their users have exited. To release the macOS disk's backing
 memory as well, stop all users of the disk and run
-`scripts/test_tmpdir.sh --destroy`; the next `make test-fast` or `make race-fast`
-creates it again. The ownership check verifies which disk the helper created,
+`scripts/test_tmpdir.sh --destroy`; the next `make test-fast` creates it again. The ownership check verifies which disk the helper created,
 not whether other processes still need it.
 
 To create one yourself:
@@ -337,13 +358,20 @@ To create one yourself:
 - **Linux**: `/dev/shm` is already a tmpfs, so `TMPDIR=/dev/shm` works — provided it allows executing files (Go runs the test binary from there) and has room; containers mount it `noexec` and only 64 MiB, so check with `findmnt /dev/shm` first. A dedicated tmpfs (`sudo mount -t tmpfs -o size=2g,exec tmpfs /mnt/ram`) is equivalent.
 - **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` when it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves the shared mount untouched and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk. It ejects the first disk it attached only if it can verify that the shared mount does not use it. Otherwise it leaves that disk attached and prints a manual `diskutil eject` command. If writing the owner record fails, the shared mount stays in use and the warning gives a manual command; `--destroy` refuses an unverified mount.
 
-  `make build-fast`, `make test-fast`, and `make race-fast` automatically release only a private disk created and identified by that invocation, after confirming command cleanup and rechecking the disk identity. They do not eject a disk backing an inherited or fallback directory. If cleanup or identity cannot be confirmed, or the runner is killed, the private disk may stay mounted. Verify the disk and make sure its users have exited before running `scripts/test_tmpdir.sh --release <dir>`. This command never ejects the shared mount.
+  `make test-fast` automatically releases only a private disk created and
+  identified by that invocation, after confirming command cleanup and
+  rechecking the disk identity. It does not eject a disk backing an inherited
+  or fallback directory. If cleanup or identity cannot be confirmed, or the
+  runner is killed, the private disk may stay mounted. Verify the disk and make
+  sure its users have exited before running
+  `scripts/test_tmpdir.sh --release <dir>`. This command never ejects the
+  shared mount.
 
-  Set `CHORD_TEST_PRIVATE_RAMDISK=1` to make a managed `make build-fast`,
-  `make test-fast`, or `make race-fast` invocation create its own private APFS
-  RAM disk rather than reuse `CHORD_TEST_TMPDIR`, `.chord/test-tmpdir`, or the
-  shared mount. The mode applies only on macOS through the managed runner;
-  direct calls to `scripts/test_tmpdir.sh` keep their existing selection.
+  Set `CHORD_TEST_PRIVATE_RAMDISK=1` to make a managed `make test-fast`
+  invocation create its own private APFS RAM disk rather than reuse
+  `CHORD_TEST_TMPDIR`, `.chord/test-tmpdir`, or the shared mount. The mode
+  applies only on macOS through the managed test runner; direct calls to
+  `scripts/test_tmpdir.sh` keep their existing selection.
   Creating a fresh disk for each invocation adds mount overhead and changes the
   temp path, which can reduce Go test-result cache hits. If creation or
   ownership verification fails, the runner selects a verified disk-backed
@@ -354,7 +382,6 @@ To create one yourself:
   For example, set the variable on a single command:
 
   ```bash
-  CHORD_TEST_PRIVATE_RAMDISK=1 make build-fast
   CHORD_TEST_PRIVATE_RAMDISK=1 make test-fast
   ```
 
@@ -369,12 +396,13 @@ To create one yourself:
 
 Run `scripts/test_tmpdir_ownership.sh` after changing the helper's ownership behavior.
 
-- **Windows**: there is no built-in memory filesystem, and Go reads `TMP`/`TEMP`, not `TMPDIR`. Either install a RAM-disk tool and point `TMP`/`TEMP` at it, or point them at a fast SSD. `make test-fast` exports `TMPDIR`, `TMP`, and `TEMP` together, so the same path works under Git Bash.
+- **Windows**: there is no built-in memory filesystem, and Go reads `TMP`/`TEMP`, not `TMPDIR`. Either install a RAM-disk tool and point `TMP`/`TEMP` at it, or point them at a fast SSD. `make test-fast` exports `TMPDIR`, `TMP`, `TEMP`, and `GOTMPDIR` together only when `scripts/test_tmpdir.sh` selects a directory, so the same path works under Git Bash; when it selects none, the native `TMP`/`TEMP` stay in effect.
 
-Keep `TMPDIR`, `TMP`, and `TEMP` scoped to test commands. Exporting them for the
+Keep `TMPDIR`, `TMP`, `TEMP`, and `GOTMPDIR` scoped to test commands. Exporting them for the
 shell that launches Chord also puts Chord's own temporary files and its
-subprocesses' files on the test disk. `make test-fast` and `make race-fast` set
-these variables for the test command only.
+subprocesses' files on the test disk. Managed targets set these variables for
+the command only; of the Makefile shortcuts, only `make test-fast` selects the
+memory-backed test tree.
 
 Any other test entry point can reuse the directory by prefixing the variable, for example:
 
@@ -389,19 +417,20 @@ TMPDIR=$(scripts/test_tmpdir.sh) make test-cover
 `make deadcode-check` compares the symbols that are unreachable from the production entry points against the baselines in `scripts/deadcode-baseline/`, one file per analyzed `GOOS/GOARCH`. CI checks every baseline — linux/amd64, windows/amd64, and darwin/arm64 — by pointing `GOOS`/`GOARCH` at each target from one runner; a local run analyzes the host platform unless the environment selects another. Reachability is a whole-program property, so the vet, staticcheck, and gopls gates stay silent on a symbol that only test code still references; `pre-push` runs this check for the host target, and `GOOS=windows GOARCH=amd64 make deadcode-check` covers another target. A new unreachable symbol fails the gate: remove it, or accept it in a dedicated commit. `CHORD_DEADCODE_UPDATE=1 scripts/check_deadcode.sh` edits the target's baseline in place: it keeps the comments and the order of existing entries, drops symbols that are no longer reported, and appends new ones under the `# --- unclassified: needs classification and reason ---` marker. The gate keeps failing until you move each of them into a group whose comment gives the classification and a reason. The update also warns about group comments left without symbols, so delete or rewrite those by hand. Removing symbols shrinks the baseline, so cleanup commits carry their own baseline updates.
 
 `make race-fast` is the local default. It delegates to
-`scripts/check_ci_race.sh`, the same entry point used by GitHub Actions, and
-uses the same isolated temporary directory and cleanup as `make test-fast`.
-In addition to `go test -race`, that script rejects unexpected stderr and leaked
-runtime or interactive output. You can pass a focused package set through
-`PKGS`, for example:
+`scripts/check_ci_race.sh`, the same entry point used by GitHub Actions, through
+the managed cache runner. It uses the default temp route selected by Go from
+the OS temp setting, not the memory-backed test tree selected by
+`make test-fast`; it does not inspect physical media. In addition to
+`go test -race`, that script rejects unexpected stderr and leaked runtime or
+interactive output. You can pass a focused package set through `PKGS`, for
+example:
 
 ```bash
 make race-fast PKGS=./internal/tui
 ```
 
-Use `make race` instead when you need to reproduce CI's default temporary
-directory (or when a memory-backed temp dir is not desired). It runs the same
-script without overriding the temp dir.
+`make race` invokes the same script, so both use the same gate, managed cache
+runner, and default temp route; only the Makefile entry point differs.
 
 If your changes touch TUI performance-critical paths, also run the checks in [Performance-sensitive changes](#performance-sensitive-changes).
 

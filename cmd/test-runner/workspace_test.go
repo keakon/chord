@@ -189,7 +189,7 @@ func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
 	active, unknown, complete := newTestRun(), newTestRun(), newTestRun()
 	defer active.lock.Close()
 	for _, run := range []*testRun{active, unknown, complete} {
-		if err := os.Mkdir(run.buildScratch(), 0o700); err != nil {
+		if err := os.Mkdir(filepath.Join(run.dir, "scratch"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,7 +227,7 @@ func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
 	if _, err := os.Stat(complete.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("completed run was not reclaimed: %v", err)
 	}
-	for _, path := range []string{active.buildScratch(), unknown.buildScratch(), active.work(), unrelated} {
+	for _, path := range []string{filepath.Join(active.dir, "scratch"), filepath.Join(unknown.dir, "scratch"), active.work(), unrelated} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("reclamation touched %s: %v", path, err)
 		}

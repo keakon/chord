@@ -20,11 +20,10 @@ import (
 )
 
 const (
-	cleanupGrace          = 2 * time.Second
-	releaseTimeout        = 10 * time.Second
-	tempResolver          = "./scripts/test_tmpdir.sh"
-	reclaimWorkCommand    = "--reclaim-work"
-	isolatedBuildTempFlag = "--isolated-build-temp"
+	cleanupGrace       = 2 * time.Second
+	releaseTimeout     = 10 * time.Second
+	tempResolver       = "./scripts/test_tmpdir.sh"
+	reclaimWorkCommand = "--reclaim-work"
 )
 
 func main() {
@@ -51,10 +50,6 @@ func runMain(args []string, executable string) (code int) {
 	}
 	if len(args) > 0 && (args[0] == cacheStatusCommand || args[0] == cacheTrimCommand) {
 		return runCacheCommand(args[0], args[1:], os.Stdout, os.Stderr)
-	}
-	isolatedBuildTemp := len(args) > 0 && args[0] == isolatedBuildTempFlag
-	if isolatedBuildTemp {
-		args = args[1:]
 	}
 	defaultTemp := len(args) > 0 && args[0] == "--default-temp"
 	if defaultTemp {
@@ -143,6 +138,9 @@ func runMain(args []string, executable string) (code int) {
 	default:
 	}
 	if base == "" {
+		// The default-temp route uses Go's default base: an explicit TMPDIR
+		// selects it, and the runner never inspects physical media. A resolver
+		// with no selection falls back to the same base.
 		base = os.TempDir()
 	}
 	cacheBase, err := os.UserCacheDir()
@@ -150,28 +148,21 @@ func runMain(args []string, executable string) (code int) {
 		fmt.Fprintln(os.Stderr, "test-runner: resolve cache directory:", err)
 		return 1
 	}
-	code, cleaned, interrupted = runCommand(base, filepath.Join(cacheBase, "chord", "build-cache"), executable, args, isolatedBuildTemp, signals, os.Stdout, os.Stderr)
+	code, cleaned, interrupted = runCommand(base, filepath.Join(cacheBase, "chord", "build-cache"), executable, args, signals, os.Stdout, os.Stderr)
 	return code
 }
 
-func runCommand(base, cacheRoot, executable string, args []string, isolatedBuildTemp bool, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned, interrupted bool) {
+func runCommand(base, cacheRoot, executable string, args []string, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned, interrupted bool) {
 	run, err := newRun(base, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, false, false
 	}
 	defer run.lock.Close()
+	// Keep TMPDIR and GOTMPDIR on the stable shared work root. Go's
+	// testing.TempDir reads GOTMPDIR, and changing it between runs invalidates
+	// cached test results even when TMPDIR stays constant.
 	work := run.work()
-	// Go's testing.TempDir reads GOTMPDIR. Changing it between runs
-	// invalidates cached test results even when TMPDIR stays constant.
-	goTemp := work
-	if isolatedBuildTemp {
-		goTemp = run.buildScratch()
-		if err := os.Mkdir(goTemp, 0o700); err != nil {
-			fmt.Fprintln(stderr, "test-runner: create build scratch:", err)
-			return 1, run.remove() == nil, false
-		}
-	}
 	cache, err := buildcache.Open(cacheRoot)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
@@ -223,7 +214,7 @@ func runCommand(base, cacheRoot, executable string, args []string, isolatedBuild
 		Command: []string{executable, externalsupervisor.CommandName, run.dir, run.id, cacheRoot},
 		RunID:   run.id, ReceiptDir: run.dir, KillGrace: cleanupGrace,
 		Child: externalsupervisor.ChildSpec{
-			Command: args[0], Args: args[1:], Env: testEnvironment(work, goTemp, cache.Dir()),
+			Command: args[0], Args: args[1:], Env: testEnvironment(work, cache.Dir()),
 		},
 	})
 	if err != nil {
@@ -320,10 +311,10 @@ func signalCode(sig os.Signal) int {
 	return 1
 }
 
-func testEnvironment(work, goTemp, cacheDir string) []string {
+func testEnvironment(work, cacheDir string) []string {
 	env := os.Environ()
 	for key, value := range map[string]string{
-		"TMPDIR": work, "TMP": work, "TEMP": work, "GOTMPDIR": goTemp,
+		"TMPDIR": work, "TMP": work, "TEMP": work, "GOTMPDIR": work,
 		"GOCACHE": cacheDir, "GOCACHEPROG": "", "CHORD_TEST_RUNNER_ACTIVE": "1",
 	} {
 		env = slices.DeleteFunc(env, func(entry string) bool {

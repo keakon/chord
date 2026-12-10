@@ -5,11 +5,6 @@ go_command="${CHORD_GO:-go}"
 cache_command=""
 maintenance_command=""
 reclaim_base=""
-isolated_build_temp=0
-if [[ "${1:-}" == --isolated-build-temp ]]; then
-	isolated_build_temp=1
-	shift
-fi
 case "${1:-}" in
 	--cache-status | --cache-trim)
 		cache_command="$1"
@@ -31,10 +26,6 @@ case "${1:-}" in
 		fi
 		;;
 esac
-if [[ "${isolated_build_temp}" == 1 && ( -n "${cache_command}" || -n "${maintenance_command}" ) ]]; then
-	echo "usage: scripts/run_tests.sh [--isolated-build-temp] command [args...]" >&2
-	exit 2
-fi
 if [[ "${CHORD_TEST_RUNNER_ACTIVE:-}" == 1 && -z "${cache_command}" && -z "${maintenance_command}" ]]; then
 	if [[ "${1:-}" == --default-temp ]]; then shift; fi
 	exec "$@"
@@ -45,7 +36,7 @@ host_os="$("$go_command" env GOHOSTOS)"
 host_arch="$("$go_command" env GOHOSTARCH)"
 
 # Process-group supervision is Unix-only. Keep the existing direct entry point
-# on other hosts, including TMP/TEMP for Go on Windows.
+# on other hosts, including TMP/TEMP/GOTMPDIR for Go on Windows.
 if [[ "$host_os" == windows || "$host_os" == plan9 ]]; then
 	if [[ -n "${cache_command}" ]]; then
 		echo "cache maintenance is supported on Unix hosts only" >&2
@@ -61,7 +52,11 @@ if [[ "$host_os" == windows || "$host_os" == plan9 ]]; then
 		"$@"
 	else
 		tmp="$(./scripts/test_tmpdir.sh)"
-		TMPDIR="$tmp" TMP="$tmp" TEMP="$tmp" "$@"
+		if [[ -n "$tmp" ]]; then
+			TMPDIR="$tmp" TMP="$tmp" TEMP="$tmp" GOTMPDIR="$tmp" "$@"
+		else
+			"$@"
+		fi
 	fi
 	exit $?
 fi
@@ -107,8 +102,5 @@ fi
 if [[ "${maintenance_command}" == --reclaim-work ]]; then
 	"$build_dir/test-runner" --reclaim-work "$reclaim_base"
 	exit $?
-fi
-if [[ "${isolated_build_temp}" == 1 ]]; then
-	exec "$build_dir/test-runner" --cache-runner "$cache" "$build_id" --isolated-build-temp "$@"
 fi
 exec "$build_dir/test-runner" --cache-runner "$cache" "$build_id" "$@"

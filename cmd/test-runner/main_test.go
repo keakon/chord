@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 		case "runner-fixture":
 			signals := make(chan os.Signal, 2)
 			signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-			code, _, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], true, signals, os.Stdout, os.Stderr)
+			code, _, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], signals, os.Stdout, os.Stderr)
 			os.Exit(code)
 		case "trap-term-fixture":
 			terms := make(chan os.Signal, 1)
@@ -69,26 +69,12 @@ func childFixture(args []string) int {
 	if err := os.WriteFile(filepath.Join(work, "payload"), []byte("sample"), 0o600); err != nil {
 		panic(err)
 	}
-	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
 		if os.Getenv(key) != work {
 			panic("temporary environment mismatch: " + key)
 		}
 	}
-	scratch := os.Getenv("GOTMPDIR")
-	if scratch == "" {
-		panic("missing GOTMPDIR")
-	}
-	if scratch != work {
-		if err := os.WriteFile(filepath.Join(scratch, "payload"), []byte("sample"), 0o600); err != nil {
-			panic(err)
-		}
-	}
 	switch args[0] {
-	case "check-build-temp":
-		if (scratch != work) != (args[1] == "isolated") {
-			panic("unexpected GOTMPDIR: " + scratch)
-		}
-		return 0
 	case "success":
 		fmt.Println("sample output")
 		fmt.Fprintln(os.Stderr, "sample error output")
@@ -154,24 +140,75 @@ func TestCommandCleanup(t *testing.T) {
 	}
 }
 
-func TestRunMainBuildTempModes(t *testing.T) {
-	for _, mode := range []string{"shared", "isolated"} {
-		t.Run(mode, func(t *testing.T) {
-			base := t.TempDir()
-			args := []string{"runner-main-fixture"}
-			if mode == "isolated" {
-				args = append(args, isolatedBuildTempFlag)
+func TestRunMainUsesDefaultTempForBuildScratch(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "chosen-temp")
+	if err := os.Mkdir(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "resolver-ran")
+	resolver := `#!/bin/sh
+set -eu
+printf '%s\n' used > "$TEST_RESOLVER_MARKER"
+printf '%s\n' /unused
+`
+	if err := os.WriteFile(filepath.Join(dir, tempResolver), []byte(resolver), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, "runner-main-fixture", "--default-temp", executable, "child-fixture", "success")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TMPDIR="+base, "HOME="+dir, "XDG_CACHE_HOME="+filepath.Join(dir, "cache"), "TEST_RESOLVER_MARKER="+marker)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("unexpected exit: %v: %s", err, output)
+	}
+	want := "test-runner: TMPDIR=" + filepath.Join(base, runsDirectory, workDirectory)
+	if !bytes.Contains(output, []byte(want)) {
+		t.Fatalf("output %q does not report the default work root %q", output, want)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("default-temp invoked the RAM temp resolver: %v", err)
+	}
+	assertNoRunFiles(t, base)
+}
+
+func TestManagedEnvironmentKeepsTestFastTempStable(t *testing.T) {
+	base := t.TempDir()
+	first, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.lock.Close()
+	second, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.lock.Close()
+	cache := filepath.Join(base, "cache")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
+		want := first.work()
+		for _, run := range []*testRun{first, second} {
+			env := testEnvironment(run.work(), cache)
+			var got string
+			for _, entry := range env {
+				if value, ok := strings.CutPrefix(entry, key+"="); ok {
+					got = value
+					break
+				}
 			}
-			args = append(args, "--default-temp", os.Args[0], "child-fixture", "check-build-temp", mode)
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], args...)
-			cmd.Env = append(os.Environ(), "TMPDIR="+base, "HOME="+base, "XDG_CACHE_HOME="+filepath.Join(base, "cache"))
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("unexpected exit: %v: %s", err, output)
+			if got != want {
+				t.Fatalf("%s = %q, want stable shared work %q", key, got, want)
 			}
-			assertNoRunFiles(t, base)
-		})
+		}
 	}
 }
 
@@ -978,8 +1015,8 @@ func TestKilledRunnerReclaimsWorkspaceWithoutTouchingActiveRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(secondWork, "payload")); err != nil {
 		t.Fatalf("active run was changed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(onlyRunDir(t, base), buildDirectory, "payload")); err != nil {
-		t.Fatalf("active run lost its build scratch: %v", err)
+	if _, err := os.Lstat(filepath.Join(onlyRunDir(t, base), "build")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("active run gained isolated build scratch")
 	}
 	_ = second.Process.Signal(syscall.SIGTERM)
 	_ = waitCommand(t, second)
@@ -1028,9 +1065,6 @@ func TestEscapedWriterRetainsDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("unproven run removed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, buildDirectory, "payload")); err != nil {
-		t.Fatalf("unproven writer lost its build scratch: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(base, runsDirectory, workDirectory, "payload")); err != nil {
 		t.Fatalf("unproven writer lost its work: %v", err)

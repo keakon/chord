@@ -242,10 +242,10 @@ func TestManagedEnvironmentOverridesOnlyOwnedVariables(t *testing.T) {
 	t.Setenv("GOCACHEPROG", "sample-helper")
 	t.Setenv("GOFLAGS", "-tags=sample -trimpath")
 	t.Setenv("GOTMPDIR", "/sample/unmanaged")
-	env := testEnvironment("/sample/work", "/sample/scratch", "/sample/cache")
+	env := testEnvironment("/sample/work", "/sample/cache")
 	for key, want := range map[string]string{
 		"GOCACHE": "/sample/cache", "GOCACHEPROG": "",
-		"TMPDIR": "/sample/work", "TMP": "/sample/work", "TEMP": "/sample/work", "GOTMPDIR": "/sample/scratch",
+		"TMPDIR": "/sample/work", "TMP": "/sample/work", "TEMP": "/sample/work", "GOTMPDIR": "/sample/work",
 		"GOFLAGS": "-tags=sample -trimpath", "CHORD_TEST_RUNNER_ACTIVE": "1",
 	} {
 		var matches []string

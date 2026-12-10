@@ -63,11 +63,6 @@ func supervise(args []string) int {
 		return 1
 	}
 	run := testRun{dir: dir, id: id}
-	// Only this run's build scratch is safe to remove before the runner
-	// consumes the receipt or while another run still uses shared work.
-	if err := run.removeBuildScratch(); err != nil {
-		fmt.Fprintln(diagnostics, "test-runner: build scratch cleanup deferred:", err)
-	}
 	cache, err := buildcache.Open(args[2])
 	if err != nil {
 		return 1

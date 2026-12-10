@@ -15,12 +15,11 @@ import (
 )
 
 const (
-	runsDirectory  = "chord-test-runs"
-	workDirectory  = "work"
-	buildDirectory = "build"
-	registryLock   = ".lock"
-	activeLock     = "active.lock"
-	readyFile      = "reclaimable"
+	runsDirectory = "chord-test-runs"
+	workDirectory = "work"
+	registryLock  = ".lock"
+	activeLock    = "active.lock"
+	readyFile     = "reclaimable"
 )
 
 // retainedRunDiagnostic reports a previous run directory kept in place while
@@ -37,8 +36,6 @@ type testRun struct {
 // work stays stable for Go's test result cache even when its contents are
 // reclaimed between runs.
 func (r *testRun) work() string { return filepath.Join(filepath.Dir(r.dir), workDirectory) }
-
-func (r *testRun) buildScratch() string { return filepath.Join(r.dir, buildDirectory) }
 
 func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 	root, err := filepath.Abs(filepath.Join(base, runsDirectory))
@@ -244,18 +241,7 @@ func (r *testRun) remove() error {
 	return err
 }
 
-func (r *testRun) removeBuildScratch() error {
-	if err := os.RemoveAll(r.buildScratch()); err != nil {
-		return fmt.Errorf("remove build scratch: %w", err)
-	}
-	return nil
-}
-
 func (r *testRun) removeFiles() error {
-	// Retry scratch removal before touching any evidence a later run may need.
-	if err := r.removeBuildScratch(); err != nil {
-		return err
-	}
 	if err := os.RemoveAll(r.dir); err != nil {
 		return fmt.Errorf("remove test run: %w", err)
 	}
