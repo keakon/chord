@@ -17,6 +17,34 @@
   --sl-color-accent-high: #6b4409;
 }
 
+/* Neutrals. Starlight's grays are a blue-tinted slate (hue 224); these keep
+   its lightness steps but shift the hue next to the brand amber at low
+   saturation, so the pages read warm without turning brown. Starlight's own
+   palette lives in a cascade layer, so these unlayered values beat its
+   light-theme ones too; the light block therefore restates every step the
+   dark block sets, including black. */
+:root {
+  --sl-color-gray-1: hsl(36, 18%, 94%);
+  --sl-color-gray-2: hsl(32, 7%, 77%);
+  --sl-color-gray-3: hsl(30, 5%, 56%);
+  --sl-color-gray-4: hsl(28, 6%, 36%);
+  --sl-color-gray-5: hsl(28, 8%, 23%);
+  --sl-color-gray-6: hsl(28, 10%, 15.5%);
+  --sl-color-black: hsl(28, 9%, 10%);
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: hsl(28, 10%, 10%);
+  --sl-color-gray-1: hsl(28, 10%, 16%);
+  --sl-color-gray-2: hsl(28, 8%, 23%);
+  --sl-color-gray-3: hsl(28, 6%, 36%);
+  --sl-color-gray-4: hsl(30, 5%, 56%);
+  --sl-color-gray-5: hsl(32, 8%, 77%);
+  --sl-color-gray-6: hsl(36, 22%, 93.5%);
+  --sl-color-gray-7: hsl(38, 26%, 96.5%);
+  --sl-color-black: hsl(0, 0%, 100%);
+}
+
 /* Landing-page tokens (src/components/Hero.astro and src/components/landing/).
    --chord-amber is decorative only (bars, markers); text on the page uses
    --sl-color-text-accent, and the large headline accent uses
@@ -28,7 +56,7 @@
   --chord-amber-shadow: rgb(232 163 61 / 22%);
   --chord-amber-wash: rgb(232 163 61 / 14%);
   --chord-border: rgb(255 255 255 / 10%);
-  --chord-soft: hsl(224, 11%, 13%);
+  --chord-soft: hsl(28, 9%, 13%);
   --chord-dot: rgb(255 255 255 / 9%);
   --chord-glow: rgb(232 163 61 / 14%);
   --chord-bar: var(--sl-color-gray-4);
@@ -42,11 +70,11 @@
   --chord-amber-wash: rgb(232 163 61 / 12%);
   --chord-border: rgb(0 0 0 / 8%);
   --chord-soft: var(--sl-color-gray-7);
-  --chord-dot: rgb(15 23 42 / 10%);
+  --chord-dot: rgb(48 32 16 / 10%);
   --chord-glow: rgb(232 163 61 / 18%);
   --chord-bar: var(--sl-color-gray-5);
   --chord-bar-track: var(--sl-color-gray-6);
-  --chord-window-shadow: 0 24px 80px rgb(15 23 42 / 18%);
+  --chord-window-shadow: 0 24px 80px rgb(48 32 16 / 18%);
 }
 
 /* Starlight's desktop heading scale puts h2 and h3 only 1.2x apart, so bold
@@ -115,6 +143,23 @@
   margin: 0;
   color: var(--sl-color-gray-2);
   font-size: var(--sl-text-sm);
+  line-height: 1.75;
+}
+
+/* FAQ: a narrow column of Starlight's <details> blocks. */
+.chord-faq {
+  max-width: 46rem;
+  margin-inline: auto;
+}
+.chord-faq details + details {
+  margin-top: 0.75rem;
+}
+.chord-faq summary {
+  color: var(--sl-color-white);
+  font-weight: 600;
+}
+.chord-faq details p {
+  color: var(--sl-color-gray-2);
   line-height: 1.75;
 }
 

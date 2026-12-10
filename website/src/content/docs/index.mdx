@@ -6,7 +6,7 @@ head:
   - tag: title
     content: "Chord: a faster, cheaper, lighter terminal coding agent"
 hero:
-  title: '<span class="chord-accent">Faster, cheaper, lighter</span>Your terminal coding agent'
+  title: '<span class="chord-accent">Faster, cheaper, lighter</span><span class="sr-only">: </span>Your terminal coding agent'
   tagline: >-
     In one measured coding task, Chord was the fastest and cheapest of six agents.<br />Each session uses only tens of MB, so you can run several agents at once.
   actions:
@@ -99,7 +99,48 @@ import TerminalDemo from '../../components/landing/TerminalDemo.astro';
 <p class="chord-section-more">See [Quickstart](/chord/quickstart/) for other install methods, upgrades, and full first-run setup.</p>
 </Section>
 
-<Section id="next" eyebrow="Next steps" title="Keep exploring">
+<Section id="faq" eyebrow="FAQ" title="Before you install">
+<div class="chord-faq">
+
+<details>
+<summary>Is Chord free?</summary>
+
+Yes. Chord is open source under the MIT license. You pay only for the model, through your own API key or a coding plan that supports third-party clients, such as ChatGPT Plus / Pro (Codex).
+
+</details>
+
+<details>
+<summary>Which models can I use?</summary>
+
+Any provider that speaks Chat Completions, Responses, Messages, or Generate Content. A model pool combines several providers and moves to the next one when a request fails. See [Supported accounts and APIs](/chord/model-choice/#supported-accounts-and-apis).
+
+</details>
+
+<details>
+<summary>Where do my code and data go?</summary>
+
+Sessions and logs stay on your machine, and Chord has no telemetry. Your code goes with each request to the model provider you configure. Enabled remote MCP servers may be contacted at startup for initialization and tool discovery; web fetch, other tools, and external subagents you enable reach their own addresses when called. [Permission rules](/chord/permissions-and-safety/) can make tool calls wait for your approval.
+
+</details>
+
+<details>
+<summary>I already use another coding agent. Can I switch?</summary>
+
+Yes. You can import Claude Code, Codex, or OpenCode sessions and continue them in Chord. Claude Code can also run as an external subagent on supported Linux and macOS systems, using its own authentication: install and sign in to the Claude Code CLI, or provide supported API credentials through `backend.env`. See [Importing external sessions](/chord/usage/#importing-external-sessions).
+
+</details>
+
+<details>
+<summary>Does it run on Windows?</summary>
+
+Chord is developed and tested mainly on macOS and works well on Linux. Windows mostly works but may have undiscovered bugs. See [Platform support](/chord/platforms/).
+
+</details>
+
+</div>
+</Section>
+
+<Section id="next" tone="soft" eyebrow="Next steps" title="Keep exploring">
 <CardGrid>
   <LinkCard title="Usage guide" description="Everyday use, sessions, long tasks, and parallel work" href="/chord/usage/" />
   <LinkCard title="Choose a model" description="Pick providers and models by budget and role" href="/chord/model-choice/" />

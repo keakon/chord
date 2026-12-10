@@ -6,7 +6,7 @@ head:
   - tag: title
     content: "Chord：更快、更省、更轻的终端 Coding Agent"
 hero:
-  title: '<span class="chord-accent">更快、更省、更轻</span>最适合你的终端 Coding Agent'
+  title: '<span class="chord-accent">更快、更省、更轻</span><span class="sr-only">，</span>最适合你的终端 Coding Agent'
   tagline: >-
     同一编码任务实测，Chord 的用时和成本在六款编程 Agent 中最低。<br />单个会话只占几十 MB 内存，配置不高的电脑也能同时跑多个 Agent。
   actions:
@@ -99,7 +99,48 @@ import TerminalDemo from '../../../components/landing/TerminalDemo.astro';
 <p class="chord-section-more">其他安装方式、升级和首次配置的完整步骤见[快速开始](/chord/zh/quickstart/)。</p>
 </Section>
 
-<Section id="next" eyebrow="下一步" title="继续了解 Chord">
+<Section id="faq" eyebrow="常见问题" title="安装前你可能想知道">
+<div class="chord-faq">
+
+<details>
+<summary>Chord 收费吗？</summary>
+
+不收费。Chord 以 MIT 协议开源，你只需为模型付费：用自己的 API key，或 ChatGPT Plus / Pro（Codex）等支持第三方客户端的编程套餐。
+
+</details>
+
+<details>
+<summary>能用哪些模型？</summary>
+
+支持 Chat Completions、Responses、Messages、Generate Content 协议的服务商都能接入。模型池可以组合多个服务商，请求失败时自动换下一个。详见[账号与 API 支持](/chord/zh/model-choice/#账号与-api-支持)。
+
+</details>
+
+<details>
+<summary>代码和数据会发到哪里？</summary>
+
+会话和日志都保存在本机，Chord 没有遥测。代码会随请求发给你配置的模型服务。启用的远程 MCP server 可能会在启动时被连接，用于 Initialize 和工具发现；网页抓取、其他工具和你启用的外部子 Agent 只在被调用时访问各自的地址，可以用[权限规则](/chord/zh/permissions-and-safety/)要求工具调用先经你审批。
+
+</details>
+
+<details>
+<summary>已经在用别的 Coding Agent，能迁移过来吗？</summary>
+
+能。可以导入 Claude Code、Codex 或 OpenCode 的会话，在 Chord 里接着做。在受支持的 Linux 和 macOS 上，Claude Code 还能作为外部子 Agent 运行，使用自己的认证：安装并登录 Claude Code CLI，或通过 `backend.env` 提供支持的 API 凭据。详见[导入外部会话](/chord/zh/usage/#导入外部会话)。
+
+</details>
+
+<details>
+<summary>支持 Windows 吗？</summary>
+
+Chord 主要在 macOS 上开发和测试，Linux 表现良好，Windows 大体可用但可能存在未发现的 bug。详见[平台支持](/chord/zh/platforms/)。
+
+</details>
+
+</div>
+</Section>
+
+<Section id="next" tone="soft" eyebrow="下一步" title="继续了解 Chord">
 <CardGrid>
   <LinkCard title="使用指南" description="日常操作、会话恢复、长任务与并行工作" href="/chord/zh/usage/" />
   <LinkCard title="选择模型" description="按预算和用途选服务商与模型，确认账号是否支持" href="/chord/zh/model-choice/" />
