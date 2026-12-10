@@ -23,17 +23,66 @@ const (
 	compactionTransactionAborted   compactionTransactionStatus = "aborted"
 )
 
+// compactionRewriteProtocolStagedAtomic marks a transaction whose transcript
+// rewrite used the staged-atomic publish protocol: the complete new transcript
+// is written to a staging file, synced, and then published with two renames
+// instead of one durable append per record. A manifest without this marker is a
+// legacy transaction. It never takes the staged recovery path, no matter which
+// files happen to share its TranscriptIndex.
+const compactionRewriteProtocolStagedAtomic = "staged-atomic-v1"
+
+// compactionRewriteProtocolLegacy is the zero protocol: one durable append per
+// persisted record, with the pre-existing rename and rollback behavior.
+const compactionRewriteProtocolLegacy = ""
+
 type compactionTransactionManifest struct {
-	Version           int                         `json:"version"`
-	TransactionID     string                      `json:"transaction_id"`
-	ProposalID        string                      `json:"proposal_id,omitempty"`
-	SourceFingerprint string                      `json:"source_fingerprint,omitempty"`
-	ArchivePath       string                      `json:"archive_path"`
-	ArchiveMetaPath   string                      `json:"archive_meta_path"`
-	TranscriptIndex   int                         `json:"transcript_index"`
-	TargetFingerprint string                      `json:"target_fingerprint,omitempty"`
-	Status            compactionTransactionStatus `json:"status"`
-	UpdatedAt         time.Time                   `json:"updated_at"`
+	Version           int    `json:"version"`
+	TransactionID     string `json:"transaction_id"`
+	ProposalID        string `json:"proposal_id,omitempty"`
+	SourceFingerprint string `json:"source_fingerprint,omitempty"`
+	ArchivePath       string `json:"archive_path"`
+	ArchiveMetaPath   string `json:"archive_meta_path"`
+	TranscriptIndex   int    `json:"transcript_index"`
+	TargetFingerprint string `json:"target_fingerprint,omitempty"`
+	// RewriteProtocol is recorded atomically together with the fingerprints
+	// below, before the rewrite touches main.jsonl / backup / staging. An empty
+	// value means the legacy per-record durable rewrite.
+	RewriteProtocol string `json:"rewrite_protocol,omitempty"`
+	// TargetRecordCount is the number of complete JSONL records the rewrite
+	// publishes. The target fingerprint covers exactly those records, so later
+	// ordinary appends to main.jsonl stay outside the proof.
+	TargetRecordCount int `json:"target_record_count,omitzero"`
+	// OriginalTranscriptFingerprint is the SHA-256 of the whole pre-rename
+	// main.jsonl byte stream (newlines included). It is not the archive source
+	// fingerprint (SourceFingerprint), which covers only the archived prefix.
+	OriginalTranscriptFingerprint string `json:"original_transcript_fingerprint,omitempty"`
+	// OriginalTranscriptPresent distinguishes a missing main.jsonl from an empty
+	// one: the latter still has a fingerprint (of zero bytes).
+	OriginalTranscriptPresent bool                        `json:"original_transcript_present,omitzero"`
+	Status                    compactionTransactionStatus `json:"status"`
+	UpdatedAt                 time.Time                   `json:"updated_at"`
+}
+
+// compactionBackupBasename is the session-root backup name for a compaction
+// index. Recovery derives it from the transaction's TranscriptIndex instead of
+// trusting any path recorded in the manifest.
+func compactionBackupBasename(index int) string {
+	return fmt.Sprintf("main.pre-compress-%d.jsonl", index)
+}
+
+// compactionStageBasename is the session-root staging name for a compaction
+// index. The allocator never reuses an index, so a stage name identifies
+// exactly one transaction.
+func compactionStageBasename(index int) string {
+	return fmt.Sprintf("main.compaction-stage-%d.jsonl", index)
+}
+
+func compactionBackupPath(sessionDir string, index int) string {
+	return filepath.Join(sessionDir, compactionBackupBasename(index))
+}
+
+func compactionStagePath(sessionDir string, index int) string {
+	return filepath.Join(sessionDir, compactionStageBasename(index))
 }
 
 func compactionTranscriptFingerprint(messages []message.Message) string {
@@ -59,7 +108,21 @@ func compactionRecordsFingerprint(records [][]byte) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-func updateCompactionTransactionTarget(sessionDir, transactionID, targetFingerprint string) error {
+// compactionRewriteEvidence is the pre-publication state a staged rewrite
+// records in its transaction manifest. It is written before main.jsonl, the
+// backup or the staging file are touched, so a crash at any later point can be
+// classified from durable evidence alone.
+type compactionRewriteEvidence struct {
+	TargetFingerprint   string
+	TargetRecordCount   int
+	OriginalFingerprint string
+	OriginalPresent     bool
+}
+
+// recordCompactionRewriteEvidence marks the transaction as a staged-atomic
+// rewrite and records the evidence the restore path needs. The write is durable
+// before the caller may touch the transcript, the backup or the staging file.
+func recordCompactionRewriteEvidence(sessionDir, transactionID string, evidence compactionRewriteEvidence) error {
 	path := compactionTransactionManifestPath(sessionDir, transactionID)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -69,8 +132,15 @@ func updateCompactionTransactionTarget(sessionDir, transactionID, targetFingerpr
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return fmt.Errorf("decode compaction transaction: %w", err)
 	}
-	manifest.TargetFingerprint = targetFingerprint
-	return writeCompactionTransactionManifest(sessionDir, manifest)
+	manifest.RewriteProtocol = compactionRewriteProtocolStagedAtomic
+	manifest.TargetFingerprint = evidence.TargetFingerprint
+	manifest.TargetRecordCount = evidence.TargetRecordCount
+	manifest.OriginalTranscriptFingerprint = evidence.OriginalFingerprint
+	manifest.OriginalTranscriptPresent = evidence.OriginalPresent
+	if err := writeCompactionTransactionManifest(sessionDir, manifest); err != nil {
+		return fmt.Errorf("record compaction rewrite evidence: %w", err)
+	}
+	return nil
 }
 
 func compactionTransactionManifestPath(sessionDir, transactionID string) string {
@@ -190,6 +260,15 @@ func reconcileCompactionTransactions(sessionDir string, messages []message.Messa
 		if file.Manifest.Status != compactionTransactionPrepared {
 			continue
 		}
+		// A staged-atomic transaction records a prefix fingerprint in raw record
+		// bytes, not a whole-serialized-transcript fingerprint, and its recovery
+		// runs against the raw main.jsonl before LoadMessages. Re-judging it here
+		// with the legacy whole-list comparison would abort a publish that the
+		// prefixed proof accepted, so it is left to the staged recovery (which
+		// keeps the prepared marker when only the status write failed).
+		if file.Manifest.RewriteProtocol != "" {
+			continue
+		}
 		status := compactionTransactionAborted
 		if matches(file.Manifest.TargetFingerprint) {
 			status = compactionTransactionCommitted
@@ -231,8 +310,8 @@ func modelDrivenCommittedApplyBatch(sessionDir string, messages []message.Messag
 		return 0, false
 	}
 	// The transcript fingerprint serializes the whole message list; it is
-	// computed once and only when a committed manifest for this proposal with
-	// a recorded target fingerprint is actually found.
+	// computed once and only when a legacy manifest for this proposal with a
+	// recorded target fingerprint is actually found.
 	var (
 		fingerprint string
 		computed    bool
@@ -242,10 +321,55 @@ func modelDrivenCommittedApplyBatch(sessionDir string, messages []message.Messag
 			continue
 		}
 		manifest := file.Manifest
-		if manifest.Status != compactionTransactionCommitted || strings.TrimSpace(manifest.ProposalID) != proposalID {
+		switch manifest.Status {
+		case compactionTransactionCommitted:
+		case compactionTransactionPrepared:
+			// A staged-atomic transaction whose committed status write never
+			// landed is still the durable proof of a model-driven apply when its
+			// published disk state verifies below. A prepared legacy manifest
+			// keeps its old semantics: only a committed one proves an apply.
+			if manifest.RewriteProtocol != compactionRewriteProtocolStagedAtomic {
+				continue
+			}
+		default:
+			continue
+		}
+		if strings.TrimSpace(manifest.ProposalID) != proposalID {
 			continue
 		}
 		if manifest.TargetFingerprint == "" {
+			continue
+		}
+		if manifest.RewriteProtocol == compactionRewriteProtocolStagedAtomic {
+			// A staged-atomic target fingerprint covers exactly the published
+			// prefix, so later ordinary appends must not invalidate the proof.
+			if !compactionStagedPrefixMatches(manifest, messages) {
+				continue
+			}
+			if manifest.Status == compactionTransactionPrepared {
+				// Only a structurally complete manifest whose published disk state
+				// verifies (target prefix, intact original backup, no staging
+				// leftover) may stand in for the committed status update; an
+				// unproven transaction must not be reported as applied.
+				if err := validateStagedCompactionTransaction(manifest); err != nil {
+					log.Warnf("cannot verify prepared staged apply proof transaction_id=%v error=%v", manifest.TransactionID, err)
+					continue
+				}
+				published, verifyErr := verifyStagedCompactionPublishedState(sessionDir, manifest)
+				if verifyErr != nil {
+					log.Warnf("cannot verify prepared staged apply proof transaction_id=%v error=%v", manifest.TransactionID, verifyErr)
+					continue
+				}
+				if !published {
+					continue
+				}
+			}
+			return head.RequestBatch, true
+		}
+		if manifest.RewriteProtocol != compactionRewriteProtocolLegacy {
+			// ADR: only a manifest without a protocol marker is legacy. An
+			// unknown non-empty protocol is not a settlement proof, so it must
+			// never fall through to the whole-transcript fingerprint.
 			continue
 		}
 		if !computed {
@@ -257,6 +381,19 @@ func modelDrivenCommittedApplyBatch(sessionDir string, messages []message.Messag
 		}
 	}
 	return 0, false
+}
+
+// compactionStagedPrefixMatches reports whether the first TargetRecordCount
+// records of the loaded transcript still hash to the manifest's target
+// fingerprint. The loaded messages re-serialize to the persisted record bytes,
+// so the whole-list fingerprint machinery and the raw-prefix proof stay
+// consistent. Counts that cannot describe a prefix are treated as a mismatch.
+func compactionStagedPrefixMatches(manifest compactionTransactionManifest, messages []message.Message) bool {
+	count := manifest.TargetRecordCount
+	if count <= 0 || count > len(messages) {
+		return false
+	}
+	return compactionTranscriptFingerprint(messages[:count]) == manifest.TargetFingerprint
 }
 
 // removeCompactionTransactionManifest deletes a transaction manifest file,

@@ -145,6 +145,15 @@ func (a *MainAgent) handleUserMessage(evt Event) {
 	}
 
 	// Start a new turn and call LLM.
+	if err := a.transcriptPublicationUncertain(); err != nil {
+		// The in-memory history may already disagree with main.jsonl, so no new
+		// turn may build on it. A stalled turn from the failed apply is settled
+		// first so the session is left idle instead of pretending to run.
+		a.settleStalledTurn("transcript publication uncertain")
+		a.emitInputResult(requestID, InputRejected, "session transcript must be restored before new work: "+err.Error(), 0)
+		a.emitToTUI(ErrorEvent{Err: err})
+		return
+	}
 	a.tryRecoverPersistenceBeforeTurn()
 	a.stageNextSubAgentMailboxBatch()
 	a.newTurn(a.newDeliveryWork(recovery.DeliveryWorkUser))

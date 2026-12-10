@@ -231,7 +231,23 @@ func cleanupStalePendingCompactions(sessionDir string, maxAge time.Duration) {
 			if now.Sub(manifest.UpdatedAt) < maxAge {
 				continue
 			}
+			// An unrecognized status on a staged transaction is unresolved
+			// evidence: recovery refuses it, and the age-based sweep must not
+			// erase what a later recovery could still settle.
+			if manifest.RewriteProtocol != "" &&
+				manifest.Status != compactionTransactionPrepared &&
+				manifest.Status != compactionTransactionCommitted &&
+				manifest.Status != compactionTransactionAborted {
+				continue
+			}
 			if manifest.Status == compactionTransactionPrepared {
+				// A staged-atomic prepared manifest is the recovery evidence for a
+				// rewrite whose publication may not be durable yet. It is settled by
+				// the staged recovery (before LoadMessages) and must never be aged out
+				// by a sweep, whether or not its archive still exists.
+				if manifest.RewriteProtocol != "" {
+					continue
+				}
 				// A prepared manifest whose archive is still present may belong to
 				// an in-flight worker (the archive is only removed once its draft
 				// is cancelled/failed or the transaction commits), so it is left
@@ -566,7 +582,7 @@ func headIsCompactionCheckpoint(messages []message.Message) bool {
 	return false
 }
 
-func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.Message, originalFirstUserHint string, beforeWrite func(records [][]byte, fingerprint string) error) (string, error) {
+func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.Message, originalFirstUserHint string, beforeWrite func(evidence compactionRewriteEvidence) (protocol string, err error)) (string, error) {
 	a.recoverySnapshotMu.Lock()
 	protectedInputs := a.pause.checkpoint != nil && len(a.pause.checkpoint.PendingInputs) > 0
 	a.recoverySnapshotMu.Unlock()
@@ -581,11 +597,7 @@ func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.
 	// replace critical section would only stall Snapshot/Append readers.
 
 	mainPath := filepath.Join(a.sessionDir, identity.MainSessionLogFilename)
-	backupPath := filepath.Join(a.sessionDir, fmt.Sprintf("main.pre-compress-%d.jsonl", index))
-	hadMain := false
-	if info, err := os.Stat(mainPath); err == nil && info.Size() > 0 {
-		hadMain = true
-	}
+	backupPath := compactionBackupPath(a.sessionDir, index)
 
 	// The hint was captured by the caller from the pre-rewrite state (see
 	// applyCompactionDraftAsync) and is the only source here that can still
@@ -617,45 +629,115 @@ func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.
 		a.clearRecoveryManagerIf(manager)
 	}
 
-	if hadMain {
-		if err := os.Rename(mainPath, backupPath); err != nil {
-			return "", err
-		}
+	rm := recovery.NewRecoveryManager(a.sessionDir)
+	restoreManager := func() {
+		_ = rm.Close()
+		a.installRecoveryManager(recovery.NewRecoveryManager(a.sessionDir))
 	}
 
-	rm := recovery.NewRecoveryManager(a.sessionDir)
-	rollback := func(err error) (string, error) {
-		rm.Close()
-		_ = os.Remove(mainPath)
-		if hadMain {
-			_ = os.Rename(backupPath, mainPath)
-		}
-		a.installRecoveryManager(recovery.NewRecoveryManager(a.sessionDir))
-		return "", err
+	// A prepared staged transaction of an earlier compaction may still be the
+	// only proof that its target prefix was published. Settle it before this
+	// rewrite can overwrite that prefix; a transaction that cannot be durably
+	// settled refuses the rewrite (see settlePreparedStagedCompactionTransactions).
+	if err := settlePreparedStagedCompactionTransactions(a.sessionDir, index); err != nil {
+		restoreManager()
+		return "", fmt.Errorf("settle prepared staged compaction transaction before rewrite: %w", err)
 	}
+
+	// The old transcript bytes are read after the writer is closed, so they
+	// include every append the persistence pump already accepted. A present but
+	// empty file is still a present original: the staged protocol records that
+	// distinction so recovery can restore either state exactly.
+	originalBytes, err := os.ReadFile(mainPath)
+	originalPresent := err == nil
+	switch {
+	case err == nil:
+	case os.IsNotExist(err):
+		originalBytes = nil
+	default:
+		restoreManager()
+		return "", fmt.Errorf("read transcript before compaction: %w", err)
+	}
+	originalFingerprint := ""
+	if originalPresent {
+		originalFingerprint = compactionBytesFingerprint(originalBytes)
+	}
+
 	// Render every record first: one marshal serves both the transaction
 	// fingerprint and the write, and the fingerprint then covers the exact
 	// bytes that reach the transcript (binary parts already replaced by their
-	// persisted references), which is what the restore-side reconcile hashes.
+	// persisted references), which is what the restore-side recovery hashes.
 	records := make([][]byte, len(messages))
 	for i, msg := range messages {
 		rec, err := rm.PersistedRecord(msg)
 		if err != nil {
-			return rollback(err)
+			restoreManager()
+			return "", err
 		}
 		records[i] = rec
 	}
+	targetFingerprint := compactionRecordsFingerprint(records)
+	protocol := compactionRewriteProtocolLegacy
 	if beforeWrite != nil {
-		if err := beforeWrite(records, compactionRecordsFingerprint(records)); err != nil {
-			return rollback(err)
+		protocol, err = beforeWrite(compactionRewriteEvidence{
+			TargetFingerprint:   targetFingerprint,
+			TargetRecordCount:   len(records),
+			OriginalFingerprint: originalFingerprint,
+			OriginalPresent:     originalPresent,
+		})
+		if err != nil {
+			restoreManager()
+			return "", err
 		}
 	}
-	for _, rec := range records {
-		if err := rm.WritePersistedRecord(identity.MainAgentID, rec); err != nil {
-			return rollback(err)
+
+	if protocol == compactionRewriteProtocolStagedAtomic {
+		outcome, publishErr := newStagedCompactionPublisher(a.sessionDir, index).publish(records, originalFingerprint, originalPresent)
+		switch outcome {
+		case stagedCompactionPublished:
+			a.installRecoveryManager(rm)
+		case stagedCompactionAborted:
+			restoreManager()
+			return "", publishErr
+		default:
+			// The published state is unknown: main.jsonl may already hold the new
+			// transcript while ctxmgr still holds the old one. Keep the prepared
+			// evidence, publish no manager, and stop the session from writing
+			// against the uncertain disk state.
+			uncertainErr := fmt.Errorf("%w: %v", errCompactionTranscriptUncertain, publishErr)
+			a.markTranscriptionUncertain(uncertainErr)
+			return "", uncertainErr
+		}
+	} else {
+		hadMain := originalPresent && len(originalBytes) > 0
+		if hadMain {
+			if err := os.Rename(mainPath, backupPath); err != nil {
+				restoreManager()
+				return "", err
+			}
+		}
+		rollback := func(err error) (string, error) {
+			_ = rm.Close()
+			_ = os.Remove(mainPath)
+			if hadMain {
+				_ = os.Rename(backupPath, mainPath)
+			}
+			a.installRecoveryManager(recovery.NewRecoveryManager(a.sessionDir))
+			return "", err
+		}
+		for _, rec := range records {
+			if err := rm.WritePersistedRecord(identity.MainAgentID, rec); err != nil {
+				return rollback(err)
+			}
+		}
+		a.installRecoveryManager(rm)
+		if !hadMain {
+			backupPath = "(none)"
 		}
 	}
-	a.installRecoveryManager(rm)
+	if !originalPresent {
+		backupPath = "(none)"
+	}
 	if a.usageLedger != nil {
 		firstUser := ""
 		// Deliberately the raw user role, not IsUserAuthored: this records the
@@ -690,9 +772,6 @@ func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.
 				}
 			})
 		}
-	}
-	if !hadMain {
-		backupPath = "(none)"
 	}
 	return backupPath, nil
 }

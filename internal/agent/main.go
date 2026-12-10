@@ -227,6 +227,12 @@ type MainAgent struct {
 	persistenceHealth agentPersistenceHealth
 	nativeReceipt     atomic.Pointer[nativeReceiptPersistence]
 
+	// transcriptUncertain records an unresolved staged compaction publication:
+	// main.jsonl may hold the old or the new transcript while the in-memory
+	// history holds the old one. While set, the session admits no new model work
+	// and appends nothing until a restore replays the prepared transaction.
+	transcriptUncertain transcriptUncertainState
+
 	// loopReductionMu protects request-shape snapshots, reduction stats, and
 	// loopState fields that may be read by callLLM on a worker goroutine while
 	// the event loop handles a busy /loop command.

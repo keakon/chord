@@ -465,6 +465,17 @@ func (a *MainAgent) noteModelDrivenDenyDiagnosticOnce() {
 }
 
 func (a *MainAgent) beginMainLLMAfterPreparation(turnCtx context.Context, turnID uint64, agentErrSourceID string) {
+	// A transcript rewrite whose publication could not be proven leaves the
+	// in-memory history potentially older than main.jsonl. No request may be
+	// built from it: the turn is parked (and settled by the next user action)
+	// until a restore replays the prepared transaction.
+	if err := a.transcriptPublicationUncertain(); err != nil {
+		a.mainLLMRequestInFlight.Store(false)
+		a.compactionContinuationStalled = true
+		log.Errorf("main LLM request blocked by an unresolved compaction transcript turn_id=%v error=%v", turnID, err)
+		a.emitToTUI(ErrorEvent{Err: err})
+		return
+	}
 	if a.prepareDeliveryRequest(turnCtx, turnID, agentErrSourceID) {
 		return
 	}
@@ -913,6 +924,22 @@ func (a *MainAgent) handleCompactionReady(evt Event) {
 				a.noteCompactionFailure(err)
 			}
 			log.Warnf("apply compaction draft failed error=%v", err)
+			if errors.Is(err, errCompactionTranscriptUncertain) {
+				// The transcript may already hold the new checkpoint. The archive,
+				// the prepared manifest, the backup and the staging file are the
+				// evidence a restart replays, so none of them may be deleted, and
+				// the model-driven proposal stays preparing so the recovery can
+				// settle it as applied.
+				a.emitToTUI(ToastEvent{
+					Message: "Context compaction could not confirm the transcript rewrite; restart Chord to recover the session",
+					Level:   "error",
+				})
+				a.emitToTUI(a.compactionStatusEvent(CompactionStatusFailed, shortCompactionFailureReason(err)))
+				pending, _ := a.finishCompactionState()
+				a.emitActivity("main", ActivityIdle, "")
+				a.compactionContinuationStalled = pending == nil
+				return
+			}
 			// Apply left main.jsonl untouched, so the exported archive is an
 			// orphan. Without this it survives until the next restore sweep.
 			cleanupOrphanCompactionFiles(draft.AbsHistoryPath)
@@ -1000,8 +1027,11 @@ func (a *MainAgent) applyReadyDraft() (applySucceeded bool, handledIdleBarrier b
 			a.noteCompactionFailure(err)
 		}
 		log.Warnf("apply compaction draft at barrier failed error=%v", err)
-		// See handleCompactionReady: a failed apply leaves the archive orphaned.
-		cleanupOrphanCompactionFiles(draft.AbsHistoryPath)
+		if !errors.Is(err, errCompactionTranscriptUncertain) {
+			// See handleCompactionReady: a failed apply leaves the archive orphaned.
+			// An unresolved publication keeps it: the transaction may be committed.
+			cleanupOrphanCompactionFiles(draft.AbsHistoryPath)
+		}
 		a.emitToTUI(ToastEvent{
 			Message: fmt.Sprintf("Context compaction failed: %v", err),
 			Level:   "warn",

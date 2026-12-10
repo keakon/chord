@@ -342,9 +342,15 @@ func (a *MainAgent) resolveResumeSessionPath(sessionID string) (string, error) {
 	mainPath := filepath.Join(sessionPath, identity.MainSessionLogFilename)
 	info, err := os.Stat(mainPath)
 	if err != nil || info.Size() == 0 {
-		manager := recovery.NewRecoveryManager(sessionPath)
-		if (err != nil && !os.IsNotExist(err)) || !completePausedSessionWithoutMessages(manager, sessionPath) {
-			return "", fmt.Errorf("session %s not found or has no messages", sessionID)
+		// Pre-lock gate: a structurally valid staged compaction marker means
+		// main.jsonl may be temporarily absent or a partially rewritten target,
+		// and only the post-lock recovery can decide. Recognizing the marker here
+		// is not a recovery proof.
+		if !StagedCompactionRecoveryPending(sessionPath) {
+			manager := recovery.NewRecoveryManager(sessionPath)
+			if (err != nil && !os.IsNotExist(err)) || !completePausedSessionWithoutMessages(manager, sessionPath) {
+				return "", fmt.Errorf("session %s not found or has no messages", sessionID)
+			}
 		}
 	}
 	return sessionPath, nil
@@ -375,9 +381,17 @@ func (a *MainAgent) acquireLatestResumeCandidate() (string, *recovery.SessionLoc
 	if err != nil {
 		return "", nil, err
 	}
-	for _, sessionDir := range recovery.RecentSessionCandidates(sessionsDir, a.sessionDir) {
+	for _, sessionDir := range RecentResumeSessionCandidates(sessionsDir, a.sessionDir) {
 		lock, err := recovery.AcquireExistingSessionLock(sessionDir)
 		if err == nil {
+			// A staged compaction transaction is settled before the transcript
+			// admission check: its publication may have removed main.jsonl without
+			// yet restoring it, and a recovery failure is fail-closed instead of a
+			// silent fall-through to an older session.
+			if recoverErr := recoverStagedCompactionTransactions(sessionDir); recoverErr != nil {
+				_ = lock.Release()
+				return "", nil, fmt.Errorf("recover staged compaction transaction in session %s: %w", filepath.Base(sessionDir), recoverErr)
+			}
 			if !a.sessionDirHoldsTranscript(sessionDir) {
 				// The candidate vanished between the listing and the lock;
 				// fall through to the next one.
@@ -512,6 +526,12 @@ func loadToolActivityStarted(rm *recovery.RecoveryManager) map[recovery.ToolActi
 
 func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, error) {
 	loadStarted := time.Now()
+	// The caller owns the session lock. A prepared staged compaction transaction
+	// is settled from raw bytes before any transcript admission, so the loaded
+	// history is always a complete old or complete new transcript.
+	if err := recoverStagedCompactionTransactions(sessionPath); err != nil {
+		return nil, fmt.Errorf("recover staged compaction transaction in session %s: %w", filepath.Base(sessionPath), err)
+	}
 	tmpRecovery := recovery.NewRecoveryManager(sessionPath)
 	defer tmpRecovery.Close()
 
@@ -810,6 +830,10 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	if loaded == nil {
 		return sessionRestoreResult{}
 	}
+	// A restore is the only in-process transition that proves the transcript
+	// again: the staged transaction was replayed from raw bytes above, so the
+	// uncertain-publication gate no longer applies.
+	a.transcriptUncertain.clear()
 
 	// Activation is a session boundary: model-driven checkpoint intent is
 	// session-scoped, so the replaced session's proposal lifecycle and any
@@ -1759,6 +1783,16 @@ func (a *MainAgent) handleResumeCommand(sessionID string) {
 		sessionPath, err = a.resolveResumeSessionPath(targetID)
 		if err == nil {
 			newLock, err = recovery.AcquireExistingSessionLock(sessionPath)
+		}
+		if err == nil {
+			// Settle a prepared staged compaction transaction before the
+			// post-lock transcript check: its publication may have removed
+			// main.jsonl without restoring it yet.
+			if recoverErr := recoverStagedCompactionTransactions(sessionPath); recoverErr != nil {
+				_ = newLock.Release()
+				newLock = nil
+				err = fmt.Errorf("recover staged compaction transaction in session %s: %w", targetID, recoverErr)
+			}
 		}
 		if err == nil && !a.sessionDirHoldsTranscript(sessionPath) {
 			_ = newLock.Release()

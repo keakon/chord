@@ -360,6 +360,13 @@ func (a *MainAgent) persistAsyncThrough(manager *recovery.RecoveryManager, agent
 		a.persist.rememberFailure(persistEntry{recovery: manager}, errPersistenceQueueUnavailable)
 		return false
 	}
+	if err := a.transcriptPublicationUncertain(); err != nil {
+		// Nothing may be appended while main.jsonl holds an unknown transcript:
+		// a record written now could land after the published checkpoint and
+		// make the session describe two different histories.
+		a.persist.rememberFailure(persistEntry{agentID: agentID, msg: msg, recovery: manager, after: after, durable: requiresDurableMessage(msg)}, fmt.Errorf("message append blocked: %w", err))
+		return false
+	}
 	start := time.Now()
 	entry := persistEntry{agentID: agentID, msg: msg, recovery: manager, after: after, durable: requiresDurableMessage(msg)}
 	if !a.persist.enqueue(entry, a.stoppingCh) {

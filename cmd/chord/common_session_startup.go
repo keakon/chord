@@ -10,6 +10,7 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/worktree"
@@ -74,7 +75,7 @@ func planSessionStartup(sessionsDir, stateDir string, opts sessionStartupOptions
 		sessionDir := filepath.Join(sessionsDir, opts.ResumeID)
 		mainPath := filepath.Join(sessionDir, identity.MainSessionLogFilename)
 		info, err := os.Stat(mainPath)
-		if (err != nil || info.Size() == 0) && !hasCompletePausedCheckpoint(sessionDir) {
+		if (err != nil || info.Size() == 0) && !hasCompletePausedCheckpoint(sessionDir) && !agent.StagedCompactionRecoveryPending(sessionDir) {
 			return sessionStartupPlan{}, fmt.Errorf("session %s not found or has no messages in the current project", opts.ResumeID)
 		}
 		// --resume names one specific session: silently substituting another
@@ -88,6 +89,10 @@ func planSessionStartup(sessionsDir, stateDir string, opts sessionStartupOptions
 				return sessionStartupPlan{}, fmt.Errorf("%w; close that process, or run chord --continue to pick up the most recent session you can open", lockErr)
 			}
 			return sessionStartupPlan{}, lockErr
+		}
+		if err := agent.RecoverStagedCompactionTransactions(sessionDir); err != nil {
+			_ = lock.Release()
+			return sessionStartupPlan{}, fmt.Errorf("recover staged compaction transaction in session %s: %w", opts.ResumeID, err)
 		}
 		if !ownedSessionDirHoldsTranscript(sessionDir) {
 			_ = lock.Release()
@@ -119,7 +124,7 @@ func planSessionStartup(sessionsDir, stateDir string, opts sessionStartupOptions
 }
 
 func planContinueSessionStartup(sessionsDir string) (sessionStartupPlan, bool, error) {
-	return planContinueFromCandidates(recovery.RecentSessionCandidates(sessionsDir, ""))
+	return planContinueFromCandidates(agent.RecentResumeSessionCandidates(sessionsDir, ""))
 }
 
 // planContinueFromCandidates claims the first candidate this process can own.
@@ -130,6 +135,14 @@ func planContinueFromCandidates(candidates []string) (sessionStartupPlan, bool, 
 	for _, sessionDir := range candidates {
 		lock, lockErr := recovery.AcquireExistingSessionLock(sessionDir)
 		if lockErr == nil {
+			// A staged compaction transaction is settled before the admission
+			// check: it may have removed main.jsonl without restoring it yet, and
+			// a recovery failure must not silently fall through to an older
+			// session.
+			if recoverErr := agent.RecoverStagedCompactionTransactions(sessionDir); recoverErr != nil {
+				_ = lock.Release()
+				return sessionStartupPlan{}, false, fmt.Errorf("recover staged compaction transaction in session %s: %w", filepath.Base(sessionDir), recoverErr)
+			}
 			if !ownedSessionDirHoldsTranscript(sessionDir) {
 				// The candidate vanished or lost its transcript between the
 				// listing and the lock; fall through to the next one.

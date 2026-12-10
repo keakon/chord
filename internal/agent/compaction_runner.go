@@ -39,6 +39,15 @@ func (a *MainAgent) scheduleCompactionPlan(manual bool, userGuidance string) (bo
 	if a.sessionExecutionPaused() {
 		return false, 0
 	}
+	if err := a.transcriptPublicationUncertain(); err != nil {
+		// A rewrite must not start while an earlier staged publication is
+		// unresolved: it could destroy the only target-prefix proof.
+		log.Warnf("context compaction refused while the transcript publication is unresolved error=%v", err)
+		if manual {
+			a.emitToTUI(ErrorEvent{Err: err})
+		}
+		return false, 0
+	}
 	if a.IsCompactionRunning() {
 		log.Debugf("context compaction already in progress; skipping duplicate schedule manual=%v", manual)
 		if manual {
@@ -596,22 +605,30 @@ func (a *MainAgent) applyCompactionDraft(d *compactionDraft) error {
 
 // applyCompactionDraftAsync applies a compaction draft using ReplacePrefixAtomic,
 // preserving tail messages that were added during the async compaction goroutine.
-func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) error {
+func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr error) {
 	if a.questions.failed || a.questions.active != nil {
 		return errQuestionHistoryRewriteUnsettled
 	}
 	transactionCommitted := false
 	if d.TransactionID != "" {
 		defer func() {
-			if !transactionCommitted {
-				if err := updateCompactionTransactionStatus(d.TransactionSessionDir, d.TransactionID, compactionTransactionAborted); err != nil {
-					log.Warnf("failed to abort compaction transaction transaction_id=%v error=%v", d.TransactionID, err)
-				}
-				// The failed apply is terminal: the manifest has no further
-				// reconciliation role (reconcile only ever flips prepared
-				// manifests) and must not accumulate in the session dir.
-				removeCompactionTransactionManifest(d.TransactionSessionDir, d.TransactionID)
+			if transactionCommitted {
+				return
 			}
+			if errors.Is(applyErr, errCompactionTranscriptUncertain) {
+				// The prepared manifest, backup and staging file are the evidence a
+				// restore replays. Recording an abort here would claim the rewrite
+				// never touched main.jsonl and erase the only proof of its state.
+				log.Warnf("keeping compaction transaction evidence after an unresolved publication transaction_id=%v", d.TransactionID)
+				return
+			}
+			if err := updateCompactionTransactionStatus(d.TransactionSessionDir, d.TransactionID, compactionTransactionAborted); err != nil {
+				log.Warnf("failed to abort compaction transaction transaction_id=%v error=%v", d.TransactionID, err)
+			}
+			// The failed apply is terminal: the manifest has no further
+			// reconciliation role (reconcile only ever flips prepared
+			// manifests) and must not accumulate in the session dir.
+			removeCompactionTransactionManifest(d.TransactionSessionDir, d.TransactionID)
 		}()
 	}
 	headSplit := d.HeadSplit
@@ -734,25 +751,25 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) error {
 		}
 		compactedMessages = newMessages
 
-		// The target transcript fingerprint is recorded BEFORE the session
-		// file is rewritten, inside the same replace critical section. Both
-		// writes are durable and ordered (manifest first), so a crash between
-		// them reconciles deterministically: the manifest only matches the
-		// fingerprint after the rewrite landed, and an applied compaction can
-		// never be left reading as prepared. Recording it after
+		// The target transcript fingerprint and the staged-rewrite evidence are
+		// recorded BEFORE the session file is touched, inside the same replace
+		// critical section. Both writes are durable and ordered (manifest first),
+		// so a crash at any later point reconciles deterministically: the
+		// manifest names the exact prefix that publication would produce and the
+		// exact original transcript the backup must hold. Recording it after
 		// ReplacePrefixAtomic returned would open a crash window in which a
 		// committed rewrite still reconciles as aborted. The fingerprint is
 		// supplied by the rewrite itself and hashes the exact JSONL records it
-		// appends, so a restore-side fingerprint over the reloaded transcript
-		// matches byte for byte.
-		beforeWrite := func(records [][]byte, fingerprint string) error {
+		// publishes, so both the raw-prefix recovery and the restore-side
+		// fingerprint over the reloaded transcript match byte for byte.
+		beforeWrite := func(evidence compactionRewriteEvidence) (string, error) {
 			if d.TransactionID == "" {
-				return nil
+				return compactionRewriteProtocolLegacy, nil
 			}
-			if err := updateCompactionTransactionTarget(d.TransactionSessionDir, d.TransactionID, fingerprint); err != nil {
-				return fmt.Errorf("record compaction transcript fingerprint: %w", err)
+			if err := recordCompactionRewriteEvidence(d.TransactionSessionDir, d.TransactionID, evidence); err != nil {
+				return "", fmt.Errorf("record compaction transcript evidence: %w", err)
 			}
-			return nil
+			return compactionRewriteProtocolStagedAtomic, nil
 		}
 
 		// Rewrite session file atomically
