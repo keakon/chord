@@ -254,8 +254,6 @@ Common workflows:
 
 When exiting, if the current session can be resumed, Chord prints the corresponding resume command.
 
-Usage statistics use the current `usage.jsonl` ledger format. Session restore and summaries do not migrate older usage schemas; an invalid or stale `usage-summary.json` is rebuilt from the ledger.
-
 `/new` resets session state such as conversation history, todos, and usage. Runtime preferences such as the current model pool, service tier, and MCP state stay active until the process exits.
 
 Custom titles are shown in the session picker and terminal title. They are metadata only: `/rename` does not change the session ID, directory, transcript, or resume command.
@@ -557,7 +555,7 @@ The Models view shows output speed (`tok/s`), average time to first visible outp
 
 The info panel shows `tok/s` and average `TTFT` on separate lines at the end of the MODEL section, below Pool and any key or tier details. The panel hides TTFT below `1ms` and drops the fractional part when displaying milliseconds from `1ms` up to `0.1s`. From `0.1s` up to `10s`, it shows seconds with one decimal place only when the fraction is non-zero; at `10s` or more, it shows whole seconds. Samples are grouped by the focused agent and the displayed provider, model, and `@variant`. `tok/s` uses the same duration-weighted generation-time formula for the focused agent's own completed chat requests and likewise omits a zero decimal. Focusing a sub-agent shows that task's samples across attempts and restores. Switching models or falling back to another provider selects that combination's historical averages; these are not live measurements of the current request. Compaction, translation, and memory calls do not contribute. Each metric stays hidden until the focused agent has an eligible sample for the displayed model.
 
-Session Tasks ranks direct usage per delegated task. The main agent row covers the whole session: the main conversation, compaction, and its native/hosted calls. Each task row counts only that task's own calls and accumulates across attempts, instances, and restores. Chord-estimated usage comes first, followed by a ledger total. Tasks run through an external CLI (such as Claude Code) report their own cumulative tokens and cost and appear in a separate group, because the CLI's numbers may include nested agents; the two sources are neither mixed nor summed. External rows show `—` under Calls because the CLI does not report call counts. Untracked covers non-main calls with no task identity, such as records written before task attribution existed; it is not apportioned to individual tasks. An external task's cost shows `unknown` until the CLI reports it, and a reported zero cost is shown as zero.
+Session Tasks ranks direct usage per delegated task. The main agent row covers the whole session: the main conversation, compaction, and its native/hosted calls. Each task row counts only that task's own calls and accumulates across attempts, instances, and restores. Chord-estimated usage comes first, followed by a ledger total. Tasks run through an external CLI (such as Claude Code) report their own cumulative tokens and cost and appear in a separate group, because the CLI's numbers may include nested agents; the two sources are neither mixed nor summed. External rows show `—` under Calls because the CLI does not report call counts. Untracked covers non-main calls with no task identity; it is not apportioned to individual tasks. An external task's cost shows `unknown` until the CLI reports it, and a reported zero cost is shown as zero.
 
 Project and Global statistics load from local session data. The Overview shows the directory used for the report. Global keeps the totals it could read and shows how many sessions or projects it skipped; those totals are partial. Press `r` to cycle `All time`, `Last 30 days`, and `Last 7 days`. Switching to either scope may briefly show "loading" before data appears.
 
@@ -620,7 +618,7 @@ A good pattern is:
 
 This reduces manual prompts such as "continue" or "run the tests too." Do **not** use `/loop` just to keep the model running: normal mode is easier to control when the task is exploratory, ambiguous, or likely to need product decisions.
 
-If the task is genuinely blocked, the agent can still report `<blocked>category: reason</blocked>`. You can always press `Esc` to cancel the current iteration.
+If the task is genuinely blocked, the agent can still report `<blocked>category: reason</blocked>`. In Normal mode, the first `Esc` leaves loop mode and a second `Esc` cancels the current iteration; `Ctrl+X` stops it and leaves loop mode at once.
 
 **Status bar:** when enabled, the TUI status bar shows a `[↻]` marker.
 

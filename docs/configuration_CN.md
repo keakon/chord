@@ -4,7 +4,7 @@
 
 一次接好模型，再用模型池、自动切换和项目覆盖去复用。Chord 将行为配置与凭据配置分开管理。
 
-- `~/.config/chord/config.yaml`：provider、模型、权限、扩展能力等行为配置
+- `~/.config/chord/config.yaml`：provider、模型、扩展能力等行为配置（权限规则写在 agent 文件里）
 - `~/.config/chord/auth.yaml`：API key 或 OAuth 凭据
 - `.chord/config.yaml`：项目级覆盖配置
 - `~/.config/chord/agents/` / `.chord/agents/`：角色配置
@@ -35,7 +35,7 @@
 - 项目里没写的字段会保持真正的未设置状态，不会意外遮蔽全局默认值；
 - 任何配置文件里无法识别的键、类型不对的值、或超出范围的取值，都会记录到 `chord.log` 并按未配置处理，文件其余部分照常生效；项目配置里的非法字段回退到被覆盖的全局值。YAML 语法错误（文件无法解析）会阻止启动，可用 `chord doctor config` 查看完整问题列表；
 - 能按原样加载、但多半达不到预期效果的设置（比如 Chat Completions 网关收不到的 thinking 块）会以警告记录到 `chord.log`，`chord doctor config` 也会列出，但不算作问题；
-- `paths.*`、`maintenance.*`（以及 `model_templates`、`diagnostics`）这类仅全局生效的字段，即使写进项目配置也会被忽略；
+- `paths.*`、`maintenance.*`（以及 `model_templates`、`diagnostics`）这类仅全局生效的字段不会从项目配置合并；`model_templates` 的 anchor 只在各自文件内有效（见[用 YAML anchor 复用协议模板](#用-yaml-anchor-复用协议模板)）；
 - 大多数标量值和对象值会按同一路径直接覆盖全局值；
 - `model_pools` 按 pool 名称合并：项目里同名 pool 会覆盖全局定义；
 - `mcp` 按 server 名称合并：项目里的同名 server 会完整替换全局定义，不会逐字段继承旧的连接、凭据或工具权限；
@@ -165,7 +165,7 @@ openai:
   - "$OPENAI_API_KEY"
 ```
 
-- Chord 把系统提示作为 `input` 的首项发送 —— 一条 developer 消息，id 由会话与指令文本推导，重试和 resume 重建出同一段可缓存前缀 —— 不再使用顶层 `instructions` 字段。GPT-6.2 及之后的模型不缓存顶层字段，这样系统提示不会在每一步都按未缓存输入重复计费。
+- Chord 把系统提示作为 `input` 的首项发送 —— 一条 developer 消息，id 由会话与指令文本推导，重试和 resume 重建出同一段可缓存前缀 —— 不使用顶层 `instructions` 字段。GPT-6.2 及之后的模型不缓存顶层字段，这样系统提示不会在每一步都按未缓存输入重复计费。
 - `gpt-5.6-terra` 和 `gpt-5.6-luna` 的配法相同；`models` 的 key 与 `model_pools` 的 ref 要用同一个模型 ID。
 - 这份片段面向**官方 OpenAI API**，因此直接声明 `1050000` 全窗口且不写
   `input`：Chord 按 `context` 减去实际请求输出预算推导可用输入预算
@@ -239,7 +239,7 @@ codex:
     email: user@example.com  # 可选
 ```
 
-`account_id` 不是所有 ChatGPT 账号都有。个人 Plus/Pro 账号的 access token 可能只包含 `user_id`，不包含 `chatgpt_account_id`；这类账号现在仍会作为普通 OAuth access token 使用，请求时不会发送 `ChatGPT-Account-ID` header。依赖 workspace/account id 的增强能力（例如 Codex usage / rate limit polling）会跳过这些账号，直到后台解析或配置中提供了 account id。
+`account_id` 不是所有 ChatGPT 账号都有。个人 Plus/Pro 账号的 access token 可能只包含 `user_id`，不包含 `chatgpt_account_id`；这类账号仍会作为普通 OAuth access token 使用，请求时不会发送 `ChatGPT-Account-ID` header。依赖 workspace/account id 的增强能力（例如 Codex usage / rate limit polling）会跳过这些账号，直到后台解析或配置中提供了 account id。
 
 为支持大量账号池，Chord 启动时不会同步解析每个 OAuth JWT，也不会因为某个 access token 缺 `account_id` 阻塞 provider 初始化。启动路径只读取 `auth.yaml` 中已经显式写出的 metadata；缺失的 `account_user_id`、`account_id`、`email`、`expires` 会在 provider 建立后后台解析并尽量回填。若手动转换 Codex / sub2api / 其他登录结果，建议保留能拿到的 `account_id`、`account_user_id` 和 `email`，但它们不是启动必填项。
 
@@ -599,7 +599,8 @@ model_pools: [thinking]
 
 `model_templates` 是专用于 YAML 锚点的顶层容器，不参与运行配置解析；可以在其中使用 YAML
 anchor 和 merge key。Chord 会忽略容器本身，只读取 `providers` 下展开后的
-模型配置。
+模型配置。anchor 只在各自文件内有效：全局与项目文件不共享 anchor，项目配置可以在同一文件内定义并使用自己的
+`model_templates` anchor，但引用不了全局配置里的 anchor，顶层键本身也不参与合并。
 
 merge key（`<<:`）把被引用映射**按键级别**复制进当前条目，冲突时当前条目
 胜出：
@@ -779,7 +780,7 @@ HTTP，确保最终 JSON patch 生效。
 .chord/config.yaml
 ```
 
-常见用途：调整项目特有权限规则、配置该项目的 LSP / MCP / Hooks / Skills。
+常见用途：配置该项目的 LSP / MCP / Hooks / Skills。权限规则不是 `config.yaml` 的字段，项目级权限写在 `.chord/agents/<role>.yaml`，见 [Agent 配置](#agent-配置)。
 
 ### 项目配置信任门禁
 
@@ -825,7 +826,7 @@ providers:
     compress: off        # 这个代理不接受压缩请求体
 ```
 
-`compress: off` 是把 preset 默认压缩关掉的唯一写法：省略 `compress` 现在表示“用 preset 默认值”，不再表示“不压缩”。
+`compress: off` 是把 preset 默认压缩关掉的唯一写法：省略 `compress` 表示“用 preset 默认值”。
 
 Chord 仅在压缩能减小体积时才发送压缩请求体，否则按原文发送；压缩失败同样回退为原文并记日志。响应方向不受影响：仍然只声明并自己解压 gzip 响应。
 
@@ -936,13 +937,13 @@ providers:
 - `retry_backoff: exponential` 是默认策略，从 `retry_delay_ms`（默认 `1000`）开始逐轮翻倍，最多等待 60 秒；
 - `retry_backoff: fixed` 每轮固定等待 `retry_delay_ms`；
 - `retry_backoff: none` 关闭 Chord 生成的轮间退避。普通 429 不给失败 key 设置定时冷却，包括携带 `Retry-After` 的响应；key 只会标为 recovering，让健康 key 和 fallback target 保持优先；默认轮次没有上限，服务器有响应的失败在 `none` 下零间隔连续重试。从未到达服务器的请求（DNS 解析、连接建立、TLS 验证）不受该设置约束，按内置梯子节奏探测：等待从 1s 起每连续失败翻倍，梯子自身封顶 20s；最终等待取梯子与所配置退避中较大者，`exponential` 下会超过 20s、直到该模式的 60s 上限；
-- `retry_delay_ms` 可取 `0` 到 `60000`；`0` / 省略表示 1000ms。策略拼错、负数或超过上限都会作为配置错误暴露。
+- `retry_delay_ms` 可取 `0` 到 `60000`；`0` / 省略表示 1000ms。策略拼错、负数或超过上限会作为配置问题报告并回落到默认值，不阻止启动。
 
 带停顿的重试轮会把这段等待以倒计时显示在状态栏，指向下一次尝试的时刻（`↺ round 12 · retry in 45s`）。没有停顿、立刻重新探测的重试轮没有可倒数的等待，继续显示已经重试了多久。
 
 普通 429 的 key 冷却遵循以下规则：已确认的配额重置窗口最优先；未配置重试节奏时，合法的 `Retry-After` 受 `retry_after_max_s` 限制并作为冷却时长；显式配置了 `exponential` / `fixed` / `none` 时，则使用对应配置；没有提示且没有显式配置时使用 1 秒起步指数退避。失效或停用凭据，以及其它硬状态已经建立的冷却，永远不会被缩短或清除。这套 429 节奏在可见流式输出前后一致：打断可见输出流的 429 会冷却该 key 并轮换到下一个。
 
-未显式配置重试节奏时，第三方 provider 的 `retry_after_max_s` 默认值为 1 小时，Codex preset 为 1 天；每个 provider 都可将其设为 1 秒到 1 天。模型池中某个目标更早可重试时，不会被其它目标更长的冷却拖住。
+未显式配置重试节奏时，`retry_after_max_s` 默认 1 小时，只有 `preset: codex` 默认 1 天；每个 provider 都可将其设为 1 秒到 1 天。模型池中某个目标更早可重试时，不会被其它目标更长的冷却拖住。
 
 所有模型的所有 key 都在冷却时，Chord 会等待而不是发请求，等多久取决于模型池的形态。只配了一个模型时没有别的可试，就一直等到最早的 key 恢复时刻——可能是 Provider 自己定义的已确认配额重置时刻，也可能是已被 `retry_after_max_s` 限过的 `Retry-After` 提示。这段等待期间不会重新探测模型池，因此等待中途新增的凭据要等这次等待结束才会被用上。配了 fallback 模型时，至少每分钟重新检查一次模型池：兄弟模型、新加的凭据或刷新后的限流快照，都可能让请求比最长那个冷却结束得更早。两种情况下状态栏倒计时都指向「真正能发出请求」的时刻，而不是下一次内部检查。池里最短的冷却始终说话：已经恢复的模型不会被另一个模型更长的冷却拖住；每分钟重新检查的那种模型池会立刻用上它。
 
@@ -1036,13 +1037,13 @@ max_output_tokens: 64000
 ## 流式重试上限
 
 `stream_retry_rounds` 用来给公开 LLM 流式请求的「整轮重试」设置硬上限。
-每一轮里仍会按正常顺序遍历当前模型池和 provider key；这个设置限制的是 `CompleteStream` 最多做多少轮完整重试。
+每一轮里仍会按正常顺序遍历当前模型池和 provider key；这个设置限制的是 Chord 最多做多少轮完整重试。
 
 这里的「一轮」指的是整个公开重试回合，而不是单次 provider/model 尝试。比如 `stream_retry_rounds: 2` 表示最多允许两次完整的路由遍历；一旦达到上限，即使是 all-keys-cooling、并发 429，或非官方兼容网关返回的可重试 HTTP 400 这类通常会等待后继续的错误，也会直接停止。
 
 Provider HTTP 400 的处理是有意保守的：
 
-- 官方 API 会把 400 视为终态 invalid-request 错误；
+- `preset: codex`，以及显式设置了 `trust_http_400: true` 的 provider，会把 400 视为终态 invalid-request 错误；其他 provider（包括 `openai`、`anthropic`、`gemini` preset）默认 `trust_http_400: false`；
 - 非官方兼容网关有时会把并发限制、上游容量不足等临时状态映射成 400。这类非请求形态的 400 会冷却当前 key、轮换到下一个 key，并在所有 key 都冷却时等待后继续；
 - 请求参数/模型不兼容类 400 仍会停止，避免无限重试，例如结构化 `code`/`type` 为 `invalid_request_error`、`invalid_request` 或 `missing_required_parameter`，或仅消息文本包含 `missing required parameter`、`Store must be set to false` 或 `Stream must be set to true`。
 
@@ -1080,7 +1081,7 @@ prevent_sleep: true
 progress_reminder: true
 ```
 
-开启后，主代理连续 5 分钟的有效工作、累计 10 个完整工具调用轮次且没有正文输出时，Chord 会提醒它简述已知结论、未解决问题和下一步。等待确认或回答问题的时间不计入间隔。提醒以 `<system-reminder>` 注入下一次请求，并写成一条持久的运行时 user 消息，折叠卡片和 headless 的 `progress_notice` 事件都由这条消息驱动；同一段无正文的工具链最多提醒一次，模型输出正文后重新计时。5 分钟与 10 轮是内置阈值，暂不可配置。
+开启后，主代理连续 5 分钟的有效工作、累计 10 个完整工具调用轮次且没有正文输出时，Chord 会提醒它简述已知结论、未解决问题和下一步。等待确认或回答问题的时间不计入间隔。提醒以 `<system-reminder>` 注入下一次请求，并写成一条持久的运行时 user 消息，折叠卡片和 headless 的 `progress_notice` 事件都由这条消息驱动；同一段无正文的工具链最多提醒一次，模型输出正文后重新计时。5 分钟与 10 轮是内置阈值，不可配置。
 
 该开关只控制生成：开启期间保存的会话，关闭后仍会恢复已有的提醒卡片。headless 客户端仍可订阅 `progress_notice`，但开关关闭时不会推送事件。修改配置后需要重启 Chord 生效。
 
@@ -1115,7 +1116,7 @@ web_fetch:
   proxy: socks5://127.0.0.1:1080  # 支持 http, https, socks5
 ```
 
-- `proxy: nil`（默认）： 继承全局 `proxy` 配置
+- 省略 `proxy`（默认）：继承全局 `proxy` 配置
 - `proxy: ""`（空字符串）： 显式直连（不走代理）
 - `proxy: "http://..."`、`"https://..."`、`"socks5://..."`：使用指定代理
 
@@ -1611,7 +1612,7 @@ prompt: |
 常用字段：
 
 - `name`：agent 名称。省略时使用不带扩展名的文件名；显式填写时，必须与不带扩展名的文件名一致（例如 `builder.yaml` 必须声明 `name: builder`）。同一目录内不能存在重名 agent，包括 `.md`、`.yaml`、`.yml` 之间的重名；项目级 agent 仍可按既有设计覆盖同名的全局 agent。
-- `description`：简短描述，在可委派给该 agent 时展示给 main agent。选人意图写在这里；Chord 不再单独提供 preferred tasks / write mode 这类标注。角色能不能写文件、能不能运行命令，由它的 `permission` 规则决定。
+- `description`：简短描述，在可委派给该 agent 时展示给 main agent。选人意图写在这里，Chord 没有单独的 preferred tasks / write mode 标注。角色能不能写文件、能不能运行命令，由它的 `permission` 规则决定。
 - `mode`：`main` 表示 MainAgent 角色，`subagent` 表示 SubAgent。为空或其他值时按 `main` 处理；`sub_agent` 和 `sub` 也可作为 SubAgent 别名。只有委派角色能看到至少一个 `subagent` 角色，`delegate` 工具才会注册；因此没有任何 subagent 定义的配置根本不存在委派面，这通常就是 `delegate` 看起来消失的原因。
 - `model_pools`：可选的有序池名列表，用于限制该 agent 可使用的池。池定义位于 `config.yaml` 顶层 `model_pools`；省略时，该 agent 可使用所有顶层池并按池名排序。`openai/gpt-5.5@high` 这类 inline variant 写在池定义中。
 - `variant`：model ref 未写 `@variant` 时的默认 variant。
@@ -1794,13 +1795,13 @@ maintenance:
 | ----------------------- | --------------------- | ------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
 | `providers`             | `map[name]Provider`   | —                               | global / project         | 各 provider 的配置（`type`、`api_url`、`preset`、`emulate`、`key_rotation`、`key_order`、`models`、`compress`）。见 [最小 provider 配置](#最小-provider-配置)。 |
 | `emulation`             | object                | 关闭                            | global / project         | 按客户端定义 wire 身份 payload（`codex`、`claude`）。启用由 provider/model 级的 `emulate` 键单独选择。见 [客户端模拟](#客户端模拟)。 |
-| `model_templates`       | `map[name]YAML`       | 空                              | global / project         | 仅用于 YAML anchor 命名空间；条目可通过 alias 复用，不会直接作为运行时模型定义。 |
+| `model_templates`       | `map[name]YAML`       | 空                              | global                   | 仅用于 YAML anchor 命名空间；条目可通过 alias 复用，不会直接作为运行时模型定义。 |
 | `model_pools`           | `map[name][]ref`      | —                               | global / project         | 可复用的命名模型池，元素为完整 `provider/model[@variant]` ref。见 [模型池](#模型池)。           |
 | `thinking_translation`  | object                | 关闭（`max_chars: 1000`）        | global / project         | 可选的 thinking / reasoning 卡片附加翻译预览。需要 `target_language` 和 `model_pool`；失败只跳过受影响的 thinking block。 |
 | `context`               | object                | 见下文                          | global / project         | `compaction`（上下文压缩）和 `reduction`（上下文剪裁）两项配置。见[上下文管理](./context-management_CN.md)。 |
 | `diagnostics`           | object                | 启用（Python LSP + Ruff 回退）  | global                   | `edit`、`apply_patch` 或 `write` 完成后追加的诊断信息。`diagnostics.python.semantic_backend` 是主 LSP 服务（默认 `pyright`）；`diagnostics.python.quick_backend` 是一次性回退命令（默认 `ruff check`）。`diagnostics.python.large_file.{line_threshold, byte_threshold, strategy}` 决定大文件何时走 quick backend；`run_semantic_when_quick_unavailable: true` 在 quick backend 不可用时仍强制跑语义诊断。`diagnostics.python.output.{max_near_diagnostics, max_outside_diagnostics, max_total_diagnostics, near_range_before_lines, near_range_after_lines}` 控制追加文本的长度和剪裁窗口。`diagnostics.lsp.wait_timeout_ms`（默认 `3000`）限制非 Python 文件在已运行语言服务上的诊断等待；冷启动用更短的固定总预算，没等到的诊断随下一次请求补送。诊断按严重级别优先展示（错误/警告优先，仍有名额时再显示 info/hint）。设 `diagnostics.enabled: false` 可整体关闭。 |
 | `skills`                | object                | 空                              | global / project         | `paths: [...]` —— 在默认目录外追加 skill 目录。                                                                     |
-| `confirm_timeout`       | int（秒）             | `0`（不超时）                   | global / project         | TUI 确认浮层超时；`0` 表示永远等。                                                                                    |
+| `confirm_timeout`       | int（秒）             | `0`（不超时）                   | global / project         | 确认等待的超时；`0` 表示永远等。                                                                                      |
 | `confirm_ask_policy` | string | `wait` | 全局 / 项目 | `wait` 请求批准；`deny` 立即拒绝适用工具的权限确认。见[无人值守权限处理](#无人值守权限处理)。 |
 | `question_timeout` | int（秒） | `0`（无限等待） | 全局 / 项目 | 仅 optional 问题获得入口后无回答关闭为 `no_response`；介入后永久停用。必要确认不受影响。 |
 | `question_auto_select_timeout` | int（秒） | `0`（关闭） | 全局 / 项目 | 对明确允许默认方案的单选题启用自动采用；`60` 为一分钟。获得入口后开始，介入后永久停用。默认决策不表示用户授权。 |
@@ -1821,8 +1822,14 @@ maintenance:
 | `max_output_tokens`     | int                   | `64000`                        | global / project         | 全局输出 token 上限。实际请求还会受各模型 `limit.output` 限制；reasoning 请求同样遵守该上限。                      |
 | `stream_retry_rounds`   | int                   | `0`（重试直到成功/取消）       | global / project         | 公开 LLM 流式请求的整轮重试硬上限。`0` 表示一直重试，直到成功、取消或终态失败。                                       |
 | `proxy`                 | string                | 空（用环境变量或直连）          | global / project         | 全局代理 URL：`http://...` / `https://...` / `socks5://...`，或 `direct` 表示完全无视代理环境变量。未配置时，标准 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` 生效。可按目标单独覆盖：provider 的 `proxy` 字段和 `web_fetch.proxy`。见 [网络代理](./environment_CN.md#网络代理)。 |
-| `web_fetch`             | object                | 空                              | global / project         | `user_agent`、`proxy`（nil 继承全局；空字符串 = 显式直连）。见 [WebFetch](#webfetch)。                                |
+| `web_fetch`             | object                | 空                              | global / project         | `user_agent`、`proxy`（省略时继承全局；空字符串 = 显式直连）。见 [WebFetch](#webfetch)。                                |
 | `worktree`              | object                | 空                              | global / project         | `branch_prefix` 决定 worktree 分支名前缀，`root` 决定 checkout 建在哪里（相对路径以仓库根为基准；默认仍在仓库之外的 state 目录下）。见 [Worktree 用法](./usage_CN.md#worktree)。 |
+| `image_generation`      | object                | 关闭                            | global / project         | `generate_image` 使用的图片模型池，见[图片生成](#图片生成)。 |
+| `hosted_tools`          | object                | 空                              | global / project         | 服务端托管工具（如网页搜索）及其路由，见 [Hosted tools](#hosted-tools)。 |
+| `orchestration`         | object                | 内置上限                        | global / project         | 委派工作的并发与运行时上限，见[多 Agent 编排资源限制](#多-agent-编排资源限制)。 |
+| `memory`                | object                | 关闭                            | global / project         | 项目记忆自动抽取，见[项目记忆](#项目记忆自动抽取)。 |
+| `workflow`              | object                | 关闭                            | global                   | 声明式工作流，见[声明式工作流](#声明式工作流)。 |
+| `input_history`         | object                | 10,000 条 / 32 MiB              | global                   | 已保存输入历史的上限，见[输入历史](#输入历史)。 |
 
 ### 无人值守权限处理
 
@@ -1858,19 +1865,20 @@ Gemini 在 Chord 当前的 `generateContent` transport 中没有简单的逐请�
 | `type`        | string | `messages` / `chat-completions` / `responses` / `generate-content`。省略时按 `api_url` 或 `preset` 自动推断。                                       |
 | `api_url`     | string | 接口地址。Chord 根据 URL path 自动识别 provider type，忽略 query string 和 fragment。Gemini 用原生 API 版本根（如 `/v1beta/`），Chord 自动附加 `/models/{model}:streamGenerateContent?alt=sse`。Azure Responses 的 `?api-version=...` 是可选项，可用于固定特定 API 版本。 |
 | `preset`      | string | 可选 `openai`、`anthropic`、`gemini` 或 `codex`（OpenAI Codex / ChatGPT OAuth），分别选择对应的官方端点契约。Azure OpenAI Responses 使用普通 `type: responses` provider，配合 `auth_scheme: api-key`、`store: true`，并在 `compat.request_overrides.headers` 中将 Codex 身份 header 置为 `null`。 |
-| `trust_http_400`| bool   | 是否把 HTTP 400 视为终止性请求错误。`preset: codex` 默认 `true`；聚合/代理网关默认 `false`，因为常把上游过载包装成 400。 |
-| `retry_after_max_s`| int    | 未显式配置重试节奏时，`Retry-After` 的最长等待秒数（1-86400）。`preset: codex` 默认 `86400`；第三方 provider 默认 `3600`。 |
+| `trust_http_400`| bool   | 是否把 HTTP 400 视为终止性请求错误。`preset: codex` 默认 `true`；其他 provider 默认 `false`，因为聚合/代理网关常把上游过载包装成 400。 |
+| `retry_after_max_s`| int    | 未显式配置重试节奏时，`Retry-After` 的最长等待秒数（1-86400）。`preset: codex` 默认 `86400`；其他 provider 默认 `3600`。 |
 | `key_rotation`| string | `on_failure`（默认）/ `per_request`。控制何时重新选择 credential / API key。                                                                    |
 | `key_order`   | string | `sequential`（非 Codex 默认）/ `random` / `smart`（仅 Codex）。控制在候选 key 中如何选择。                                               |
 | `retry_backoff`| string | `exponential`（默认）/ `fixed` / `none`。控制完整重试轮之间由 Chord 生成的等待；显式设置后会覆盖该 provider 可重试目标收到的 `Retry-After`。已确认的配额重置与凭据硬状态仍然优先。从未到达服务器的请求（DNS 解析、连接建立、TLS 验证）按内置连接梯子调度——1s 起每连续失败翻倍、梯子自身封顶 20s——不受本设置约束；最终等待取梯子与所配置退避中较大者。 |
 | `retry_delay_ms`| int   | 轮间退避和普通 429 冷却的基准值或固定值，单位毫秒，可取 `0` 到 `60000`；`0` / 省略默认 1000ms。即使省略 `retry_backoff`，只要写出该字段（包括显式 `0`）就算覆盖。`none` 模式下忽略。超出范围的值会记录日志并回退默认值，不会中断启动。 |
-| `compress`    | string | 上游请求体的压缩编码：`off`、`gzip` 或 `zstd`；不设即用 preset 默认值——`preset: codex` 发送 `zstd`，其他 preset 按原文发送。只在压缩能缩小体积时生效。旧的布尔写法 `compress: true` 已删除——会被忽略并由 `chord doctor config` 报告（改成 `compress: gzip` 即可）。 |
+| `compress`    | string | 上游请求体的压缩编码：`off`、`gzip` 或 `zstd`；不设即用 preset 默认值——`preset: codex` 发送 `zstd`，其他 preset 按原文发送。只在压缩能缩小体积时生效。布尔值无效：会被忽略并由 `chord doctor config` 报告。 |
 | `proxy`       | string | 三态 — 省略（默认）继承全局 `proxy`；`""`（空字符串）强制直连并绕过代理环境变量；`http://...` / `https://...` / `socks5://...` 使用指定代理。见 [网络代理](./environment_CN.md#网络代理)。 |
-| `response_header_timeout` | int | 从开始该 provider 的流式 HTTP 请求到收到响应头的超时，单位秒，包括连接建立与请求体上传。`0` / 省略表示使用内置默认值；健康流由 `stream_idle_timeout` 约束，而不是总请求计时器。 |
+| `response_header_timeout` | int | 从发起 HTTP 请求到收到响应头的秒数，包括建连与上传。`0` / 省略时流式请求等 25 秒，非流式请求不限；正数对两者都生效。 |
 | `stream_idle_timeout` | int | 该 provider 的流式空闲超时，单位秒。`0` / 省略表示使用内置 SSE/WebSocket idle 默认值。 |
 | `stream_total_timeout` | int | 单条流的墙钟上限，单位秒，也包括 Responses WebSocket 读等待。`0` / 省略表示不设上限——持续产出数据的流不会仅因耗时被截断。 |
 | `websocket_handshake_timeout` | int | Responses WebSocket 握手超时，单位秒。`0` / 省略表示使用内置默认值。 |
 | `responses_websocket` | bool | 通过 WebSocket 发送流式 Responses 请求。`preset: codex` 默认开启；其他 provider 仅在设为 `true` 时启用。见 [Responses WebSocket 传输](#responses-websocket-传输)。 |
+| `supported_service_tiers` | 列表 | provider 级默认可接受的非 standard tier，例如 `[fast, slow]` 或 `[fast, ultrafast]`；模型条目可覆盖。 |
 | `parallel_tool_calls` | bool | `true` — provider 级 Responses / Chat Completions 工具并行默认值；模型和变体配置会覆盖它。 |
 | `compat.responses.*` | object | 协议默认值 — provider 级 Responses 可选字段开关：`send_store`、`send_reasoning_include`、`send_tool_choice`、`send_prompt_cache_key`、`send_prompt_cache_options`、`send_prompt_cache_breakpoint`、`send_max_output_tokens`、`mcp_additional_tools`。 |
 | `compat.responses.send_prompt_cache_options` | bool | `false` — 在开启 `send_prompt_cache_breakpoint` 时允许顶层 `prompt_cache_options` 策略字段。Chord 只在需要 explicit 模式的请求中发送它；implicit 请求会省略，因为 implicit 就是 API 默认值。要与断点开关一起开启才能使用显式缓存。对接受标记但拒绝顶层字段的网关保持 `false`。 |
@@ -1927,7 +1935,7 @@ Gemini 在 Chord 当前的 `generateContent` transport 中没有简单的逐请�
 | `modalities.input`| array  | `text` / `image` / `pdf` 的子集。默认仅 `[text]`；支持时需显式声明 `image` / `pdf`。                              |
 | `supported_service_tiers` | 列表 | provider-level 默认值或 model-level 覆盖值，用于声明可接收的非 standard tier，例如 `[fast, slow]`、`[fast, ultrafast]` 或 `[ultrafast]`。`ultrafast` 只能显式启用，不属于 preset 默认值；省略时使用 preset 默认值。 |
 
-服务层和 prompt cache 是 provider-specific 的。OpenAI 支持 priority/flex 风格的 tiering；其 [Ultrafast 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)说明如何在 Responses 请求中设置 `service_tier: "ultrafast"`。除 `standard` 外，Chord 会把任何显式选择的 tier 写入端点的 service-tier 字段。OpenAI 会在 Responses 和 Chat Completions 上把 `fast` 发送为 `fast`、`slow` 发送为 `flex`、`ultrafast` 发送为 `ultrafast`；原生 Google Gemini 会把 `fast` 发送为 `priority`、`slow` 发送为 `flex`；自定义网关则原样保留显式值。`standard` 不发送 service-tier 提示。provider 可能接受或拒绝它不支持的值，Chord 会把 provider 返回的错误呈现出来。Chord 支持 `prompt_cache_key` / `prompt_cache_retention`；Anthropic 支持 `cache_control`，并提供 5 分钟和 1 小时 TTL；Gemini 则使用它自己的路由 / thinking / cached-content 机制。Chord 会把用户侧的 tier 映射到当前 provider 能支持的最接近行为，而不是强行统一成同一种 wire 格式。其中 OpenAI 的缓存字段里，Chord 会在端点接受时发送 `prompt_cache_key`（见 `compat.responses.send_prompt_cache_key`），目前不发送 `prompt_cache_retention`。Chord 默认不发送显式缓存字段。在 GPT-5.6 及之后的 Responses 模型上，开启 `compat.responses.send_prompt_cache_breakpoint`（需要 explicit 模式时再开启 `send_prompt_cache_options`）才会设置显式缓存断点；implicit 请求会省略顶层策略字段。
+服务层和 prompt cache 是 provider-specific 的。OpenAI 支持 priority/flex 风格的 tiering；其 [Ultrafast 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)说明如何在 Responses 请求中设置 `service_tier: "ultrafast"`。除 `standard` 外，Chord 会把任何显式选择的 tier 写入端点的 service-tier 字段。OpenAI 会在 Responses 和 Chat Completions 上把 `fast` 发送为 `fast`、`slow` 发送为 `flex`、`ultrafast` 发送为 `ultrafast`；原生 Google Gemini 会把 `fast` 发送为 `priority`、`slow` 发送为 `flex`，Gemini 兼容网关则原样收到 tier；Anthropic Messages 请求把 tier 原样写入 `speed` 字段，`fast` 还会附加 fast-mode beta header。`standard` 不发送 service-tier 提示。provider 可能接受或拒绝它不支持的值，Chord 会把 provider 返回的错误呈现出来。Chord 支持 `prompt_cache_key` / `prompt_cache_retention`；Anthropic 支持 `cache_control`，并提供 5 分钟和 1 小时 TTL；Gemini 则使用它自己的路由 / thinking / cached-content 机制。其中 OpenAI 的缓存字段里，Chord 会在端点接受时发送 `prompt_cache_key`（见 `compat.responses.send_prompt_cache_key`），目前不发送 `prompt_cache_retention`。Chord 默认不发送显式缓存字段。在 GPT-5.6 及之后的 Responses 模型上，开启 `compat.responses.send_prompt_cache_breakpoint`（需要 explicit 模式时再开启 `send_prompt_cache_options`）才会设置显式缓存断点；implicit 请求会省略顶层策略字段。
 
 若兼容网关的 usage 字段与它声明的协议不同，应显式配置语义。例如某个 Responses 兼容网关把普通 input、cache read、cache write 三个桶分开返回：
 
@@ -1959,7 +1967,7 @@ input_history:
   max_bytes: 33554432
 ```
 
-`max_entries` 范围为 1～100,000，`max_bytes` 范围为 1～268,435,456 字节，显式设置为 0 无效。默认在 `StateDir/input-history.jsonl` 中为全部项目合计保留最多 10,000 条、32 MiB。超过任一上限时，批量删除较旧记录至两个上限的约 90%；最新一条合法记录允许超过该低水位。单条 JSON 不能超过 4 MiB 或 `max_bytes`；过长输入仍正常发送，但不保存到历史。
+`max_entries` 范围为 1～100,000，`max_bytes` 范围为 1～268,435,456 字节，显式设置为 0 无效。默认在 [state 目录](./paths_CN.md)下的 `input-history.jsonl` 中为全部项目合计保留最多 10,000 条、32 MiB。超过任一上限时，批量删除较旧记录至两个上限的约 90%；最新一条合法记录允许超过该低水位。单条 JSON 不能超过 4 MiB 或 `max_bytes`；过长输入仍正常发送，但不保存到历史。
 
 `enabled: false` 停止新增持久记录及其本进程临时副本，仍允许搜索和清空已有记录，输入框原有的上下键导航也仍可使用。修改保留量后请重启所有实例：每个写入进程使用启动时的配置，较小的上限可能删除其他实例写入的记录。历史保存原文、粘贴内容、项目及会话标识和附件数量，不保存附件数据或路径。可用 `/history clear` 独立于会话清空历史。
 

@@ -36,7 +36,7 @@ Project configuration is read from `.chord/config.yaml` in the startup directory
 - omitted project fields stay truly unset instead of silently shadowing global defaults;
 - unrecognized keys, wrongly typed values, and out-of-range settings in any config file are logged to `chord.log` and treated as not configured while the rest of the file still applies; in a project config an invalid leaf falls back to the inherited global value. Malformed YAML (a syntax error) prevents startup; run `chord doctor config` for the full problem list;
 - settings that load as written but likely do not work as intended, such as a thinking block a Chat Completions gateway never receives, are logged to `chord.log` as warnings and listed by `chord doctor config` without counting as problems;
-- global-only keys such as `paths.*` and `maintenance.*` (also `model_templates` and `diagnostics`) are ignored in project config;
+- global-only keys such as `paths.*` and `maintenance.*` (also `model_templates` and `diagnostics`) are not merged from project config; `model_templates` anchors still work inside each file (see [Reusing protocol templates with YAML anchors](#reusing-protocol-templates-with-yaml-anchors));
 - most scalar and object values override the global value at the same key;
 - `model_pools` merge by pool name, with same-name project pools overriding the global definition;
 - `mcp` merges by server name, with each same-name project server replacing the entire global server definition rather than inheriting individual connection or permission fields;
@@ -664,9 +664,12 @@ as restored pending input.
 
 ## Reusing protocol templates with YAML anchors
 
-`model_templates` is a YAML anchor namespace. Chord accepts the top-level
-container without interpreting its entries, then reads the expanded model
-entries under `providers`.
+`model_templates` is a YAML anchor namespace local to each file. Chord accepts
+the top-level container without interpreting its entries, then reads the
+expanded model entries under `providers`. The global and project files do not
+share anchors: a project config can define and use its own `model_templates`
+anchors, but cannot reference an anchor from the global config, and the key
+itself is not merged.
 
 Merge keys (`<<:`) copy the referenced mapping into the current entry **at the
 key level**, and the current entry wins on conflict:
@@ -871,8 +874,9 @@ If a project needs local defaults, create this file at the project root:
 
 Common uses include:
 
-- Project-specific permission rules
 - Project-specific LSP / MCP / Hooks / Skills settings
+
+Permission rules are not a `config.yaml` key; project permissions live in `.chord/agents/<role>.yaml`. See [Agent config](#agent-config).
 
 ### Trust gate for project configuration
 
@@ -1002,7 +1006,7 @@ providers:
 ```
 
 `compress: off` is the only way to opt a preset-defaulted provider out: an
-omitted `compress` now means "use the preset default", not "send uncompressed".
+omitted `compress` means "use the preset default".
 
 Chord compresses the request body only if compression reduces the payload
 size; otherwise it sends the request uncompressed. Compression failures are
@@ -1197,8 +1201,8 @@ providers:
   configured backoff, so under `exponential` it keeps growing past 20
   seconds up to that mode's 60-second cap.
 - `retry_delay_ms` accepts `0` through `60000`; `0` / omitted means 1000ms.
-  Invalid modes, negative values, and values above the cap are configuration
-  errors.
+  Invalid modes, negative values, and values above the cap are reported as
+  configuration problems and fall back to the default; they do not block startup.
 
 A retry round that pauses before its next attempt shows that wait in the status
 bar as a countdown to the attempt (`↺ round 12 · retry in 45s`). A round with no
@@ -1213,7 +1217,7 @@ default. Invalid or deactivated credentials, and cooldowns already established
 by other hard states, are never shortened or cleared.
 
 When no retry pacing is configured, the default `retry_after_max_s` is one
-hour for third-party providers and one day for the Codex preset. It can be set
+hour for every provider except `preset: codex`, which defaults to one day. It can be set
 per provider from 1 second to 1 day. In a model pool, a target with an earlier
 retry time can be tried before another target's cooldown expires.
 
@@ -1346,8 +1350,7 @@ max_output_tokens: 64000
 
 Use `stream_retry_rounds` to put a hard ceiling on public LLM retry rounds.
 Each round can still walk the current model pool and each provider key in the
-normal order; this setting limits how many full rounds `CompleteStream` will
-make before giving up.
+normal order; this setting limits how many full rounds Chord makes before giving up.
 
 A "round" here means the whole public retry pass, not a single provider/model
 attempt. For example, `stream_retry_rounds: 2` allows at most two full passes
@@ -1358,7 +1361,7 @@ non-official compatible gateway.
 
 Provider HTTP 400 handling is intentionally conservative:
 
-- Official APIs treat 400 as a terminal invalid-request error.
+- `preset: codex`, and any provider with `trust_http_400: true`, treat 400 as a terminal invalid-request error. Every other provider, including the `openai`, `anthropic`, and `gemini` presets, defaults to `trust_http_400: false`.
 - Non-official compatible gateways may return 400 for transient gateway states
   such as concurrency limits or upstream capacity. Those non request-shaped 400s
   can cool the current key, rotate to the next key, and continue after all keys
@@ -1462,7 +1465,7 @@ web_fetch:
   proxy: socks5://127.0.0.1:1080  # http, https, socks5 supported
 ```
 
-- `proxy: nil` (default): inherits the global `proxy` setting
+- `proxy` omitted (default): inherits the global `proxy` setting
 - `proxy: ""` (empty string): explicitly disables proxy ("direct" mode)
 - `proxy: "http://..."`, `"https://..."`, `"socks5://..."`: uses specified proxy
 
@@ -1991,7 +1994,7 @@ Common fields include:
 - `model_pools`: optional ordered list of pool names this agent can use. Pool definitions live in `config.yaml` top-level `model_pools`; when omitted, the agent can use all top-level pools sorted by name.
   Inline variants such as `openai/gpt-5.5@high` are specified in the pool definitions.
 - `variant`: default variant when a model ref does not include `@variant`.
-- `permission`: per-tool permission policy for this agent. Permissions live directly in agent config files; when the confirmation popup remembers a rule, `project` updates the current project's `.chord/agents/<role>.yaml`, and `global` updates the user config directory's `agents/<role>.yaml` (default: `~/.config/chord/agents/<role>.yaml`). Chord no longer writes a separate permissions directory. Some orchestration tools have special semantics (`delegate` patterns match `agent_type` and also gate delegated-work controls such as `cancel`; `handoff` and `done` treat `allow` and `ask` as workflow-available states with Chord's own confirmation gates). See [Permissions & Safety](./permissions-and-safety.md#special-permission-semantics) before relying on fine-grained control-tool rules.
+- `permission`: per-tool permission policy for this agent. Permissions live directly in agent config files; when the confirmation popup remembers a rule, `project` updates the current project's `.chord/agents/<role>.yaml`, and `global` updates the user config directory's `agents/<role>.yaml` (default: `~/.config/chord/agents/<role>.yaml`). Some orchestration tools have special semantics (`delegate` patterns match `agent_type` and also gate delegated-work controls such as `cancel`; `handoff` and `done` treat `allow` and `ask` as workflow-available states with Chord's own confirmation gates). See [Permissions & Safety](./permissions-and-safety.md#special-permission-semantics) before relying on fine-grained control-tool rules.
 - `mcp`: additional auto-start MCP servers scoped to this agent. Agent MCP is additive: a server name already present in the effective global/project `mcp` config is a startup error. Agent-scoped servers cannot use `manual: true` because runtime MCP controls manage the top-level server surface; configure a manual server at the project/global level instead. Remove an agent entry to inherit a top-level server, rename it for a separate private server, or override the top-level server in `.chord/config.yaml` for the whole project. Different agents may reuse the same private server name without sharing the connection unless they are instances of the same agent definition.
 - `delegation`: delegation limits for this agent definition. Values above the ceiling or negative values are configuration errors:
   - `max_children`: how many direct, still-active child tasks this agent may have at once. Defaults to `10`; the ceiling is `64`.
@@ -2186,13 +2189,13 @@ The full top-level keys of `config.yaml` (both global `~/.config/chord/config.ya
 | ----------------------- | --------------------- | -------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
 | `providers`             | `map[name]Provider`   | —                                | global / project         | Per-provider config (`type`, `api_url`, `preset`, `emulate`, `key_rotation`, `key_order`, `models`, `compress`). See [Minimal provider config](#minimal-provider-config). |
 | `emulation`             | object                | disabled                         | global / project         | Per-client wire-identity payloads (`codex`, `claude`). Selecting a client is a separate provider/model-level `emulate` key. See [Client emulation](#client-emulation). |
-| `model_templates`       | `map[name]YAML`       | empty                            | global / project         | YAML-anchor namespace only; entries are reusable through aliases and are not runtime model definitions. |
+| `model_templates`       | `map[name]YAML`       | empty                            | global                   | YAML-anchor namespace only; entries are reusable through aliases and are not runtime model definitions. |
 | `model_pools`           | `map[name][]ref`      | —                                | global / project         | Reusable named pools of full `provider/model[@variant]` refs. See [Model pools](#model-pools-selecting-providermodel). |
 | `thinking_translation`  | object                | disabled (`max_chars: 1000`)     | global / project         | Optional appended translation preview for thinking / reasoning cards. Requires `target_language` and `model_pool`; failures only skip the affected thinking block. |
 | `context`               | object                | see below                        | global / project         | `compaction` and `reduction` settings. See [Context compaction](./context-management.md#context-compaction) and [Context reduction](./context-management.md#context-reduction). |
 | `diagnostics`           | object                | enabled (Python LSP + Ruff fallback) | global              | Post-tool diagnostics appended to `edit`, `apply_patch`, or `write` results. `diagnostics.python.semantic_backend` is the primary LSP server (default `pyright`); `diagnostics.python.quick_backend` is a one-shot fallback (default `ruff check`). `diagnostics.python.large_file.{line_threshold, byte_threshold, strategy}` controls when large files use the quick backend, and `run_semantic_when_quick_unavailable: true` forces semantic diagnostics when the quick backend is missing. `diagnostics.python.output.{max_near_diagnostics, max_outside_diagnostics, max_total_diagnostics, near_range_before_lines, near_range_after_lines}` shapes the appended diagnostics text. `diagnostics.lsp.wait_timeout_ms` (default `3000`) bounds the diagnostics wait on a running language server for non-Python files; a cold start uses one shorter fixed total budget, and whatever the wait misses follows with the next request. Diagnostics are shown by severity priority (errors/warnings first, then info/hints if slots remain). Set `diagnostics.enabled: false` to skip the whole pipeline. |
 | `skills`                | object                | empty                            | global / project         | `paths: [...]` — additional skill directories beyond the defaults.                                                       |
-| `confirm_timeout`       | int (seconds)         | `0` (no timeout)                 | global / project         | Timeout for confirmation dialogs in TUI; `0` means wait forever.                                                         |
+| `confirm_timeout`       | int (seconds)         | `0` (no timeout)                 | global / project         | Timeout for confirmation waits; `0` means wait forever.                                                                  |
 | `confirm_ask_policy` | string | `wait` | global / project | `wait` requests approval; `deny` immediately refuses eligible permission asks. See [Unattended permission handling](#unattended-permission-handling). |
 | `question_timeout` | int (seconds) | `0` (no timeout) | global / project | Closes only optional questions as `no_response` after an answer entry is available. Interaction permanently cancels the timer; required decisions are unaffected. |
 | `question_auto_select_timeout` | int (seconds) | `0` (disabled) | global / project | Enables adoption of an explicit single-choice default on default-allowed questions; `60` means one minute. Starts after presentation and stops permanently on interaction. A default is not user authorization. |
@@ -2213,8 +2216,14 @@ The full top-level keys of `config.yaml` (both global `~/.config/chord/config.ya
 | `max_output_tokens`     | int                   | `64000`                          | global / project         | Global cap on requested output tokens. Effective limit is also clamped by each model's `limit.output`; reasoning requests also respect it. |
 | `stream_retry_rounds`   | int                   | `0` (retry until success/cancel) | global / project         | Hard cap on public LLM full-round retries. `0` keeps retrying until success, cancellation, or terminal failure. |
 | `proxy`                 | string                | empty (use env / direct)         | global / project         | Global proxy URL: `http://...` / `https://...` / `socks5://...`, or `direct` to ignore proxy environment variables entirely. When unset, standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` apply. Per-target overrides: provider `proxy` field and `web_fetch.proxy`. See [Network proxy](./environment.md#network-proxy). |
-| `web_fetch`             | object                | empty                            | global / project         | `user_agent`, `proxy` (inherits global if nil; empty string = direct). See [WebFetch](#webfetch).                       |
+| `web_fetch`             | object                | empty                            | global / project         | `user_agent`, `proxy` (inherits global when omitted; empty string = direct). See [WebFetch](#webfetch).                       |
 | `worktree`              | object                | empty                            | global / project         | `branch_prefix` names worktree branches; `root` sets where checkouts are created (a relative value resolves against the repository root; the default stays outside it under the state dir). See [Worktrees](./usage.md#worktrees). |
+| `image_generation`      | object                | disabled                         | global / project         | Image model pool for `generate_image`. See [Image generation](#image-generation). |
+| `hosted_tools`          | object                | empty                            | global / project         | Provider-hosted tools such as web search and their routing. See [Hosted tools](#hosted-tools). |
+| `orchestration`         | object                | built-in limits                  | global / project         | Concurrency and runtime limits for delegated work. See [Multi-agent orchestration resource limits](#multi-agent-orchestration-resource-limits). |
+| `memory`                | object                | disabled                         | global / project         | Automatic project memory extraction. See [Project memory](#project-memory-automatic-extraction). |
+| `workflow`              | object                | disabled                         | global                   | Declarative workflows. See [Declarative workflows](#declarative-workflows). |
+| `input_history`         | object                | 10,000 entries / 32 MiB          | global                   | Limits for the saved input history. See [Input history](#input-history). |
 
 ### Unattended permission handling
 
@@ -2258,15 +2267,15 @@ cached-content APIs/usage fields, not from a Chord session id header.
 | `type`         | string | `messages` / `chat-completions` / `responses` / `generate-content`. Auto-detected from `api_url` or `preset` when omitted.                              |
 | `api_url`      | string | Endpoint URL. Chord detects provider type from the URL path, ignoring query strings and fragments. For Gemini, the native API version root (such as `/v1beta/`); Chord appends `/models/{model}:streamGenerateContent?alt=sse`. For Azure Responses, `?api-version=...` is optional and can be used to pin a specific API version. |
 | `preset`       | string | `openai`, `anthropic`, `gemini`, or `codex` (OpenAI Codex / ChatGPT OAuth), each selecting its official endpoint contract. Azure OpenAI Responses uses a plain `type: responses` provider with `auth_scheme: api-key`, `store: true`, and `compat.request_overrides.headers` set to `null` for the Codex identity headers. |
-| `trust_http_400` | bool   | Treat HTTP 400 as a terminal request error. `preset: codex` defaults to `true`; aggregating/proxy gateways default to `false` because they often wrap upstream overload as 400. |
-| `retry_after_max_s` | int    | Longest `Retry-After` wait honored, in seconds (1-86400), when retry pacing is not explicitly configured. `preset: codex` defaults to `86400`; third-party providers default to `3600`. |
+| `trust_http_400` | bool   | Treat HTTP 400 as a terminal request error. `preset: codex` defaults to `true`; every other provider defaults to `false`, because aggregating/proxy gateways often wrap upstream overload as 400. |
+| `retry_after_max_s` | int    | Longest `Retry-After` wait honored, in seconds (1-86400), when retry pacing is not explicitly configured. `preset: codex` defaults to `86400`; every other provider defaults to `3600`. |
 | `key_rotation` | string | `on_failure` (default) / `per_request`. Controls when a credential / API key is reselected.                                                            |
 | `key_order`    | string | `sequential` (non-Codex default) / `random` / `smart` (Codex only). Controls how Chord chooses among selectable keys.                                   |
 | `retry_backoff`| string | `exponential` (default) / `fixed` / `none`. Controls generated delay between complete rounds and, when explicitly set, overrides `Retry-After` for that provider's retryable target. Confirmed quota resets and hard credential states still win. Requests that never reach the server (DNS resolution, dial, TLS verification) are paced by the built-in connect ladder — 1s doubling per consecutive failure, the ladder itself capped at 20s — regardless of this setting; the final wait is the longer of the ladder and the configured backoff. |
 | `retry_delay_ms`| int   | Base/fixed round and ordinary-429 delay in milliseconds, from `0` through `60000`; `0` / omitted defaults to 1000ms. Setting the field—including explicit `0`—is an override even when `retry_backoff` is omitted. Ignored for `none`. Out-of-range values are logged and fall back to the default instead of failing startup. |
-| `compress`     | string | Upstream request body compression encoding: `off`, `gzip` or `zstd`; unset = the preset default — `preset: codex` sends `zstd`, other presets send the body uncompressed. Applies only when compression shrinks the payload. The boolean `compress: true` form is gone — it is ignored and reported by `chord doctor config` (migrate to `compress: gzip`). |
+| `compress`     | string | Upstream request body compression encoding: `off`, `gzip` or `zstd`; unset = the preset default — `preset: codex` sends `zstd`, other presets send the body uncompressed. Applies only when compression shrinks the payload. Boolean values are invalid: they are ignored and reported by `chord doctor config`. |
 | `proxy`        | string | Three-state — omitted (default) inherits the global `proxy`; `""` (empty string) forces direct connections and bypasses proxy environment variables; `http://...` / `https://...` / `socks5://...` uses that proxy. See [Network proxy](./environment.md#network-proxy). |
-| `response_header_timeout` | int | Timeout in seconds from starting a streaming HTTP request until response headers arrive, including connection setup and request-body upload. `0` / omitted uses the built-in default; healthy streams are bounded by `stream_idle_timeout`, not a total request timer. |
+| `response_header_timeout` | int | Seconds from starting an HTTP request until response headers arrive, including connection setup and upload. `0` / omitted uses 25 seconds for streaming requests and no header deadline for non-streaming ones; a positive value applies to both. See [Timeouts](#provider-timeouts). |
 | `stream_idle_timeout` | int | Stream idle timeout in seconds for this provider. `0` / omitted uses built-in SSE/WebSocket idle defaults. |
 | `stream_total_timeout` | int | Wall-clock cap in seconds for one stream, including Responses WebSocket reads. `0` / omitted applies no cap — a stream that keeps producing data is never cut off by elapsed time alone. |
 | `websocket_handshake_timeout` | int | Responses WebSocket handshake timeout in seconds. `0` / omitted uses the built-in default. |
@@ -2328,7 +2337,7 @@ cached-content APIs/usage fields, not from a Chord session id header.
 | `modalities.input`| array  | Subset of `text` / `image` / `pdf`. Defaults to `[text]`; declare `image` / `pdf` explicitly when supported.          |
 | `supported_service_tiers` | list | Provider-level default or model-level override for accepted non-standard tiers, e.g. `[fast, slow]`, `[fast, ultrafast]`, or `[ultrafast]`. `ultrafast` is opt-in only and never a preset default. Omit to use preset defaults. |
 
-Service tiers and prompt caching are provider-specific. OpenAI supports priority/flex-style tiering. Its [Ultrafast guide](https://developers.openai.com/api/docs/guides/ultrafast-mode) documents `service_tier: "ultrafast"` on Responses requests. Chord sends any explicitly selected tier other than `standard` in the endpoint's service-tier field. OpenAI sends `fast` as `fast`, `slow` as `flex`, and `ultrafast` as `ultrafast` on both Responses and Chat Completions; native Google Gemini sends `fast` as `priority` and `slow` as `flex`; custom gateways preserve explicit values. `standard` sends no service-tier hint. The provider may accept or reject a value it does not support, and Chord surfaces its error. Chord supports `prompt_cache_key` / `prompt_cache_retention`; Anthropic supports `cache_control` with 5m and 1h TTLs and service-tier controls; Gemini uses its own routing / thinking / cached-content mechanisms when available. Chord maps the user-facing tier to the closest supported provider behavior instead of forcing one wire format across all backends. Of the OpenAI cache fields, Chord sends `prompt_cache_key` when the endpoint accepts it (see `compat.responses.send_prompt_cache_key`) and does not currently send `prompt_cache_retention`. Chord does not send explicit cache fields by default. On GPT-5.6 and later Responses models, enable `compat.responses.send_prompt_cache_breakpoint` (and optionally `send_prompt_cache_options` for explicit mode) to place explicit cache breakpoints; implicit requests omit the top-level policy field.
+Service tiers and prompt caching are provider-specific. OpenAI supports priority/flex-style tiering. Its [Ultrafast guide](https://developers.openai.com/api/docs/guides/ultrafast-mode) documents `service_tier: "ultrafast"` on Responses requests. Chord sends any explicitly selected tier other than `standard` in the endpoint's service-tier field. OpenAI sends `fast` as `fast`, `slow` as `flex`, and `ultrafast` as `ultrafast` on both Responses and Chat Completions; native Google Gemini sends `fast` as `priority` and `slow` as `flex`, while a Gemini-compatible gateway receives the tier unchanged; Anthropic Messages requests carry the tier unchanged in `speed`, and `fast` also adds the fast-mode beta header. `standard` sends no service-tier hint. The provider may accept or reject a value it does not support, and Chord surfaces its error. Chord supports `prompt_cache_key` / `prompt_cache_retention`; Anthropic supports `cache_control` with 5m and 1h TTLs; Gemini uses its own routing / thinking / cached-content mechanisms when available. Of the OpenAI cache fields, Chord sends `prompt_cache_key` when the endpoint accepts it (see `compat.responses.send_prompt_cache_key`) and does not currently send `prompt_cache_retention`. Chord does not send explicit cache fields by default. On GPT-5.6 and later Responses models, enable `compat.responses.send_prompt_cache_breakpoint` (and optionally `send_prompt_cache_options` for explicit mode) to place explicit cache breakpoints; implicit requests omit the top-level policy field.
 
 For a compatible gateway whose usage fields differ from its declared protocol, set the usage semantics explicitly. For example, a Responses-compatible gateway that reports uncached input separately from both cache buckets needs:
 
@@ -2363,7 +2372,7 @@ input_history:
   max_bytes: 33554432
 ```
 
-`max_entries` accepts 1–100,000; `max_bytes` accepts 1–268,435,456 bytes. Explicit zero is invalid. The defaults retain at most 10,000 entries and 32 MiB across all projects in `StateDir/input-history.jsonl`. When either limit is exceeded, older entries are removed in a batch to approximately 90% of both limits. The newest valid entry can exceed that lower watermark. A single record cannot exceed 4 MiB of JSON, or `max_bytes`; oversized inputs still send normally but are not saved.
+`max_entries` accepts 1–100,000; `max_bytes` accepts 1–268,435,456 bytes. Explicit zero is invalid. The defaults retain at most 10,000 entries and 32 MiB across all projects in `input-history.jsonl` under the [state directory](./paths.md). When either limit is exceeded, older entries are removed in a batch to approximately 90% of both limits. The newest valid entry can exceed that lower watermark. A single record cannot exceed 4 MiB of JSON, or `max_bytes`; oversized inputs still send normally but are not saved.
 
 `enabled: false` stops new persistent records and their process-local fallback copies. Existing records can still be searched or cleared, and the composer's current-process up/down navigation still works. Restart all running instances after changing retention limits: each writer uses its startup configuration, so an instance with a smaller limit can remove entries written by another instance. Saved records contain original text and paste content, project/session identifiers, and attachment counts; attachment data and paths are not saved. Use `/history clear` to remove history independently of sessions.
 

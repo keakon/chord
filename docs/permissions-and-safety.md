@@ -28,6 +28,8 @@ Typical permission states:
 - `ask`: require confirmation before execution.
 - `deny`: reject the call. A wildcard `deny` (including the shorthand `tool: deny`) removes the tool from the model's tool list completely, hiding its schema. A concrete pattern `deny` rejects matching calls while leaving the tool visible.
 
+A call that no rule matches is denied.
+
 Rules are matched by tool name (see [Built-in tools](./tools.md)):
 
 - **Order and precedence**: tool removal is determined by the last matching rule for that tool name, and only when that rule's own pattern is the wildcard `*`. Therefore, broad `deny` fallbacks should be placed first, followed by specific `allow` exceptions. Two control tools are exempt from wildcard-only denial (`compact_context` and `done`), and `edit` / `apply_patch` share denial between their formats; see [Special permission semantics](#special-permission-semantics).
@@ -88,6 +90,7 @@ File-tool rule patterns are scoped by their form:
 
 - `*` matches every path spelling, meaning "any path".
 - A relative pattern (`**`, `src/**`, `tmp/*`) only matches normalized relative paths, i.e. paths inside the scope described above. `**` means "any path in the repository", covering every checkout; when no repository resolves it means "any path under the working directory". `./**` is accepted as the same thing.
+- Inside a pattern, `*` also crosses `/`: `tmp/*` matches `tmp/a/b.txt`, the same as `tmp/**`.
 - An absolute pattern (`/Users/me/other/**`, `~/other/**`, `/**`) only matches paths outside every checkout. `/**` means "every absolute path"; combining it with `**` covers the same ground as `*`. On Windows, home-relative patterns accept either separator (`~\other\**` and `~/other/**`).
 - An absolute rule does not match a file inside the repository; write the in-repository rule in relative form instead.
 
@@ -149,7 +152,7 @@ network sandbox.
 
 Most tools use the literal `allow` / `ask` / `deny` meaning above, but a few orchestration tools intentionally have extra coupling so permission settings match the workflow Chord can safely run:
 
-- `edit` and `apply_patch` are one file-editing tool family with two model-facing formats (`patch` is accepted as a legacy alias for `apply_patch`). A rule for one editor applies to the other editor when the other editor has no explicit same-tool rule. This includes `deny`: `*: allow` followed by `edit: deny` disables both `edit` and `apply_patch`, because `apply_patch` inherits the edit-family denial. Configure both names when you want different behavior per format. For example, `edit: allow` plus `apply_patch: deny` disables `apply_patch` but keeps `edit` available, so GPT/o-series models fall back to `edit`; conversely, `apply_patch: allow` plus `edit: deny` keeps `apply_patch` available for non-GPT models that would otherwise prefer `edit`.
+- `edit` and `apply_patch` are one file-editing tool family with two model-facing formats (`patch` is also accepted as a name for `apply_patch`). A rule for one editor applies to the other editor when the other editor has no explicit same-tool rule. This includes `deny`: `*: allow` followed by `edit: deny` disables both `edit` and `apply_patch`, because `apply_patch` inherits the edit-family denial. Configure both names when you want different behavior per format. For example, `edit: allow` plus `apply_patch: deny` disables `apply_patch` but keeps `edit` available, so patch-native models (gpt-5 and later, `codex-auto-review`) fall back to `edit`; conversely, `apply_patch: allow` plus `edit: deny` keeps `apply_patch` available for models that would otherwise prefer `edit`.
 - `apply_patch` also subsumes `write` and `delete` for the paths inside one patch: an added or updated file is also checked against any rule that names `write`, a deleted file and a move's source against any rule that names `delete`. Those rules can only make the decision stricter (`deny` > `ask` > `allow`); a wildcard default such as `"*": allow` does not leak in. A `delete: deny` therefore cannot be circumvented by removing files through a patch.
 - `handoff` and `done` are treated as control gates. Setting either one to `deny` hides or disables that workflow. Setting it to `allow` or `ask` makes the workflow available; Chord may still show local confirmation at the actual handoff/finish point (for example the loop `done` confirmation). This means `ask` is not a second, stronger workflow mode for these tools: it mainly keeps the tool visible/available while preserving Chord's built-in confirmation gate. The trade-off avoids confusing the model with an available control tool that is later impossible to complete, while still preventing silent role switches or premature loop exits.
 - `done` is the loop workflow's exit signal: Chord mounts it **only while a loop is running**, and `/loop on` is refused with a toast when a rule denies `done`, so `done: deny` reserves loop termination for you. See [Usage: `/loop` continuous execution mode](./usage.md#loop-continuous-execution-mode).

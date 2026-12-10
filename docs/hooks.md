@@ -17,7 +17,7 @@ When a registered point fires, Chord:
 5. **Reads the hook's stdout** as either a sync result, an automation result, or ignored output (depending on the point's category).
 6. **Enforces a timeout** (default 30 seconds; configurable per hook).
 
-Hook stdout that is not valid JSON is treated as a parse failure and the hook is logged as `failed`. Hooks that exit non-zero are logged as `failed`. Failures **never crash** Chord.
+Hook stdout that is not valid JSON is treated as a parse failure and the hook is logged as `failed`. Hooks that exit non-zero are logged as `failed`. Failures **never crash** Chord. A sync hook that fails, times out, or prints invalid JSON lets the action continue, so use [permission rules](./permissions-and-safety.md) for limits that must hold.
 
 ## Hook categories
 
@@ -33,20 +33,20 @@ Chord groups the 16 trigger points into three categories that decide what the ho
 
 | Point                            | Category    | When it fires                                                                                       | Common `data` fields                                                |
 | -------------------------------- | ----------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `on_session_start`               | observer    | A session is created or resumed                                                                     | session metadata                                                    |
-| `on_session_end`                 | observer    | A session is closed cleanly                                                                         | session metadata, summary stats                                     |
-| `on_before_llm_call`             | sync        | Just before a request is sent to the model                                                          | `model`, `messages`                                                 |
-| `on_after_llm_call`              | observer    | After a model response (and any retries) completes                                                  | `model`, `usage`, `error` (on failure)                              |
-| `on_tool_call`                   | sync        | Before a tool actually runs                                                                         | `tool_name`, `args`, `timeout_ms`                                   |
-| `on_tool_result`                 | observer    | After a tool returns                                                                                | `tool_name`, `output`, `error`                                      |
-| `on_before_tool_result_append`   | sync        | Before a tool result is appended to context (last chance to redact / replace)                        | `tool_name`, `output`, `error`                                      |
+| `on_session_start`               | observer    | A session is created or resumed                                                                     | `{}` |
+| `on_session_end`                 | observer    | A session is closed cleanly                                                                         | `{}` |
+| `on_before_llm_call`             | sync        | Just before a request is sent to the model                                                          | `model`, `message_count` |
+| `on_after_llm_call`              | observer    | After a model response (and any retries) completes                                                  | `model`, `input_tokens`, `output_tokens`, `tool_calls` (count) |
+| `on_tool_call`                   | sync        | Before a tool actually runs                                                                         | `tool_name`, `args`, `path` / `paths` (file tools) |
+| `on_tool_result`                 | observer    | After a tool returns                                                                                | `tool_name`, `args`, `result`, `diff`, `error` (on failure) |
+| `on_before_tool_result_append`   | sync        | Before a tool result is appended to context (last chance to redact / replace)                        | `tool_name`, `args`, `raw_result`, `display_result`, `context_result`, `error` |
 | `on_tool_batch_complete`         | automation  | After a batch of tools in a turn completes (typical for editing batches)                             | `changed_files`, `tool_calls`                                       |
-| `on_before_compress`             | observer    | Before context compaction runs                                                                      | `reason`, current `usage`                                           |
-| `on_after_compress`              | observer    | After context compaction finishes                                                                   | `reason`, before/after `usage`, `history_path`, `backup_path`      |
-| `on_idle`                        | observer    | Agent transitions to idle (turn finished, awaiting input)                                            | `agent_id`                                                          |
-| `on_wait_confirm`                | observer    | A tool needs user confirmation (permission `ask`)                                                   | `tool_name`, `args`                                                 |
+| `on_before_compress`             | observer    | Before context compaction runs                                                                      | `message_count`, `context_tokens`, `target_tokens`, `manual` |
+| `on_after_compress`              | observer    | After context compaction finishes                                                                   | `message_count`, `context_tokens`, `manual`, `model`, `history_path`, `backup_path` |
+| `on_idle`                        | observer    | Agent transitions to idle (turn finished, awaiting input)                                            | `{}` |
+| `on_wait_confirm`                | observer    | A tool needs user confirmation (permission `ask`)                                                   | `tool_name`, `args_json`, `timeout_ms`, `needs_approval` |
 | `on_wait_question`               | observer    | The model asked a question and is waiting for an answer                                             | `question`                                                          |
-| `on_agent_error`                 | observer    | An agent reports an error (LLM error, tool failure, etc.)                                           | `error`, `error_kind`                                               |
+| `on_agent_error`                 | observer    | An agent reports an error (LLM error, tool failure, etc.)                                           | `message`, `error_kind`, `source_agent_id` |
 | `on_task_start`                  | observer    | A delegated task attempt starts (fresh admission, or a resume that reopens a settled task as a new attempt) | `task_id`, `attempt`, `agent_def_name`, `state`                     |
 | `on_task_complete`               | observer    | A task attempt settles into a terminal outcome (`completed` / `failed` / `cancelled`)                | `task_id`, `outcome`, `summary`, `changed_files`                    |
 
@@ -162,7 +162,8 @@ Anything you put under the hook's `environment:` map is also passed through verb
 
 - `continue` (default if stdout is empty): let the action proceed.
 - `block`: abort the action; `message` is shown to the user.
-- `modify`: replace the data flowing downstream with `data`. The exact shape of `data` matches the original payload of that point (e.g. for `on_tool_call`, `data` should be the modified tool args).
+- `modify`: replace downstream data. For `on_tool_call`, return the new arguments as `{"args": {...}}`. For `on_before_tool_result_append`, return `display_result` and/or `context_result` strings. `on_before_llm_call` does not support `modify`.
+- `block` on `on_before_tool_result_append` only takes effect for `present`; for other tools it is ignored.
 
 ### Automation hooks (`on_tool_batch_complete`)
 
@@ -192,7 +193,7 @@ Stdout is recorded in logs as a plain string. There is no schema: feel free to p
 hooks:
   on_tool_call:
     - name: audit-shell
-      command: ["./scripts/audit-shell.sh"]   # or: shell: "./scripts/audit-shell.sh"
+      command: ["./scripts/audit-shell.sh"]   # or a shell string: command: "./scripts/audit-shell.sh"
       timeout: 10                             # seconds; default 30
       tools: ["shell"]                         # glob match on tool name
       paths: ["src/**/*.go"]                  # glob match on relevant paths
@@ -240,9 +241,9 @@ hooks:
   on_tool_call:
     - name: deny-rm-rf
       tools: ["shell"]
-      shell: |
+      command: |
         # Read envelope, check the command, optionally block
-        jq -e '.data.args.command | test("^rm -rf|^sudo")' \
+        jq -e '.data.args.command | test("^rm -rf|^sudo")' >/dev/null \
           && echo '{"action":"block","message":"Destructive command blocked"}' \
           || echo '{"action":"continue"}'
 ```
@@ -258,7 +259,7 @@ hooks:
       tools: ["edit", "write", "delete"]
       paths: ["**/*.go"]
       min_changed_files: 1
-      shell: |
+      command: |
         status=success
         append_context=false
         out=$(golangci-lint run ./... 2>&1) || { status=failed; append_context=true; }
@@ -285,10 +286,11 @@ hooks:
   on_before_tool_result_append:
     - name: redact-keys
       tools: ["shell", "web_fetch", "read"]
-      shell: |
-        envelope=$(cat)
-        redacted=$(jq '.data.output |= (gsub("sk-[A-Za-z0-9_-]{20,}"; "sk-REDACTED"))' <<<"$envelope")
-        echo "{\"action\":\"modify\",\"data\": $(jq '.data' <<<"$redacted")}"
+      command: |
+        jq '.data
+          | {display_result, context_result}
+          | map_values(gsub("sk-[A-Za-z0-9_-]{20,}"; "sk-REDACTED"))
+          | {action: "modify", data: .}'
 ```
 
 ### 5. Forward task completions to CI (observer)
@@ -297,7 +299,7 @@ hooks:
 hooks:
   on_task_complete:
     - name: ci-on-task-complete
-      shell: |
+      command: |
         envelope=$(cat)
         jq -n \
           --arg id "$(jq -r '.data.task_id' <<<"$envelope")" \
@@ -314,11 +316,11 @@ Every settled attempt persisted during an active run triggers the webhook (deliv
 
 ## Debugging hooks
 
-Set `CHORD_HOOK_DEBUG=1` before launching Chord: every hook invocation will be logged with input, output, exit code, and duration. See [Environment variables](./environment.md#development-and-debugging).
+Each hook run is logged as `hook execution [...]` with the point, hook name, status, action, and duration; executed runs are logged at debug level, failures and timeouts as warnings. Set `CHORD_HOOK_DEBUG=1` to also log hooks skipped by their filters. See [Environment variables](./environment.md#development-and-debugging).
 
 When a hook misbehaves:
 
-1. Check `chord.log` for `hook execution status=failed/timed_out`.
+1. Search `chord.log` for `hook execution` lines with `status failed` or `status timed_out`.
 2. Run the command manually with the same envelope on stdin to reproduce.
 3. Verify the JSON output is valid (`echo "$out" | jq .`).
 

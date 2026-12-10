@@ -53,7 +53,7 @@ JetBrains IDE 从 `~/.jetbrains/acp.json` 读同一个 `agent_servers` 条目。
 
 ## 当前限制
 
-- **确认弹窗还没接过来。** 工具需要你授权时，Chord 等的是自己的确认超时，而不是问客户端，超时后该调用以未确认失败。在 ACP 的权限请求接通之前，只用读操作的提示词最稳，或者在 `config.yaml` 里写权限规则，让想放行的工具不再询问。
+- **确认请求不会发给客户端。** 工具需要你授权时，没有客户端能回答。配置正数的 [`confirm_timeout`](./configuration_CN.md#配置字段速查表) 后，调用会在超时后以未确认失败；默认值 `0` 会一直等待，这一轮会卡住，直到你取消。只用读操作的提示词最稳；否则写权限规则让想放行的工具不再询问，或设置 [`confirm_ask_policy: deny`](./configuration_CN.md#无人值守权限处理) 立即拒绝询问。
 - 不提供 ACP 提问、mode 和 session config option；`question` 工具在 ACP 下会直接报错，不会去等一个客户端看不到也无法回答的问题。`session/list`、`session/resume`、`session/load` 都未实现，进程重启后也不会恢复 ACP 会话；`session/close` 已实现，但关掉的会话不能再打开。
 - `session/new` 里带的 MCP server 和额外目录会被忽略：Chord 只用自己的配置决定 MCP server 和工作区根目录，客户端发来的内容会记进日志。
 - 不使用客户端的文件与终端方法（`fs/read_text_file`、`fs/write_text_file`、`terminal/*`）：读写文件、跑 `shell`、连 MCP server 都由 Chord 自己做。

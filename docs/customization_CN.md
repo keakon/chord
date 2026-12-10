@@ -141,7 +141,7 @@ paths:
 时的发现顺序和解析器，只是把无效文件和被遮蔽的同名文件也各留一行，而不
 是静默跳过。加 `--json` 可输出机器可读报告。
 
-每行有四个独立维度：
+每行有五个独立维度：
 
 - `integrity`：`passed` 表示运行时会保留该文件；`failed` 表示会被跳过
  （YAML 写坏了、缺 `name`/`description`、文件读不出）。
@@ -160,7 +160,7 @@ agent 的规则，所以 worker 的行是角色自身基线，而不是 worker �
 限。带外部 backend 的角色不用 Chord 本地技能目录，其行报 `not_applicable`，
 不给可见性结论。角色名不存在时直接失败，而不是当成空规则集。
 
-除这四个维度外，每行还报告模型实际会收到什么：按名加载该 skill 时的
+除这五个维度外，每行还报告模型实际会收到什么：按名加载该 skill 时的
 `allow`/`ask`/`deny`、`Available Skills` 块里保留了什么（描述、缩短的描述、
 只有名字，或什么都没有）、模型能否自行加载、条件 `paths` 的状态、描述原始及
 实际渲染的大小，以及三档分开的体积——`SKILL.md` 源文件、解析正文、空参数下
@@ -191,7 +191,7 @@ hooks:
       command: ["osascript", "-e", "display notification \"Chord 已空闲\" with title \"Chord\""]
 ```
 
-完整 14 个触发点列表、JSON envelope 协议、sync / automation / observer 三类差异及更多示例，见专门的 [Hooks](./hooks_CN.md) 页面。
+完整 16 个触发点列表、JSON envelope 协议、sync / automation / observer 三类差异及更多示例，见专门的 [Hooks](./hooks_CN.md) 页面。
 
 ## LSP
 

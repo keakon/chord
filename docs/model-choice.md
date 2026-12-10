@@ -8,7 +8,7 @@ Start with the balanced tier for everyday development and the reliability-first 
 
 ## Supported accounts and APIs
 
-Chord's native main agent and subagents connect with API keys or Codex OAuth (`chord auth codex`). [Claude Code](./external-agents.md) can also run as an external subagent using its own CLI authentication. The main agent still needs an API or Codex connection.
+Chord's native main agent and subagents connect with API keys or Codex OAuth (`chord auth codex`). [Claude Code and Google Antigravity CLI](./external-agents.md) can also run as external subagents, each using its own CLI authentication. The main agent still needs an API or Codex connection.
 
 | You already have | In Chord? |
 | --- | --- |

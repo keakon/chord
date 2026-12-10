@@ -28,7 +28,7 @@
 
 ## Service tier
 
-可通过 `/tier standard|fast|ultrafast|slow` 切换的请求档位，用来让当前 provider/model 使用最接近的低延迟 / 成本模式。除 `standard` 外，Chord 会把任何显式选择的 tier 写入端点的 service-tier 字段。OpenAI 会在 Responses 和 Chat Completions 上把 `fast` 发送为 `fast`、`slow` 发送为 `flex`、`ultrafast` 发送为 `ultrafast`；原生 Google Gemini 会把 `fast` 发送为 `priority`、`slow` 发送为 `flex`；自定义网关则原样保留显式值。`standard` 不发送 service-tier 提示。provider 可能接受或拒绝它不支持的值，Chord 会把 provider 返回的错误呈现出来。OpenAI 的 [Ultrafast 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)说明了 Responses 请求中的 `service_tier: "ultrafast"` 用法。Anthropic 会把 `fast` 映射到 `speed` / service-tier 控制，而 `slow` 和 `ultrafast` 暂不支持；Gemini 则按自身的路由 / thinking 控制做最接近的适配。只有当模型或 provider 在 `supported_service_tiers` 中声明 `ultrafast` 时，它才会出现在补全和循环选择器中；用户仍可手动设置，且它不属于任何 preset 默认值。这个档位只是请求提示，不保证一定生效；provider 仍可能在负载或模型限制下回退。费用按当前 provider/model 对所请求档位的配置价格计算；如果 provider 对不同档位单独收费，可用 `cost.service_tier_multipliers` 建模档位价格倍率，包括可选的 `ultrafast` 倍率。未知档位使用基础价格，不套用 tier 倍率。
+可通过 `/tier standard|fast|ultrafast|slow` 切换的请求档位，用来向当前 provider/model 请求对应的延迟 / 成本模式。除 `standard` 外，Chord 会把任何显式选择的 tier 写入端点的 service-tier 字段。OpenAI 会在 Responses 和 Chat Completions 上把 `fast` 发送为 `fast`、`slow` 发送为 `flex`、`ultrafast` 发送为 `ultrafast`；原生 Google Gemini 会把 `fast` 发送为 `priority`、`slow` 发送为 `flex`，Gemini 兼容网关则原样收到 tier；Anthropic Messages 请求把 tier 原样写入 `speed` 字段，`fast` 还会附加 fast-mode beta header。`standard` 不发送 service-tier 提示。provider 可能接受或拒绝它不支持的值，Chord 会把 provider 返回的错误呈现出来。OpenAI 的 [Ultrafast 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)说明了 Responses 请求中的 `service_tier: "ultrafast"` 用法。只有当模型或 provider 在 `supported_service_tiers` 中声明 `ultrafast` 时，它才会出现在补全和循环选择器中；用户仍可手动设置，且它不属于任何 preset 默认值。这个档位只是请求提示，不保证一定生效；provider 仍可能在负载或模型限制下回退。费用按当前 provider/model 对所请求档位的配置价格计算；如果 provider 对不同档位单独收费，可用 `cost.service_tier_multipliers` 建模档位价格倍率，包括可选的 `ultrafast` 倍率。未知档位使用基础价格，不套用 tier 倍率。
 
 ## Loop mode
 
@@ -108,7 +108,7 @@ Chord 可能在模型响应仍在流式传输时提前运行少量安全的只�
 
 ## Project key
 
-Chord 从项目根路径计算出的稳定、清洗后标识（如 `~/projects/chord` 的 key 为 `HOME-projects-chord`），用作 sessions、运行时缓存与 exports 的命名空间；git 仓库的每个 checkout 都解析到同一个 key。两个不同路径清洗后冲突时，Chord 追加 8 字符指纹消歧。详见 [目录与路径：`<project-key>`](./paths_CN.md#project-key-是什么)。
+Chord 从项目根路径计算出的稳定、清洗后标识（如 `~/projects/chord` 的 key 为 `HOME-projects-chord`），sessions 与 exports 以它为命名空间，git 仓库的每个 checkout 都解析到同一个 key；运行时缓存则按 checkout 区分。两个不同路径清洗后冲突时，Chord 追加 8 字符指纹消歧。详见 [目录与路径：`<project-key>`](./paths_CN.md#project-key-是什么)。
 
 ## Permission action（权限决策）
 

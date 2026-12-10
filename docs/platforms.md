@@ -142,6 +142,7 @@ Most "this works on macOS but not on my Linux box" reports really come down to t
 - **Ghostty** (cross-platform): image preview, terminal notifications (tries OSC 777)
 - **WezTerm** (cross-platform): image preview, terminal notifications (tries OSC 777), clipboard image paste
 - **kitty** (Linux/macOS): image preview, terminal notifications
+- **Windows Terminal**: fine as a general TUI host; image protocols and notifications depend on its version and the host chain
 - **macOS Terminal.app** works for basic TUI use, but it does **not** reliably deliver modified `Enter` keys (for example `Shift+Enter`). Use `Ctrl+J` for newline in the composer, or switch to iTerm2 / Ghostty / WezTerm for full key behavior.
 
 Key disambiguation note: in terminal multiplexers like `tmux` / `zellij`, modified keys such as `Shift+Enter` can be lost or rewritten unless the host chain is configured for extended keys. When in doubt, use `Ctrl+J` for newline (it works everywhere).
@@ -167,7 +168,7 @@ WSL behaves like Linux for the most part:
 - `prevent_sleep` only affects available Linux services; Windows host power settings remain separate.
 - `ime_switch_target` typically goes through Windows interop (`im-select.exe`).
 - Pyright venv auto-discovery uses **Linux** venvs (`.venv/bin/python` etc.) inside WSL; Windows-style `Scripts\python.exe` venvs are intentionally not selected.
-- Terminal capabilities depend on the Windows terminal hosting WSL (Windows Terminal, WezTerm, Ghostty).
+- Terminal capabilities depend on the Windows terminal hosting WSL (Windows Terminal, WezTerm).
 
 ## Reporting platform-specific issues
 
@@ -178,7 +179,7 @@ When reporting a bug that you suspect is platform-related, include:
 - Whether you are inside `tmux` / `screen` / WSL
 - A diagnostics bundle (`Ctrl+G`)
 
-See [Troubleshooting: When to check logs](./troubleshooting.md#when-to-check-logs) for log location and bundle layout.
+See [Troubleshooting: When to check logs](./troubleshooting.md#when-to-check-logs) for the log location and [Exporting memory and runtime diagnostics](./troubleshooting.md#exporting-memory-and-runtime-diagnostics) for the bundle layout.
 
 ## Related
 

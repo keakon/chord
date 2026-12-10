@@ -18,7 +18,7 @@ Chord provides two complementary tools for editing files, optimized for differen
 | **Scope** | Multiple files per call: add, update, delete, move | One existing file per call |
 | **Position control** | Context lines + optional header anchors | Exact string matching |
 | **Multi-occurrence** | N/A (context-driven) | `replace_all` parameter |
-| **Typical models** | gpt-5.5, gpt-5.3-codex, codex-auto-review | Claude, Qwen, GLM, MiniMax, DeepSeek, Gemini |
+| **Typical models** | gpt-6.2-astra, gpt-6.2-sol, codex-auto-review | Claude, Qwen, GLM, MiniMax, DeepSeek, Gemini |
 
 ## Tool Selection
 
@@ -27,7 +27,7 @@ Chord automatically selects the appropriate tool based on the active model:
 - **gpt-5 and later gpt major families (gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-codex, any `gpt-5.*` name, and later majors like gpt-6.2-astra) and `codex-auto-review`** → `apply_patch` (Codex envelope)
 - **All other models** (gpt-3.5, gpt-4/4o, gpt-oss-*, o-series, Claude, Qwen, GLM, DeepSeek, Gemini, …) → `edit` (old_string/new_string)
 
-The gpt-4/4o, gpt-3.5, and o-series families are **not** patch native: the `apply_patch` tool did not exist when they were trained (it was introduced with GPT-5 in August 2025), and measured results are negative or untrained. Every gpt family from gpt-5 onward defaults to the patch tool surface, matching the Codex model catalog; this includes later majors such as gpt-6.2-astra, since `apply_patch` is first-party Codex training data that stays in OpenAI training across generations. A model that does not carry the patch signal can be opted out with `compat.apply_patch.enabled: false`.
+The gpt-4/4o, gpt-3.5, and o-series families are **not** patch native, so they use `edit`. Every gpt family from gpt-5 onward, including later majors such as gpt-6.2-astra, defaults to the patch tool surface, matching the Codex model catalog. A model that does not carry the patch signal can be opted out with `compat.apply_patch.enabled: false`.
 
 When a patch-native model keeps `apply_patch`, Chord also hides `write` and `delete`: the envelope subsumes them (`*** Add File:` creates, `*** Delete File:` removes), matching the native Codex CLI surface those models are trained on. Fallback pairings keep `write`/`delete`: a non-patch-native model that only got `apply_patch` because `edit` is disabled still sees them, and a patch-native model downgraded to `edit` needs `write` to create files at all.
 
@@ -290,7 +290,7 @@ Both tools work well. Choose based on model training:
 
 Both tools share the **file permission family** (path-based authorization). A single approval for a path applies to both editing tools.
 
-In permission rules and hook filters, the formal names are `edit` and `apply_patch`. `patch` is accepted as a legacy alias for `apply_patch`, so existing configurations keep working.
+In permission rules and hook filters, the formal names are `edit` and `apply_patch`. `patch` is also accepted as a name for `apply_patch`.
 
 ### Permission Configuration
 

@@ -25,6 +25,7 @@ While `write` and `edit` arguments arrive, their TUI cards show the path once th
 | `edit` | Replace exact text in one existing file. |
 | `apply_patch` | Apply a Codex-style patch envelope (`*** Begin Patch`): add, update, delete, or move files. Independent file groups may succeed partially; check applied changes before retrying. |
 | `delete` | Remove whole files. |
+| `present` | Present final deliverables (reports, images, web pages) as a card you can preview and open. See [File delivery and preview](./usage.md#file-delivery-and-preview-present). |
 | `view_image` | Load a local PNG/JPEG/WebP/GIF/BMP/TIFF image into context, normalized to PNG or JPEG and scaled down to 2000px on the longest edge (animated WebP/GIF/TIFF use their first frame; HEIC/HEIF/AVIF/SVG are rejected); available only when the active model pool's first model supports image input. Uses the same local-path permission handling as `read`. |
 | `generate_image` | Generate or edit images with a configured image model pool. Reference images require `read` permission; an optional `output_path` requires `write` permission. See [Image generation and editing](./image-generation.md). |
 
@@ -104,6 +105,8 @@ These tools control agent workflows rather than local side effects, and YOLO doe
 | `complete` | SubAgent-side: complete the current delegated task with a summary. A non-empty `blocked_reason` ends it as failed. |
 | `escalate` | SubAgent-side: ask the owner for help (`kind: needs_repair`) without ending the task, or report a dead end (`kind: blocked`), which fails it. |
 | `notify` | Send a non-blocking update to the owner or a specific delegated worker. A targeted message resumes a worker that already finished or failed, with its own transcript; a cancelled task is not resumable. See the message forms below. |
+| `workflow` | Start, check, cancel, or save a declarative workflow run. Available only when workflows are enabled; see [Declarative workflows](./configuration.md#declarative-workflows). |
+| `compact_context` | Ask Chord to save a checkpoint and compact the conversation history. See [Context compaction](./context-management.md#context-compaction). |
 
 ### Delegation and concurrency
 

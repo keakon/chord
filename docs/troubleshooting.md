@@ -82,7 +82,7 @@ curl -I https://api.openai.com/v1
 
 ### OpenAI-compatible 400s and timeouts
 
-Set `trust_http_400: true` for endpoints that follow official API error semantics: Chord then treats HTTP 400 as a terminal request error. For retryable errors, an explicitly configured `retry_backoff` or `retry_delay_ms` controls the target's retry wait; otherwise, Chord honors the `Retry-After` header up to `retry_after_max_s` (default 3600 seconds for third-party providers, 86400 for `preset: codex`). In a model pool, another target with an earlier retry time can be tried first. For aggregating or proxy gateways that may wrap upstream failures as HTTP 400, set `trust_http_400: false` or omit the field so unknown 400s can use the normal retry and fallback path.
+Set `trust_http_400: true` for endpoints that follow official API error semantics: Chord then treats HTTP 400 as a terminal request error. For retryable errors, an explicitly configured `retry_backoff` or `retry_delay_ms` controls the target's retry wait; otherwise, Chord honors the `Retry-After` header up to `retry_after_max_s` (default 86400 seconds for `preset: codex`, 3600 for every other provider). In a model pool, another target with an earlier retry time can be tried first. For aggregating or proxy gateways that may wrap upstream failures as HTTP 400, set `trust_http_400: false` or omit the field so unknown 400s can use the normal retry and fallback path.
 
 For model-pool failures, cancellation, shutdown, unknown external outcomes,
 and confirmed request-shape or permission errors stop the pool. A target-only
@@ -90,13 +90,7 @@ compatibility failure skips that target; temporary 429, 5xx, capacity, and
 connection failures try other eligible targets. HTTP 5xx remains temporary
 even when the gateway body says `invalid_request_error` or `model_not_found`.
 
-If every dump still has the same `provider/model`, the second model was not
-part of the agent's effective model pool or was skipped before dispatch. Check
-the agent's `models`/`model_pools` selection and pool order. A provider
-`models` definition alone does not add every model to the active pool.
-When several targets are configured, the error panel records each failure that
-reaches retry reporting; a model that is cooling, skipped at provider scope,
-or never in the effective pool does not produce a second wire error.
+If every dump still has the same `provider/model`, see [A 5xx response does not try the fallback model](#a-5xx-response-does-not-try-the-fallback-model).
 
 If requests remain in `connecting` and then retry, test the endpoint directly, check proxy settings, and inspect the error panel. Chord applies a connection timeout so one unavailable key or gateway does not wait indefinitely.
 
@@ -304,7 +298,7 @@ If `--continue` or `--resume` does not appear to work as expected:
 - try explicitly using `--resume <session-id>`
 - check whether restore is only slow rather than actually lost
 
-Chord automatically repairs incomplete turns caused by an interrupted process before resuming. If restored model/provider state or conversation order looks wrong, export a diagnostics bundle from a current build and include the session ID.
+Chord automatically repairs incomplete turns caused by an interrupted process before resuming. If restored model/provider state or conversation order looks wrong, export a diagnostics bundle and include the session ID.
 
 For a tool whose result was never saved, the repaired card shows one of two markers:
 
@@ -344,7 +338,7 @@ An `escalate` request is a local coordination event, not a long-running network 
 
 If a resumed session is still stuck:
 
-1. restart with `--resume <session-id>` using the current Chord version;
+1. restart with `--resume <session-id>`;
 2. use the stable `task_id`, not the previous runtime `agent_id`, when retrying or targeting the delegated task;
 3. do not manually edit `agents/*.jsonl`, `subagents/tasks.json`, or mailbox files;
 4. with `log_level: debug`, inspect `chord.log` for `startup watchdog retrying wake`, `SubAgent failed`, or `removed orphan tool messages`.
@@ -404,7 +398,7 @@ If the outer launcher only shows:
 Error: program was killed: program experienced a panic
 ```
 
-and the session must be resumed with `--resume`, first inspect the end of `~/.local/state/chord/logs/chord.log` for the Go panic stack. `main.jsonl` usually does not contain this panic text because the failure happened in the TUI render path, not as a persisted conversation message.
+and the session must be resumed with `--resume`, first inspect the end of `chord.log` (see [When to check logs](#when-to-check-logs)) for the Go panic stack. `main.jsonl` usually does not contain this panic text because the failure happened in the TUI render path, not as a persisted conversation message.
 
 If the stack contains these frames, treat it as a TUI markdown/ANSI rendering issue first instead of blaming the model or the last tool result directly:
 
@@ -518,7 +512,7 @@ Note: loop mode changes neither automatic compaction nor request-level context r
 What to check:
 
 1. This is normal behavior for context reduction: stale tool output is trimmed from each LLM request prompt, but **never modifies** session files on disk.
-2. If you frequently need to revisit earlier read/search results, raise `read_like_age_turns` and `read_like_output_bytes`.
+2. A `read` output that is still current is never trimmed. `read_like_age_turns` and `read_like_output_bytes` only affect other read-like output such as `grep` / `glob`; a read marked stale or superseded needs a fresh read.
 3. If build/test logs remain important context, raise `shell_success_bytes`.
 4. For more conservative trimming behavior, raise all `*_age_turns` and `*_bytes` values.
 

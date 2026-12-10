@@ -25,6 +25,7 @@
 | `edit` | 在现有文件中替换精确文本。 |
 | `apply_patch` | 应用 Codex 风格补丁（`*** Begin Patch`）：新增、更新、删除或移动文件。独立文件组可能部分成功；重试前先检查已应用的修改。 |
 | `delete` | 删除整个文件。 |
+| `present` | 把最终交付物（报告、图片、网页等）展示为可预览、可打开的卡片，见[文件交付与预览](./usage_CN.md#文件交付与预览present)。 |
 | `view_image` | 加载本地 PNG/JPEG/WebP/GIF/BMP/TIFF 图片进上下文，统一归一化为 PNG 或 JPEG，长边超过 2000px 时缩小（动画 WebP/GIF/TIFF 取首帧；HEIC/HEIF/AVIF/SVG 会被拒绝）；仅在生效模型池的第一个模型支持图片输入时可用。本地路径权限处理与 `read` 相同。 |
 | `generate_image` | 使用配置的图片模型池生成或编辑图片。参考图需要 `read` 权限，可选的 `output_path` 需要 `write` 权限。详见[图片生成与编辑](./image-generation_CN.md)。 |
 
@@ -102,6 +103,8 @@ Shell 和后台输出超过 16 KiB 时，结果会显示简短预览及日志文
 | `complete` | SubAgent 侧：携带摘要完成当前委派任务；`blocked_reason` 非空时以失败收口。 |
 | `escalate` | SubAgent 侧：用 `kind: needs_repair` 向 owner 求助但不结束任务；用 `kind: blocked` 报告走不通，任务以失败收口。 |
 | `notify` | 向上级代理或指定子代理发送非阻塞通知。定向消息可唤醒已完成或已失败的子代理，并保留它自己的会话历史；已取消的任务不可恢复。具体参数见下方。 |
+| `workflow` | 启动、查看、取消或保存声明式工作流运行；仅在开启工作流后可用，见[声明式工作流](./configuration_CN.md#声明式工作流)。 |
+| `compact_context` | 请求 Chord 保存 checkpoint 并压缩会话历史，见[上下文压缩](./context-management_CN.md#上下文压缩compaction)。 |
 
 ### 委派与并发
 

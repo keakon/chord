@@ -119,7 +119,7 @@ when one exists (`openai_visible` on Chat Completions, `anthropic_unsigned` on
 verified Messages-compatible endpoints); otherwise it is dropped rather than
 pasted into assistant content. Completed tool calls and their results stay
 structured, and that is the part which must survive a provider switch. See
-[What crosses a fallback pool](#what-crosses-a-fallback-pool) and [Reasoning continuity across protocols](./model-configs.md#reasoning-continuity-across-protocols).
+[Reasoning continuity across protocols](./model-configs.md#reasoning-continuity-across-protocols).
 
 ## Cost and behavior notes
 

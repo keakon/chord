@@ -177,7 +177,7 @@ It reuses the runtime discovery order and parser, but keeps invalid and
 shadowed files as their own rows instead of skipping them silently. Add
 `--json` for a machine-readable report.
 
-Each row carries four independent dimensions:
+Each row carries five independent dimensions:
 
 - `integrity`: `passed` means the runtime keeps the file; `failed` means it
   is skipped (bad YAML, missing `name`/`description`, unreadable file).
@@ -199,7 +199,7 @@ not use Chord's local skill catalog, so its rows report `not_applicable`
 instead of a visibility verdict. An unknown role name fails instead of
 reporting an empty ruleset.
 
-Beyond the four dimensions, each row reports what the model would receive:
+Beyond the five dimensions, each row reports what the model would receive:
 the `allow`/`ask`/`deny` action for a call that loads the skill by name, what
 the `Available Skills` block keeps (the description, a shortened description,
 only the name, or nothing), whether the model may load the skill on its own,
@@ -238,7 +238,7 @@ hooks:
       command: ["osascript", "-e", "display notification \"Chord is idle\" with title \"Chord\""]
 ```
 
-For the full list of trigger points (14 in total), the JSON envelope contract, sync vs automation vs observer categories, and richer examples, see the dedicated [Hooks](./hooks.md) page.
+For the full list of trigger points (16 in total), the JSON envelope contract, sync vs automation vs observer categories, and richer examples, see the dedicated [Hooks](./hooks.md) page.
 
 ## LSP
 

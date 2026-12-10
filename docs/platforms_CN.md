@@ -168,7 +168,7 @@ WSL 大致表现得像 Linux：
 - `prevent_sleep` 只影响可用的 Linux 服务，宿主 Windows 的电源设置需单独管理。
 - `ime_switch_target` 通常通过 Windows interop 调 `im-select.exe`。
 - Pyright venv 自动探测在 WSL 内使用 **Linux** venv（`.venv/bin/python` 等）；Windows 风格 `Scripts\python.exe` venv 不会被选。
-- 终端能力取决于宿主 Windows 上跑的终端（Windows Terminal、WezTerm、Ghostty 等）。
+- 终端能力取决于宿主 Windows 上跑的终端（Windows Terminal、WezTerm 等）。
 
 ## 报告平台相关问题
 
@@ -179,7 +179,7 @@ WSL 大致表现得像 Linux：
 - 是否在 `tmux` / `screen` / WSL 内
 - 一份诊断包（`Ctrl+G`）
 
-日志位置和包结构见 [常见问题排查：何时检查日志](./troubleshooting_CN.md#何时检查日志)。
+日志位置见 [常见问题排查：何时检查日志](./troubleshooting_CN.md#何时检查日志)，诊断包结构见[导出内存与运行日志诊断](./troubleshooting_CN.md#导出内存与运行日志诊断)。
 
 ## 相关
 

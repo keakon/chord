@@ -43,7 +43,7 @@ Undo keeps at most 64 edits within an 8 MiB budget, including attachment bytes. 
 | `q`                | Press twice within ~2s to quit                  |
 | `Ctrl+C`           | Press twice within ~2s to quit; inside an overlay or dialog it performs the same back, close, or cancel action as `Esc` |
 | `?`                | Toggle the in-app help / cheatsheet overlay     |
-| `Esc`              | (when agent is running) Cancel the current turn |
+| `Esc`              | (when agent is running) Cancel the current turn; in loop mode the first press leaves loop mode and a second press cancels the turn |
 | `Shift+Tab` | Cycle the focused agent view without changing the role. |
 
 `Shift+Tab` cycles agent views in both Insert and Normal modes. `Tab` changes the role in the main agent view. In Insert mode, slash-command completion and an open `@`-mention picker take precedence; when the mention picker has no candidates, Tab closes it. `Ctrl+X` stops the active turn and running subagents, leaves loop mode, and keeps the unsent draft.
@@ -68,7 +68,7 @@ Undo keeps at most 64 edits within an 8 MiB budget, including attachment bytes. 
 | `)` / `(`                 | Jump to the next / previous assistant message card                                    |
 | `]` / `[`                 | Jump to the next / previous message card of the same type as the current card          |
 | `o` / `Enter` / `Space`   | Toggle collapse / expand on the current card; on an image card, open the image                                                        |
-| `e`                       | Edit the focused user message; forks only when that message is not the transcript tail |
+| `ee`                      | Edit the focused user message (two-key sequence); forks only when that message is not the transcript tail |
 
 The structural jumps (`}`, `)`, `]` and their counterparts) accept a count prefix, so `3}` moves three user cards forward and `2(` moves two assistant cards backward. Each jump skips all other card types and never lands on error cards; when no matching card exists in that direction the view stays put. `]` / `[` use the focused card's type as the template, or the card at the top of the viewport when nothing is focused.
 
@@ -115,7 +115,7 @@ Search also covers older regions of lazily loaded large sessions. Chord loads a 
 
 ### Note on `Ctrl+O` and MCP
 
-`Ctrl+O` opens the MCP server selector in both Insert and Normal mode. You can open it while the agent is running to inspect server status and toggle manual servers; changes made during a running turn apply to the next model request. Only servers configured with `manual: true` can be toggled; auto-start servers are always read-only in the selector.
+`Ctrl+O` opens the MCP server selector in both Insert and Normal mode. You can open it while the agent is running to inspect server status and toggle manual servers; changes made during a running turn apply to the next model request. Only servers configured with `manual: true` can be enabled or disabled; sign-in and reconnect actions in the details view work for every server.
 
 ### Mouse text selection
 
@@ -178,7 +178,7 @@ keymap:
   scroll_down: ["down"]        # arrow keys for line scrolling only
   scroll_up: ["up"]
   quit: ["Q"]                  # require shift for quit
-  switch_model: ["ctrl+t"]     # choose a different key if you prefer
+  switch_model: ["f2"]         # choose a key with no default binding
 ```
 
 ### Disable a shortcut and inherit settings
@@ -269,7 +269,7 @@ Action names here are the names used in `config.yaml` (for `keymap:`).
 | `prev_assistant_block`     | `["("]`                          |
 | `next_same_type_block`     | `["]"]`                          |
 | `prev_same_type_block`     | `["["]`                          |
-| `toggle_collapse`          | `["o", "enter", " ", "space"]`   |
+| `toggle_collapse`          | `["o", "enter", "space"]`        |
 | `fork_session`             | `["e"]`                          |
 | `directory`                | `["ctrl+t"]`                     |
 | `usage_stats`              | `["$"]`                          |

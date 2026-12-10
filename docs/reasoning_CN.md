@@ -98,8 +98,7 @@ API 模型名、后端却不是 DeepSeek 时，用 `compat.reasoning_continuity.
 可移植的可见 reasoning 只在目标有结构化承载字段时才转换（Chat Completions
 的 `openai_visible`、经验证的 Messages 兼容端点的 `anthropic_unsigned`）；
 没有承载字段就直接丢弃，不会把思考塞进正文。已完成的工具调用及其结果始终
-保持结构化，这是切换 provider 时必须保住的上下文。详见本页[跨 provider 回退时保留什么](#跨-provider-回退时保留什么)与
-[跨协议的 reasoning 连续性](./model-configs_CN.md#跨协议的-reasoning-连续性)。
+保持结构化，这是切换 provider 时必须保住的上下文。详见[跨协议的 reasoning 连续性](./model-configs_CN.md#跨协议的-reasoning-连续性)。
 
 ## 计费与行为提示
 

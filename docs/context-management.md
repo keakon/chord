@@ -28,7 +28,7 @@ Start with the defaults for most sessions. For everyday use, remember:
 | Aspect | Context compaction | Context reduction |
 |--------|-----------|-----------|
 | What it does | Archives old messages and replaces them with a checkpoint | Applies deterministic rules to trim stale tool output from the current request |
-| Writes to disk | ✅ Rewrites session files | ❌ Conversation unchanged (archives dropped payloads) |
+| Writes to disk | ✅ Rewrites session files | ❌ Conversation unchanged (best-effort archive of dropped payloads) |
 | Uses an LLM | Model-driven checkpoints use the active model's structured arguments. Summary generation uses a configurable model pool. | ❌ (heuristic rules only) |
 | When it fires | Model requests a checkpoint / usage threshold is reached before the next main-model request / manual `/compact` / error recovery | Before every LLM request |
 | Typical latency | Summary generation takes seconds to tens of seconds | Milliseconds (in-memory rule matching) |
@@ -72,7 +72,7 @@ Summary generation uses the current agent's model pool by default. To use a dedi
 
 The compacted summary is called a checkpoint. It preserves goals, key progress, and session constraints, with an index of history archives. Read the corresponding `history-N.md` when you need the original wording.
 
-- Continuation compaction tries to preserve recent complete turns, up to the latest six, within about 5% of the context window. If a turn is too large, it keeps a safe suffix without splitting tool calls from their results. An explicit `archival` profile does not keep this raw tail; model-driven checkpoints keep a smaller tool-observation window instead (next bullet).
+- Continuation compaction tries to preserve recent complete turns, up to the latest six, within about 5% of the context window (at most about 16K tokens). If a turn is too large, it keeps a safe suffix without splitting tool calls from their results. An explicit `archival` profile does not keep this raw tail; model-driven checkpoints keep a smaller tool-observation window instead (next bullet).
 - The checkpoint also retains recent archived user messages verbatim within `retain_recent_tokens`, whose default budget is 4096 estimated tokens; a retained message that exactly repeats the current request is rendered once. The section introduces the quotes as historical context, not new instructions: `## Current User Request` stays authoritative, and a quote can contain more text than a truncated request excerpt. Retained user messages are carried into the next checkpoint as well when the same session compacts again, so pinned instructions follow the conversation instead of surviving a single reset. Interrupted replies or relevant assistant text preceding model-driven compaction can be retained for the exchange that produced the checkpoint.
 - A model-driven checkpoint keeps a bounded recent tool-observation window while the continuation still has visible work: queued user input, open todos, running SubAgents, unfinished background jobs, or recent pressure evidence. The window is the newest one or two complete tool batches, up to about 2048 estimated tokens; successful results keep their bodies, a batch too large to fit keeps only its call arguments plus an elision marker, and older batches stay in the archive. Failed tool batches are re-attached regardless of active work, within their own bound, so the continuation can act on a failure it still has to fix.
 - Session constraints carry forward. When capacity is exceeded, the earliest and most recent entries take priority. Superseded constraints are marked when newer instructions replace them.
@@ -91,7 +91,7 @@ Verbatim retention is bounded, and summaries can miss details. Put important req
 | `profile` | string | `auto` | Compaction strategy. Usually unnecessary. |
 | `reminder` | float | `0` (derived) | Context-pressure reminder line as a usage ratio. `0` (the default) derives the line as `min(0.60, threshold × 0.90)`; a fraction in `(0,1]` sets it explicitly; `-1` disables the pressure reminder while keeping automatic compaction on (per model as well). A reminder below the threshold fires when usage reaches it (`min(reminder, threshold)` — whichever line comes first); one at or above the threshold does not fire separately, because usage only reaches it on requests that already crossed the threshold, which carry the upper-threshold notice instead. `threshold: 0` disables both. Any other value (negative, above `1`, or NaN/±Inf) is rejected with a warning and falls back to the derived default. |
 | `model_driven` | bool | `true` | Give the model `compact_context` to request an early checkpoint. Requests with insufficient savings are skipped. Pressure notices follow `threshold` and `reminder`. Set `model_driven: false` for runtime-managed compaction at the configured threshold, with the tool and its pressure notices disabled. |
-| `retain_recent_tokens` | int | `4096` (built-in) | Estimated-token budget for the newest real user messages kept verbatim inside every compaction checkpoint (see [Retained recent messages](#retained-recent-messages)); `0` or omitted uses the built-in default. There is no disable value: `0` is not "off", so set a small positive value to shrink the retained window. Only the message text counts toward the budget, and messages carried from the previous checkpoint consume the same budget. Set it higher to keep more of the latest turns across a compaction, or lower to reclaim more context; the retained section never replaces the summary — it pins the newest instruction boundary verbatim (an exact repeat of the current request is rendered once). |
+| `retain_recent_tokens` | int | `4096` (built-in) | Estimated-token budget for the newest real user messages kept verbatim inside every compaction checkpoint (see [Retained recent messages](#retained-recent-messages)); `0` or omitted uses the built-in default. There is no disable value: `0` is not "off", so set a small positive value to shrink the retained window. Only the message text counts toward the budget, and messages carried from the previous checkpoint consume the same budget. Set it higher to keep more of the latest turns across a compaction (at most the four newest user messages), or lower to reclaim more context; the retained section never replaces the summary — it pins the newest instruction boundary verbatim (an exact repeat of the current request is rendered once). |
 
 Per-model overrides live on the model definition (`ModelConfig.compaction`,
 with `threshold` and `reminder` subfields), so `model_templates` can share them
@@ -470,13 +470,14 @@ selected models have smaller input budgets or split input/output limits.
 Before each LLM request, Chord applies deterministic rules to inspect tool
 results and trim large, stale output. **This only affects the current request
 prompt; it never rewrites the conversation stored on disk.** Decisions use tool
-type, actual main-model request batches, size, and local validity state. Context
-usage affects durable compaction only and cannot change the reduction surface.
+type, actual main-model request batches, size, and local validity state. When a
+session lacks persisted batch metadata, age falls back to an estimate from the
+greater of the later assistant-response and user-message counts. Context usage affects durable
+compaction only and cannot change the reduction surface.
 
-**Every lossy summary leaves a recovery address.** When reduction summarizes a
-payload larger than 2000 bytes, it first writes the full output to the session's `reduced-artifacts/` directory and appends a `Full output saved to <path>` reference to the marker, so nothing this layer drops is unrecoverable. Archives are content-addressed: identical payloads share one file, so repeated copies of the same output do not each cost a write.
+**New recovery addresses are added only when archiving succeeds.** For a payload of 1500 bytes or more that has no existing recovery route, reduction tries to write the full output to the session's `reduced-artifacts/` directory first. On success, the new address is included in the summary or marker: ordinary summaries append a `Full output saved to <path>` reference, while one-shot outputs such as `job_output`, `delegate`, `notify`, and `question` use an archive marker that embeds the address directly. If the archive directory is unavailable or the write fails, reduction still applies the lossy summary without that new address. Payloads that already carry their own recovery route are not archived again. Archives are content-addressed: identical payloads share one file, so repeated copies of the same output do not each cost a write.
 
-Summaries that already carry their own recovery route are exempt, because an extra copy would buy nothing: a superseded read points at the newer copy, a read invalidated by an edit or a patch can be re-read for the parts that did not change while the replaced text stays in the edit's own arguments, diagnostics keep their structured body, and a confirmation has no payload.
+Such payloads keep their existing recovery route because an extra copy would buy nothing: a superseded read points at the newer copy, a read invalidated by an edit or a patch can be re-read for the parts that did not change while the replaced text stays in the edit's own arguments, diagnostics keep their structured body, and a confirmation has no payload.
 
 A read invalidated by a whole-file write, a delete or a change made outside the editing tools is archived instead: re-reading returns the new content, so the version that was actually observed exists nowhere else.
 
@@ -571,7 +572,7 @@ change.
 
 On models that explicitly support Chord's request-only dynamic tool mounts (`compat.chat_completions.mcp_system_tools_message`, `compat.responses.mcp_additional_tools`, or `compat.anthropic.mcp_inline_tools`), enabling `/loop on` during an in-flight request may late-mount the `done` tool on the next loop request when the current frozen top-level tool surface does not already include it. Later requests replay the declaration at the same conversation position without rewriting the frozen top-level tool definitions, preserving the prompt-cache prefix. Leaving loop mode blocks `done` execution while retaining its declaration in that prefix.
 
-If the frozen tool surface already contains `done`, Chord does not inject a duplicate. Models that do not support these request-only dynamic tool mounts keep the existing behavior: if enabling loop mode requires a tool-surface change, the next request may still lose prompt-cache reuse because the top-level tool definitions changed.
+If the frozen tool surface already contains `done`, Chord does not inject a duplicate. On models that do not support these request-only dynamic tool mounts, if enabling loop mode requires a tool-surface change, the next request may still lose prompt-cache reuse because the top-level tool definitions changed.
 
 ### Reduction categories
 
@@ -589,19 +590,18 @@ history.
 | Read-like | `read`, file content previews | none for reads — an invalidated/superseded read skips the age gate and the protection branches (stale content is misleading at any age); other read-like output waits for `read_like_age_turns` (default 2) | `read_like_output_bytes` (default 3000) | A read overlapped by a later local edit/apply_patch (or followed by a whole-file/unknown-range mutation) is trimmed and marked `truncated=stale`; one covered by a later read of the same range is marked `truncated=superseded`. A read that is still the current view of its content is never trimmed, regardless of age or size — trimming it would force a re-read or, worse, an answer guessed from a summary. Because the marker replaces bytes an earlier request already sent, the rewrite passes through the same cache amortization gate as other prefix reductions: while the saved tokens cannot pay for re-billing the tail, the full read stays in place and the marker is deferred until a cold cache or a justified flush |
 | Search-like | `grep`, `glob` | `read_like_age_turns` (default 2) | `read_like_output_bytes` (default 3000) | Hit lists are reproducible, but the `path:line` list is what a multi-site task acts on — summaries keep the full location list (every matched file with its line numbers) within a byte budget, snippets only for the leading files, and an explicit omission tail beyond the budget |
 | JSON / structured output | JSON from `shell` or structured tools | JSON documents wait for `stale_age_turns` (default 3) — the key/item skeleton is the lossiest summary and values are typically consumed over several requests; NDJSON log streams (e.g. `go test -json`) use the surrounding category's age | category-specific size gate | Large structured blobs keep top-level object keys or array counts before generic omission |
-| Skill instructions | `skill` loads | `stale_age_turns` (default 3) | `stale_output_bytes` (default 1500) | Shares the catch-all gates (including `min_tool_results_prune`) but is rendered as instructions rather than data: a skill body is the workflow the model is executing, and the copy that was loaded is named by its `<path>` / `<root>` anchors — the same skill name can exist in several load roots. The summary keeps those anchors and the body's section outline, and the full text stays readable at the archived address |
+| Skill instructions | `skill` loads | `stale_age_turns` (default 3) | `stale_output_bytes` (default 1500) | Shares the catch-all gates (including `min_tool_results_prune`) but is rendered as instructions rather than data: a skill body is the workflow the model is executing, and the copy that was loaded is named by its `<path>` / `<root>` anchors — the same skill name can exist in several load roots. The summary keeps those anchors and the body's section outline; when the archive write succeeds, the full text stays readable at the archived address |
 | Other stale results | Tool output not covered above | `stale_age_turns` (default 3) | `stale_output_bytes` (default 1500) | Catch-all fallback; most conservative to avoid losing hard-to-reconstruct data |
 
 Image parts in local tool results become eligible for eviction at `stale_age_turns`, independently of the text rules above. Cache amortization can defer eviction of images in an already-sent prefix. Evicted images are replaced in the prepared request by a short marker with the saved path and `view_image` recall route when both are available; otherwise it states that the image cannot be re-loaded. This step leaves tool-result text unchanged, though the text rules can still reduce it separately. Saved history, PDFs, user-uploaded images, and images replayed through native tool history are unaffected by this rule.
 
 How to read the age and size parameters:
 
-- `*_age_turns` keeps its configuration name, but the unit is an actual
-  main-model request batch. Chord allocates a batch immediately before provider
+- The unit of `*_age_turns` is an actual main-model request batch. Chord allocates a batch immediately before provider
   dispatch, so failed requests leave age gaps. Parallel tool calls and results
-  from one assistant response share one batch and count as one round. Legacy
-  sessions without batch metadata use a conservative user/assistant-response
-  fallback.
+  from one assistant response share one batch and count as one round. When a
+  session lacks persisted batch metadata, the age falls back to an estimate
+  from the greater of the later assistant-response and user-message counts.
 - `*_bytes` is the **minimum output size in bytes** for that category to be
   eligible for trimming. Smaller outputs stay intact; short output doesn't
   need reduction.

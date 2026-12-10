@@ -43,7 +43,7 @@ TUI 有两种模式：
 | `q`                | 2 秒内连按两次退出                                |
 | `Ctrl+C`           | 2 秒内连按两次退出；在浮层/对话框内执行与 `Esc` 相同的返回、关闭或取消操作 |
 | `?`                | 切换内置帮助/键位速查浮层                         |
-| `Esc`              | （agent 运行中）取消当前轮次                      |
+| `Esc`              | （agent 运行中）取消当前轮次；loop 模式下第一次按先退出 loop，再按一次取消当前轮 |
 | `Shift+Tab` | 在主 Agent 与子 Agent 之间切换查看对象，保持角色不变。 |
 
 `Shift+Tab` 在输入模式与普通模式中都切换查看对象。`Tab` 在主 Agent 视图切换角色。Insert 模式下，slash 命令补全和打开的 `@` mention 选择器优先处理 Tab；mention 选择器没有候选时，Tab 会关闭它。`Ctrl+X` 停止当前轮次及运行中的子任务，退出循环模式并保留输入草稿。
@@ -68,7 +68,7 @@ TUI 有两种模式：
 | `)` / `(`                     | 跳到下一条 / 上一条 assistant 卡片                                                  |
 | `]` / `[`                     | 跳到与当前卡同类型的下一条 / 上一条卡片                                              |
 | `o` / `Enter` / `Space`       | 折叠/展开当前卡片；图片卡片下打开图片                                                      |
-| `e`                           | 编辑当前用户消息；只有它后面还有卡片时才分叉到新会话                               |
+| `ee`                          | 编辑当前用户消息（两键序列）；只有它后面还有卡片时才分叉到新会话                   |
 
 结构化跳转（`}`、`)`、`]` 及对应反向键）支持 count 前缀：`3}` 前进三张用户卡，`2(` 后退两张 assistant 卡。跳转会跳过其它所有卡片类型，且永远不会落在错误卡上；方向内没有匹配卡片时视图保持不动。`]` / `[` 以当前聚焦卡的类型为模板，没有聚焦卡时以视口顶部的卡片为模板。
 
@@ -115,7 +115,7 @@ TUI 有两种模式：
 
 ### 关于 `Ctrl+O` 与 MCP
 
-`Ctrl+O` 在 Insert 和 Normal 模式下都会打开 MCP server 选择器。Agent 运行中也可以打开它查看 server 状态并切换手动 server；运行中的修改会在下一次模型请求生效。只有配置了 `manual: true` 的 server 才能切换启用/禁用；自动启动的 server 在选择器里始终只读。
+`Ctrl+O` 在 Insert 和 Normal 模式下都会打开 MCP server 选择器。Agent 运行中也可以打开它查看 server 状态并切换手动 server；运行中的修改会在下一次模型请求生效。只有配置了 `manual: true` 的 server 才能启用或禁用；详情视图里的登录和重连对所有 server 都可用。
 
 ### 鼠标文本选择
 
@@ -178,7 +178,7 @@ keymap:
   scroll_down: ["down"]        # 仅用方向键做行滚动
   scroll_up: ["up"]
   quit: ["Q"]                  # 退出要求大写 Q（防误触）
-  switch_model: ["ctrl+t"]     # 如果你更喜欢，也可以改成别的键
+  switch_model: ["f2"]         # 选一个没有默认绑定的键
 ```
 
 ### 禁用快捷键与配置继承
@@ -269,7 +269,7 @@ action 名就是 `config.yaml` 里可设置的 lower snake_case 标识符，下�
 | `prev_assistant_block`     | `["("]`                           |
 | `next_same_type_block`     | `["]"]`                           |
 | `prev_same_type_block`     | `["["]`                           |
-| `toggle_collapse`          | `["o", "enter", " ", "space"]`    |
+| `toggle_collapse`          | `["o", "enter", "space"]`         |
 | `fork_session`             | `["e"]`                           |
 | `directory`                | `["ctrl+t"]`                      |
 | `usage_stats`              | `["$"]`                           |

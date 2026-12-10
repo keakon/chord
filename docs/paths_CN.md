@@ -49,7 +49,7 @@ Chord 写在这里。删了就丢历史。
 ├── projects/
 │   └── <project-key>.json              # 注册表指针，用于跨项目查找
 ├── exports/
-│   └── <project-key>/                  # `/export` 输出（markdown / JSON）
+│   └── <project-key>/                  # `/export` 输出与 `Ctrl+G` 诊断包
 ├── memory/
 │   └── <project-key>/                  # 每项目 memory 机器状态（见 [项目记忆](./project-memory_CN.md)）
 │       ├── extraction-checkpoints.json # 按会话记录的抽取覆盖状态（可重建）
@@ -62,8 +62,7 @@ Chord 写在这里。删了就丢历史。
     ├── chord.log.1                     # 轮转
     ├── chord.log.2                     # 轮转
     ├── chord-acp-mux-<pid>.log         # `chord acp` 前端日志
-    ├── chord-acp-<会话 id>.log         # 每个 `chord acp` 会话一个
-    └── tui-dumps/                      # `Ctrl+G` 输出
+    └── chord-acp-<会话 id>.log         # 每个 `chord acp` 会话一个
 ```
 
 `<session-id>` 是 17 位纯数字（`YYYYMMDDHHmmSSfff`），由本地墙钟生成，因此一眼能看出本地日期时间，作为目录名/文件名也安全。SID 只是标识和粗略的创建时间提示，不充当会话排序键。会话列表取 `main.jsonl` 与已有 `usage-summary.json` 两个修改时间中较新的那个。Chord 只 stat 这些小文件，不会扫描完整会话，也不会额外维护项目级索引。复制或恢复文件可能让文件时间失真；没有更新这两个文件的活动，也不会改变排序。
@@ -138,7 +137,6 @@ Sessions 与 exports 都以这个 key 为索引：在 `~/projects/chord` 重新�
 | `<state-dir>/logs/chord.log.2`         | 更早的轮转                                                            |
 | `<state-dir>/logs/chord-acp-mux-<pid>.log` | `chord acp` 前端日志（同样会轮转）                                  |
 | `<state-dir>/logs/chord-acp-<会话 id>.log` | 每个 `chord acp` 会话进程一个                                     |
-| `<state-dir>/logs/tui-dumps/`          | `Ctrl+G` 生成的诊断快照（用于报 bug）                                 |
 
 可用 `--logs-dir <path>` 或 `CHORD_LOGS_DIR=<path>` 覆盖目录。
 
@@ -171,7 +169,7 @@ key-value 片段仅作人类可读文本，不是稳定的结构化日志 schema
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `~/.cache/chord/`                                 | 可以，随时。下次启动会重建。                                                                                         |
 | `<state-dir>/logs/chord.log.1` 和 `.2`            | 可以。当前 `chord.log` 还在被 chord 写，建议用 `chord cleanup logs` 处理，避免误碰 live 文件。                       |
-| `<state-dir>/exports/<project-key>/`              | 可以——这些是 `/export` 的输出，面向用户。                                                                              |
+| `<state-dir>/exports/<project-key>/`              | 可以——这些是面向用户的 `/export` 输出和 `Ctrl+G` 诊断包（`diagnostics-*.zip`）。 |
 | `<state-dir>/sessions/<project-key>/<sid>/`       | 确定要丢这个 session 的历史的话，可以。更建议 `chord cleanup sessions --older-than …`。                           |
 | `<state-dir>/sessions/<project-key>/`             | **不建议**：会丢这个项目**所有**会话。                                                                               |
 | `<state-dir>/projects/<project-key>.json`         | **不建议**：手动改会让注册表不一致。请用 `chord cleanup project`。                                                     |

@@ -426,7 +426,7 @@ worktree 命令要求 `PATH` 里有 `git`。找不到 git 时，创建或进入 
 - `/yolo on|off`：只放开主 agent 已获授范围内调用时的摩擦。开启期间，权限规则照常评估，但 `ask` 不再弹确认框、直接放行；写在已授予工具之上的调用级 deny 也会解除——例如 `shell: allow` 旁边的 `shell: rm *: deny`。角色的能力边界不变：被规则整体禁用的工具（`shell: deny`、allowlist 的 `"*": deny`、无规则可匹配的调用）照常拒绝，被 deny 的 delegate agent 类型和 skill 依然不可见，目录成员资格不随开关变化。关闭 YOLO 即恢复原判定。模型可见的一切——提示词、工具声明、工具可见性——在开关两种状态下完全一致，因此切换 YOLO 不会触发请求面重建。`done` 和 `compact_context` 维持各自的专门语义：`deny` 仍然移除 loop 出口或压缩工作流，loop 完成确认是 YOLO 不触及的独立流程，`compact_context` 的显式 `ask` 在 YOLO 下和所有 ask 一样直接放行。完整范围（包括 SubAgent 为何是有意保留的例外）见[权限与安全：特殊权限语义](./permissions-and-safety_CN.md#特殊权限语义)。开启期间 SubAgent 也会继承该模式：需要 `ask` 的调用（普通工具和机制工具都一样）不再弹确认框，但 `deny` 规则依然拒绝。切换 YOLO 立即影响主 agent 和 SubAgent 的后续调用。
 - `/help`：切换内置 cheatsheet 浮层（等同 Normal 模式按 `?`）
 
-启用非标准服务等级后，侧边栏会显示当前值。当前模型配置未列出的 tier 仍会显示并发送。Normal 模式的 `Ctrl+R` 只在当前服务商和模型列出的 tier 之间循环，顺序沿用 standard → fast → ultrafast → slow，其他已配置 tier 排在其后。
+启用非标准服务等级后，侧边栏会显示当前值。当前模型配置未列出的 tier 仍会显示并发送。Normal 模式的 `Ctrl+R` 只在当前服务商和模型列出的 tier 之间循环，顺序为 standard → fast → ultrafast → slow，其他已配置 tier 排在其后。
 
 下面介绍历史浏览及其他交互面板。
 
@@ -553,7 +553,7 @@ Models 视图按提供商、模型和变体显示输出速度（`tok/s`）、首
 
 信息面板在 MODEL 区末尾、Pool 及密钥和服务等级信息下方显示 `tok/s` 和平均 `TTFT`，两项各占一行。TTFT 不足 `1ms` 时隐藏，达到 `1ms` 但不足 `0.1s` 时显示毫秒并舍去小数部分，达到 `0.1s` 但不足 `10s` 时显示秒数，小数部分非零时保留一位小数、为零时只显示整数，达到 `10s` 时显示整秒。样本按当前焦点代理及面板显示的提供商、模型和 `@variant` 分组。`tok/s` 沿用上述生成阶段时长加权公式，小数部分为零时同样只显示整数。聚焦子代理时，样本按该任务跨尝试和恢复累计。切换模型或回退到其他提供商时，面板显示对应组合的历史平均值，不是当前请求的实时指标。压缩、翻译和记忆调用不计入。某项指标没有有效样本时，该项隐藏。
 
-Session 的 Tasks 视图按委派任务比较直接用量。main 行涵盖整个 session：主对话、上下文压缩及其 native/hosted 调用。每个任务只统计该任务自身的调用，跨 attempt、instance 和恢复累计。Chord 估算的用量排在前一组，并附该组 ledger 总量。通过外部 CLI（如 Claude Code）运行的任务由 CLI 自报累计 token 和费用，单列一组；CLI 的数字可能包含其嵌套 agent，两组既不混排也不相加。外部任务行在 Calls 列显示 `—`，因为 CLI 不提供调用次数。Untracked 是没有任务身份的非 main 调用（例如任务归因出现之前写入的历史记录），不会分摊到具体任务。外部任务在 CLI 报告费用之前显示 `unknown`，已报告的零费用照常显示为零。
+Session 的 Tasks 视图按委派任务比较直接用量。main 行涵盖整个 session：主对话、上下文压缩及其 native/hosted 调用。每个任务只统计该任务自身的调用，跨 attempt、instance 和恢复累计。Chord 估算的用量排在前一组，并附该组 ledger 总量。通过外部 CLI（如 Claude Code）运行的任务由 CLI 自报累计 token 和费用，单列一组；CLI 的数字可能包含其嵌套 agent，两组既不混排也不相加。外部任务行在 Calls 列显示 `—`，因为 CLI 不提供调用次数。Untracked 是没有任务身份的非 main 调用，不会分摊到具体任务。外部任务在 CLI 报告费用之前显示 `unknown`，已报告的零费用照常显示为零。
 
 Project 和 Global 从本地会话数据加载统计，Overview 显示报表实际读取的目录。Global 会汇总可读取的数据；如果跳过了会话或项目，面板会显示跳过的数量，此时合计不完整。按 `r` 可在 `All time`、`Last 30 days`、`Last 7 days` 间循环切换。切换到这两种范围时可能短暂显示「加载中」。
 
@@ -616,7 +616,7 @@ Loop 模式还会检测连续重复的相同工具调用。发现卡住后，Cho
 
 这样可以减少「继续」「把测试也跑一下」等人工催促。但不要让 `/loop` 漫无目标地运行：如果任务偏探索、需求不明确或经常需要产品决策，普通模式更容易控制。
 
-如果任务确实受阻，agent 仍可使用 `<blocked>category: reason</blocked>` 报告阻塞。你也随时可以用 `Esc` 取消当前轮。
+如果任务确实受阻，agent 仍可使用 `<blocked>category: reason</blocked>` 报告阻塞。Normal 模式下第一次按 `Esc` 退出 loop，再按一次取消当前轮；`Ctrl+X` 一次完成两步。
 
 **状态栏提示：** 开启后 TUI 状态栏会显示 `[↻]` 标记，告诉你当前处于持续执行模式。
 

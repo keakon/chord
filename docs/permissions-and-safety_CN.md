@@ -28,6 +28,8 @@ Chord 是一个可读取文件、修改文件、执行命令并调用外部工�
 - `ask`：执行前要求确认。
 - `deny`：拒绝调用。其中 pattern 为 `*` 的通配 `deny`（包含 `tool: deny` 简写）还会将该工具从模型的可用列表中整体移除，模型不会看到它的 schema；带具体 pattern 的 `deny` 则仅拦截匹配的调用，工具本身仍可见。
 
+没有任何规则匹配的调用会被拒绝。
+
 规则按工具名匹配（内置工具名清单见[内置工具](./tools_CN.md)）：
 
 - **匹配与覆盖顺序**：是否移除工具由**最后一条匹配该工具名**的规则决定，且仅当该规则自身的 pattern 是通配 `*` 时才会移除。因此通配兜底应写在前面，具体放行规则写在后面。两个控制工具不受通配 deny 约束（`compact_context` 与 `done`），`edit` / `apply_patch` 家族的两个格式共享同一条拒绝规则；详见[特殊权限语义](#特殊权限语义)。
@@ -86,6 +88,7 @@ permission:
 
 - `*` 匹配一切路径拼写，表示「任意路径」。
 - 相对写法（`**`、`src/**`、`tmp/*`）只匹配归一化后的相对路径，即上面作用域内的路径。`**` 表示「仓库内任意路径」，覆盖所有 checkout；无法识别仓库时表示「工作目录下任意路径」。`./**` 也按同一语义处理。
+- pattern 里的 `*` 也会跨越 `/`：`tmp/*` 能匹配 `tmp/a/b.txt`，与 `tmp/**` 相同。
 - 绝对写法（`/Users/me/other/**`、`~/other/**`、`/**`）只匹配各 checkout 之外的路径。`/**` 表示「所有绝对路径」，和 `**` 合起来覆盖的范围相当于 `*`。Windows 上 home 相对写法两种分隔符都可以用（`~\other\**` 或 `~/other/**`）。
 - 绝对写法不会命中仓库内的文件；要限制仓库内路径，请改用相对写法。
 
@@ -140,7 +143,7 @@ Chord 在**请求发出之前**匹配模型给出的 URL，并在跟随每次 HT
 
 大多数工具都按上面的 `allow` / `ask` / `deny` 字面含义执行，但少数编排工具有意带有额外联动，使权限设置与 Chord 能安全运行的工作流保持一致：
 
-- `edit` 和 `apply_patch` 属于同一个文件编辑工具族，只是面向模型暴露的编辑格式不同（`patch` 作为 `apply_patch` 的旧别名仍被接受）。另一个编辑器没有同名显式规则时，一个编辑器的规则会作用到另一个编辑器。这也包括 `deny`：`*: allow` 后面配置 `edit: deny` 会同时禁用 `edit` 和 `apply_patch`，因为 `apply_patch` 继承了编辑工具族的拒绝规则。如果需要两个格式有不同行为，请同时配置 `edit` 和 `apply_patch`。例如 `edit: allow` 加 `apply_patch: deny` 会禁用 `apply_patch` 但保留 `edit`，GPT/o 系列模型会退回使用 `edit`；反过来，`apply_patch: allow` 加 `edit: deny` 会让默认偏好 `edit` 的非 GPT 模型退回使用 `apply_patch`。
+- `edit` 和 `apply_patch` 属于同一个文件编辑工具族，只是面向模型暴露的编辑格式不同（`patch` 也可作为 `apply_patch` 的名称）。另一个编辑器没有同名显式规则时，一个编辑器的规则会作用到另一个编辑器。这也包括 `deny`：`*: allow` 后面配置 `edit: deny` 会同时禁用 `edit` 和 `apply_patch`，因为 `apply_patch` 继承了编辑工具族的拒绝规则。如果需要两个格式有不同行为，请同时配置 `edit` 和 `apply_patch`。例如 `edit: allow` 加 `apply_patch: deny` 会禁用 `apply_patch` 但保留 `edit`，补丁原生模型（gpt-5 及之后、`codex-auto-review`）会退回使用 `edit`；反过来，`apply_patch: allow` 加 `edit: deny` 会让默认偏好 `edit` 的模型改用 `apply_patch`。
 - `apply_patch` 还会对同一个补丁内的路径同时考虑 `write` 与 `delete`：新增或修改的文件额外与指名 `write` 的规则比对，删除的文件和移动的源路径额外与指名 `delete` 的规则比对。这些规则只能让判定更严格（`deny` > `ask` > `allow`），`"*": allow` 这类通配默认值不参与；因此 `delete: deny` 不会被「用补丁删文件」绕过。
 - `handoff` 和 `done` 会被当作控制 gate。设为 `deny` 会隐藏或禁用对应工作流；设为 `allow` 或 `ask` 都会让工作流可用，真正交接 / 完成时 Chord 仍可能显示本地确认（例如 loop 的 `done` 确认）。也就是说，`ask` 不是这两个工具的「更强工作流模式」，它主要表示工具保持可见 / 可用，同时保留 Chord 内建确认 gate。这个取舍可以避免模型看到一个可用控制工具却最终无法完成，同时仍防止静默切换角色或过早退出 loop。
 - `done` 是 loop 工作流的退出信号：Chord **只在 loop 运行期间**挂载它；规则拒绝 `done` 时 `/loop on` 会被拒绝并给出 toast，因此 `done: deny` 等于把 loop 的终止权保留给用户。详见[使用指南：持续执行模式](./usage_CN.md#loop持续执行模式)。

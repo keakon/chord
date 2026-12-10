@@ -82,11 +82,11 @@ curl -I https://api.openai.com/v1
 
 ### OpenAI 兼容网关的 400 与超时
 
-遵循官方 API 错误语义的端点请设置 `trust_http_400: true`，Chord 会把 HTTP 400 视为终止性请求错误。对于可重试的错误，显式配置的 `retry_backoff` 或 `retry_delay_ms` 决定该目标的等待；未显式配置时，Chord 遵循 `Retry-After`，并受 `retry_after_max_s` 限制（第三方 provider 默认 3600 秒，`preset: codex` 默认 86400 秒）。模型池中其它更早可重试的目标可以先行重试。聚合或代理网关可能把上游故障包装成 HTTP 400；这类端点可设置 `trust_http_400: false` 或省略该字段，让未知 400 进入正常的重试和备用模型流程。
+遵循官方 API 错误语义的端点请设置 `trust_http_400: true`，Chord 会把 HTTP 400 视为终止性请求错误。对于可重试的错误，显式配置的 `retry_backoff` 或 `retry_delay_ms` 决定该目标的等待；未显式配置时，Chord 遵循 `Retry-After`，并受 `retry_after_max_s` 限制（`preset: codex` 默认 86400 秒，其他 provider 默认 3600 秒）。模型池中其它更早可重试的目标可以先行重试。聚合或代理网关可能把上游故障包装成 HTTP 400；这类端点可设置 `trust_http_400: false` 或省略该字段，让未知 400 进入正常的重试和备用模型流程。
 
 模型池失败中，取消、关闭进程、外部操作结果未知，以及已确认的请求格式或权限错误会结束整个模型池；只影响当前目标的兼容性错误会跳过当前目标；临时的 429、5xx、容量错误和连接错误会尝试其它可用目标。即使网关错误体写了 `invalid_request_error` 或 `model_not_found`，HTTP 5xx 仍按临时错误处理。
 
-如果所有 dump 中的 `provider/model` 都相同，说明第二个模型没有真正进入本 agent 的有效模型池，或在派发前被 provider 级规则跳过。检查 agent 的 `models` / `model_pools` 选择和模型池顺序。仅在 provider 的 `models` 定义模型，不会自动把所有模型加入当前有效池。配置了多个 target 时，错误面板会记录实际进入重试上报的每个失败；正在冷却、被 provider 级规则跳过，或根本不在有效模型池中的模型不会产生第二条 wire 错误。
+如果所有 dump 中的 `provider/model` 都相同，见[返回 5xx 后没有尝试备用模型](#返回-5xx-后没有尝试备用模型)。
 
 如果请求长时间停在 `connecting` 后重试，请直接测试端点、检查代理设置并查看错误面板。Chord 会限制连接等待时间，避免单个不可用密钥或网关无限阻塞。
 
@@ -279,7 +279,7 @@ diagnostics:
 - 尝试显式使用 `--resume <session-id>`
 - 检查是否只是恢复过程较慢而非真的丢失
 
-Chord 会在恢复前自动修复进程中断造成的不完整轮次。如果恢复后的模型 / 服务商状态或对话顺序异常，请使用当前版本导出诊断包，并附上会话 ID。
+Chord 会在恢复前自动修复进程中断造成的不完整轮次。如果恢复后的模型 / 服务商状态或对话顺序异常，请导出诊断包，并附上会话 ID。
 
 结果没来得及保存的工具，修复后的卡片会标出两种状态之一：
 
@@ -319,7 +319,7 @@ Chord 会在运行工具前先把对应的工具调用消息写盘，因此中�
 
 如果恢复后的会话仍然卡住：
 
-1. 用当前 Chord 通过 `--resume <session-id>` 重启；
+1. 通过 `--resume <session-id>` 重启；
 2. 重试或定向通知委派任务时使用稳定的 `task_id`，不要使用旧 runtime 的 `agent_id`；
 3. 不要手工编辑 `agents/*.jsonl`、`subagents/tasks.json` 或 mailbox 文件；
 4. 开启 `log_level: debug` 后，在 `chord.log` 中搜索 `startup watchdog retrying wake`、`SubAgent failed` 或 `removed orphan tool messages`。
@@ -379,7 +379,7 @@ Chord 按 Unicode 规范宽度计量文本，并在渲染端做了补偿：只�
 Error: program was killed: program experienced a panic
 ```
 
-并且当前会话需要重新 `--resume` 才能继续，先查看 `~/.local/state/chord/logs/chord.log` 末尾的 Go panic 栈。`main.jsonl` 通常不会保存这句 panic，因为它发生在 TUI 渲染层，而不是作为会话消息写入。
+并且当前会话需要重新 `--resume` 才能继续，先查看 `chord.log`（位置见[何时检查日志](#何时检查日志)）末尾的 Go panic 栈。`main.jsonl` 通常不会保存这句 panic，因为它发生在 TUI 渲染层，而不是作为会话消息写入。
 
 如果栈里出现以下路径，优先按 TUI markdown/ANSI 渲染问题处理，不要直接归因到模型或工具本身：
 
@@ -493,7 +493,7 @@ github.com/keakon/chord/internal/tui.renderMarkdownContent
 排查步骤：
 
 1. 这是上下文剪裁（Reduction）的正常行为：每次 LLM 请求前，过时的工具输出会被从 prompt 中剪裁，但**不会修改**磁盘上的会话文件。
-2. 如果你经常需要回头参考较早的读取/搜索结果，可调高 `read_like_age_turns` 和 `read_like_output_bytes`。
+2. 仍然现行的 `read` 输出不会被剪裁。`read_like_age_turns` 和 `read_like_output_bytes` 只影响 `grep` / `glob` 等其他读取类输出；被标为过时或已被取代的读取需要重新读取。
 3. 如果构建 / 测试日志仍然是重要上下文，可调高 `shell_success_bytes`。
 4. 如果希望更保守的剪裁行为，整体调高各 `*_age_turns` 和 `*_bytes` 参数。
 

@@ -28,6 +28,8 @@ chord [全局 flag] [命令] [命令 flag] [参数]
 | `chord doctor models`             | 诊断已配置的 provider/model 调用链                                |
 | `chord doctor skills`             | 诊断 skill 的发现、加载与可见性                                    |
 | `chord doctor agents`             | 诊断 agent 定义与外部后端命令                                      |
+| `chord doctor mcp [server]`       | 离线检查 MCP 配置与已保存凭据；加 `--connect` 测试连接             |
+| `chord mcp list \| login \| logout` | 列出 MCP server 与凭据状态，或登录 / 退出 OAuth MCP server，见 [MCP 登录](./usage_CN.md#mcp-登录与连接诊断) |
 | `chord cleanup status`            | 查看路径定位器管理的 state/cache/logs 体积                        |
 | `chord cleanup <kind>`            | 清理 `sessions` / `dumps` / `cache` / `logs` / `project`（默认 dry-run）    |
 | `chord worktree list`             | 列出当前仓库下 chord 管理的 worktree                              |
@@ -77,6 +79,8 @@ chord [全局 flag] [命令] [命令 flag] [参数]
 | `--yolo`                     | 启动时启用 YOLO 模式：解除主 agent 已获授范围内的确认与调用级权限限制；角色能力边界保持不变                                                       |
 | `-w`, `--worktree [name]`    | 创建或进入 chord 管理的 git worktree（不传名字时自动命名）；同一仓库的所有 checkout 共享会话。与 `--continue` / `--resume` 配合时，以该 worktree 为工作目录继续仓库里最近的会话 |
 | `--reset-branch`             | 仅与 `--worktree` 搭配：把没有任何 worktree 检出的遗留分支重置到当前 HEAD，而不是拒绝复用该名字                                                              |
+| `--skip-project-config`      | 本次运行忽略当前目录的项目配置（`.chord/`），见[项目配置信任门禁](./configuration_CN.md#项目配置信任门禁) |
+| `--trust-project-config`     | 本次运行直接应用当前目录的项目配置，不保存授权 |
 
 `--continue` 与 `--resume` 互斥；`--fork-history` 只能与 `--resume` 搭配，不能与 `--continue` 或 `--worktree` 组合。
 
@@ -191,6 +195,9 @@ chord auth state clean
 | `-c`, `--continue`           | 恢复目标目录下最近一个会话                                      |
 | `-r`, `--resume <id>`        | 恢复目标目录下指定 session id 的会话                            |
 | `-w`, `--worktree [name]`    | 启动前创建或进入 chord 管理的 worktree                          |
+| `--reset-branch`             | 仅与 `--worktree` 搭配：把遗留分支重置到当前 HEAD               |
+| `--skip-project-config`      | 本次运行忽略当前目录的项目配置（`.chord/`），见[项目配置信任门禁](./configuration_CN.md#项目配置信任门禁) |
+| `--trust-project-config`     | 本次运行直接应用当前目录的项目配置，不保存授权 |
 | `--gateway-managed` | 为管理会话生命周期的网关开放接管入口 |
 | `--gateway-instance <id>` | 受管绑定的实例身份，须与受管参数一起使用 |
 | `--gateway-transfer-id <id>` | 配合 `--resume` 校验移交并等待网关确认 |

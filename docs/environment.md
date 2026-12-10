@@ -1,6 +1,6 @@
 # Environment Variables
 
-This page lists every environment variable Chord reads, grouped by purpose, plus the precedence rules that decide which value wins.
+This page lists the environment variables you can set to change Chord's behavior, grouped by purpose, plus the precedence rules that decide which value wins.
 
 ## Precedence
 
@@ -133,7 +133,7 @@ Chord sets the garbage-collector target to `GOGC=50` when `GOGC` is not already 
 
 | Variable             | Purpose                                                                                                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `CHORD_HOOK_DEBUG`   | Set to `1` to log every hook invocation (input/output/exit code/duration). Verbose; use only when diagnosing hook misbehavior.  |
+| `CHORD_HOOK_DEBUG`   | Set to `1` to also log hooks skipped by their `tools` / `paths` / agent filters. Use it when a hook does not seem to run. |
 | `CHORD_PPROF_PORT`   | Set to a port number (e.g. `6060`) to expose Go pprof on `127.0.0.1`. Off by default.                                          |
 
 These are intended for development, troubleshooting, and bug reports, not for daily use.

@@ -272,7 +272,7 @@ Resolve a pending `confirm_request`. Use the `request_id` from the request.
 }
 ```
 
-`action` follows whatever the model/runtime offered (`allow`, `deny`, `allow_once`, …). Optional `rule_pattern` + `rule_scope` (`session` / `project` / `user_global`) installs a permission rule along with the answer; optional `rule_tool` names the tool the rule applies to and defaults to the confirmed tool. Use it when the block came from a write/delete rule, such as a delete ask raised by an `apply_patch` move. `confirm_request` carries the matched rules as `{tool, pattern}` entries in `needs_approval_rule_items` and `already_allowed_rule_items`, so a client can pass the matching entry's tool through `rule_tool`. To install several suggestions in one answer, send `rule_items` instead of the single `rule_pattern`/`rule_tool` pair; each item accepts an optional `tool` (defaults to the confirmed tool) and a required `pattern`. Omitting all rule fields means a one-shot decision. `session` applies only to the current session; `project` writes to the current project's `.chord/agents/<role>.yaml`; `user_global` writes to the user config directory's `agents/<role>.yaml` (default: `~/.config/chord/agents/<role>.yaml`).
+`action` is `allow` to approve; any other value, such as `deny`, refuses the call. Optional `rule_pattern` + `rule_scope` (`session` / `project` / `user_global`) installs a permission rule along with the answer; optional `rule_tool` names the tool the rule applies to and defaults to the confirmed tool. Use it when the block came from a write/delete rule, such as a delete ask raised by an `apply_patch` move. `confirm_request` carries the matched rules as `{tool, pattern}` entries in `needs_approval_rule_items` and `already_allowed_rule_items`, so a client can pass the matching entry's tool through `rule_tool`. To install several suggestions in one answer, send `rule_items` instead of the single `rule_pattern`/`rule_tool` pair; each item accepts an optional `tool` (defaults to the confirmed tool) and a required `pattern`. Omitting all rule fields means a one-shot decision. `session` applies only to the current session; `project` writes to the current project's `.chord/agents/<role>.yaml`; `user_global` writes to the user config directory's `agents/<role>.yaml` (default: `~/.config/chord/agents/<role>.yaml`).
 
 When Chord receives a rule intent with a request ID, it emits a `confirm_rule_intent_result` after attempting the rule writes. The envelope is always emitted, independent of subscriptions, and contains `request_id` plus `results`; each result has `tool` and `pattern`, with `error` when that rule could not be saved. This receipt reports rule persistence separately from the confirmation decision: a failed rule write does not undo an approved call.
 
@@ -341,7 +341,7 @@ Cancel the current turn (equivalent to pressing `Esc` twice in the TUI).
 
 ## Persistent input queue
 
-MainAgent's `send` accepts `delivery_policy: "next_request"` (the default, delivered with the next model request) or `"after_completion"` (a separate task that waits for the current work to finish normally). After-completion tasks run sequentially in the same session. ACP prompts use next-request delivery.
+The main agent's `send` accepts `delivery_policy: "next_request"` (the default, delivered with the next model request) or `"after_completion"` (a separate task that waits for the current work to finish normally). After-completion tasks run sequentially in the same session. ACP prompts use next-request delivery.
 
 ### Read the queue state
 
@@ -442,7 +442,7 @@ You receive these on stdout. The list below covers what is emitted by default pl
 | `activity`              | Agent enters a new phase                                                                          | `agent_id`, `type` (`preparing`, `connecting`, `streaming`, `compacting`, …), `detail`                                    |
 | `assistant_message`     | A complete assistant message is ready for consumption                                             | `agent_id`, `task_id`, `agent_type`, `parent_agent_id`, `text`, `tool_calls`; delegation fields are empty for main |
 | `idle`                  | The main agent and all SubAgents are globally quiescent and ready for input                         | `last_outcome` (`completed` / `cancelled` / `error`), `suppress_user_notification` (`true` unless the agent ran since the previous idle event), `running_jobs` (same count as `status_response`; while it is above zero, each counted job wakes the agent again when it ends and a new `idle` follows, so an integration waiting for the work to end should keep reading events) |
-| `done_completion`      | Done tool completed with a final report. Emitted only while a loop is running, since that is the only time `done` is mounted; the `mode` field is currently always `normal` | `call_id`, `report`, `reason`, `status`, `agent_id`, `mode`                                                  |
+| `done_completion`      | Done tool completed with a final report. Emitted only while a loop is running, since that is the only time `done` is mounted; the `mode` field is always `normal` | `call_id`, `report`, `reason`, `status`, `agent_id`, `mode`                                                  |
 | `confirm_request`       | A tool needs explicit confirmation                                                                | `request_id`, `agent_id`, `tool_name`, `args_json`, `needs_approval`, `already_allowed`, `needs_approval_rules`, `already_allowed_rules`, `needs_approval_rule_items`, `already_allowed_rule_items`, `timeout_ms` |
 | `confirm_resolved`      | A confirmation reached a terminal outcome and its `request_id` is no longer actionable; close it instead of answering (`approved` and `denied` are echoes of a client answer, `timeout` is the auto-deny deadline, `cancelled` ended early) | `request_id`, `agent_id`, `tool_name`, `outcome` (`approved` / `denied` / `timeout` / `cancelled`) |
 | `tool_ask_policy_denied` | A permission ask was refused by configuration without opening a confirmation | `call_id`, `tool_name`, `agent_id`, `policy` (`deny`), `reason` |
@@ -487,7 +487,7 @@ For convenience, headless also accepts these via `send` so you can drive Chord f
 
 - `/models status`, `/models <pool>`, `/models --agent <name> <pool>`
 - `/role status`, `/role <name>`: query or switch the active main role (same operation as the `role` protocol command)
-- `/help`, `/stats`, `/compact`, `/loop on`, `/loop off` (only when the active MainAgent role can use the `done` tool)
+- `/help`, `/stats`, `/compact`, `/loop on`, `/loop off` (only when the active main-agent role can use the `done` tool)
 
 Bare `/models` is treated as `/models status`, and bare `/role` as `/role status`. `/new` and `/resume <id>` work in headless and switch the session in-band (they emit `session_switched`). Bare `/resume` still needs the TUI picker, and so do a few other slash commands such as `/export`; those return an `error` envelope explaining "X is only available in local TUI mode".
 
@@ -496,7 +496,6 @@ Bare `/models` is treated as `/models status`, and bare `/role` as `/role status
 ```python
 import json
 import subprocess
-import threading
 
 proc = subprocess.Popen(
     ["chord", "headless", "-d", "/path/to/project"],
@@ -507,21 +506,32 @@ proc = subprocess.Popen(
     text=True,
 )
 
-def reader():
-    for line in proc.stdout:
-        ev = json.loads(line)
-        print("<-", ev["type"], ev.get("payload"))
-
-threading.Thread(target=reader, daemon=True).start()
-
 def send(cmd: dict) -> None:
     proc.stdin.write(json.dumps(cmd) + "\n")
     proc.stdin.flush()
 
-# Wait for ready (the first line is always "ready"), then subscribe and send.
+events = (json.loads(line) for line in proc.stdout)
+
+# The first line is always "ready"; subscribe and send after it.
+assert next(events)["type"] == "ready"
 send({"type": "subscribe",
       "events": ["activity", "assistant_message", "idle", "done_completion"]})
 send({"type": "send", "content": "Summarize the project structure."})
+
+# Print events until the agent has answered and idle reports no jobs that still owe the agent a completion notification.
+answered = False
+for ev in events:
+    print("<-", ev["type"], ev.get("payload"))
+    answered = answered or ev["type"] == "assistant_message"
+    if (
+        answered
+        and ev["type"] == "idle"
+        and ev["payload"].get("running_jobs", 0) == 0
+    ):
+        break
+
+proc.stdin.close()
+proc.wait()
 ```
 
 In production, also handle `confirm_request` (reply via `confirm`), `question_request` (reply via `question`), and `handoff_request` (reply via `handoff`); confirmations and handoffs wait for a decision, while questions may allow independent work to continue.

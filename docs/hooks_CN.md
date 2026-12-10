@@ -17,7 +17,7 @@ Hooks 让你在 Chord 生命周期的明确节点运行外部命令：工具即�
 5. **读 hook 的 stdout**，按触发点的类别解析为 sync result、automation result 或纯文本（见下文）。
 6. **施加超时**（默认 30 秒，可按 hook 配置）。
 
-stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执行失败。Hook 失败**永远不会**让 Chord 崩溃。
+stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执行失败。Hook 失败**永远不会**让 Chord 崩溃。sync hook 失败、超时或输出非法 JSON 时动作会照常继续，必须生效的限制请用[权限规则](./permissions-and-safety_CN.md)。
 
 ## Hook 类别
 
@@ -33,20 +33,20 @@ stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执�
 
 | 触发点                            | 类别        | 触发时机                                                                              | 常见 `data` 字段                                            |
 | --------------------------------- | ----------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `on_session_start`                | observer    | 创建或恢复一个会话                                                                    | session 元数据                                              |
-| `on_session_end`                  | observer    | 会话正常关闭                                                                          | session 元数据、统计                                        |
-| `on_before_llm_call`              | sync        | 即将给模型发请求                                                                      | `model`、`messages`                                         |
-| `on_after_llm_call`               | observer    | 模型响应（含重试）完成后                                                              | `model`、`usage`、`error`（失败时）                         |
-| `on_tool_call`                    | sync        | 工具实际执行前                                                                        | `tool_name`、`args`、`timeout_ms`                           |
-| `on_tool_result`                  | observer    | 工具返回后                                                                            | `tool_name`、`output`、`error`                              |
-| `on_before_tool_result_append`    | sync        | 工具结果即将被追加到上下文（最后一个改/脱敏机会）                                     | `tool_name`、`output`、`error`                              |
+| `on_session_start`                | observer    | 创建或恢复一个会话                                                                    | `{}` |
+| `on_session_end`                  | observer    | 会话正常关闭                                                                          | `{}` |
+| `on_before_llm_call`              | sync        | 即将给模型发请求                                                                      | `model`、`message_count` |
+| `on_after_llm_call`               | observer    | 模型响应（含重试）完成后                                                              | `model`、`input_tokens`、`output_tokens`、`tool_calls`（数量） |
+| `on_tool_call`                    | sync        | 工具实际执行前                                                                        | `tool_name`、`args`、`path` / `paths`（文件类工具） |
+| `on_tool_result`                  | observer    | 工具返回后                                                                            | `tool_name`、`args`、`result`、`diff`、`error`（失败时） |
+| `on_before_tool_result_append`    | sync        | 工具结果即将被追加到上下文（最后一个改/脱敏机会）                                     | `tool_name`、`args`、`raw_result`、`display_result`、`context_result`、`error` |
 | `on_tool_batch_complete`          | automation  | 一轮中多个工具批量完成时（典型场景：编辑批量）                                        | `changed_files`、`tool_calls`                               |
-| `on_before_compress`              | observer    | 上下文压缩开始前                                                                      | `reason`、当前 `usage`                                      |
-| `on_after_compress`               | observer    | 上下文压缩完成后                                                      | `reason`、压缩前后的 `usage`、`history_path`、`backup_path` |
-| `on_idle`                         | observer    | Agent 切到 idle（一轮结束，等待用户输入）                                             | `agent_id`                                                  |
-| `on_wait_confirm`                 | observer    | 工具需要用户确认（permission 为 `ask`）                                               | `tool_name`、`args`                                         |
+| `on_before_compress`              | observer    | 上下文压缩开始前                                                                      | `message_count`、`context_tokens`、`target_tokens`、`manual` |
+| `on_after_compress`               | observer    | 上下文压缩完成后                                                      | `message_count`、`context_tokens`、`manual`、`model`、`history_path`、`backup_path` |
+| `on_idle`                         | observer    | Agent 切到 idle（一轮结束，等待用户输入）                                             | `{}` |
+| `on_wait_confirm`                 | observer    | 工具需要用户确认（permission 为 `ask`）                                               | `tool_name`、`args_json`、`timeout_ms`、`needs_approval` |
 | `on_wait_question`                | observer    | 模型反问，等待回答                                                                    | `question`                                                  |
-| `on_agent_error`                  | observer    | Agent 报错（LLM 错、工具失败等）                                                      | `error`、`error_kind`                                       |
+| `on_agent_error`                  | observer    | Agent 报错（LLM 错、工具失败等）                                                      | `message`、`error_kind`、`source_agent_id` |
 | `on_task_start`                   | observer    | 委派任务的 attempt 即将启动（新准入，或恢复时重开一个已结算任务为新 attempt）          | `task_id`、`attempt`、`agent_def_name`、`state`             |
 | `on_task_complete`                | observer    | 任务 attempt 落到终态（`completed` / `failed` / `cancelled`）                         | `task_id`、`outcome`、`summary`、`changed_files`            |
 
@@ -162,7 +162,8 @@ stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执�
 
 - `continue`（stdout 为空时的默认）：让动作继续。
 - `block`：终止动作；`message` 显示给用户。
-- `modify`：用 `data` 替换下游的载荷。`data` 的形状须匹配该触发点的原始载荷（如 `on_tool_call` 时 `data` 应是改过的 tool args）。
+- `modify`：替换下游数据。`on_tool_call` 需返回 `{"args": {...}}` 形式的新参数；`on_before_tool_result_append` 返回字符串字段 `display_result` 和/或 `context_result`；`on_before_llm_call` 不支持 `modify`。
+- `on_before_tool_result_append` 的 `block` 只对 `present` 生效，其他工具会忽略。
 
 ### Automation hook（`on_tool_batch_complete`）
 
@@ -192,7 +193,7 @@ stdout 以纯字符串形式写入日志，没有 schema：想 print 什么就 p
 hooks:
   on_tool_call:
     - name: audit-shell
-      command: ["./scripts/audit-shell.sh"]   # 或：shell: "./scripts/audit-shell.sh"
+      command: ["./scripts/audit-shell.sh"]   # 或写成 shell 字符串：command: "./scripts/audit-shell.sh"
       timeout: 10                             # 秒，默认 30
       tools: ["shell"]                         # glob 匹配 tool 名
       paths: ["src/**/*.go"]                  # glob 匹配相关路径
@@ -240,9 +241,9 @@ hooks:
   on_tool_call:
     - name: deny-rm-rf
       tools: ["shell"]
-      shell: |
+      command: |
         # 从 stdin 读 envelope，按需 block
-        jq -e '.data.args.command | test("^rm -rf|^sudo")' \
+        jq -e '.data.args.command | test("^rm -rf|^sudo")' >/dev/null \
           && echo '{"action":"block","message":"已拒绝危险命令"}' \
           || echo '{"action":"continue"}'
 ```
@@ -258,7 +259,7 @@ hooks:
       tools: ["edit", "write", "delete"]
       paths: ["**/*.go"]
       min_changed_files: 1
-      shell: |
+      command: |
         status=success
         append_context=false
         out=$(golangci-lint run ./... 2>&1) || { status=failed; append_context=true; }
@@ -285,10 +286,11 @@ hooks:
   on_before_tool_result_append:
     - name: redact-keys
       tools: ["shell", "web_fetch", "read"]
-      shell: |
-        envelope=$(cat)
-        redacted=$(jq '.data.output |= (gsub("sk-[A-Za-z0-9_-]{20,}"; "sk-REDACTED"))' <<<"$envelope")
-        echo "{\"action\":\"modify\",\"data\": $(jq '.data' <<<"$redacted")}"
+      command: |
+        jq '.data
+          | {display_result, context_result}
+          | map_values(gsub("sk-[A-Za-z0-9_-]{20,}"; "sk-REDACTED"))
+          | {action: "modify", data: .}'
 ```
 
 ### 5. 任务完成后转发给 CI（observer）
@@ -297,7 +299,7 @@ hooks:
 hooks:
   on_task_complete:
     - name: ci-on-task-complete
-      shell: |
+      command: |
         envelope=$(cat)
         jq -n \
           --arg id "$(jq -r '.data.task_id' <<<"$envelope")" \
@@ -314,11 +316,11 @@ hooks:
 
 ## 调试 hook
 
-启动 Chord 前设 `CHORD_HOOK_DEBUG=1`：每次 hook 调用都会记录输入、输出、退出码、耗时。详见 [环境变量](./environment_CN.md#开发与调试)。
+每次 hook 运行都会以 `hook execution [...]` 记录触发点、hook 名、状态、action 和耗时；成功执行记为 debug 级别，失败和超时记为 warning。设置 `CHORD_HOOK_DEBUG=1` 还会记录被过滤条件跳过的 hook。详见 [环境变量](./environment_CN.md#开发与调试)。
 
 Hook 行为反常时：
 
-1. 看 `chord.log` 里 `hook execution status=failed/timed_out`。
+1. 在 `chord.log` 里搜索带 `status failed` 或 `status timed_out` 的 `hook execution` 行。
 2. 拿同样的 envelope 从 stdin 喂给命令手动复现。
 3. 检查 stdout 是不是合法 JSON（`echo "$out" | jq .`）。
 

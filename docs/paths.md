@@ -49,7 +49,7 @@ Chord writes here. Lose it and you lose history.
 ├── projects/
 │   └── <project-key>.json              # registry pointer for cross-project lookup
 ├── exports/
-│   └── <project-key>/                  # `/export` output (markdown / JSON)
+│   └── <project-key>/                  # `/export` output and `Ctrl+G` diagnostics bundles
 ├── memory/
 │   └── <project-key>/                  # per-project memory machine state (see [Project Memory](./project-memory.md))
 │       ├── extraction-checkpoints.json # per-session extraction coverage (rebuildable)
@@ -62,8 +62,7 @@ Chord writes here. Lose it and you lose history.
     ├── chord.log.1                     # rotated
     ├── chord.log.2                     # rotated
     ├── chord-acp-mux-<pid>.log         # `chord acp` frontend log
-    ├── chord-acp-<session-id>.log      # one per `chord acp` session
-    └── tui-dumps/                      # `Ctrl+G` outputs
+    └── chord-acp-<session-id>.log      # one per `chord acp` session
 ```
 
 `<session-id>` is a 17-digit number (`YYYYMMDDHHmmSSfff`) generated from the
@@ -156,7 +155,6 @@ every hidden project file is private.
 | `<state-dir>/logs/chord.log.2`        | Older rotation                                               |
 | `<state-dir>/logs/chord-acp-mux-<pid>.log` | `chord acp` frontend log (rotated the same way)          |
 | `<state-dir>/logs/chord-acp-<session-id>.log` | One per `chord acp` session process                   |
-| `<state-dir>/logs/tui-dumps/`         | `Ctrl+G` snapshots for bug reports                           |
 
 Override the directory with `--logs-dir <path>` or `CHORD_LOGS_DIR=<path>`.
 
@@ -189,7 +187,7 @@ All `cleanup` subcommands default to **dry-run**: without `--yes` they only list
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `~/.cache/chord/`                             | Yes, anytime. Will be rebuilt on next start.                                                          |
 | `<state-dir>/logs/chord.log.1` and `.2`       | Yes. Current `chord.log` is in use; prefer `chord cleanup logs` to avoid touching live files.          |
-| `<state-dir>/exports/<project-key>/`          | Yes — these are user-facing `/export` outputs.                                                        |
+| `<state-dir>/exports/<project-key>/`          | Yes — these are user-facing `/export` outputs and `Ctrl+G` diagnostics bundles (`diagnostics-*.zip`). |
 | `<state-dir>/sessions/<project-key>/<sid>/`   | Yes if you want to lose that session's history. Prefer `chord cleanup sessions --older-than …`.        |
 | `<state-dir>/sessions/<project-key>/`         | Avoid: this would lose **all** sessions for a project.                                                |
 | `<state-dir>/projects/<project-key>.json`     | Avoid: hand-editing leaves the project registry inconsistent. Use `chord cleanup project` instead.     |

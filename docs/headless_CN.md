@@ -268,7 +268,7 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
 }
 ```
 
-`action` 要与模型/运行时提供的选项一致（如 `allow`、`deny`、`allow_once` 等）。可选的 `rule_pattern` + `rule_scope`（`session` / `project` / `user_global`）会在这次答复的同时安装一条权限规则；可选的 `rule_tool` 指定规则所属的工具，缺省为本次确认的工具。拦截来自 write/delete 规则时（例如 apply_patch 移动源路径触发 delete ask），需要用 `rule_tool` 指定实际被拦截的工具。`confirm_request` 会在 `needs_approval_rule_items` 和 `already_allowed_rule_items` 里带上匹配到的 `{tool, pattern}`，客户端把对应项的 tool 传给 `rule_tool` 即可。想一次安装多条建议时，改用 `rule_items` 替代单条 `rule_pattern`/`rule_tool`；每项可带 `tool`（缺省为本次确认的工具），`pattern` 必填。所有规则字段都省略时表示一次性决策。`session` 只在当前会话内生效；`project` 写入当前项目的 `.chord/agents/<role>.yaml`；`user_global` 写入用户配置目录的 `agents/<role>.yaml`（默认 `~/.config/chord/agents/<role>.yaml`）。
+`action` 为 `allow` 表示批准，其他值（如 `deny`）都按拒绝处理。可选的 `rule_pattern` + `rule_scope`（`session` / `project` / `user_global`）会在这次答复的同时安装一条权限规则；可选的 `rule_tool` 指定规则所属的工具，缺省为本次确认的工具。拦截来自 write/delete 规则时（例如 apply_patch 移动源路径触发 delete ask），需要用 `rule_tool` 指定实际被拦截的工具。`confirm_request` 会在 `needs_approval_rule_items` 和 `already_allowed_rule_items` 里带上匹配到的 `{tool, pattern}`，客户端把对应项的 tool 传给 `rule_tool` 即可。想一次安装多条建议时，改用 `rule_items` 替代单条 `rule_pattern`/`rule_tool`；每项可带 `tool`（缺省为本次确认的工具），`pattern` 必填。所有规则字段都省略时表示一次性决策。`session` 只在当前会话内生效；`project` 写入当前项目的 `.chord/agents/<role>.yaml`；`user_global` 写入用户配置目录的 `agents/<role>.yaml`（默认 `~/.config/chord/agents/<role>.yaml`）。
 
 Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发送 `confirm_rule_intent_result`。该 envelope 始终发送，不受订阅过滤，内容包含 `request_id` 和 `results`；每条结果包含 `tool`、`pattern`，保存失败时还带 `error`。此回执单独报告规则保存结果，不改变确认决定；规则写入失败不会撤销已批准的调用。
 
@@ -337,7 +337,7 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 
 ## 持久输入队列
 
-MainAgent 的 `send` 支持 `delivery_policy: "next_request"`（默认，注入下一次模型请求）和 `"after_completion"`（作为独立任务，等待当前工作正常收口后执行）。后续任务在同一会话中逐项执行。ACP prompt 使用下一次请求策略。
+主 Agent 的 `send` 支持 `delivery_policy: "next_request"`（默认，注入下一次模型请求）和 `"after_completion"`（作为独立任务，等待当前工作正常收口后执行）。后续任务在同一会话中逐项执行。ACP prompt 使用下一次请求策略。
 
 ### 读取队列状态
 
@@ -438,7 +438,7 @@ MainAgent 的 `send` 支持 `delivery_policy: "next_request"`（默认，注入�
 | `activity`           | Agent 进入新阶段                             | `agent_id`、`type`（如 `preparing`、`connecting`、`streaming`、`compacting`） 、`detail` |
 | `assistant_message`  | 一条完整 assistant 消息可供消费              | `agent_id`、`task_id`、`agent_type`、`parent_agent_id`、`text`、`tool_calls`；main agent 的委托字段为空 |
 | `idle`               | 主 agent 与所有 SubAgent 均已全局静默，可再次接收输入 | `last_outcome`（`completed` / `cancelled` / `error`）、`suppress_user_notification`（除非 agent 在上一次 idle 事件后运行过，否则为 `true`）、`running_jobs`（与 `status_response` 同口径；大于 0 时，每个计入的 job 结束后 agent 都会再跑一轮，随后再发一条 `idle`，等待工作结束的集成方应继续读取事件） |
-| `done_completion`   | Done 工具完成并给出最终报告。只在 loop 运行期间产生——`done` 仅在此时挂载；`mode` 字段目前恒为 `normal` | `call_id`、`report`、`reason`、`status`、`agent_id`、`mode` |
+| `done_completion`   | Done 工具完成并给出最终报告。只在 loop 运行期间产生——`done` 仅在此时挂载；`mode` 字段恒为 `normal` | `call_id`、`report`、`reason`、`status`、`agent_id`、`mode` |
 | `confirm_request`    | 某个工具需要显式确认                         | `request_id`、`agent_id`、`tool_name`、`args_json`、`needs_approval`、`already_allowed`、`needs_approval_rules`、`already_allowed_rules`、`needs_approval_rule_items`、`already_allowed_rule_items`、`timeout_ms` |
 | `confirm_resolved`   | 确认进入终态，`request_id` 不再可操作，应直接关闭而不是再回答；`approved` / `denied` 是客户端作答回执，`timeout` 是到期自动拒绝，`cancelled` 是提前结束 | `request_id`、`agent_id`、`tool_name`、`outcome`（`approved` / `denied` / `timeout` / `cancelled`） |
 | `tool_ask_policy_denied` | 权限确认已按配置拒绝，未打开交互确认 | `call_id`、`tool_name`、`agent_id`、`policy`（`deny`）、`reason` |
@@ -483,7 +483,7 @@ MainAgent 的 `send` 支持 `delivery_policy: "next_request"`（默认，注入�
 
 - `/models status`、`/models <pool>`、`/models --agent <name> <pool>`
 - `/role status`、`/role <name>`：查询或切换当前主角色（与 `role` 协议命令同一操作）
-- `/help`、`/stats`、`/compact`、`/loop on`、`/loop off`（仅当当前 MainAgent 角色可使用 `done` 工具时）
+- `/help`、`/stats`、`/compact`、`/loop on`、`/loop off`（仅当当前主 Agent 角色可使用 `done` 工具时）
 
 裸 `/models` 会被当作 `/models status`，裸 `/role` 会被当作 `/role status`。`/new` 和 `/resume <id>` 在 headless 里可用，会在进程内换会话（并推送 `session_switched`）。裸 `/resume` 仍然需要 TUI 的选择器，`/export` 这类命令也是；这些会返回 `error` envelope，说明「X 仅在本地 TUI 模式可用」。
 
@@ -492,7 +492,6 @@ MainAgent 的 `send` 支持 `delivery_policy: "next_request"`（默认，注入�
 ```python
 import json
 import subprocess
-import threading
 
 proc = subprocess.Popen(
     ["chord", "headless", "-d", "/path/to/project"],
@@ -503,21 +502,32 @@ proc = subprocess.Popen(
     text=True,
 )
 
-def reader():
-    for line in proc.stdout:
-        ev = json.loads(line)
-        print("<-", ev["type"], ev.get("payload"))
-
-threading.Thread(target=reader, daemon=True).start()
-
 def send(cmd: dict) -> None:
     proc.stdin.write(json.dumps(cmd) + "\n")
     proc.stdin.flush()
 
-# 等待 ready（第一行一定是 ready），然后订阅并发送消息。
+events = (json.loads(line) for line in proc.stdout)
+
+# 第一行一定是 ready，收到后再订阅并发送消息。
+assert next(events)["type"] == "ready"
 send({"type": "subscribe",
       "events": ["activity", "assistant_message", "idle", "done_completion"]})
 send({"type": "send", "content": "Summarize the project structure."})
+
+# 打印事件，直到 agent 回答完，且 idle 显示没有仍欠 agent 完成通知的 job。
+answered = False
+for ev in events:
+    print("<-", ev["type"], ev.get("payload"))
+    answered = answered or ev["type"] == "assistant_message"
+    if (
+        answered
+        and ev["type"] == "idle"
+        and ev["payload"].get("running_jobs", 0) == 0
+    ):
+        break
+
+proc.stdin.close()
+proc.wait()
 ```
 
 生产环境中还需要处理 `confirm_request`（通过 `confirm` 回答）、`question_request`（通过 `question` 回答）和 `handoff_request`（通过 `handoff` 回答）；权限与交接审批需要答复；问题允许先继续独立工作。

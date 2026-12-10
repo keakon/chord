@@ -28,6 +28,8 @@ Without a command, `chord` runs the local TUI in the current directory.
 | `chord doctor models`            | Diagnose configured provider/model calls                         |
 | `chord doctor skills`            | Diagnose skill discovery, loading, and visibility                |
 | `chord doctor agents`            | Diagnose agent definitions and external backend commands         |
+| `chord doctor mcp [server]`      | Check MCP configuration and saved credentials offline; add `--connect` to test the connection |
+| `chord mcp list \| login \| logout` | List MCP servers and credential status, or sign in to / out of an OAuth MCP server. See [MCP sign-in](./usage.md#mcp-sign-in-and-connection-diagnostics) |
 | `chord cleanup status`           | Inspect state/cache/log sizes managed by the path locator        |
 | `chord cleanup <kind>`           | Clean `sessions` / `dumps` / `cache` / `logs` / `project` (dry-run by default) |
 | `chord worktree list`            | List chord-managed worktrees of the current repository           |
@@ -77,6 +79,8 @@ On the first run, if global `config.yaml` is missing and Chord can get a control
 | `--yolo`                    | Start with YOLO mode enabled: releases the main agent's in-scope confirmations and call-level permission limits; role capability boundaries still hold                                                                                 |
 | `-w`, `--worktree [name]`   | Create or enter a chord-managed git worktree by name (auto-named when no name is given); sessions are shared by every checkout of the repository. Combine with `--continue` / `--resume` to continue the repository's latest session with the worktree as the working directory. |
 | `--reset-branch`            | Only with `--worktree`: reset a leftover branch that no worktree has checked out to the current HEAD instead of refusing to reuse the name.                                                  |
+| `--skip-project-config`     | Ignore this directory's project configuration (`.chord/`) for this run. See [Trust gate for project configuration](./configuration.md#trust-gate-for-project-configuration). |
+| `--trust-project-config`    | Apply this directory's project configuration for this run without saving an authorization. |
 
 `--continue` and `--resume` are mutually exclusive; `--fork-history` applies only with `--resume` and cannot be combined with `--continue` or `--worktree`.
 
@@ -191,6 +195,9 @@ Run Chord without a TUI. Input is JSON commands on stdin, output is JSON envelop
 | `-c`, `--continue`          | Continue the latest session in the target directory                    |
 | `-r`, `--resume <id>`       | Resume a specific session ID in the target directory                   |
 | `-w`, `--worktree [name]`   | Create or enter a chord-managed worktree before starting               |
+| `--reset-branch`            | Only with `--worktree`: reset a leftover branch to the current HEAD    |
+| `--skip-project-config`     | Ignore this directory's project configuration (`.chord/`) for this run. See [Trust gate for project configuration](./configuration.md#trust-gate-for-project-configuration). |
+| `--trust-project-config`    | Apply this directory's project configuration for this run without saving an authorization. |
 | `--gateway-managed` | Expose takeover for a gateway that owns the session lifecycle |
 | `--gateway-instance <id>` | Managed binding identity, required with gateway management |
 | `--gateway-transfer-id <id>` | Validate the incoming transfer with `--resume` and wait for gateway confirmation |

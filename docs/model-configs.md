@@ -92,7 +92,7 @@ chord doctor models --model mygw/claude-gw
 
 ## Gemini 4 Argon
 
-The embedded catalog snapshot, [v2026-11-19.1](https://github.com/keakon/chord-models/tree/v2026-11-19.1), includes `google/gemini-4-argon`. Existing installations can refresh the catalog before connecting to the official API with `GEMINI_API_KEY`:
+The embedded catalog includes `google/gemini-4-argon`. Existing installations can refresh the catalog before connecting to the official API with `GEMINI_API_KEY`:
 
 ```bash
 chord config refresh-catalog
@@ -109,7 +109,7 @@ The embedded catalog retains its single-request limit. To enable native continua
 ```yaml
 max_output_tokens: 262144
 providers:
-  gemini:
+  google:
     type: generate-content
     api_url: https://generativelanguage.googleapis.com/v1beta
     response_header_timeout: 1200
@@ -144,7 +144,7 @@ Argon requires a paid API account with available quota. A free-tier quota of zer
 
 ## Gemini 4 Carbon
 
-The embedded catalog snapshot, [v2026-11-19.1](https://github.com/keakon/chord-models/tree/v2026-11-19.1), includes `google/gemini-4-carbon` as well. Carbon is Google's strongest model for complex, multi-step coding and long-horizon agentic work, while Argon remains the everyday choice for most software engineering. The connection shares the Argon route and `GEMINI_API_KEY`:
+The embedded catalog includes `google/gemini-4-carbon` as well. Carbon is Google's strongest model for complex, multi-step coding and long-horizon agentic work, while Argon remains the everyday choice for most software engineering. The connection shares the Argon route and `GEMINI_API_KEY`:
 
 ```bash
 chord config refresh-catalog
@@ -154,11 +154,11 @@ chord doctor models --model google/gemini-4-carbon
 
 Carbon matches the Argon capacity profile: input, thinking, and output share a 1,048,576-token window with no separate input cap, the official `gemini` binding caps the streaming request at 65,536 tokens, and thinking variants are `low`, `medium` (default) and `high`. Input accepts text, image, video, audio and PDF. The same `compat.generate_content.automatic_continuation` setup from the Argon section above applies unchanged, with `gemini-4-carbon` in place of `gemini-4-argon`.
 
-Carbon launched at Argon's introductory rates: $2/$10 per million input/output tokens through November 30, 2026, then $4/$20. A free-tier quota of zero returns HTTP 429 exactly as on Argon; the 2026-11-11 smoke check reached the API and was quota-blocked, so verify your own connection with `doctor models`.
+For current prices, see Google's Gemini API pricing page. A free-tier quota of zero returns HTTP 429 exactly as on Argon, so verify your connection with `chord doctor models`.
 
 ## Gemini 4 Neon
 
-The embedded catalog snapshot, [v2026-11-19.1](https://github.com/keakon/chord-models/tree/v2026-11-19.1), includes `google/gemini-4-neon`. Connect to the official API with `GEMINI_API_KEY`:
+The embedded catalog includes `google/gemini-4-neon`. Connect to the official API with `GEMINI_API_KEY`:
 
 ```bash
 chord config add google/gemini-4-neon --api-key-env GEMINI_API_KEY

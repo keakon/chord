@@ -18,7 +18,7 @@ Chord 提供两种互补的文件编辑工具，按模型的训练背景分别�
 | **作用范围** | 单次调用多个文件：新增、更新、删除、移动 | 单次调用一个已有文件 |
 | **位置控制** | 上下文行 + 可选的头部锚点 | 精确字符串匹配 |
 | **多次出现** | 不适用（基于上下文） | `replace_all` 参数 |
-| **典型模型** | gpt-5.5, gpt-5.3-codex, codex-auto-review | Claude, Qwen, GLM, MiniMax, DeepSeek, Gemini |
+| **典型模型** | gpt-6.2-astra, gpt-6.2-sol, codex-auto-review | Claude, Qwen, GLM, MiniMax, DeepSeek, Gemini |
 
 ## 工具选择
 
@@ -27,7 +27,7 @@ Chord 自动根据当前模型选择合适的工具：
 - **gpt-5 及之后主版本家族（`gpt-5`、`gpt-5-mini`、`gpt-5-nano`、`gpt-5-codex`、任意 `gpt-5.*` 名称，以及 `gpt-6.2-astra` 等更高的主版本）及 `codex-auto-review`** → `apply_patch`（Codex 补丁格式）
 - **其他所有模型**（gpt-3.5、gpt-4/4o、`gpt-oss-*`、o 系列、Claude、Qwen、GLM、DeepSeek、Gemini 等）→ `edit`（old_string/new_string）
 
-gpt-4/4o、gpt-3.5 和 o 系列都不是补丁原生（patch-native）模型：它们训练时 `apply_patch` 还不存在（该工具随 GPT-5 在 2025 年 8 月引入），实测结果为负面，或模型未经训练。gpt-5 及之后的每个主版本家族都默认使用补丁工具面，与 Codex 模型目录一致；`gpt-6.2-astra` 这类更高的主版本也在其中，因为 `apply_patch` 是 Codex 的第一方训练数据，会随 OpenAI 模型代际延续。不携带补丁信号的模型可以用 `compat.apply_patch.enabled: false` 关掉。
+gpt-4/4o、gpt-3.5 和 o 系列都不是补丁原生（patch-native）模型，因此使用 `edit`。gpt-5 及之后的每个主版本家族（包括 `gpt-6.2-astra` 这类更高的主版本）都默认使用补丁工具面，与 Codex 模型目录一致。不携带补丁信号的模型可以用 `compat.apply_patch.enabled: false` 关掉。
 
 补丁原生模型保留 `apply_patch` 时，Chord 还会隐藏 `write` 和 `delete`：补丁格式本身已覆盖它们（`*** Add File:` 创建、`*** Delete File:` 删除），与这些模型训练时熟悉的原生 Codex CLI 工具面一致。回退组合会保留 `write`/`delete`：非补丁原生模型仅因 `edit` 被禁用才拿到 `apply_patch` 时仍能看到它们；补丁原生模型被降级到 `edit` 时也需要 `write` 才能创建文件。
 
@@ -274,7 +274,7 @@ hunk 行在匹配时不含换行符，因此 `read` 返回的 LF 文本适用于
 
 两个工具共享**文件权限族**（基于路径的授权）。对路径的单次批准适用于两个编辑工具。
 
-在权限规则和 hook 过滤器中，正式名称是 `edit` 和 `apply_patch`。`patch` 作为 `apply_patch` 的旧别名仍被接受，已有配置可以继续工作。
+在权限规则和 hook 过滤器中，正式名称是 `edit` 和 `apply_patch`。`patch` 也可作为 `apply_patch` 的名称。
 
 ### 权限配置
 
