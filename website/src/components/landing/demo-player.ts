@@ -476,6 +476,7 @@ export class Player {
     this.viewEls.clear();
     this.cards.clear();
     this.agentRows.clear();
+    this.agentColors.clear();
     this.cardSeq.clear();
     this.agentsList.replaceChildren();
     this.filesList.replaceChildren();
@@ -501,7 +502,7 @@ export class Player {
     this.focused = 'main';
     this.renderFocusedUsage();
     this.renderStream();
-    this.agentName.textContent = 'builder';
+    this.renderAgentName('main', 'builder');
     this.view('main').hidden = false;
   }
 

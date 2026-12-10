@@ -130,3 +130,66 @@ func TestPlanSessionStartupContinueFailsClosedOnUnprovableStagedCompaction(t *te
 		t.Fatalf("continue over an unprovable transaction = %v, want a recovery error", err)
 	}
 }
+
+// writeCorruptStagedManifest writes a manifest whose raw bytes name the staged
+// protocol but that cannot be decoded. Admission must surface the corruption
+// instead of reporting the session as missing or silently continuing with an
+// older one.
+func writeCorruptStagedManifest(t *testing.T, sessionDir string) {
+	t.Helper()
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "compaction-txn-9-9.json"), []byte(`{"rewrite_protocol":"staged-atomic-v1",`), 0o600); err != nil {
+		t.Fatalf("write corrupt manifest: %v", err)
+	}
+}
+
+func TestPlanSessionStartupResumeFailsClosedOnCorruptStagedManifest(t *testing.T) {
+	sessionsDir := t.TempDir()
+	writeCorruptStagedManifest(t, filepath.Join(sessionsDir, "20260427153042125"))
+
+	plan, err := planSessionStartup(sessionsDir, t.TempDir(), sessionStartupOptions{ResumeID: "20260427153042125"})
+	if plan.SessionLock != nil {
+		_ = plan.SessionLock.Release()
+	}
+	if err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+		t.Fatalf("resume over a corrupt staged manifest = %v, want a corrupt-evidence error", err)
+	}
+	if strings.Contains(err.Error(), "not found") {
+		t.Fatalf("resume over a corrupt staged manifest reported the session as missing: %v", err)
+	}
+}
+
+func TestPlanSessionStartupContinueFailsClosedOnCorruptStagedManifest(t *testing.T) {
+	sessionsDir := t.TempDir()
+	writeCorruptStagedManifest(t, filepath.Join(sessionsDir, "20260427153042126"))
+
+	plan, err := planSessionStartup(sessionsDir, t.TempDir(), sessionStartupOptions{ContinueLatest: true})
+	if plan.SessionLock != nil {
+		_ = plan.SessionLock.Release()
+	}
+	if err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+		t.Fatalf("continue over a corrupt staged manifest = %v, want a corrupt-evidence error", err)
+	}
+}
+
+func TestPlanSessionStartupResumeFailsClosedOnUnknownStagedStatus(t *testing.T) {
+	sessionsDir := t.TempDir()
+	sessionDir := filepath.Join(sessionsDir, "20260427153042127")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":1,"transaction_id":"9-9","transcript_index":9,"status":"half-committed","rewrite_protocol":"staged-atomic-v1","target_fingerprint":"target","target_record_count":1}`
+	if err := os.WriteFile(filepath.Join(sessionDir, "compaction-txn-9-9.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write unknown-status manifest: %v", err)
+	}
+
+	plan, err := planSessionStartup(sessionsDir, t.TempDir(), sessionStartupOptions{ResumeID: "20260427153042127"})
+	if plan.SessionLock != nil {
+		_ = plan.SessionLock.Release()
+	}
+	if err == nil || !strings.Contains(err.Error(), "unknown status") {
+		t.Fatalf("resume over an unknown staged status = %v, want an unknown-status refusal", err)
+	}
+}

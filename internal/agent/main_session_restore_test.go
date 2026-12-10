@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
@@ -92,6 +94,110 @@ func TestListSessionSummariesCarriesWorktreeName(t *testing.T) {
 	}
 	if filled := a.FillSessionSummaryDetails(list); filled[0].WorktreeName != "feat-picker" {
 		t.Fatalf("WorktreeName after detail fill = %q, want the scanned value", filled[0].WorktreeName)
+	}
+}
+
+func TestListSessionSummariesIncludesRecoveryOnlyStagedSession(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sessionsDir, err := a.projectSessionsDir()
+	if err != nil {
+		t.Fatalf("projectSessionsDir: %v", err)
+	}
+
+	ordinaryPath := filepath.Join(sessionsDir, "ordinary-session")
+	ordinary := recovery.NewRecoveryManager(ordinaryPath)
+	if err := ordinary.PersistMessage("main", message.Message{Role: message.RoleUser, Content: "ordinary"}); err != nil {
+		t.Fatalf("PersistMessage: %v", err)
+	}
+	if err := ordinary.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(ordinaryPath, "main.jsonl"), old, old); err != nil {
+		t.Fatalf("Chtimes ordinary transcript: %v", err)
+	}
+
+	const recoveryOnlyID = "recovery-only-session"
+	recoveryOnlyPath := filepath.Join(sessionsDir, recoveryOnlyID)
+	if err := os.MkdirAll(recoveryOnlyPath, 0o700); err != nil {
+		t.Fatalf("MkdirAll recovery-only session: %v", err)
+	}
+	oldTranscript := []byte("{\"role\":\"user\",\"content\":\"original\"}\n")
+	records := stagedTestRecords(t, recoveryOnlyPath, []message.Message{
+		{Role: message.RoleUser, Content: "checkpoint", IsCompactionSummary: true},
+	})
+	stagedTestWrite(t, compactionBackupPath(recoveryOnlyPath, 7), oldTranscript)
+	stagedTestWrite(t, compactionStagePath(recoveryOnlyPath, 7), stagedTestJoin(records))
+	writeStagedTestTransaction(t, recoveryOnlyPath, compactionTransactionManifest{
+		TransactionID:                 "7-7",
+		TranscriptIndex:               7,
+		TargetFingerprint:             compactionBytesFingerprint(records[0]),
+		TargetRecordCount:             1,
+		OriginalTranscriptFingerprint: compactionBytesFingerprint(oldTranscript),
+		OriginalTranscriptPresent:     true,
+	})
+	if err := recovery.SaveSessionMeta(recoveryOnlyPath, recovery.SessionMeta{Title: "Recover this session"}); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+
+	summaries, err := a.ListSessionSummaries()
+	if err != nil {
+		t.Fatalf("ListSessionSummaries: %v", err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("len(summaries) = %d, want ordinary and recovery-only sessions: %+v", len(summaries), summaries)
+	}
+	if summaries[0].ID != recoveryOnlyID {
+		t.Fatalf("first summary ID = %q, want most-recent recovery-only session %q", summaries[0].ID, recoveryOnlyID)
+	}
+	if summaries[0].Title != "Recover this session" {
+		t.Fatalf("recovery-only title = %q, want session metadata title", summaries[0].Title)
+	}
+	if summaries[0].MessageCount != UnknownSessionMessageCount {
+		t.Fatalf("recovery-only message count = %d, want unknown until details are loaded", summaries[0].MessageCount)
+	}
+}
+
+func TestListSessionSummariesOmitsLockedRecoveryOnlyStagedSession(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sessionsDir, err := a.projectSessionsDir()
+	if err != nil {
+		t.Fatalf("projectSessionsDir: %v", err)
+	}
+	sessionPath := filepath.Join(sessionsDir, "locked-recovery-only")
+	if err := os.MkdirAll(sessionPath, 0o700); err != nil {
+		t.Fatalf("MkdirAll session: %v", err)
+	}
+	oldTranscript := []byte("{\"role\":\"user\",\"content\":\"original\"}\n")
+	records := stagedTestRecords(t, sessionPath, []message.Message{{Role: message.RoleUser, Content: "checkpoint"}})
+	stagedTestWrite(t, compactionBackupPath(sessionPath, 8), oldTranscript)
+	stagedTestWrite(t, compactionStagePath(sessionPath, 8), stagedTestJoin(records))
+	writeStagedTestTransaction(t, sessionPath, compactionTransactionManifest{
+		TransactionID:                 "8-8",
+		TranscriptIndex:               8,
+		TargetFingerprint:             compactionBytesFingerprint(records[0]),
+		TargetRecordCount:             1,
+		OriginalTranscriptFingerprint: compactionBytesFingerprint(oldTranscript),
+		OriginalTranscriptPresent:     true,
+	})
+	lock, err := recovery.AcquireExistingSessionLock(sessionPath)
+	if err != nil {
+		t.Fatalf("AcquireExistingSessionLock: %v", err)
+	}
+	defer func() {
+		if err := lock.Release(); err != nil {
+			t.Errorf("Release session lock: %v", err)
+		}
+	}()
+
+	summaries, err := a.ListSessionSummaries()
+	if err != nil {
+		t.Fatalf("ListSessionSummaries: %v", err)
+	}
+	if len(summaries) != 0 {
+		t.Fatalf("locked recovery-only session must stay out of picker: %+v", summaries)
 	}
 }
 

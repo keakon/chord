@@ -230,16 +230,20 @@ func (m *Model) computeStatusBarCurrentAgentLabel(currentRole string) string {
 
 func (m *Model) computeStatusBarCurrentAgentColor() string {
 	agentID := m.focusedAgentID
-	if agentID == "" || agentID == "main" {
-		return ""
+	if agentID == "" {
+		agentID = "main"
 	}
 	for _, entry := range m.sidebar.Agents() {
-		if entry.ID == agentID {
-			if color := strings.TrimSpace(entry.Color); color != "" {
-				return color
-			}
-			return sidebarAgentRoleColor(entry.AgentDefName)
+		if entry.ID != agentID {
+			continue
 		}
+		if color := strings.TrimSpace(entry.Color); color != "" {
+			return color
+		}
+		if agentID == "main" {
+			return ""
+		}
+		return sidebarAgentRoleColor(entry.AgentDefName)
 	}
 	return ""
 }

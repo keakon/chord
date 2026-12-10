@@ -32,6 +32,10 @@ func (t *MCPTool) Description() string        { return t.description }
 func (t *MCPTool) Parameters() map[string]any { return t.schema }
 func (t *MCPTool) MCPServerName() string      { return t.serverName }
 
+// DiscoveryRemoteName returns the server's original tool name for lexical
+// discovery. Registered ids stay sanitized and remain the only callable name.
+func (t *MCPTool) DiscoveryRemoteName() string { return t.remoteName }
+
 func (t *MCPTool) IsDeferred() bool {
 	if t == nil || t.handle == nil || t.handle.mgr == nil {
 		return false

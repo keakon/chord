@@ -411,6 +411,12 @@ func (a *MainAgent) installSessionTarget(sessionDir string) {
 	a.clearCompactionGrace()
 	a.resetThinkingTranslationSeen()
 	a.advanceSessionIdentity(sessionDir)
+	// The switch has succeeded: this target is now the live session, and the
+	// replaced session's transcript uncertainty is a session-scoped gate, not
+	// evidence. The prepared manifest, backup and staging file stay untouched
+	// for a later restore; only the in-memory gate is cleared. A failed switch
+	// returns before installing the target and must keep the old gate.
+	a.transcriptUncertain.clear()
 	if a.workflowEngine != nil {
 		a.resetWorkflowSession(sessionDir)
 	}

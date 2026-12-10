@@ -447,6 +447,45 @@ func TestStatusBarViewingPillKeepsMainAgentUncolored(t *testing.T) {
 	}
 }
 
+func TestStatusBarViewingPillMainColorRequiresExplicitConfig(t *testing.T) {
+	for _, focusID := range []string{"", "main"} {
+		for _, tc := range []struct {
+			name       string
+			configured string
+			want       string
+		}{
+			{name: "no config", want: ""},
+			{name: "explicit config", configured: "196", want: "196"},
+		} {
+			t.Run(tc.name+"/focus="+focusID, func(t *testing.T) {
+				backend := &sessionControlAgent{
+					events:      make(chan agent.AgentEvent, 1),
+					currentRole: "coder",
+				}
+				m := NewModelWithSize(backend, 100, 24)
+				m.refreshSidebar()
+				m.setFocusedAgent(focusID)
+				for i := range m.sidebar.agents {
+					if m.sidebar.agents[i].ID == "main" {
+						m.sidebar.agents[i].Color = tc.configured
+					}
+				}
+				m.invalidateStatusBarAgentSnapshot()
+
+				label := "coder"
+				if focusID == "main" {
+					label = "main"
+				}
+				got := m.renderStatusBar()
+				want := renderStatusBarViewingPill(label, tc.want)
+				if !strings.Contains(got, want) {
+					t.Fatalf("status bar = %q, want main-agent pill %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestStatusBarViewingPillUsesFocusedAgentRoleColorFallback(t *testing.T) {
 	for role, color := range map[string]string{"coder": "81", "reviewer": "70"} {
 		t.Run(role, func(t *testing.T) {

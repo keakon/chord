@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
@@ -86,7 +88,9 @@ var discoveryQueryFramingTerms = map[string]struct{}{
 var discoveryConceptAliases = map[string]string{
 	"message":  "chat",
 	"messages": "chat",
+	"issues":   "issue",
 	"problem":  "issue",
+	"problems": "issue",
 }
 
 type discoveryVocabularyTerm struct {
@@ -100,25 +104,79 @@ var discoveryCJKVocabulary = []discoveryVocabularyTerm{
 	{runes: []rune("问题"), concept: "issue"},
 }
 
+const (
+	discoveryScriptNone = iota
+	discoveryScriptHan
+	discoveryScriptOther
+)
+
+// discoveryTokens NFC-normalizes text before case folding, normalizes again
+// afterwards, then splits it on delimiters and at Han/other script boundaries.
+// The leading normalization keeps canonically equivalent sequences (İ and
+// I\u0307) identical before folding, which can denormalize them. Mixed runs
+// such as "获取JSON数据" keep the English term searchable, unknown Han phrases
+// stay whole for exact-term matching, and combining marks stay on their rune.
 func discoveryTokens(text string) []string {
+	text = norm.NFC.String(text)
+	text = norm.NFC.String(strings.ToLower(text))
 	var tokens []string
 	var token []rune
+	script := discoveryScriptNone
 	flush := func() {
 		if len(token) == 0 {
 			return
 		}
 		tokens = append(tokens, string(token))
 		token = token[:0]
+		script = discoveryScriptNone
 	}
-	for _, r := range strings.ToLower(text) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			token = append(token, r)
+	for _, r := range text {
+		if unicode.Is(unicode.M, r) {
+			if len(token) > 0 {
+				token = append(token, r)
+			}
 			continue
 		}
-		flush()
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		next := discoveryScriptOther
+		if unicode.Is(unicode.Han, r) {
+			next = discoveryScriptHan
+		}
+		if len(token) > 0 && script != next {
+			flush()
+		}
+		token = append(token, r)
+		script = next
 	}
 	flush()
 	return tokens
+}
+
+// discoveryCamelSplit inserts token separators at lower→upper and
+// letter↔digit boundaries. Registered MCP ids are lowercased, so the original
+// remote name is the only discovery input that still carries them.
+func discoveryCamelSplit(name string) string {
+	var b strings.Builder
+	b.Grow(len(name) + 4)
+	var prev rune
+	for i, r := range name {
+		if i > 0 && !unicode.Is(unicode.M, r) {
+			switch {
+			case unicode.IsLower(prev) && unicode.IsUpper(r):
+				b.WriteByte(' ')
+			case unicode.IsLetter(prev) && unicode.IsDigit(r), unicode.IsDigit(prev) && unicode.IsLetter(r):
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteRune(r)
+		if !unicode.Is(unicode.M, r) {
+			prev = r
+		}
+	}
+	return b.String()
 }
 
 func expandDiscoveryToken(token string) []string {
@@ -156,8 +214,8 @@ func expandDiscoveryToken(token string) []string {
 	return expanded
 }
 
-// discoveryTerms lowercases and tokenizes text on non letter/digit runes, drops
-// query framing for queries, and dedupes normalized concepts. Unknown CJK runs
+// discoveryTerms NFC-normalizes, lowercases, and tokenizes text, drops query
+// framing for queries, and dedupes normalized concepts. Unknown CJK runs
 // stay intact so they only match the same complete term. Candidate indexing
 // keeps phrase components so single-word queries still match a normalized
 // multi-word phrase.
@@ -211,10 +269,21 @@ func discoveryTermSet(text string) map[string]struct{} {
 	return set
 }
 
-func discoveryNameTerms(name string) map[string]struct{} {
-	name = strings.ToLower(name)
-	name = strings.TrimPrefix(name, toolname.MCPToolPrefix)
-	return discoveryTermSet(name)
+// discoveryRemoteNamer exposes a tool's original remote name for lexical
+// discovery only. The registered id remains the sole callable name.
+type discoveryRemoteNamer interface {
+	DiscoveryRemoteName() string
+}
+
+func discoveryNameTerms(tool tools.Tool) map[string]struct{} {
+	name := strings.TrimPrefix(strings.ToLower(tool.Name()), toolname.MCPToolPrefix)
+	terms := discoveryTermSet(name)
+	if remote, ok := tool.(discoveryRemoteNamer); ok {
+		for term := range discoveryTermSet(discoveryCamelSplit(remote.DiscoveryRemoteName())) {
+			terms[term] = struct{}{}
+		}
+	}
+	return terms
 }
 
 func (a *MainAgent) SearchTools(ctx context.Context, query string, names []string) (message.ToolDiscoveryResult, error) {
@@ -248,7 +317,7 @@ func searchDeferredTools(ctx context.Context, registry *tools.Registry, visible 
 		concepts := discoveryTerms(query, true)
 		var matches []match
 		for name, tool := range available {
-			nameTerms := discoveryNameTerms(name)
+			nameTerms := discoveryNameTerms(tool)
 			descriptionTerms := discoveryTermSet(tool.Description())
 			score := 0
 			for _, concept := range concepts {

@@ -75,8 +75,16 @@ func planSessionStartup(sessionsDir, stateDir string, opts sessionStartupOptions
 		sessionDir := filepath.Join(sessionsDir, opts.ResumeID)
 		mainPath := filepath.Join(sessionDir, identity.MainSessionLogFilename)
 		info, err := os.Stat(mainPath)
-		if (err != nil || info.Size() == 0) && !hasCompletePausedCheckpoint(sessionDir) && !agent.StagedCompactionRecoveryPending(sessionDir) {
-			return sessionStartupPlan{}, fmt.Errorf("session %s not found or has no messages in the current project", opts.ResumeID)
+		if err != nil || info.Size() == 0 {
+			if !hasCompletePausedCheckpoint(sessionDir) {
+				pending, pendingErr := agent.StagedCompactionRecoveryPending(sessionDir)
+				if pendingErr != nil {
+					return sessionStartupPlan{}, fmt.Errorf("inspect staged compaction transaction in session %s: %w", opts.ResumeID, pendingErr)
+				}
+				if !pending {
+					return sessionStartupPlan{}, fmt.Errorf("session %s not found or has no messages in the current project", opts.ResumeID)
+				}
+			}
 		}
 		// --resume names one specific session: silently substituting another
 		// would not be honoring the request, so a busy session is an error.
@@ -124,7 +132,11 @@ func planSessionStartup(sessionsDir, stateDir string, opts sessionStartupOptions
 }
 
 func planContinueSessionStartup(sessionsDir string) (sessionStartupPlan, bool, error) {
-	return planContinueFromCandidates(agent.RecentResumeSessionCandidates(sessionsDir, ""))
+	candidates, err := agent.RecentResumeSessionCandidates(sessionsDir, "")
+	if err != nil {
+		return sessionStartupPlan{}, false, err
+	}
+	return planContinueFromCandidates(candidates)
 }
 
 // planContinueFromCandidates claims the first candidate this process can own.

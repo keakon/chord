@@ -345,8 +345,13 @@ func (a *MainAgent) resolveResumeSessionPath(sessionID string) (string, error) {
 		// Pre-lock gate: a structurally valid staged compaction marker means
 		// main.jsonl may be temporarily absent or a partially rewritten target,
 		// and only the post-lock recovery can decide. Recognizing the marker here
-		// is not a recovery proof.
-		if !StagedCompactionRecoveryPending(sessionPath) {
+		// is not a recovery proof, and corrupt evidence is an error instead of
+		// "no messages".
+		pending, pendingErr := StagedCompactionRecoveryPending(sessionPath)
+		if pendingErr != nil {
+			return "", fmt.Errorf("inspect staged compaction transaction in session %s: %w", sessionID, pendingErr)
+		}
+		if !pending {
 			manager := recovery.NewRecoveryManager(sessionPath)
 			if (err != nil && !os.IsNotExist(err)) || !completePausedSessionWithoutMessages(manager, sessionPath) {
 				return "", fmt.Errorf("session %s not found or has no messages", sessionID)
@@ -381,7 +386,11 @@ func (a *MainAgent) acquireLatestResumeCandidate() (string, *recovery.SessionLoc
 	if err != nil {
 		return "", nil, err
 	}
-	for _, sessionDir := range RecentResumeSessionCandidates(sessionsDir, a.sessionDir) {
+	candidates, err := RecentResumeSessionCandidates(sessionsDir, a.sessionDir)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, sessionDir := range candidates {
 		lock, err := recovery.AcquireExistingSessionLock(sessionDir)
 		if err == nil {
 			// A staged compaction transaction is settled before the transcript
@@ -1891,12 +1900,9 @@ func (a *MainAgent) ListSessionSummaries() ([]SessionSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]SessionSummary, 0, len(list))
+	byID := make(map[string]SessionSummary, len(list))
 	for _, s := range list {
-		if s.Locked {
-			continue
-		}
-		out = append(out, SessionSummary{
+		byID[s.ID] = SessionSummary{
 			ID:                                  s.ID,
 			Title:                               s.Title,
 			MessageCount:                        s.MessageCount,
@@ -1907,7 +1913,65 @@ func (a *MainAgent) ListSessionSummaries() ([]SessionSummary, error) {
 			ForkedFrom:                          s.ForkedFrom,
 			Locked:                              s.Locked,
 			WorktreeName:                        s.WorktreeName,
-		})
+		}
+	}
+	candidates, candidateErr := RecentResumeSessionCandidates(sessionsDir, a.sessionDir)
+	if candidateErr != nil {
+		return nil, candidateErr
+	}
+	out := make([]SessionSummary, 0, len(candidates))
+	for _, sessionPath := range candidates {
+		sessionID := filepath.Base(sessionPath)
+		if summary, ok := byID[sessionID]; ok {
+			if !summary.Locked {
+				out = append(out, summary)
+			}
+			delete(byID, sessionID)
+			continue
+		}
+
+		pending, markerErr := StagedCompactionRecoveryPending(sessionPath)
+		if markerErr != nil {
+			return nil, fmt.Errorf("inspect staged compaction transaction in session %s: %w", sessionID, markerErr)
+		}
+		if !pending {
+			continue
+		}
+		locked, lockErr := recovery.SessionLockActive(sessionPath)
+		if lockErr != nil {
+			return nil, fmt.Errorf("check session lock for %s: %w", sessionID, lockErr)
+		}
+		if locked {
+			continue
+		}
+		lastModTime, _ := resumeCandidateActivity(sessionPath)
+		summary := SessionSummary{
+			ID:           sessionID,
+			MessageCount: UnknownSessionMessageCount,
+			LastModTime:  lastModTime,
+		}
+		if metadata, metadataErr := analytics.LoadCachedSessionUsageMetadata(sessionPath); metadataErr == nil {
+			summary.FirstUserMessage = metadata.FirstUserMessage
+			summary.FirstUserMessageIsCompactionSummary = metadata.FirstUserMessageIsCompactionSummary
+			summary.OriginalFirstUserMessage = metadata.OriginalFirstUserMessage
+		}
+		meta, metaErr := recovery.LoadSessionMeta(sessionPath)
+		if metaErr != nil {
+			return nil, fmt.Errorf("load session meta for %s: %w", sessionID, metaErr)
+		}
+		if meta != nil {
+			summary.Title = meta.Title
+			summary.ForkedFrom = meta.ForkedFrom
+			summary.WorktreeName = meta.WorktreeName
+		}
+		out = append(out, summary)
+	}
+	for _, session := range list {
+		if summary, ok := byID[session.ID]; ok {
+			if !summary.Locked {
+				out = append(out, summary)
+			}
+		}
 	}
 	return out, nil
 }

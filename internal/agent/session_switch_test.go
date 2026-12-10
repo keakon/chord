@@ -651,6 +651,122 @@ func TestHandleForkSessionCommandKeepsCurrentSessionWhenCreateFails(t *testing.T
 	}
 }
 
+// TestSessionSwitchClearsTranscriptUncertainAfterTargetInstalled pins the
+// gate's session scope: only a switch that reached the new session target
+// clears the replaced session's unresolved-publication gate. The prepared
+// transaction evidence stays on disk for a restore, which keeps its recovery
+// rules unchanged.
+func TestSessionSwitchClearsTranscriptUncertainAfterTargetInstalled(t *testing.T) {
+	t.Run("new", func(t *testing.T) {
+		projectRoot := t.TempDir()
+		a := newTestMainAgent(t, projectRoot)
+		a.markAgentsMDReady()
+		a.MarkSkillsReady()
+		a.markMCPReady()
+		oldSessionDir := a.sessionDir
+		if err := writeCompactionTransactionManifest(oldSessionDir, compactionTransactionManifest{
+			TransactionID: "23-1", TranscriptIndex: 1, Status: compactionTransactionPrepared,
+		}); err != nil {
+			t.Fatalf("write prepared manifest: %v", err)
+		}
+		a.transcriptUncertain.mark(errors.New("publication outcome unknown"))
+
+		a.handleNewSessionCommand()
+
+		if err := a.transcriptPublicationUncertain(); err != nil {
+			t.Fatalf("successful /new left the transcript gate set: %v", err)
+		}
+		if a.sessionDir == oldSessionDir {
+			t.Fatal("sessionDir was not switched")
+		}
+		if got := readStagedTestManifest(t, oldSessionDir, "23-1").Status; got != compactionTransactionPrepared {
+			t.Fatalf("replaced session transaction status = %q, want the prepared evidence retained", got)
+		}
+	})
+
+	t.Run("fork", func(t *testing.T) {
+		projectRoot := t.TempDir()
+		a := newTestMainAgent(t, projectRoot)
+		a.markAgentsMDReady()
+		a.MarkSkillsReady()
+		a.markMCPReady()
+		a.ctxMgr.RestoreMessages([]message.Message{
+			{Role: "user", Content: "first"},
+			{Role: "user", Content: "fork me"},
+			{Role: "assistant", Content: "tail reply"},
+		})
+		oldSessionDir := a.sessionDir
+		a.transcriptUncertain.mark(errors.New("publication outcome unknown"))
+
+		a.handleForkSessionCommand(1)
+
+		if err := a.transcriptPublicationUncertain(); err != nil {
+			t.Fatalf("successful /fork left the transcript gate set: %v", err)
+		}
+		if a.sessionDir == oldSessionDir {
+			t.Fatal("sessionDir was not switched")
+		}
+	})
+}
+
+// TestFailedSessionSwitchKeepsTranscriptUncertain pins the other half of the
+// gate contract: a switch that never reaches the new session target leaves the
+// replaced session's gate set, so no later work runs against the unresolved
+// transcript.
+func TestFailedSessionSwitchKeepsTranscriptUncertain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		switch_ func(a *MainAgent)
+	}{
+		{name: "new", switch_: func(a *MainAgent) { a.handleNewSessionCommand() }},
+		{name: "fork", switch_: func(a *MainAgent) { a.handleForkSessionCommand(1) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectRoot := t.TempDir()
+			oldSessionDir := filepath.Join(projectRoot, "current-session")
+			if err := os.MkdirAll(oldSessionDir, 0o755); err != nil {
+				t.Fatalf("mkdir old session: %v", err)
+			}
+			oldLock, err := recovery.AcquireSessionLock(oldSessionDir)
+			if err != nil {
+				t.Fatalf("AcquireSessionLock(old): %v", err)
+			}
+			a := newTestMainAgentForRestore(t, projectRoot, oldSessionDir)
+			a.SetSessionLock(oldLock)
+			a.markAgentsMDReady()
+			a.MarkSkillsReady()
+			a.markMCPReady()
+			a.ctxMgr.RestoreMessages([]message.Message{
+				{Role: "user", Content: "first"},
+				{Role: "user", Content: "fork me"},
+				{Role: "assistant", Content: "tail reply"},
+			})
+			a.transcriptUncertain.mark(errors.New("publication outcome unknown"))
+
+			if err := os.MkdirAll(filepath.Join(projectRoot, ".chord"), 0o755); err != nil {
+				t.Fatalf("mkdir .chord: %v", err)
+			}
+			sessionsDir := testProjectSessionsDir(t, projectRoot)
+			if err := os.RemoveAll(sessionsDir); err != nil {
+				t.Fatalf("remove sessions dir: %v", err)
+			}
+			if err := os.WriteFile(sessionsDir, []byte("not-a-directory"), 0o644); err != nil {
+				t.Fatalf("write sessions file: %v", err)
+			}
+
+			defer expectDiagnosticsRetired(t, a, true)()
+			tc.switch_(a)
+
+			if a.sessionDir != oldSessionDir {
+				t.Fatalf("sessionDir = %q, want unchanged %q", a.sessionDir, oldSessionDir)
+			}
+			if err := a.transcriptPublicationUncertain(); err == nil {
+				t.Fatal("a failed session switch cleared the transcript gate")
+			}
+		})
+	}
+}
+
 func TestHandleForkSessionCommandSeedsPrefixAndRestoresDerivedState(t *testing.T) {
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)

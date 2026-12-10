@@ -250,9 +250,14 @@ func (a *MainAgent) tryHandleSlashCommand(content string) bool {
 		a.setIdleAndDrainPending()
 		return true
 	case c == "/resume":
-		list, _ := a.ListSessionSummaries()
+		list, err := a.ListSessionSummaries()
 		if a.controlActionCanSetBaseline() {
 			a.markControlAction()
+		}
+		if err != nil {
+			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("list resumable sessions: %w", err)})
+			a.setIdleAndDrainPending()
+			return true
 		}
 		a.emitToTUI(SessionSelectEvent{Sessions: list, Prefetched: true})
 		a.setIdleAndDrainPending()

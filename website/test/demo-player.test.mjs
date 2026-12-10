@@ -259,6 +259,24 @@ test('focused subagent colours the status bar and main agent stays default', asy
   assert.equal(player.agentName.style.color, '');
 });
 
+test('reset clears a subagent colour from the builder pill', async () => {
+  const { player } = createPlayer();
+  player.gen++;
+  player.cancelWaits();
+  player.instant = true;
+  player.setAgent('main', 'builder', 'idle');
+  player.setAgent('a1', 'Implement tests', 'running', 'coder');
+
+  await player.exec({ t: 'focus', view: 'a1', name: 'coder' });
+  assert.equal(player.agentViewing.style.color, '#5fd7ff');
+  assert.equal(player.agentName.style.color, '#5fd7ff');
+
+  player.reset();
+  assert.equal(player.agentName.textContent, 'builder');
+  assert.equal(player.agentViewing.style.color, '');
+  assert.equal(player.agentName.style.color, '');
+});
+
 test('demo opens delegated tasks with Enter and cycles back with Shift+Tab', () => {
   for (const lang of ['en', 'zh']) {
     const focusSteps = demoScript(lang).steps.filter((step) => step.t === 'focus');

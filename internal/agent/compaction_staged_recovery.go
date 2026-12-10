@@ -102,17 +102,22 @@ func validateStagedCompactionTransaction(manifest compactionTransactionManifest)
 // admission probe: recognizing the marker does not prove the transaction is
 // recoverable, and the caller must still settle it after acquiring the session
 // lock.
-func StagedCompactionRecoveryPending(sessionDir string) bool {
+//
+// A session without staged evidence reports (false, nil). A marker that names
+// the staged protocol but cannot be decoded or validated is an error: treating
+// it as "no marker" would let admission report the session as missing and
+// never surface the corrupt evidence the recovery must refuse.
+func StagedCompactionRecoveryPending(sessionDir string) (bool, error) {
 	files, err := listPreparedStagedCompactionTransactions(sessionDir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, file := range files {
-		if validateStagedCompactionTransaction(file.Manifest) == nil {
-			return true
+		if err := validateStagedCompactionTransaction(file.Manifest); err != nil {
+			return false, fmt.Errorf("staged compaction transaction %s: %w", file.TransactionID, err)
 		}
 	}
-	return false
+	return len(files) > 0, nil
 }
 
 // recoverStagedCompactionTransactions settles every prepared staged-atomic
@@ -326,7 +331,11 @@ func readOptionalSessionFile(path string) ([]byte, bool, error) {
 // discoverable through a prepared staged compaction transaction. It lives in
 // the agent package because the transaction format is agent-owned state;
 // internal/recovery must stay unaware of it.
-func RecentResumeSessionCandidates(sessionsDir, excludeDir string) []string {
+//
+// A corrupt or unknown staged marker anywhere in the listing is an error: the
+// caller must surface it instead of silently continuing with an older session
+// whose transcript the failed publication never named.
+func RecentResumeSessionCandidates(sessionsDir, excludeDir string) ([]string, error) {
 	candidates := recovery.RecentSessionCandidates(sessionsDir, excludeDir)
 	type resumeCandidate struct {
 		path     string
@@ -336,13 +345,20 @@ func RecentResumeSessionCandidates(sessionsDir, excludeDir string) []string {
 	merged := make([]resumeCandidate, 0, len(candidates))
 	seen := make(map[string]struct{}, len(candidates))
 	for _, sessionPath := range candidates {
+		// A non-empty transcript makes a session an ordinary candidate, not a
+		// session without staged evidence: corrupt or unknown markers must fail
+		// admission here too, or a held lock would hide them behind an older
+		// session instead of surfacing the evidence the recovery must refuse.
+		if _, err := StagedCompactionRecoveryPending(sessionPath); err != nil {
+			return nil, fmt.Errorf("inspect staged compaction transaction in session %s: %w", filepath.Base(sessionPath), err)
+		}
 		seen[sessionPath] = struct{}{}
 		lastSeen, _ := resumeCandidateActivity(sessionPath)
 		merged = append(merged, resumeCandidate{path: sessionPath, id: filepath.Base(sessionPath), lastSeen: lastSeen})
 	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
-		return candidates
+		return candidates, nil
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || recovery.IsDeletingSessionDirName(entry.Name()) {
@@ -355,7 +371,11 @@ func RecentResumeSessionCandidates(sessionsDir, excludeDir string) []string {
 		if _, ok := seen[sessionPath]; ok {
 			continue
 		}
-		if !StagedCompactionRecoveryPending(sessionPath) {
+		pending, pendingErr := StagedCompactionRecoveryPending(sessionPath)
+		if pendingErr != nil {
+			return nil, fmt.Errorf("inspect staged compaction transaction in session %s: %w", entry.Name(), pendingErr)
+		}
+		if !pending {
 			continue
 		}
 		lastSeen, _ := resumeCandidateActivity(sessionPath)
@@ -371,7 +391,7 @@ func RecentResumeSessionCandidates(sessionsDir, excludeDir string) []string {
 	for _, candidate := range merged {
 		paths = append(paths, candidate.path)
 	}
-	return paths
+	return paths, nil
 }
 
 // resumeCandidateActivity mirrors recovery's session activity rule (a non-empty

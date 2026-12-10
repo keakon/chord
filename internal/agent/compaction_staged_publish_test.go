@@ -655,25 +655,48 @@ func TestStagedCompactionRecoveryPendingRequiresCompleteEvidence(t *testing.T) {
 		OriginalTranscriptFingerprint: compactionBytesFingerprint(old),
 		OriginalTranscriptPresent:     true,
 	}
-	if StagedCompactionRecoveryPending(dir) {
-		t.Fatal("a session without a transaction manifest must not be pending")
+	if pending, err := StagedCompactionRecoveryPending(dir); pending || err != nil {
+		t.Fatalf("a session without a transaction manifest = (%v, %v), want (false, nil)", pending, err)
 	}
 	writeStagedTestTransaction(t, dir, manifest)
-	if !StagedCompactionRecoveryPending(dir) {
-		t.Fatal("a structurally complete staged marker must be admitted for a post-lock recovery")
+	if pending, err := StagedCompactionRecoveryPending(dir); !pending || err != nil {
+		t.Fatalf("a structurally complete staged marker = (%v, %v), want (true, nil)", pending, err)
 	}
 	incomplete := manifest
 	incomplete.TransactionID = "8-10"
 	incomplete.TargetFingerprint = ""
 	writeStagedTestTransaction(t, dir, incomplete)
-	if !StagedCompactionRecoveryPending(dir) {
-		t.Fatal("one complete marker is still enough to admit the session")
+	if pending, err := StagedCompactionRecoveryPending(dir); pending || err == nil {
+		t.Fatalf("a structurally incomplete marker = (%v, %v), want a corrupt-evidence error", pending, err)
 	}
-	if err := os.Remove(compactionTransactionManifestPath(dir, manifest.TransactionID)); err != nil {
+	if err := os.Remove(compactionTransactionManifestPath(dir, incomplete.TransactionID)); err != nil {
 		t.Fatal(err)
 	}
-	if StagedCompactionRecoveryPending(dir) {
-		t.Fatal("a structurally incomplete manifest must not be admitted")
+	if pending, err := StagedCompactionRecoveryPending(dir); !pending || err != nil {
+		t.Fatalf("the remaining complete marker = (%v, %v), want (true, nil)", pending, err)
+	}
+}
+
+// TestStagedCompactionRecoveryAdmissionDistinguishesCorruptMarker pins the
+// probe contract: a session without staged evidence reports (false, nil), an
+// undecodable file that names the staged protocol is an error instead of a
+// silent "no marker", and an undecodable legacy manifest keeps its existing
+// tolerance.
+func TestStagedCompactionRecoveryAdmissionDistinguishesCorruptMarker(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(compactionTransactionManifestPath(dir, "20-20"), []byte(`{"rewrite_protocol": "staged-atomic-v1",`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := StagedCompactionRecoveryPending(dir); pending || err == nil {
+		t.Fatalf("undecodable staged manifest = (%v, %v), want a corrupt-evidence error", pending, err)
+	}
+
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(compactionTransactionManifestPath(legacyDir, "21-21"), []byte(`{"transaction_id":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := StagedCompactionRecoveryPending(legacyDir); pending || err != nil {
+		t.Fatalf("undecodable legacy manifest = (%v, %v), want (false, nil)", pending, err)
 	}
 }
 
@@ -906,6 +929,295 @@ func TestApplyCompactionDraftUncertainPublicationKeepsEvidenceAndBlocksSession(t
 	}
 }
 
+// TestMainLLMGateFailsClosedAfterUncertainDraftApply pins the gate contract: a
+// ready draft whose staged publication cannot be proven must not let the gate
+// construct or dispatch a request on the stale in-memory transcript, and it
+// must settle the request-in-flight state so the next user action can settle
+// the parked turn instead of building on the unresolved history.
+func TestMainLLMGateFailsClosedAfterUncertainDraftApply(t *testing.T) {
+	a := newReadyTestMainAgent(t)
+	a.newTurn("")
+	turnID := a.turn.ID
+	a.requestBatches.reserve(a.sessionEpoch, 0)
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "first request"})
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "first reply"})
+	if err := a.recoveryManager().PersistMessage(identity.MainAgentID, a.ctxMgr.Snapshot()[0]); err != nil {
+		t.Fatalf("PersistMessage before compaction: %v", err)
+	}
+	const txnID = "22-1"
+	if err := writeCompactionTransactionManifest(a.sessionDir, compactionTransactionManifest{
+		TransactionID: txnID, ProposalID: "call-22", TranscriptIndex: 1, Status: compactionTransactionPrepared,
+	}); err != nil {
+		t.Fatalf("write prepared manifest: %v", err)
+	}
+	origSync := stagedCompactionSyncDir
+	syncCalls := 0
+	stagedCompactionSyncDir = func(dir string) error {
+		syncCalls++
+		if syncCalls == 2 {
+			return errors.New("publication directory sync failed")
+		}
+		return origSync(dir)
+	}
+	defer func() { stagedCompactionSyncDir = origSync }()
+	a.compactionState.readyDraft = &compactionDraft{
+		NewMessages:           []message.Message{{Role: message.RoleUser, Content: "checkpoint content", IsCompactionSummary: true}},
+		HeadSplit:             1,
+		Index:                 1,
+		AbsHistoryPath:        filepath.Join(a.sessionDir, "history-1.md"),
+		AbsHistoryMetaPath:    filepath.Join(a.sessionDir, "history-1.md.status.json"),
+		SummaryMode:           compactionSummaryModeModelDriven,
+		PlanID:                22,
+		Target:                compactionTarget{sessionEpoch: a.sessionEpoch, turnID: turnID},
+		TransactionID:         txnID,
+		TransactionSessionDir: a.sessionDir,
+	}
+
+	a.beginMainLLMAfterPreparation(a.turn.Ctx, turnID, "")
+
+	if err := a.transcriptPublicationUncertain(); err == nil {
+		t.Fatal("the uncertain apply must set the transcript gate")
+	}
+	if a.mainLLMRequestInFlight.Load() {
+		t.Fatal("the gate left the request-in-flight state set after an unresolved publication")
+	}
+	if a.mainRequestSeq != 0 {
+		t.Fatalf("main request seq = %d, want no request constructed on the stale transcript", a.mainRequestSeq)
+	}
+	if !a.compactionContinuationStalled {
+		t.Fatal("the gate must park the turn for the next user action")
+	}
+	if a.compactionState.readyDraft != nil {
+		t.Fatal("the failed draft is still parked at the barrier")
+	}
+
+	// The next user action settles the parked turn instead of dispatching work
+	// on the unresolved transcript.
+	a.handleUserMessage(Event{Type: EventUserMessage, Payload: "continue"})
+	finishDeliveryWrites(t, a)
+	if a.mainLLMRequestInFlight.Load() {
+		t.Fatal("follow-up input dispatched a request on the unresolved transcript")
+	}
+	if a.compactionContinuationStalled {
+		t.Fatal("follow-up input did not settle the parked turn")
+	}
+	if a.turn != nil {
+		t.Fatalf("parked turn was not settled: %+v", a.turn)
+	}
+}
+
+// TestCompactionReadyUncertainApplyStallsActiveTurn pins the direct
+// handleCompactionReady path: an uncertain publication that leaves an active
+// turn with a saved continuation must still mark the turn stalled. Otherwise
+// the transcript gate rejects every user action while settleStalledTurn refuses
+// to end the turn, so the session stays parked. The action must settle the turn
+// without constructing a request, and later input stays rejected until the
+// session is restored or switched.
+func TestCompactionReadyUncertainApplyStallsActiveTurn(t *testing.T) {
+	a := newReadyTestMainAgent(t)
+	a.newTurn("")
+	turnID := a.turn.ID
+	a.requestBatches.reserve(a.sessionEpoch, 0)
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "first request"})
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "first reply"})
+	if err := a.recoveryManager().PersistMessage(identity.MainAgentID, a.ctxMgr.Snapshot()[0]); err != nil {
+		t.Fatalf("PersistMessage before compaction: %v", err)
+	}
+	const txnID = "24-1"
+	if err := writeCompactionTransactionManifest(a.sessionDir, compactionTransactionManifest{
+		TransactionID: txnID, ProposalID: "call-24", TranscriptIndex: 1, Status: compactionTransactionPrepared,
+	}); err != nil {
+		t.Fatalf("write prepared manifest: %v", err)
+	}
+	origSync := stagedCompactionSyncDir
+	syncCalls := 0
+	stagedCompactionSyncDir = func(dir string) error {
+		syncCalls++
+		if syncCalls == 2 {
+			return errors.New("publication directory sync failed")
+		}
+		return origSync(dir)
+	}
+	defer func() { stagedCompactionSyncDir = origSync }()
+
+	a.startCompactionState(24, compactionTarget{sessionEpoch: a.sessionEpoch, turnID: turnID},
+		compactionTriggerManual, continuationPlan{kind: compactionResumeMainLLM, turnID: turnID, turnEpoch: a.turn.Epoch})
+	a.handleCompactionReady(Event{Type: EventCompactionReady, Payload: &compactionDraft{
+		NewMessages:           []message.Message{{Role: message.RoleUser, Content: "checkpoint content", IsCompactionSummary: true}},
+		HeadSplit:             1,
+		Index:                 1,
+		AbsHistoryPath:        filepath.Join(a.sessionDir, "history-1.md"),
+		AbsHistoryMetaPath:    filepath.Join(a.sessionDir, "history-1.md.status.json"),
+		SummaryMode:           compactionSummaryModeModelDriven,
+		PlanID:                24,
+		Target:                compactionTarget{sessionEpoch: a.sessionEpoch, turnID: turnID},
+		TransactionID:         txnID,
+		TransactionSessionDir: a.sessionDir,
+	}})
+
+	if err := a.transcriptPublicationUncertain(); err == nil {
+		t.Fatal("the uncertain apply must set the transcript gate")
+	}
+	if a.turn == nil {
+		t.Fatal("the active turn must stay parked for the next user action")
+	}
+	if !a.compactionContinuationStalled {
+		t.Fatal("an uncertain apply with a saved continuation must stall the active turn")
+	}
+	if a.mainLLMRequestInFlight.Load() || a.mainRequestSeq != 0 {
+		t.Fatalf("an uncertain apply constructed a request: in_flight=%v seq=%d", a.mainLLMRequestInFlight.Load(), a.mainRequestSeq)
+	}
+
+	// The next user action settles the parked turn and is rejected without
+	// constructing a request on the unresolved transcript.
+	a.handleUserMessage(Event{Type: EventUserMessage, Payload: acceptedUserMessage{RequestID: "continue-request", Content: "continue"}})
+	if result := drainInputResultEvent(t, a, "continue-request"); result.Status != InputRejected {
+		t.Fatalf("input status = %q, want rejected: %+v", result.Status, result)
+	}
+	finishDeliveryWrites(t, a)
+	if a.turn != nil {
+		t.Fatalf("parked turn was not settled: %+v", a.turn)
+	}
+	if a.compactionContinuationStalled {
+		t.Fatal("settling the turn left the stall marker set")
+	}
+	if a.mainLLMRequestInFlight.Load() || a.mainRequestSeq != 0 {
+		t.Fatalf("follow-up input constructed a request on the unresolved transcript: seq=%d", a.mainRequestSeq)
+	}
+
+	// The gate stays set until the session is restored or switched.
+	a.handleUserMessage(Event{Type: EventUserMessage, Payload: acceptedUserMessage{RequestID: "again-request", Content: "again"}})
+	if result := drainInputResultEvent(t, a, "again-request"); result.Status != InputRejected {
+		t.Fatalf("later input status = %q, want rejected: %+v", result.Status, result)
+	}
+	finishDeliveryWrites(t, a)
+	if err := a.transcriptPublicationUncertain(); err == nil {
+		t.Fatal("the transcript gate was cleared without a restore or session switch")
+	}
+	if a.turn != nil {
+		t.Fatal("a later rejected input started a turn")
+	}
+}
+
+// TestCompactionReadyUncertainApplyAfterOversizeSuspendSettlesTurn pins the
+// oversize-suspend-before-ready ordering: the response goroutine sets the
+// request-in-flight flag, suspends on the pending-compaction error, and the
+// draft becomes ready afterwards. The direct uncertain branch must clear that
+// flag; otherwise settleStalledTurn refuses the very turn the stall marker
+// parked, so the next user action can never end it.
+func TestCompactionReadyUncertainApplyAfterOversizeSuspendSettlesTurn(t *testing.T) {
+	const planID = uint64(25)
+	a := newSuspendBarrierTestAgent(t, planID, continuationPlan{})
+	turnID := a.turn.ID
+	turnEpoch := a.turn.Epoch
+	a.requestBatches.reserve(a.sessionEpoch, 0)
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "first reply"})
+	if err := a.recoveryManager().PersistMessage(identity.MainAgentID, a.ctxMgr.Snapshot()[0]); err != nil {
+		t.Fatalf("PersistMessage before compaction: %v", err)
+	}
+	const txnID = "25-1"
+	if err := writeCompactionTransactionManifest(a.sessionDir, compactionTransactionManifest{
+		TransactionID: txnID, ProposalID: "call-25", TranscriptIndex: 1, Status: compactionTransactionPrepared,
+	}); err != nil {
+		t.Fatalf("write prepared manifest: %v", err)
+	}
+	origSync := stagedCompactionSyncDir
+	syncCalls := 0
+	stagedCompactionSyncDir = func(dir string) error {
+		syncCalls++
+		if syncCalls == 2 {
+			return errors.New("publication directory sync failed")
+		}
+		return origSync(dir)
+	}
+	defer func() { stagedCompactionSyncDir = origSync }()
+
+	// spawnMainLLMResponseGoroutine set this before the request suspended.
+	a.mainLLMRequestInFlight.Store(true)
+	a.handleCompactionOversizeSuspend(Event{
+		Type:   EventCompactionOversizeSuspend,
+		TurnID: turnID,
+		Payload: &pendingMainLLMCall{
+			continuation: compactionResumeMainLLM,
+			turnID:       turnID,
+			turnEpoch:    turnEpoch,
+			sessionEpoch: a.sessionEpoch,
+			planID:       planID,
+		},
+	})
+	// The draft reaches ready only after the suspension stored the continuation.
+	a.handleCompactionReady(Event{Type: EventCompactionReady, Payload: &compactionDraft{
+		NewMessages:           []message.Message{{Role: message.RoleUser, Content: "checkpoint content", IsCompactionSummary: true}},
+		HeadSplit:             1,
+		Index:                 1,
+		AbsHistoryPath:        filepath.Join(a.sessionDir, "history-1.md"),
+		AbsHistoryMetaPath:    filepath.Join(a.sessionDir, "history-1.md.status.json"),
+		SummaryMode:           compactionSummaryModeModelDriven,
+		PlanID:                planID,
+		Target:                compactionTarget{sessionEpoch: a.sessionEpoch, turnID: turnID},
+		TransactionID:         txnID,
+		TransactionSessionDir: a.sessionDir,
+	}})
+
+	if err := a.transcriptPublicationUncertain(); err == nil {
+		t.Fatal("the uncertain apply must set the transcript gate")
+	}
+	if a.turn == nil || !a.compactionContinuationStalled {
+		t.Fatalf("the active turn must stay parked for the next user action: turn_active=%v stalled=%v", a.turn != nil, a.compactionContinuationStalled)
+	}
+	if a.mainLLMRequestInFlight.Load() {
+		t.Fatal("the suspended request left the in-flight flag set, so the parked turn can never settle")
+	}
+
+	// The next user action settles the parked turn and is rejected without
+	// constructing a request on the unresolved transcript.
+	a.handleUserMessage(Event{Type: EventUserMessage, Payload: acceptedUserMessage{RequestID: "oversize-continue", Content: "continue"}})
+	if result := drainInputResultEvent(t, a, "oversize-continue"); result.Status != InputRejected {
+		t.Fatalf("input status = %q, want rejected: %+v", result.Status, result)
+	}
+	finishDeliveryWrites(t, a)
+	if a.turn != nil {
+		t.Fatalf("parked turn was not settled: %+v", a.turn)
+	}
+	if a.compactionContinuationStalled {
+		t.Fatal("settling the turn left the stall marker set")
+	}
+	if a.mainLLMRequestInFlight.Load() || a.mainRequestSeq != 0 {
+		t.Fatalf("follow-up input dispatched a request on the unresolved transcript: seq=%d", a.mainRequestSeq)
+	}
+
+	// The gate stays set until the session is restored or switched.
+	a.handleUserMessage(Event{Type: EventUserMessage, Payload: acceptedUserMessage{RequestID: "oversize-again", Content: "again"}})
+	if result := drainInputResultEvent(t, a, "oversize-again"); result.Status != InputRejected {
+		t.Fatalf("later input status = %q, want rejected: %+v", result.Status, result)
+	}
+	finishDeliveryWrites(t, a)
+	if err := a.transcriptPublicationUncertain(); err == nil {
+		t.Fatal("the transcript gate was cleared without a restore or session switch")
+	}
+	if a.turn != nil {
+		t.Fatal("a later rejected input started a turn")
+	}
+}
+
+// drainInputResultEvent returns the input receipt for requestID, skipping the
+// unrelated reliable events the same action emitted. Delivery of
+// InputResultEvent is blocking, so an absent receipt is a failure rather than a
+// dropped event.
+func drainInputResultEvent(t *testing.T, a *MainAgent, requestID string) InputResultEvent {
+	t.Helper()
+	for {
+		select {
+		case evt := <-a.Events():
+			if result, ok := evt.(InputResultEvent); ok && result.RequestID == requestID {
+				return result
+			}
+		default:
+			t.Fatalf("no input result event for %s", requestID)
+		}
+	}
+}
+
 func TestStagedCompactionRecoveryAdmissionRequiresMarker(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	sessionsDir, err := a.projectSessionsDir()
@@ -994,6 +1306,86 @@ func TestAcquireLatestResumeCandidateIncludesRecoveryOnlySession(t *testing.T) {
 	}
 	if restored := stagedTestRead(t, filepath.Join(recoveryOnly, identity.MainSessionLogFilename)); !bytes.Equal(restored, old) {
 		t.Fatalf("recovered main transcript = %q, want the complete original", restored)
+	}
+}
+
+// TestResumeAdmissionFailsClosedOnCorruptStagedMarker pins the propagation of
+// corrupt staged evidence through every resume caller: the candidate listing,
+// the explicit-id pre-lock probe, and latest-candidate acquisition must
+// surface the error instead of reporting the session as missing or silently
+// skipping it for an older one.
+func TestResumeAdmissionFailsClosedOnCorruptStagedMarker(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sessionsDir, err := a.projectSessionsDir()
+	if err != nil {
+		t.Fatalf("project sessions dir: %v", err)
+	}
+	const sessionID = "20261210130000000"
+	sessionDir := filepath.Join(sessionsDir, sessionID)
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(compactionTransactionManifestPath(sessionDir, "19-19"), []byte(`{"rewrite_protocol": "staged-atomic-v1",`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := RecentResumeSessionCandidates(sessionsDir, ""); err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+		t.Fatalf("candidate listing over a corrupt staged manifest = %v, want a corrupt-evidence error", err)
+	}
+	if _, err := a.resolveResumeSessionPath(sessionID); err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+		t.Fatalf("resume path over a corrupt staged manifest = %v, want a corrupt-evidence error", err)
+	}
+	if _, _, err := a.acquireLatestResumeCandidate(); err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+		t.Fatalf("latest candidate over a corrupt staged manifest = %v, want a corrupt-evidence error", err)
+	}
+}
+
+// TestResumeAdmissionProbesStagedEvidenceForOrdinaryCandidates pins the
+// admission scope: a session with a non-empty transcript is still an ordinary
+// recovery candidate, so corrupt staged evidence must fail the listing instead
+// of hiding behind the transcript. The held lock makes the fallback observable:
+// without the probe the acquisition skips the newer locked session and resumes
+// the older one.
+func TestResumeAdmissionProbesStagedEvidenceForOrdinaryCandidates(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	sessionsDir, err := a.projectSessionsDir()
+	if err != nil {
+		t.Fatalf("project sessions dir: %v", err)
+	}
+
+	older := filepath.Join(sessionsDir, "20261210100000000")
+	if err := os.MkdirAll(older, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stagedTestWrite(t, filepath.Join(older, identity.MainSessionLogFilename), []byte("{\"older\":1}\n"))
+
+	newer := filepath.Join(sessionsDir, "20261210110000000")
+	if err := os.MkdirAll(newer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stagedTestWrite(t, filepath.Join(newer, identity.MainSessionLogFilename), []byte("{\"newer\":1}\n"))
+	// A held lock is what the unprobed listing would silently skip.
+	lock := mustAcquireSessionLock(t, newer)
+	defer func() { _ = lock.Release() }()
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "corrupt", raw: `{"rewrite_protocol": "staged-atomic-v1",`},
+		{name: "unknown-status", raw: `{"transaction_id":"20-20","rewrite_protocol":"staged-atomic-v1","status":"unknown"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(compactionTransactionManifestPath(newer, "20-20"), []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecentResumeSessionCandidates(sessionsDir, ""); err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+				t.Fatalf("candidate listing over an ordinary session = %v, want the corrupt-evidence error", err)
+			}
+			if _, _, err := a.acquireLatestResumeCandidate(); err == nil || !strings.Contains(err.Error(), "staged compaction transaction") {
+				t.Fatalf("latest candidate over an ordinary session = %v, want the corrupt-evidence error", err)
+			}
+		})
 	}
 }
 
@@ -1116,7 +1508,7 @@ func TestStagedCompactionPublisherPublishesFullCheckpointAndTail(t *testing.T) {
 	stagedTestWrite(t, mainPath, originalBytes)
 
 	replacement := []message.Message{{Role: message.RoleUser, Content: "checkpoint", IsCompactionSummary: true, CompactionSummaryMode: compactionSummaryModeModelDriven}}
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		replacement = append(replacement, message.Message{Role: message.RoleAssistant, Content: fmt.Sprintf("tail-%02d", i)})
 	}
 	records := stagedTestRecords(t, dir, replacement)
@@ -1340,8 +1732,8 @@ func TestStagedCompactionRecoveryRejectsUnknownStagedStatus(t *testing.T) {
 	// The read-only admission probe must not present an unknown status as a
 	// recoverable marker, and recovery must fail closed without touching the
 	// evidence.
-	if StagedCompactionRecoveryPending(dir) {
-		t.Fatal("an unknown staged status must not read as a recoverable marker")
+	if pending, err := StagedCompactionRecoveryPending(dir); pending || err == nil || !strings.Contains(err.Error(), "unknown status") {
+		t.Fatalf("admission probe = (%v, %v), want an unknown-status refusal", pending, err)
 	}
 	if err := recoverStagedCompactionTransactions(dir); err == nil || !strings.Contains(err.Error(), "unknown status") {
 		t.Fatalf("recovery error = %v, want an unknown-status refusal", err)

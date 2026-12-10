@@ -518,6 +518,18 @@ func (a *MainAgent) beginMainLLMAfterPreparation(turnCtx context.Context, turnID
 			// longer covered the messages it wanted to archive.
 			log.Warnf("compaction draft did not apply at the pre-request gate; continuing on the uncompacted context turn_id=%v", turnID)
 			a.compactionContinuationStalled = true
+			// An unresolved publication (the staged apply could not prove which
+			// transcript main.jsonl holds) invalidates the in-memory history
+			// this gate was about to build a request from. Fail closed: settle
+			// the request-in-flight state and leave the turn parked for the
+			// next user action instead of dispatching against the stale
+			// transcript.
+			if err := a.transcriptPublicationUncertain(); err != nil {
+				a.mainLLMRequestInFlight.Store(false)
+				log.Errorf("main LLM request blocked by an unresolved compaction transcript turn_id=%v error=%v", turnID, err)
+				a.emitToTUI(ErrorEvent{Err: err})
+				return
+			}
 		}
 	}
 
@@ -936,8 +948,18 @@ func (a *MainAgent) handleCompactionReady(evt Event) {
 				})
 				a.emitToTUI(a.compactionStatusEvent(CompactionStatusFailed, shortCompactionFailureReason(err)))
 				pending, _ := a.finishCompactionState()
+				// The suspended request goroutine already returned on the
+				// pending-compaction error (the oversize-suspend ordering)
+				// without clearing this flag; leaving it set would make
+				// settleStalledTurn refuse the turn the stall marker just
+				// parked.
+				a.mainLLMRequestInFlight.Store(false)
 				a.emitActivity("main", ActivityIdle, "")
-				a.compactionContinuationStalled = pending == nil
+				// Any active turn must stay settleable by the next user action.
+				// A saved continuation would otherwise keep the stall marker
+				// false while the transcript gate rejects every input, leaving
+				// the turn parked with no way to end it.
+				a.compactionContinuationStalled = a.turn != nil || pending == nil
 				return
 			}
 			// Apply left main.jsonl untouched, so the exported archive is an
@@ -1018,6 +1040,7 @@ func (a *MainAgent) applyReadyDraft() (applySucceeded bool, handledIdleBarrier b
 
 	log.Infof("applying compaction draft at continuation barrier plan_id=%v has_pending_llm=%v", draft.PlanID, a.compactionState.continuation.kind != "")
 
+	uncertainPublication := false
 	if err := a.applyCompactionDraft(draft); err != nil {
 		class := classifyCompactionFailure(err)
 		a.recordCompactionFailureAnalyticsEvent(err, class, "apply_barrier")
@@ -1027,7 +1050,8 @@ func (a *MainAgent) applyReadyDraft() (applySucceeded bool, handledIdleBarrier b
 			a.noteCompactionFailure(err)
 		}
 		log.Warnf("apply compaction draft at barrier failed error=%v", err)
-		if !errors.Is(err, errCompactionTranscriptUncertain) {
+		uncertainPublication = errors.Is(err, errCompactionTranscriptUncertain)
+		if !uncertainPublication {
 			// See handleCompactionReady: a failed apply leaves the archive orphaned.
 			// An unresolved publication keeps it: the transaction may be committed.
 			cleanupOrphanCompactionFiles(draft.AbsHistoryPath)
@@ -1051,6 +1075,18 @@ func (a *MainAgent) applyReadyDraft() (applySucceeded bool, handledIdleBarrier b
 	// This is critical: without this, compactionState.running stays true
 	// and blocks all future compaction scheduling.
 	a.resetCompactionState()
+
+	if uncertainPublication {
+		// The transcript may already hold the new checkpoint while the
+		// in-memory history still holds the old one. Fail closed: no pending
+		// request may be resumed on the stale transcript, and the request-in-
+		// flight state is settled so the next user action can settle the parked
+		// turn. A restore or a successful session switch clears the gate.
+		a.mainLLMRequestInFlight.Store(false)
+		a.compactionContinuationStalled = true
+		log.Errorf("compaction draft apply left the transcript publication unresolved; not resuming the pending request plan_id=%v", draft.PlanID)
+		return false, false
+	}
 
 	// Resume pending call, if any.
 	if pendingCall != nil {

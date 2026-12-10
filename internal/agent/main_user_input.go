@@ -85,6 +85,16 @@ func (a *MainAgent) handleUserMessage(evt Event) {
 	// this message starts real work instead of queueing behind the stall.
 	a.settleStalledTurn("user message")
 
+	// A transcript whose publication is unresolved admits no new model work:
+	// reject the message before it can be queued or committed to the stale
+	// history. Local commands stay available because a session switch is one of
+	// the recovery paths and clears the gate.
+	if err := a.transcriptPublicationUncertain(); err != nil && !IsTUILocalOnlySlashCommand(content) && !IsIdleOnlySlashCommand(content) {
+		a.emitInputResult(requestID, InputRejected, "session transcript must be restored before new work: "+err.Error(), 0)
+		a.emitToTUI(ErrorEvent{Err: err})
+		return
+	}
+
 	// When busy (turn != nil) or an MCP transition is in flight, queue the message;
 	// it will be drained and sent in one batch when idle.
 	if a.turn != nil || a.mcpTransitionActive.Load() {
