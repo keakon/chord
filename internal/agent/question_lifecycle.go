@@ -184,6 +184,10 @@ func (a *MainAgent) parkForRequiredQuestions() bool {
 	if len(ids) == 0 {
 		return false
 	}
+	// The parked turn is the one the user has to answer for; capture it before
+	// going idle clears the turn the wait hook should report.
+	turnID := a.currentTurnID()
+	entering := !a.questions.waiting
 	a.questions.waiting = true
 	a.questionWaiting.Store(true)
 	if work := a.pause.takeoverMain; work != nil && a.turn != nil && work.WorkID == a.turn.DeliveryWorkID {
@@ -192,6 +196,9 @@ func (a *MainAgent) parkForRequiredQuestions() bool {
 		}
 	}
 	a.setIdleAndDrainPending()
+	if entering {
+		a.fireWaitQuestionHook(&questionCommand{owner: identity.MainAgentID, task: identity.MainAgentID, turn: turnID}, ids)
+	}
 	if a.turn == nil {
 		a.emitActivity(identity.MainAgentID, ActivityWaitingInput, "Waiting for required answers")
 	}

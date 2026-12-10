@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/hook"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
@@ -25,6 +27,13 @@ func TestQuestionAsyncAnswerDuringRequestResumesBeforeCompletion(t *testing.T) {
 func testQuestionAsyncAnswer(t *testing.T, inFlight bool) {
 	t.Helper()
 	a := newTestMainAgent(t, t.TempDir())
+	// The asynchronous question is created without a wait, so on_wait_question
+	// has to come from the later park rather than from question creation.
+	var hooks *synchronizedTaskHookRecorder
+	if !inFlight {
+		hooks = &synchronizedTaskHookRecorder{}
+		a.hookEngine = hooks
+	}
 	args, _ := json.Marshal(tools.QuestionArgs{Questions: questionItems("Choice"), Wait: new(false)})
 	provider := &blockingStreamProvider{calls: []scriptedStreamCall{
 		{resp: &message.Response{ToolCalls: []message.ToolCall{{ID: "question-1", Name: tools.NameQuestion, Args: args}}, StopReason: "tool_calls"}},
@@ -86,6 +95,44 @@ func testQuestionAsyncAnswer(t *testing.T, inFlight bool) {
 	if len(requests) != 2 {
 		t.Fatalf("requests before answer=%d, want 2", len(requests))
 	}
+	if !inFlight {
+		waits := hooks.snapshot(hook.OnWaitQuestion)
+		if len(waits) != 1 {
+			t.Fatalf("on_wait_question envelopes after park=%d, want 1", len(waits))
+		}
+		env := waits[0]
+		if env.AgentID != a.instanceID || env.AgentKind != "main" {
+			t.Fatalf("park envelope emitter = (%q, %q), want the main agent (%q, main)", env.AgentID, env.AgentKind, a.instanceID)
+		}
+		if turnID := a.lastIdleTurnID.Load(); env.TurnID == 0 || env.TurnID != turnID {
+			t.Fatalf("park envelope turn_id=%d, want the asking turn %d", env.TurnID, turnID)
+		}
+		data, ok := env.Data.(map[string]any)
+		if !ok {
+			t.Fatalf("park envelope data = %T, want map[string]any", env.Data)
+		}
+		if data[hook.DataKeyToolName] != tools.NameQuestion || data["agent_id"] != identity.MainAgentID || data["task_id"] != identity.MainAgentID {
+			t.Fatalf("park payload identity = %#v, want tool %q for the main task", data, tools.NameQuestion)
+		}
+		questions, ok := data["questions"].([]map[string]any)
+		if !ok || len(questions) != 1 {
+			t.Fatalf("park payload questions = %#v, want the one required question", data["questions"])
+		}
+		question := questions[0]
+		if question["question_id"] != id || question["header"] != "Choice" || question["question"] != "Choose an option" || question["multiple"] != false {
+			t.Fatalf("park payload question = %#v, want the created question", question)
+		}
+		options, _ := question["options"].([]string)
+		if len(options) != 2 || options[0] != "Yes" || options[1] != "No" {
+			t.Fatalf("park payload options = %#v, want the created options", question["options"])
+		}
+		if !a.parkForRequiredQuestions() {
+			t.Fatal("repeat park did not report the required question")
+		}
+		if repeated := hooks.snapshot(hook.OnWaitQuestion); len(repeated) != 1 {
+			t.Fatalf("on_wait_question envelopes after repeat park=%d, want 1", len(repeated))
+		}
+	}
 	receipt, err := a.ApplyQuestionOperation(ctx, QuestionOperation{Operation: QuestionOpAnswer, OperationID: "answer-1", QuestionID: id, Answers: []string{"no"}})
 	if err != nil || !receipt.Accepted {
 		t.Fatalf("answer: %+v %v", receipt, err)
@@ -94,14 +141,30 @@ func testQuestionAsyncAnswer(t *testing.T, inFlight bool) {
 		close(provider.releaseCh)
 	}
 	finished := false
-	for !finished {
+	idle := false
+	for !finished || (!inFlight && !idle) {
 		select {
 		case event := <-a.Events():
-			if e, ok := event.(AssistantMessageEvent); ok && e.Text == "Decision applied" {
-				finished = true
+			switch e := event.(type) {
+			case AssistantMessageEvent:
+				if e.Text == "Decision applied" {
+					finished = true
+				}
+			case AgentActivityEvent:
+				if finished && e.AgentID == identity.MainAgentID && e.Type == ActivityIdle {
+					idle = true
+				}
 			}
 		case <-deadline:
 			t.Fatal("answer did not resume task")
+		}
+	}
+	if !inFlight {
+		if a.parkForRequiredQuestions() {
+			t.Fatal("parked again without a required question")
+		}
+		if remaining := hooks.snapshot(hook.OnWaitQuestion); len(remaining) != 1 {
+			t.Fatalf("on_wait_question envelopes after the question was decided=%d, want 1", len(remaining))
 		}
 	}
 	requests, _ = provider.snapshot()

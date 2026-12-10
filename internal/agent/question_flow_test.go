@@ -3,10 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
@@ -431,4 +435,209 @@ func testQuestionTool() *tools.QuestionTool {
 	return tools.NewQuestionTool(func(context.Context, tools.QuestionArgs) (tools.QuestionResult, error) {
 		return tools.QuestionResult{}, nil
 	})
+}
+
+func TestQuestionWaitFiresWaitQuestionHook(t *testing.T) {
+	a := newQuestionTestAgent(t)
+	hooks := &recordingBackgroundHookManager{}
+	a.hookEngine = hooks
+	created := createTestQuestions(t, a, questionItems("Deploy"), false)
+	turnID := a.currentTurnID()
+
+	a.handleQuestionCommand(&questionCommand{operation: QuestionOperation{Operation: questionOpWait, OperationID: makeRequestID()}, args: tools.QuestionArgs{WaitFor: created.Result.QuestionIDs}, owner: identity.MainAgentID, task: identity.MainAgentID, turn: turnID, ctx: context.Background(), reply: make(chan QuestionReceipt, 1)})
+
+	var waits []hook.Envelope
+	for _, env := range hooks.envelopes {
+		if env.Point == hook.OnWaitQuestion {
+			waits = append(waits, env)
+		}
+	}
+	if len(waits) != 1 {
+		t.Fatalf("on_wait_question envelopes = %d, want 1", len(waits))
+	}
+	data, ok := waits[0].Data.(map[string]any)
+	if !ok || waits[0].TurnID != turnID {
+		t.Fatalf("envelope = %#v, want map data and turn %d", waits[0], turnID)
+	}
+	questions, ok := data["questions"].([]map[string]any)
+	if !ok || len(questions) != 1 || questions[0]["header"] != "Deploy" || questions[0]["question_id"] != created.Result.QuestionIDs[0] {
+		t.Fatalf("questions = %#v", data["questions"])
+	}
+	if options, _ := questions[0]["options"].([]string); len(options) != 2 || options[0] != "Yes" {
+		t.Fatalf("options = %#v", questions[0]["options"])
+	}
+}
+
+func TestQuestionWaitWithoutLiveSubAgentEmitsNoHook(t *testing.T) {
+	a := newQuestionTestAgent(t)
+	hooks := &recordingBackgroundHookManager{}
+	a.hookEngine = hooks
+	created := createTestQuestions(t, a, questionItems("Deploy"), false)
+
+	a.handleQuestionCommand(&questionCommand{operation: QuestionOperation{Operation: questionOpWait, OperationID: makeRequestID()}, args: tools.QuestionArgs{WaitFor: created.Result.QuestionIDs}, owner: "worker-gone", task: identity.MainAgentID, turn: a.currentTurnID(), ctx: context.Background(), reply: make(chan QuestionReceipt, 1)})
+
+	for _, env := range hooks.envelopes {
+		if env.Point == hook.OnWaitQuestion {
+			t.Fatalf("a missing SubAgent was relabelled as the MainAgent emitter: %#v", env)
+		}
+	}
+}
+
+// filteringBackgroundHookManager records background envelopes and runs the
+// configured CommandEngine synchronously in the firing call. Tests can then
+// observe the exact envelope and which filter-selected hooks actually ran
+// without polling for a background goroutine.
+type filteringBackgroundHookManager struct {
+	mu        sync.Mutex
+	envelopes []hook.Envelope
+	engine    *hook.CommandEngine
+	waits     chan hook.Envelope
+}
+
+func (m *filteringBackgroundHookManager) Fire(context.Context, hook.Envelope) (*hook.Result, error) {
+	return &hook.Result{Action: hook.ActionContinue}, nil
+}
+
+func (m *filteringBackgroundHookManager) FireBackground(ctx context.Context, env hook.Envelope) {
+	m.mu.Lock()
+	m.envelopes = append(m.envelopes, env)
+	m.mu.Unlock()
+	_, _ = m.engine.Fire(ctx, env)
+	if env.Point == hook.OnWaitQuestion {
+		select {
+		case m.waits <- env:
+		default:
+		}
+	}
+}
+
+func (m *filteringBackgroundHookManager) RunAutomation(context.Context, hook.Envelope) ([]hook.AutomationJobResult, error) {
+	return nil, nil
+}
+
+func (*filteringBackgroundHookManager) HasSyncHooks(string) bool { return false }
+
+func (m *filteringBackgroundHookManager) snapshot(point string) []hook.Envelope {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []hook.Envelope
+	for _, env := range m.envelopes {
+		if env.Point == point {
+			out = append(out, env)
+		}
+	}
+	return out
+}
+
+func TestSubAgentQuestionWaitFiresSubAgentHookEnvelope(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	markers := t.TempDir()
+	subMarker := filepath.Join(markers, "sub-wait")
+	mainMarker := filepath.Join(markers, "main-wait")
+	engine := hook.NewCommandEngineFromList([]hook.HookDef{
+		{
+			Name:       "sub-wait",
+			Point:      hook.OnWaitQuestion,
+			Agents:     []string{"worker-1"},
+			AgentKinds: []string{"sub"},
+			Models:     []string{"test-model"},
+			Command:    hook.Command{Shell: "touch " + subMarker},
+		},
+		{
+			Name:       "main-wait",
+			Point:      hook.OnWaitQuestion,
+			Agents:     []string{identity.MainAgentID},
+			AgentKinds: []string{"main"},
+			Command:    hook.Command{Shell: "touch " + mainMarker},
+		},
+	})
+	hooks := &filteringBackgroundHookManager{engine: engine, waits: make(chan hook.Envelope, 4)}
+	a.hookEngine = hooks
+	sub := newControllableTestSubAgent(t, a, "task-question-wait")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := a.Shutdown(5 * time.Second); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+		<-runDone
+	}()
+
+	// The default wait (no wait:false) makes the SubAgent create and then block
+	// on the question, which is the path that installs an explicit wait.
+	qctx := tools.WithTaskID(tools.WithAgentID(tools.WithTurnID(context.Background(), 5), sub.instanceID), sub.taskID)
+	type questionOutcome struct {
+		result tools.QuestionResult
+		err    error
+	}
+	outcomeCh := make(chan questionOutcome, 1)
+	go func() {
+		result, err := a.ExecuteQuestion(qctx, tools.QuestionArgs{Questions: questionItems("Sub choice")})
+		outcomeCh <- questionOutcome{result: result, err: err}
+	}()
+
+	var env hook.Envelope
+	select {
+	case env = <-hooks.waits:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SubAgent wait did not fire on_wait_question")
+	}
+
+	if _, err := os.Stat(subMarker); err != nil {
+		t.Fatalf("the SubAgent-filtered hook did not run: %v", err)
+	}
+	if _, err := os.Stat(mainMarker); !os.IsNotExist(err) {
+		t.Fatalf("the MainAgent-only hook ran for a SubAgent wait: %v", err)
+	}
+	if env.AgentID != sub.instanceID || env.AgentKind != "sub" || env.TurnID != 5 {
+		t.Fatalf("envelope emitter = (%q, %q, turn %d), want the SubAgent (%q, sub, turn 5)", env.AgentID, env.AgentKind, env.TurnID, sub.instanceID)
+	}
+	if env.SelectedModel != "test-model" || env.RunningModel != "test-model" {
+		t.Fatalf("envelope models = (%q, %q), want the SubAgent model test-model", env.SelectedModel, env.RunningModel)
+	}
+	data, ok := env.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("envelope data = %T, want map[string]any", env.Data)
+	}
+	if data[hook.DataKeyToolName] != tools.NameQuestion || data["agent_id"] != sub.instanceID || data["task_id"] != sub.taskID {
+		t.Fatalf("payload identity = %#v, want tool %q for %q on task %q", data, tools.NameQuestion, sub.instanceID, sub.taskID)
+	}
+	questions, ok := data["questions"].([]map[string]any)
+	if !ok || len(questions) != 1 {
+		t.Fatalf("payload questions = %#v, want the one asked question", data["questions"])
+	}
+	question := questions[0]
+	if question["header"] != "Sub choice" || question["question"] != "Choose an option" || question["multiple"] != false {
+		t.Fatalf("payload question = %#v, want the asked question", question)
+	}
+	if options, _ := question["options"].([]string); len(options) != 2 || options[0] != "Yes" || options[1] != "No" {
+		t.Fatalf("payload options = %#v, want the asked options", question["options"])
+	}
+	id, _ := question["question_id"].(string)
+	if id == "" {
+		t.Fatalf("payload question_id = %#v, want the asked question ID", question["question_id"])
+	}
+	if got := len(hooks.snapshot(hook.OnWaitQuestion)); got != 1 {
+		t.Fatalf("on_wait_question envelopes = %d, want 1", got)
+	}
+
+	receipt, err := a.ApplyQuestionOperation(context.Background(), QuestionOperation{Operation: QuestionOpAnswer, OperationID: "answer-sub", QuestionID: id, Answers: []string{"yes"}})
+	if err != nil || !receipt.Accepted {
+		t.Fatalf("answer: %+v %v", receipt, err)
+	}
+	select {
+	case outcome := <-outcomeCh:
+		if outcome.err != nil {
+			t.Fatalf("SubAgent wait returned an error: %v", outcome.err)
+		}
+		if outcome.result.Status != tools.QuestionStatusResolved || len(outcome.result.Answers) != 1 ||
+			outcome.result.Answers[0].QuestionID != id || outcome.result.Answers[0].Outcome != tools.QuestionOutcomeAnswered {
+			t.Fatalf("SubAgent wait result = %#v, want the answered question resolved", outcome.result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SubAgent wait did not resolve after the answer")
+	}
 }

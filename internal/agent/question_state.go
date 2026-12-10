@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keakon/chord/internal/hook"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
@@ -948,6 +949,51 @@ func (a *MainAgent) installQuestionWait(c *questionCommand) {
 	a.questionWaiting.Store(true)
 	a.publishQuestionWaits()
 	a.emitActivity(c.owner, ActivityWaitingInput, "Waiting for an answer")
+	a.fireWaitQuestionHook(c, wait.ids)
+}
+
+// fireWaitQuestionHook reports the still-pending questions an agent has just
+// started waiting on, so on_wait_question observers can notify the user.
+func (a *MainAgent) fireWaitQuestionHook(c *questionCommand, ids []string) {
+	questions := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		q := a.questions.records[id]
+		if !q.pending() {
+			continue
+		}
+		options := make([]string, 0, len(q.Item.Options))
+		for _, opt := range q.Item.Options {
+			options = append(options, opt.Label)
+		}
+		questions = append(questions, map[string]any{
+			"question_id": q.ID,
+			"header":      q.Item.Header,
+			"question":    q.Item.Question,
+			"options":     options,
+			"multiple":    q.Item.Multiple,
+		})
+	}
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = a.parentCtx
+	}
+	data := map[string]any{
+		hook.DataKeyToolName: tools.NameQuestion,
+		"agent_id":           c.owner,
+		"task_id":            c.task,
+		"questions":          questions,
+	}
+	if c.owner == identity.MainAgentID {
+		a.fireHookBackground(ctx, hook.OnWaitQuestion, c.turn, data)
+		return
+	}
+	// Filters match the emitting agent, so a SubAgent wait must carry the
+	// SubAgent instance envelope rather than the MainAgent that owns the engine.
+	sub := a.subs.subAgent(c.owner)
+	if sub == nil {
+		return
+	}
+	sub.fireHookBackground(ctx, hook.OnWaitQuestion, c.turn, data)
 }
 func (a *MainAgent) questionWaitResult(wait *questionWait) (tools.QuestionResult, bool) {
 	result := tools.QuestionResult{Status: tools.QuestionStatusResolved}

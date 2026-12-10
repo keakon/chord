@@ -45,7 +45,7 @@ stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执�
 | `on_after_compress`               | observer    | 上下文压缩完成后                                                      | `message_count`、`context_tokens`、`manual`、`model`、`history_path`、`backup_path` |
 | `on_idle`                         | observer    | Agent 切到 idle（一轮结束，等待用户输入）                                             | `{}` |
 | `on_wait_confirm`                 | observer    | 工具需要用户确认（permission 为 `ask`）                                               | `tool_name`、`args_json`、`timeout_ms`、`needs_approval` |
-| `on_wait_question`                | observer    | 模型反问，等待回答                                                                    | `question`                                                  |
+| `on_wait_question`                | observer    | Agent 开始等待问题的回答 | `tool_name`、`agent_id`、`task_id`、`questions`（每项含 `question_id`、`header`、`question`、`options`、`multiple`） |
 | `on_agent_error`                  | observer    | Agent 报错（LLM 错、工具失败等）                                                      | `message`、`error_kind`、`source_agent_id` |
 | `on_task_start`                   | observer    | 委派任务的 attempt 即将启动（新准入，或恢复时重开一个已结算任务为新 attempt）          | `task_id`、`attempt`、`agent_def_name`、`state`             |
 | `on_task_complete`                | observer    | 任务 attempt 落到终态（`completed` / `failed` / `cancelled`）                         | `task_id`、`outcome`、`summary`、`changed_files`            |
