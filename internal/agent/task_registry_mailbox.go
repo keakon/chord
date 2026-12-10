@@ -38,13 +38,29 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 	if strings.TrimSpace(msg.OwnerTaskID) != "" {
 		rec.OwnerTaskID = strings.TrimSpace(msg.OwnerTaskID)
 	}
-	if strings.TrimSpace(msg.Summary) != "" {
+	// A mailbox row is evidence, not the authority for a terminal outcome: the
+	// settlement commit decides that. Once this attempt has a durable
+	// settlement, letting a mailbox flip the record would put the projection
+	// ahead of (or against) the journal — the shape where a record showed
+	// completed while its settlement said cancelled. Before the settlement is
+	// durable the write is the pending-terminal signal a crash recovery reads
+	// (mailbox durable, settlement lost), so it stays.
+	settledOutcome := rec.SettlementDurable && rec.LatestSettlement != nil &&
+		rec.LatestSettlement.Attempt != 0 && rec.LatestSettlement.Attempt == rec.Attempt
+	// A completion/blocked row carries the same terminal facts the settlement
+	// owns, so it must not overwrite them once the settlement is durable; the
+	// commit that follows writes them. Progress and notice rows keep their
+	// summary: those are live descriptions, not terminal outcomes.
+	terminalRow := msg.Kind == SubAgentMailboxKindCompleted ||
+		msg.Kind == SubAgentMailboxKindBlocked || msg.Kind == SubAgentMailboxKindDecisionRequired
+	applyTerminalFacts := !terminalRow || !settledOutcome
+	if strings.TrimSpace(msg.Summary) != "" && applyTerminalFacts {
 		rec.LastSummary = strings.TrimSpace(msg.Summary)
 	}
 	if strings.TrimSpace(msg.MessageID) != "" {
 		rec.LastMailboxID = strings.TrimSpace(msg.MessageID)
 	}
-	if msg.Completion != nil {
+	if msg.Completion != nil && applyTerminalFacts {
 		rec.LastCompletion = normalizeCompletionEnvelope(msg.Completion)
 		if rec.LastCompletion != nil {
 			rec.LastArtifactRefs = mergeArtifactRefs(rec.LastArtifactRefs, rec.LastCompletion.Artifacts)
@@ -62,6 +78,9 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 			// finished.
 			break
 		}
+		if settledOutcome {
+			break
+		}
 		// The attempt gate above already returned on a mismatched non-zero
 		// attempt, so the message is authoritative for this record here.
 		rec.State = string(SubAgentStateCompleted)
@@ -71,6 +90,9 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 			// Same report-only rule: kind=blocked/decision_required on a
 			// notify is the worker describing itself, not the escalation state
 			// change handleEscalate records.
+			break
+		}
+		if settledOutcome {
 			break
 		}
 		rec.State = string(SubAgentStateWaitingMain)

@@ -549,6 +549,23 @@ func (a *MainAgent) buildCompletionEnvelope(artifact tools.ArtifactRef, result *
 	return normalizeCompletionEnvelope(env)
 }
 
+// supersededTerminalOutcome reports the different terminal outcome this attempt
+// already settled as, or "" when the completion is the first terminal fact. The
+// owner needs it because a completion that supersedes a cancel contradicts the
+// receipt it already received for the same task.
+func (a *MainAgent) supersededTerminalOutcome(taskID string) string {
+	record := a.taskRecordByTaskID(taskID)
+	if record == nil || record.Attempt == 0 || record.LatestSettlement == nil ||
+		record.LatestSettlement.Attempt != record.Attempt {
+		return ""
+	}
+	outcome := SubAgentState(strings.TrimSpace(record.LatestSettlement.Outcome))
+	if !isTerminalSubAgentState(outcome) || outcome == SubAgentStateCompleted {
+		return ""
+	}
+	return string(outcome)
+}
+
 func (a *MainAgent) handleAgentDone(evt Event) {
 	result, ok := evt.Payload.(*AgentResult)
 	if !ok {
@@ -589,6 +606,15 @@ func (a *MainAgent) handleAgentDone(evt Event) {
 	replyMessageID := sub.LastReplyMessageID()
 	ownerAgentID, ownerTaskID, _, _ := sub.OwnerSnapshot()
 	completion := a.buildCompletionEnvelope(sub.LastArtifact(), result)
+	summary := result.Summary
+	if superseded := a.supersededTerminalOutcome(sub.TaskID()); superseded != "" {
+		// The owner already received a receipt for a different terminal
+		// outcome on this attempt (a cancel that lost to this completion). Say
+		// so in the notice, otherwise the completion reads as a duplicate of a
+		// task the owner believes was cancelled. Only the notice text carries
+		// it: the report and the record's summary stay verbatim.
+		summary = fmt.Sprintf("Completion supersedes the earlier %s settlement: %s", superseded, result.Summary)
+	}
 
 	a.releaseRuntimeSlot(sub)
 	a.emitActivity(evt.SourceID, ActivityIdle, "")
@@ -602,7 +628,7 @@ func (a *MainAgent) handleAgentDone(evt Event) {
 		MessageType:  AgentMessageTypeNotice,
 		Subtype:      agentMessageSubtypeTaskCompletion,
 		Priority:     SubAgentMailboxPriorityUrgent,
-		Summary:      result.Summary,
+		Summary:      summary,
 		Payload:      result.Summary,
 		Completion:   completion,
 		RequiresAck:  false,
