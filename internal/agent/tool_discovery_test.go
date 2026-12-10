@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -310,6 +311,178 @@ func TestToolDiscoveryFixedResultLimitIsIndependentOfEagerSize(t *testing.T) {
 	result, err := searchDeferredTools(t.Context(), registry, visible, nil, "", []string{deferred.Name()})
 	if err != nil || len(result.Tools) != 1 || result.Tools[0].Status != message.ToolDiscoveryLoaded {
 		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+func TestToolDiscoveryNaturalLanguageRetrieval(t *testing.T) {
+	notes := deferredTestTool{name: "mcp_sample_notes", description: "Sample records"}
+	showNotes := deferredTestTool{name: "mcp_sample_show_notes", description: "Show sample records"}
+	nameMatch := deferredTestTool{name: "mcp_sample_zulu_notes", description: "Sample records"}
+	descriptionMatch := deferredTestTool{name: "mcp_sample_alpha", description: "Sample notes"}
+	catalog := deferredTestTool{name: "mcp_sample_catalog", description: "Sample listing"}
+	reader := deferredTestTool{name: "mcp_sample_reader", description: "Sample source"}
+	prStatus := deferredTestTool{name: "mcp_sample_pull_request_status", description: "Sample merge state"}
+	statusNotes := deferredTestTool{name: "mcp_sample_status_notes", description: "Sample records"}
+	descriptionHits := deferredTestTool{name: "mcp_sample_description", description: "Alpha beta gamma records"}
+	nameHit := deferredTestTool{name: "mcp_sample_zulu_alpha", description: "Sample records"}
+	findRecords := deferredTestTool{name: "mcp_sample_find_records", description: "Find sample records"}
+	messages := deferredTestTool{name: "mcp_sample_search_messages", description: "Sample records"}
+	timeoutIssue := deferredTestTool{name: "mcp_sample_timeout_issue", description: "Sample timeout issue records"}
+	inventory := deferredTestTool{name: "mcp_sample_inventory", description: "Sample 库存盘点 records"}
+	alphaBeta := deferredTestTool{name: "mcp_sample_alpha_beta", description: "Sample beta"}
+
+	tests := []struct {
+		label string
+		query string
+		tools []deferredTestTool
+		want  []string
+	}{
+		{
+			label: "exact terms rank name above description",
+			query: "notes",
+			tools: []deferredTestTool{descriptionMatch, nameMatch},
+			want:  []string{nameMatch.Name(), descriptionMatch.Name()},
+		},
+		{
+			label: "partial catalog term rejected",
+			query: "cat",
+			tools: []deferredTestTool{catalog},
+		},
+		{
+			label: "partial reader term rejected",
+			query: "read",
+			tools: []deferredTestTool{reader},
+		},
+		{
+			label: "framing words alone are not a query",
+			query: "show me the",
+			tools: []deferredTestTool{showNotes},
+		},
+		{
+			label: "punctuation alone is not a query",
+			query: "?!...",
+			tools: []deferredTestTool{notes},
+		},
+		{
+			label: "unrelated content has no hits",
+			query: "telemetry dashboard",
+			tools: []deferredTestTool{notes},
+		},
+		{
+			label: "mcp namespace prefix is not searchable",
+			query: "mcp",
+			tools: []deferredTestTool{notes},
+		},
+		{
+			label: "pr expands to pull request",
+			query: "show me the PR status",
+			tools: []deferredTestTool{notes, statusNotes, prStatus},
+			want:  []string{prStatus.Name(), statusNotes.Name()},
+		},
+		{
+			label: "pull keeps pull request component",
+			query: "pull",
+			tools: []deferredTestTool{statusNotes, prStatus},
+			want:  []string{prStatus.Name()},
+		},
+		{
+			label: "request keeps pull request component",
+			query: "request",
+			tools: []deferredTestTool{statusNotes, prStatus},
+			want:  []string{prStatus.Name()},
+		},
+		{
+			label: "one name hit ties three description hits",
+			query: "alpha beta gamma",
+			tools: []deferredTestTool{nameHit, descriptionHits},
+			want:  []string{descriptionHits.Name(), nameHit.Name()},
+		},
+		{
+			label: "chat expands to messages",
+			query: "find chat about release failure",
+			tools: []deferredTestTool{notes, findRecords, messages},
+			want:  []string{messages.Name()},
+		},
+		{
+			label: "cjk intent and vocabulary",
+			query: "查找超时问题",
+			tools: []deferredTestTool{notes, timeoutIssue},
+			want:  []string{timeoutIssue.Name()},
+		},
+		{
+			label: "unknown cjk full term matches",
+			query: "库存盘点",
+			tools: []deferredTestTool{inventory},
+			want:  []string{inventory.Name()},
+		},
+		{
+			label: "unknown cjk substring rejected",
+			query: "库存",
+			tools: []deferredTestTool{inventory},
+		},
+		{
+			label: "repeated concepts do not increase score",
+			query: "chat chat chat chat chat chat beta",
+			tools: []deferredTestTool{messages, alphaBeta},
+			want:  []string{alphaBeta.Name(), messages.Name()},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.label, func(t *testing.T) {
+			assertDiscoveryNames(t, naturalLanguageDiscovery(t, tc.query, tc.tools), tc.want)
+		})
+	}
+}
+
+func TestToolDiscoveryNaturalLanguageTieOrderIsRegistrationIndependent(t *testing.T) {
+	alpha := deferredTestTool{name: "mcp_sample_alpha", description: "Sample marker"}
+	beta := deferredTestTool{name: "mcp_sample_beta", description: "Sample marker"}
+	want := []string{alpha.Name(), beta.Name()}
+	for _, tc := range []struct {
+		label string
+		tools []deferredTestTool
+	}{
+		{label: "registration order alpha beta", tools: []deferredTestTool{alpha, beta}},
+		{label: "registration order beta alpha", tools: []deferredTestTool{beta, alpha}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			assertDiscoveryNames(t, naturalLanguageDiscovery(t, "marker", tc.tools), want)
+		})
+	}
+}
+
+func naturalLanguageDiscovery(t *testing.T, query string, fixtures []deferredTestTool) []message.ToolDiscoveryEntry {
+	t.Helper()
+	registry := tools.NewRegistry()
+	visible := make([]tools.Tool, 0, len(fixtures))
+	for _, tool := range fixtures {
+		registry.Register(tool)
+		visible = append(visible, tool)
+	}
+	result, err := searchDeferredTools(t.Context(), registry, visible, nil, query, nil)
+	if err != nil {
+		t.Fatalf("searchDeferredTools(%q): %v", query, err)
+	}
+	return result.Tools
+}
+
+func assertDiscoveryNames(t *testing.T, entries []message.ToolDiscoveryEntry, want []string) {
+	t.Helper()
+	if len(want) == 0 {
+		if len(entries) != 1 || entries[0].Status != tools.DiscoveryNotFound || entries[0].Name != "" {
+			t.Fatalf("entries=%+v, want a single %s entry", entries, tools.DiscoveryNotFound)
+		}
+		return
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Status != message.ToolDiscoveryLoaded {
+			t.Fatalf("entry=%+v, want %s", entry, message.ToolDiscoveryLoaded)
+		}
+		got = append(got, entry.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("names=%v, want %v", got, want)
 	}
 }
 

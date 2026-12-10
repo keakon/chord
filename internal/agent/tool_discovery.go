@@ -6,11 +6,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
+	"github.com/keakon/chord/internal/toolname"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -73,6 +75,148 @@ func projectDiscoveredTools(visible []tools.Tool, names []string) []tools.Tool {
 	return out
 }
 
+var discoveryQueryFramingTerms = map[string]struct{}{
+	"about": {},
+	"find":  {},
+	"me":    {},
+	"show":  {},
+	"the":   {},
+}
+
+var discoveryConceptAliases = map[string]string{
+	"message":  "chat",
+	"messages": "chat",
+	"problem":  "issue",
+}
+
+type discoveryVocabularyTerm struct {
+	runes   []rune
+	concept string
+}
+
+var discoveryCJKVocabulary = []discoveryVocabularyTerm{
+	{runes: []rune("查找")},
+	{runes: []rune("超时"), concept: "timeout"},
+	{runes: []rune("问题"), concept: "issue"},
+}
+
+func discoveryTokens(text string) []string {
+	var tokens []string
+	var token []rune
+	flush := func() {
+		if len(token) == 0 {
+			return
+		}
+		tokens = append(tokens, string(token))
+		token = token[:0]
+	}
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			token = append(token, r)
+			continue
+		}
+		flush()
+	}
+	flush()
+	return tokens
+}
+
+func expandDiscoveryToken(token string) []string {
+	runes := []rune(token)
+	var expanded []string
+	var unknown []rune
+	flush := func() {
+		if len(unknown) == 0 {
+			return
+		}
+		expanded = append(expanded, string(unknown))
+		unknown = unknown[:0]
+	}
+	for i := 0; i < len(runes); {
+		matched := false
+		for _, entry := range discoveryCJKVocabulary {
+			if i+len(entry.runes) > len(runes) || !slices.Equal(runes[i:i+len(entry.runes)], entry.runes) {
+				continue
+			}
+			flush()
+			if entry.concept != "" {
+				expanded = append(expanded, entry.concept)
+			}
+			i += len(entry.runes)
+			matched = true
+			break
+		}
+		if matched {
+			continue
+		}
+		unknown = append(unknown, runes[i])
+		i++
+	}
+	flush()
+	return expanded
+}
+
+// discoveryTerms lowercases and tokenizes text on non letter/digit runes, drops
+// query framing for queries, and dedupes normalized concepts. Unknown CJK runs
+// stay intact so they only match the same complete term. Candidate indexing
+// keeps phrase components so single-word queries still match a normalized
+// multi-word phrase.
+func discoveryTerms(text string, query bool) []string {
+	var raw []string
+	for _, token := range discoveryTokens(text) {
+		raw = append(raw, expandDiscoveryToken(token)...)
+	}
+	terms := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	add := func(term string) {
+		if term == "" {
+			return
+		}
+		if _, ok := seen[term]; ok {
+			return
+		}
+		seen[term] = struct{}{}
+		terms = append(terms, term)
+	}
+	for i := 0; i < len(raw); i++ {
+		term := raw[i]
+		if query {
+			if _, ok := discoveryQueryFramingTerms[term]; ok {
+				continue
+			}
+		}
+		if term == "pull" && i+1 < len(raw) && raw[i+1] == "request" {
+			add("pr")
+			if !query {
+				add("pull")
+				add("request")
+			}
+			i++
+			continue
+		}
+		if alias, ok := discoveryConceptAliases[term]; ok {
+			term = alias
+		}
+		add(term)
+	}
+	return terms
+}
+
+func discoveryTermSet(text string) map[string]struct{} {
+	terms := discoveryTerms(text, false)
+	set := make(map[string]struct{}, len(terms))
+	for _, term := range terms {
+		set[term] = struct{}{}
+	}
+	return set
+}
+
+func discoveryNameTerms(name string) map[string]struct{} {
+	name = strings.ToLower(name)
+	name = strings.TrimPrefix(name, toolname.MCPToolPrefix)
+	return discoveryTermSet(name)
+}
+
 func (a *MainAgent) SearchTools(ctx context.Context, query string, names []string) (message.ToolDiscoveryResult, error) {
 	return searchDeferredTools(ctx, a.tools, a.mainVisibleCatalogTools(), a.effectiveRuleset(), query, names)
 }
@@ -101,15 +245,17 @@ func searchDeferredTools(ctx context.Context, registry *tools.Registry, visible 
 			name  string
 			score int
 		}
+		concepts := discoveryTerms(query, true)
 		var matches []match
-		terms := strings.Fields(strings.ToLower(query))
 		for name, tool := range available {
+			nameTerms := discoveryNameTerms(name)
+			descriptionTerms := discoveryTermSet(tool.Description())
 			score := 0
-			for _, term := range terms {
-				if strings.Contains(strings.ToLower(name), term) {
+			for _, concept := range concepts {
+				if _, ok := nameTerms[concept]; ok {
 					score += 3
 				}
-				if strings.Contains(strings.ToLower(tool.Description()), term) {
+				if _, ok := descriptionTerms[concept]; ok {
 					score++
 				}
 			}
