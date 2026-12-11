@@ -56,7 +56,7 @@ func TestToolParameterDescriptionsMentionDefaults(t *testing.T) {
 		{name: "shell workdir", tool: NewShellTool(""), path: []string{"workdir"}, want: "run in the current Working directory"},
 		{name: "shell timeout", tool: NewShellTool(""), path: []string{"timeout_ms"}, want: "A foreground command defaults to 600000"},
 		{name: "shell yield", tool: NewShellTool(""), path: []string{"yield_time_ms"}, want: "default 90000"},
-		{name: "job output wait", tool: JobOutputTool{}, path: []string{"wait"}, want: "`none` (default) returns immediately"},
+		{name: "job output wait", tool: JobOutputTool{}, path: []string{"wait"}, want: "`none` (default)"},
 		{name: "web fetch raw", tool: WebFetchTool{}, path: []string{"raw"}, want: "Default false."},
 		{name: "web fetch timeout", tool: WebFetchTool{}, path: []string{"timeout_ms"}, want: "default 30000"},
 		{name: "view image label", tool: NewViewImageTool(nil), path: []string{"label"}, want: "Defaults to the image filename."},

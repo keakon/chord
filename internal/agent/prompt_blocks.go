@@ -176,18 +176,23 @@ var subAgentResponseClosurePrompt = `## SubAgent Task Closure
 // fileDeliveryPrompt renders the File Delivery section. The share route names
 // how each audience can communicate task notes and plan information when the
 // user does not need the files themselves.
-func fileDeliveryPrompt(audience capabilityPromptAudience) string {
+func fileDeliveryPrompt(audience capabilityPromptAudience, visible map[string]struct{}) string {
 	return `## File Delivery
 - Describe repository edits in the response. Use present when the user needs the file itself, following the tool's delivery rules.
-- ` + fileDeliveryShareRoute(audience) + `.
+- ` + fileDeliveryShareRoute(audience, visible) + `.
 - Workspace deliveries show the current file at its original location. For existing child-task artifacts, use the exact artifact reference and digest; do not reinterpret child paths relative to your working directory.`
 }
 
 // fileDeliveryShareRoute names the coordination route each audience can use
-// when communicating task notes and plan information as text.
-func fileDeliveryShareRoute(audience capabilityPromptAudience) string {
+// when communicating task notes and plan information as text. A SubAgent's
+// notify tool is permission-gated, so the route names it only when the live
+// visibility snapshot contains it; complete is always registered.
+func fileDeliveryShareRoute(audience capabilityPromptAudience, visible map[string]struct{}) string {
 	if audience == capabilityPromptAudienceSub {
-		return "For task notes and plan information shared as text, use the notify and complete reports available in this role"
+		if hasVisibleTool(visible, tools.NameNotify) {
+			return "For task notes and plan information shared as text, use the notify and complete reports available in this role"
+		}
+		return "For task notes and plan information shared as text, use the complete report available in this role"
 	}
 	return "For task notes and plan documents shared as text, use the plan summary or handoff"
 }

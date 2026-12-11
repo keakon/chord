@@ -84,6 +84,59 @@ handoff: allow
 	}
 }
 
+func TestPlannerModePromptBlock_DistinguishesPlanCreationFromRevision(t *testing.T) {
+	// apply_patch is a creation tool too (`*** Add File:`).
+	a := &MainAgent{
+		tools: tools.NewRegistry(),
+		activeConfig: &config.AgentConfig{Name: "planner", PromptPreset: config.PromptPresetPlanning, Permission: parsePermissionNode(t, `
+"*": deny
+apply_patch: allow
+`)},
+	}
+	a.tools.Register(tools.ApplyPatchTool{})
+	a.rebuildRuleset()
+	got := a.mainAgentRolePromptBlock()
+	if !strings.Contains(got, "Write the plan document with the visible file tools available in this role.") {
+		t.Fatalf("planner prompt with apply_patch should allow creating the plan document, got %q", got)
+	}
+	for _, unwanted := range []string{"If this role cannot write the plan file", "cannot create a new plan document"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("planner prompt with apply_patch must not claim the plan is unwritable, got %q", got)
+		}
+	}
+
+	// edit can revise an existing plan but cannot create a new one.
+	a = &MainAgent{
+		tools: tools.NewRegistry(),
+		activeConfig: &config.AgentConfig{Name: "planner", PromptPreset: config.PromptPresetPlanning, Permission: parsePermissionNode(t, `
+"*": deny
+edit: allow
+question: allow
+`)},
+	}
+	a.tools.Register(tools.EditTool{})
+	a.tools.Register(testQuestionTool())
+	a.rebuildRuleset()
+	got = a.mainAgentRolePromptBlock()
+	for _, want := range []string{
+		"This role cannot create a new plan document, but it can revise an existing plan file with `edit`",
+		"when a new plan document is required, explain the limitation and use `question` to ask the user to adjust permissions, scope, or approach.",
+		"Revise the existing plan file referenced by that message",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("planner prompt with edit should include %q, got %q", want, got)
+		}
+	}
+	for _, unwanted := range []string{
+		"If this role cannot write the plan file",
+		"Write the plan document with the visible file tools available in this role.",
+	} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("planner prompt with edit must not treat edit as creation or claim the plan cannot be revised, got %q", got)
+		}
+	}
+}
+
 func TestMainAgentRolePromptBlock_PlanningPresetDecidesInsteadOfRoleName(t *testing.T) {
 	const planningMarker = "Save the plan document under .chord/plans/ as YYYYMMDD-<slug>.md"
 

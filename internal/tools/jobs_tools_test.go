@@ -34,6 +34,31 @@ func requireJobOutputStopPolling(t *testing.T, out string) {
 	}
 }
 
+func TestJobOutputDescriptionOwnsWaitBehavior(t *testing.T) {
+	desc := (JobOutputTool{}).Description()
+	for _, want := range []string{
+		"`wait` selects whether the call blocks",
+		"Every wait is capped at",
+		"an `exit` wait that expires or is cancelled reports that fact in a `[notice]` while the job keeps running",
+		"Use `wait: none` only for a needed snapshot, not to poll.",
+		"Repeated non-blocking reads that find no new output are flagged as polling and then rejected.",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("job_output description missing wait behavior %q: %q", want, desc)
+		}
+	}
+	params := (JobOutputTool{}).Parameters()
+	waitDesc := params["properties"].(map[string]any)["wait"].(map[string]any)["description"].(string)
+	if !strings.Contains(waitDesc, "Optional wait mode") || !strings.Contains(waitDesc, "`none` (default)") {
+		t.Fatalf("wait parameter should keep only its purpose and optional modes, got %q", waitDesc)
+	}
+	for _, unwanted := range []string{"capped at", "waits until", "returns immediately"} {
+		if strings.Contains(waitDesc, unwanted) {
+			t.Fatalf("wait parameter duplicates tool-description behavior %q: %q", unwanted, waitDesc)
+		}
+	}
+}
+
 func TestJobOutputReadsIncrementallyAndWaitTimeoutKeepsJobRunning(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })

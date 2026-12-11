@@ -1827,7 +1827,7 @@ func (s *SubAgent) buildSystemPrompt() string {
 	// and points back at the coordination section instead.
 	visible := s.visibleToolNames()
 	if _, ok := visible[tools.NamePresent]; ok {
-		parts = append(parts, fileDeliveryPrompt(capabilityPromptAudienceSub))
+		parts = append(parts, fileDeliveryPrompt(capabilityPromptAudienceSub, visible))
 	}
 	parts = append(parts, subAgentIdentityPrompt, sharedAgentValuesPrompt, subAgentCodingGuidelinesPrompt, sharedContentTrustPrompt, sharedReasoningDisciplinePrompt, subAgentCoordinationPromptText(visible), subAgentResponseClosurePrompt)
 	if s.customPrompt != "" {

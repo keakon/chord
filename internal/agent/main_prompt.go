@@ -86,7 +86,7 @@ func (a *MainAgent) buildSystemPrompt() string {
 	}
 	parts = append(parts, mainAgentCommunicationPrompt)
 	if _, ok := a.mainLLMVisibleToolNames()[tools.NamePresent]; ok {
-		parts = append(parts, fileDeliveryPrompt(capabilityPromptAudienceMain))
+		parts = append(parts, fileDeliveryPrompt(capabilityPromptAudienceMain, nil))
 	}
 	parts = append(parts, a.responseClosurePromptBlock())
 	if block := a.userConfirmationPromptBlock(); block != "" {
@@ -339,13 +339,14 @@ func (a *MainAgent) loopContinuationDecisionInstructionLine() string {
 // tool-surface rebuild that loop entry schedules. The fallback covers a
 // mid-loop rule change that denies done, because a contract demanding a tool
 // the model cannot call would leave the loop with no clean way to finish.
+// When done is permitted, the tool description owns the completion judgment;
+// these lines keep only the loop-specific required signal and report contract.
 func (a *MainAgent) loopCompletionDecisionRequirementLine() string {
 	if !a.doneToolPermitted() {
 		return "- The " + toolPromptName(tools.NameDone) + " completion tool is not available in this role; write the complete final Markdown completion report directly in the final assistant response instead"
 	}
 	done := toolPromptName(tools.NameDone)
 	return "- In this loop workflow, the " + done + " tool is the explicitly required completion signal\n" +
-		"- Do not call the " + done + " tool while required work or a user decision remains; follow the verification requirements above. If further progress is possible, continue working instead of calling " + done + "\n" +
 		"- Pass the complete final Markdown completion report in the " + done + " tool's required `report` argument, following the report structure in its tool description"
 }
 
@@ -358,20 +359,26 @@ func (a *MainAgent) plannerPermissionAdjustmentInstruction() string {
 
 func (a *MainAgent) plannerModePromptBlock() string {
 	visible := a.mainLLMVisibleToolNames()
-	hasFileWrite := false
+	hasFileCreate := false
+	hasFileEdit := false
 	hasHandoff := false
 	if len(visible) > 0 {
-		// apply_patch can create files (`*** Add File:`), so a patch-native
-		// surface without the write tool can still save the plan document.
+		// write and apply_patch can create files (`*** Add File:` for the patch
+		// envelope), so a patch-native surface without the write tool can still
+		// save the plan document. edit can only revise an existing file.
 		_, hasWrite := visible[tools.NameWrite]
 		_, hasPatch := visible[tools.NameApplyPatch]
-		hasFileWrite = hasWrite || hasPatch
+		_, hasEdit := visible[tools.NameEdit]
+		hasFileCreate = hasWrite || hasPatch
+		hasFileEdit = hasFileCreate || hasEdit
 		_, hasHandoff = visible[tools.NameHandoff]
 	}
 	handoff := toolPromptName(tools.NameHandoff)
 	fileWriteStep := "3. Save the plan document under .chord/plans/ as YYYYMMDD-<slug>.md, using today's date and a short descriptive slug derived from the task title (for example .chord/plans/20260903-session-key-isolation.md). If a file with the same date and slug already exists (a later revision of the same topic), append -2, -3, and so on. When a new plan document replaces an earlier one, declare it with a supersedes: <old file> line near the top; move finished or superseded documents to .chord/plans/archive/ (archive files keep their original names). Write the plan before handing it off or finishing the planning turn."
-	if hasFileWrite {
+	if hasFileCreate {
 		fileWriteStep += " Write the plan document with the visible file tools available in this role."
+	} else if hasFileEdit {
+		fileWriteStep += " This role cannot create a new plan document, but it can revise an existing plan file with " + toolPromptName(tools.NameEdit) + "; when a new plan document is required, explain the limitation and " + a.plannerPermissionAdjustmentInstruction() + "."
 	} else {
 		fileWriteStep += " If this role cannot write the plan file, explain the limitation and " + a.plannerPermissionAdjustmentInstruction() + "."
 	}

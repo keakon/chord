@@ -262,14 +262,15 @@ done: allow
 	for _, want := range []string{
 		"In this loop workflow, the `done` tool is the explicitly required completion signal",
 		"Pass the complete final Markdown completion report in the `done` tool's required `report` argument, following the report structure in its tool description",
-		"Do not call the `done` tool while required work or a user decision remains",
 		"Required verification is completed, or explicitly reported as not run",
 		"If verification cannot be run, state why in the final report.",
-		"continue working instead of calling `done`",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("loop completion requirements should include %q, got %q", want, joined)
 		}
+	}
+	if strings.Contains(joined, "Do not call the `done` tool while required work or a user decision remains") {
+		t.Fatalf("loop completion requirements should leave Done's completion judgment to its tool description, got %q", joined)
 	}
 	if strings.Contains(joined, "no unresolved user decision, error, or verification remains") {
 		t.Fatalf("loop completion must allow explicitly unrun verification: %q", joined)
@@ -588,8 +589,8 @@ func TestLoopCompletionRequirementLinesUsePermissionSpecificConfirmationGuidance
 	a := newTestMainAgent(t, t.TempDir())
 	lines := a.loopCompletionRequirementLines()
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "Do not call the `done` tool while required work or a user decision remains") {
-		t.Fatalf("loop completion requirements should describe stricter Done usage, got %q", joined)
+	if strings.Contains(joined, "Do not call the `done` tool while required work or a user decision remains") {
+		t.Fatalf("loop completion requirements should leave Done gating to the tool description, got %q", joined)
 	}
 	if strings.Contains(joined, "Question tool") {
 		t.Fatalf("loop completion requirements without Question should not require Question tool, got %q", joined)
@@ -608,8 +609,8 @@ question: allow
 	if strings.Contains(joined, "call the `question` tool") {
 		t.Fatalf("loop completion requirements should not generally require Question during loop completion, got %q", joined)
 	}
-	if !strings.Contains(joined, "Do not call the `done` tool while required work or a user decision remains") {
-		t.Fatalf("loop completion requirements should preserve Done gating, got %q", joined)
+	if strings.Contains(joined, "Do not call the `done` tool while required work or a user decision remains") {
+		t.Fatalf("loop completion requirements should leave Done gating to the tool description, got %q", joined)
 	}
 	if strings.Contains(joined, "unless the current task is already complete and you are making the final completion follow-up `question` call") {
 		t.Fatalf("loop completion requirements should not mention completion follow-up exception, got %q", joined)
@@ -659,7 +660,7 @@ func TestMainAgentCommunicationPrompt_ReportsResultsNotBookkeeping(t *testing.T)
 
 func TestFileDeliveryPromptRejectsEditedRepositoryFiles(t *testing.T) {
 	for _, audience := range []capabilityPromptAudience{capabilityPromptAudienceMain, capabilityPromptAudienceSub} {
-		got := fileDeliveryPrompt(audience)
+		got := fileDeliveryPrompt(audience, nil)
 		for _, want := range []string{
 			"Describe repository edits in the response",
 			"Use present when the user needs the file itself",
@@ -672,18 +673,27 @@ func TestFileDeliveryPromptRejectsEditedRepositoryFiles(t *testing.T) {
 }
 
 // Text reports follow the audience: the main agent routes through its plan
-// summary or handoff, while a SubAgent never registers handoff and reports
-// through its notify and complete coordination path.
+// summary or handoff, while a SubAgent reports through complete and, only when
+// the permission-gated notify tool is visible, notify.
 func TestFileDeliveryPromptShareRouteFollowsAudience(t *testing.T) {
-	main := fileDeliveryPrompt(capabilityPromptAudienceMain)
+	main := fileDeliveryPrompt(capabilityPromptAudienceMain, nil)
 	if !strings.Contains(main, "For task notes and plan documents shared as text, use the plan summary or handoff") {
 		t.Fatalf("main file delivery missing plan-summary/handoff route: %q", main)
 	}
-	sub := fileDeliveryPrompt(capabilityPromptAudienceSub)
-	if !strings.Contains(sub, "For task notes and plan information shared as text, use the notify and complete reports available in this role") {
-		t.Fatalf("sub file delivery missing notify/complete route: %q", sub)
+	subWithNotify := fileDeliveryPrompt(capabilityPromptAudienceSub, map[string]struct{}{tools.NameNotify: {}})
+	if !strings.Contains(subWithNotify, "For task notes and plan information shared as text, use the notify and complete reports available in this role") {
+		t.Fatalf("sub file delivery missing notify/complete route when notify is visible: %q", subWithNotify)
 	}
-	if strings.Contains(sub, "handoff") {
-		t.Fatalf("sub file delivery must not name handoff, which a SubAgent never registers: %q", sub)
+	subWithoutNotify := fileDeliveryPrompt(capabilityPromptAudienceSub, nil)
+	if !strings.Contains(subWithoutNotify, "For task notes and plan information shared as text, use the complete report available in this role") {
+		t.Fatalf("sub file delivery missing complete-only route when notify is hidden: %q", subWithoutNotify)
+	}
+	if strings.Contains(subWithoutNotify, "notify") {
+		t.Fatalf("sub file delivery must not name notify when it is hidden: %q", subWithoutNotify)
+	}
+	for _, sub := range []string{subWithNotify, subWithoutNotify} {
+		if strings.Contains(sub, "handoff") {
+			t.Fatalf("sub file delivery must not name handoff, which a SubAgent never registers: %q", sub)
+		}
 	}
 }

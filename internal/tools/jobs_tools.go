@@ -79,7 +79,7 @@ func (JobOutputTool) Parameters() map[string]any {
 			"wait": map[string]any{
 				"type":        "string",
 				"enum":        []string{jobWaitNone, jobWaitOutput, jobWaitExit},
-				"description": fmt.Sprintf("Whether to block: `none` (default) returns immediately, `output` waits for the next output, `exit` waits for the job to finish. Each wait is capped at %ds by the runtime.", jobOutputWaitSeconds()),
+				"description": "Optional wait mode: `none` (default), `output`, or `exit`. Blocking behavior and caps are described in the tool description.",
 			},
 		},
 		"required":             []string{"job_id"},

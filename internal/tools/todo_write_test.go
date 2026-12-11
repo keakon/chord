@@ -178,3 +178,29 @@ func TestTodoWriteParametersExposeActiveForm(t *testing.T) {
 		t.Fatal("active_form should appear in tool schema")
 	}
 }
+
+// The full-replacement contract has one owner: the tool description. The
+// parameter still states the input constraints (all items, execution order,
+// multi-workstream acceptance) without restating replacement semantics.
+func TestTodoWriteParametersLeaveReplacementSemanticsToDescription(t *testing.T) {
+	desc := (TodoWriteTool{}).Description()
+	if !strings.Contains(desc, "This replaces the entire existing list.") {
+		t.Fatalf("description must own full-replacement semantics: %q", desc)
+	}
+	params := (TodoWriteTool{}).Parameters()
+	todosDesc := params["properties"].(map[string]any)["todos"].(map[string]any)["description"].(string)
+	for _, want := range []string{
+		"All todo items, not just changes",
+		"Array order is the intended execution order",
+		"Multiple in_progress items are accepted when each represents a distinct live workstream and uses a unique active_form",
+	} {
+		if !strings.Contains(todosDesc, want) {
+			t.Fatalf("todos description missing input constraint %q: %q", want, todosDesc)
+		}
+	}
+	for _, unwanted := range []string{"replaces existing list", "Complete todo list"} {
+		if strings.Contains(todosDesc, unwanted) {
+			t.Fatalf("todos description duplicates replacement semantics %q: %q", unwanted, todosDesc)
+		}
+	}
+}
