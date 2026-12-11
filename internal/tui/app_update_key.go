@@ -30,7 +30,11 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 	if isCtrlC(msg) {
 		return m.handleCtrlC()
 	}
-	m.clearPendingQuitForKey()
+	// The Normal-mode quit handler needs the pending state to recognize the
+	// second press of the configured Quit binding; every other key clears it.
+	if m.mode != ModeNormal || !keyMatches(msg.String(), m.keyMap.Quit) {
+		m.clearPendingQuitForKey()
+	}
 
 	// Super+C (cmd+c) – copy: in some terminals (e.g. Ghostty) the key
 	// event is forwarded to the application. Copy the current content:

@@ -133,6 +133,105 @@ func TestPendingQuitTimerGenerationForQ(t *testing.T) {
 	}
 }
 
+func TestNormalModeDoubleQuitKeyReturnsTeaQuit(t *testing.T) {
+	stubTUITicks(t)
+	m := NewModel(nil)
+	m.mode = ModeNormal
+	q := tea.KeyPressMsg(tea.Key{Text: "q", Code: 'q'})
+
+	if _, cmd := m.Update(q); cmd == nil {
+		t.Fatal("first q should schedule the pending-quit timer")
+	}
+	if m.quitting {
+		t.Fatal("first q should not quit")
+	}
+	if m.quit.by != "q" {
+		t.Fatalf("pendingQuitBy = %q, want q", m.quit.by)
+	}
+
+	_, cmd := m.Update(q)
+	if !m.quitting {
+		t.Fatal("second q should mark the model as quitting")
+	}
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok {
+		t.Fatal("second q should return tea.Quit")
+	}
+}
+
+func TestNormalModeNonQuitKeyBetweenQuitKeysCancelsQuit(t *testing.T) {
+	stubTUITicks(t)
+	m := NewModel(nil)
+	m.mode = ModeNormal
+
+	_, _ = m.Update(tea.KeyPressMsg(tea.Key{Text: "q", Code: 'q'}))
+	_, _ = m.Update(tea.KeyPressMsg(tea.Key{Text: "x", Code: 'x'}))
+	if !m.quit.at.IsZero() || m.quit.by != "" {
+		t.Fatalf("pending quit = (%v, %q), want cleared by non-quit key", m.quit.at, m.quit.by)
+	}
+
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Text: "q", Code: 'q'}))
+	if m.quitting {
+		t.Fatal("q after an intervening non-quit key should not quit")
+	}
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); ok {
+		t.Fatal("q after an intervening non-quit key returned tea.Quit")
+	}
+	if m.quit.by != "q" {
+		t.Fatalf("pendingQuitBy = %q, want a fresh q confirmation", m.quit.by)
+	}
+}
+
+func TestNormalModeCtrlCAfterQuitKeyDoesNotQuit(t *testing.T) {
+	stubTUITicks(t)
+	m := NewModel(nil)
+	m.mode = ModeNormal
+
+	_, _ = m.Update(tea.KeyPressMsg(tea.Key{Text: "q", Code: 'q'}))
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	if m.quitting {
+		t.Fatal("ctrl+c after q should not quit")
+	}
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); ok {
+		t.Fatal("ctrl+c after q returned tea.Quit")
+	}
+	if !m.quit.at.IsZero() || m.quit.by != "" {
+		t.Fatalf("pending quit = (%v, %q), want cleared by ctrl+c", m.quit.at, m.quit.by)
+	}
+}
+
+func TestNormalModeQuitConfirmationFollowsConfiguredBinding(t *testing.T) {
+	stubTUITicks(t)
+	m := NewModel(nil)
+	m.mode = ModeNormal
+	m.keyMap.Quit = []string{"Q"}
+	upperQ := tea.KeyPressMsg(tea.Key{Text: "Q", Code: 'Q'})
+
+	if _, cmd := m.Update(upperQ); cmd == nil {
+		t.Fatal("first Q should schedule the pending-quit timer")
+	}
+	_, cmd := m.Update(upperQ)
+	if !m.quitting {
+		t.Fatal("second Q should mark the model as quitting")
+	}
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok {
+		t.Fatal("second Q should return tea.Quit")
+	}
+
+	// The default q must not quit once the binding is remapped.
+	remapped := NewModel(nil)
+	remapped.mode = ModeNormal
+	remapped.keyMap.Quit = []string{"Q"}
+	q := tea.KeyPressMsg(tea.Key{Text: "q", Code: 'q'})
+	_, _ = remapped.Update(q)
+	_, cmd = remapped.Update(q)
+	if remapped.quitting {
+		t.Fatal("q should not quit when the Quit binding is Q")
+	}
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); ok {
+		t.Fatal("q returned tea.Quit when the Quit binding is Q")
+	}
+}
+
 func TestHandleAgentEventClosedAfterExpectedDoneCompletionDoesNotToastReconnect(t *testing.T) {
 	m := NewModel(nil)
 	m.agentHadEvent = true

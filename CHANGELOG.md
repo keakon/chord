@@ -82,6 +82,9 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Fixes
 
 - `on_wait_question` hooks run again when an agent starts waiting for answers to its questions. The hook data lists each pending question's `question_id`, `header`, `question`, option labels, and `multiple`.
+- In Normal mode, pressing the configured quit key twice in succession now exits; pressing a different key still cancels the pending confirmation.
+- SubAgents retain their configured role colors in the sidebar and focused-agent status-bar pill.
+- Deferred MCP tool search now matches normalized words in tool names and descriptions, so queries are less dependent on exact tool-name fragments.
 - SubAgents stay waiting while their own background jobs are active and resume with the result, instead of being stopped for not calling a coordination tool.
 - Cancelling a delegated task now stops the background jobs started by that task and its descendants instead of leaving them running. Their terminal results stay durable for the task's next legal activation or later audit, and jobs owned by unrelated sibling tasks keep running.
 - Reasoning headings that mix CJK and Latin text now keep inline emphasis intact and split into separate paragraphs as soon as the next streamed heading is recognizable.
