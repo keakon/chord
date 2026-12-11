@@ -190,8 +190,21 @@ func (m *Model) ensureToolResultBlock(evt agent.ToolResultEvent) *Block {
 			block.ToolID = evt.CallID
 			block.InvalidateCache()
 			m.updateViewportBlock(block)
+			return block
 		}
-		return block
+		if block.ToolID == evt.CallID {
+			return block
+		}
+	}
+	argsJSON := evt.ArgsJSON
+	if evt.Audit != nil && strings.TrimSpace(evt.Audit.OriginalArgsJSON) != "" {
+		argsJSON = evt.Audit.OriginalArgsJSON
+	}
+	if strings.TrimSpace(evt.CallID) != "" && evt.Name != "" {
+		if block, _ := m.ensureToolCallBlock(evt.CallID, evt.Name, argsJSON, evt.AgentID, "", false); block != nil {
+			m.recordTUIDiagnostic("tool-result-orphan-rebuilt", "tool=%s call=%s agent=%s", evt.Name, evt.CallID, evt.AgentID)
+			return block
+		}
 	}
 	return nil
 }

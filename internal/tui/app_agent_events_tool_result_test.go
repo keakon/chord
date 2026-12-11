@@ -78,3 +78,68 @@ func TestToolResultEventUpdatesIndependentFieldsWithUnchangedContent(t *testing.
 		t.Fatalf("updated receipt was not rendered:\n%s", view)
 	}
 }
+
+func TestOrphanReadToolResultRebuildsToolCallCard(t *testing.T) {
+	m := NewModelWithSize(nil, 100, 30)
+	event := agent.ToolResultEvent{
+		CallID:   "read-call",
+		Name:     tools.NameRead,
+		ArgsJSON: `{"path":"internal/agent/sample.go","limit":20}`,
+		Result:   "READ_RESULT lines=1-2 total=2\npackage agent\n\nfunc sample() {}",
+		Status:   message.ToolStatusSuccess,
+	}
+
+	m.handleToolResultEvent(event)
+
+	blocks := m.viewport.visibleBlocks()
+	if len(blocks) != 1 {
+		t.Fatalf("block count = %d, want 1", len(blocks))
+	}
+	block := blocks[0]
+	if block.Type != BlockToolCall || block.ToolID != event.CallID || block.ToolName != tools.NameRead {
+		t.Fatalf("rebuilt block = %#v, want matching read tool-call block", block)
+	}
+	if !block.ResultDone || block.RawArgs != event.ArgsJSON || block.ResultContent != event.Result {
+		t.Fatalf("rebuilt block did not retain call and result: %#v", block)
+	}
+
+	view := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
+	if !strings.Contains(view, "TOOL CALL #1") || !strings.Contains(view, "internal/agent/sample.go") || strings.Contains(view, "TOOL RESULT") {
+		t.Fatalf("unexpected orphan read render:\n%s", view)
+	}
+	if strings.Contains(view, "func sample()") {
+		t.Fatalf("collapsed read card should hide source content:\n%s", view)
+	}
+	if !block.ToggleAtWidth(100) {
+		t.Fatal("read card with result content should be expandable")
+	}
+	expanded := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
+	if !strings.Contains(expanded, "func sample()") {
+		t.Fatalf("expanded read card should show source content:\n%s", expanded)
+	}
+}
+
+func TestOrphanReadToolResultDoesNotStealDifferentPendingCall(t *testing.T) {
+	m := NewModelWithSize(nil, 100, 30)
+	pending, _ := m.ensureToolCallBlock("pending-read", tools.NameRead, `{"path":"first.go"}`, "", agent.ToolCallExecutionStateRunning, false)
+	event := agent.ToolResultEvent{
+		CallID:   "orphan-read",
+		Name:     tools.NameRead,
+		ArgsJSON: `{"path":"second.go"}`,
+		Result:   "READ_RESULT lines=1-1 total=1\npackage sample",
+		Status:   message.ToolStatusSuccess,
+	}
+
+	m.handleToolResultEvent(event)
+
+	if pending.ResultDone || pending.ToolID != "pending-read" {
+		t.Fatalf("unrelated pending call was adopted: %#v", pending)
+	}
+	block, ok := m.findToolBlockByToolID(event.CallID)
+	if !ok || block == pending {
+		t.Fatalf("orphan result block = %#v, found=%v; want a separate call block", block, ok)
+	}
+	if block.Type != BlockToolCall || block.RawArgs != event.ArgsJSON || !block.ResultDone {
+		t.Fatalf("orphan result block = %#v, want its own completed read call", block)
+	}
+}
