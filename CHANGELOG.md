@@ -135,6 +135,10 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Codex usage polling now propagates the lifecycle context into usage fetches, so a fetch that keeps blocking after the provider is closed no longer hangs Chord's shutdown.
 - Text that Chord embeds into model-visible prompts — pending question text, checkpoint carried state, and skill names omitted from the available-skills listing — is now escaped, so literal tags in question text or skill names can no longer forge the surrounding prompt boundaries.
 - Pressing Ctrl+C at a line-based startup prompt — text inputs such as the API-key prompt, and the fallback when raw single-key input is unavailable — now restores the terminal state and exits instead of being swallowed.
+- A reply to the matching escalation request now clears its unanswered-escalation count, even when other messages reached the worker first; replies to other requests leave the count unchanged.
+- A cancelled SubAgent can no longer start another turn while its cancellation is being processed, so a message already queued for it no longer starts a model request.
+- A completion that arrives after the task was settled as cancelled now becomes its final outcome. The task ends as completed and keeps the full completion report, including after a session restore; the parent agent's completion notice marks it as superseding the earlier cancelled result.
+- Stopping a background job with `job_kill` now delivers its stopped result to the task that started it: a task waiting on that job wakes with the result, and a task still running receives it on its next request instead of being cancelled.
 
 ## 0.8.3 - 2026-11-05
 

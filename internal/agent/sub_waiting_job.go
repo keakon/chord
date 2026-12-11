@@ -28,10 +28,11 @@ type waitingJobResultRetry struct {
 
 // enterWaitingJobIfActive parks the task instead of rejecting a plain-text
 // response when this exact durable task attempt still owns an active
-// background job. The wait is a durable, nonterminal state: the worker intends
-// to continue from the job result, so the gate must not ask for a coordination
-// tool, end the turn, or stop the task. Jobs of another task, another attempt,
-// the main agent, or a terminal/notification-pending job do not qualify.
+// background job or a terminal one whose result is still owed. The wait is a
+// durable, nonterminal state: the worker intends to continue from the job
+// result, so the gate must not ask for a coordination tool, end the turn, or
+// stop the task. Jobs of another task, another attempt, another session, or
+// the main agent do not qualify.
 func (s *SubAgent) enterWaitingJobIfActive() bool {
 	if s == nil || s.parent == nil {
 		return false
@@ -41,7 +42,7 @@ func (s *SubAgent) enterWaitingJobIfActive() bool {
 	if taskID == "" || attempt == 0 {
 		return false
 	}
-	if len(tools.ActiveJobIDsForTask(taskID, attempt)) == 0 {
+	if len(waitableJobIDs(taskID, attempt, s.sessionDir)) == 0 {
 		return false
 	}
 	a := s.parent
@@ -50,7 +51,7 @@ func (s *SubAgent) enterWaitingJobIfActive() bool {
 	// record must be durable before this lock is released: then either the
 	// finish sees the wait or this gate sees that the job already ended.
 	a.jobWaitMu.Lock()
-	ids := tools.ActiveJobIDsForTask(taskID, attempt)
+	ids := waitableJobIDs(taskID, attempt, s.sessionDir)
 	if len(ids) == 0 || s.Attempt() != attempt || s.State() != SubAgentStateRunning {
 		a.jobWaitMu.Unlock()
 		return false
@@ -94,6 +95,30 @@ func (s *SubAgent) enterWaitingJobIfActive() bool {
 	return true
 }
 
+// waitableJobIDs returns the exact task attempt's jobs in sessionDir that must
+// keep the task waiting: active jobs plus terminal jobs whose result is still
+// owed (a queued completion notification or a durable outbox commit in
+// flight). A result already claimed for delivery does not start a wait: a
+// foreground read already surfaced it, and the completion handler owns
+// delivering a claimed one, so waiting here could park on an ack that never
+// becomes a new notification. The session is part of the identity: a replaced
+// session rebuilds the same adhoc task ID and attempt, and its job results are
+// never delivered to this one.
+func waitableJobIDs(taskID string, attempt uint64, sessionDir string) []string {
+	active := tools.ActiveJobIDsForTask(taskID, attempt, sessionDir)
+	ids := active
+	for _, jobID := range tools.PendingResultJobIDsForTask(taskID, attempt, sessionDir) {
+		if state, ok := tools.JobStateByID(jobID); ok && state.Reported {
+			continue
+		}
+		ids = append(ids, jobID)
+	}
+	if len(ids) > len(active) {
+		slices.Sort(ids)
+	}
+	return ids
+}
+
 // reconcileWaitingJobWait keeps the wait until every pending job has a durable
 // result. A job being absent from ActiveJobIDs is not enough: a terminal job
 // whose outbox commit is still retrying, or whose completion row already exists
@@ -125,6 +150,16 @@ func (a *MainAgent) reconcileWaitingJobWait(taskID string, attempt uint64) {
 			// restore settle it explicitly instead of waking without the result.
 			remaining = append(remaining, jobID)
 			log.Warnf("waiting job is unknown and stays pending task_id=%v job_id=%v outbox=%v", taskID, jobID, outbox)
+		case state.Reported && a.subAgentMailboxPersisted(tools.JobResultMessageID(jobID)):
+			// The terminal result was already claimed and its durable mailbox row
+			// landed before this wait existed, so the completion handler is past
+			// its wait handshake and the mailbox pipeline owns delivery. Waiting
+			// for a notification that was already consumed would hang the task.
+			log.Infof("waiting job result was already delivered task_id=%v job_id=%v status=%v", taskID, jobID, state.Status)
+		case state.Reported:
+			// Claimed but not durably delivered yet (for example a failed mailbox
+			// append whose outbox retry still owes the result): keep the wait.
+			remaining = append(remaining, jobID)
 		case state.Active() || state.NotificationPending || state.ResultPending || outbox:
 			// Running, completion still owed, or a durable result is waiting to be
 			// delivered/claimed: the durable handshake owns clearing this id.
@@ -166,6 +201,21 @@ func (a *MainAgent) waitingJobResultOutboxExists(jobID string) bool {
 		return false
 	}
 	return tools.JobResultOutboxExists(a.SessionDir(), jobID)
+}
+
+// subAgentMailboxPersisted reports whether a mailbox row with this message ID is
+// already durable in memory. It is the delivery proof a waiting-job reconcile
+// needs without reading the mailbox log: a claimed result whose append failed
+// is not in the set and therefore still owes its result.
+func (a *MainAgent) subAgentMailboxPersisted(messageID string) bool {
+	messageID = strings.TrimSpace(messageID)
+	if a == nil || messageID == "" {
+		return false
+	}
+	a.subAgentMailboxIDsMu.Lock()
+	defer a.subAgentMailboxIDsMu.Unlock()
+	_, ok := a.subAgentMailboxIDs[messageID]
+	return ok
 }
 
 // convergeWaitingJobWait delivers the queued job results and reactivates the
@@ -443,11 +493,14 @@ func (a *MainAgent) retryPendingWaitingJobResults() {
 
 // reconcileRestoredWaitingJobTasks converges persisted waits against the
 // durable mailbox log. Job identity lives in memory only, so after a restart
-// every persisted pending ID is either still running in this process, already
-// backed by a durable background-result row, or lost. A lost result must not
-// silently clear the wait: the task settles as failed so its owner can see
-// what happened.
-func (a *MainAgent) reconcileRestoredWaitingJobTasks(mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry, outboxErr error) {
+// every persisted pending ID is either still running in this session, already
+// backed by a durable background-result row, or lost. sessionDir scopes the
+// live-job lookup to the restored session: a job from a replaced session that
+// reuses the same task ID and attempt cannot keep this wait alive, because its
+// completion is dropped as cross-session. A lost result must not silently
+// clear the wait: the task settles as failed so its owner can see what
+// happened.
+func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry, outboxErr error) {
 	if a == nil {
 		return
 	}
@@ -464,7 +517,7 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(mailboxMsgs []SubAgentMailb
 	}
 	a.subs.mu.RUnlock()
 	for taskID, wait := range waits {
-		active := tools.ActiveJobIDsForTask(taskID, wait.attempt)
+		active := tools.ActiveJobIDsForTask(taskID, wait.attempt, sessionDir)
 		a.subs.mu.Lock()
 		rec := a.subs.taskRecords[taskID]
 		if rec == nil || rec.Attempt != wait.attempt ||
@@ -491,17 +544,8 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(mailboxMsgs []SubAgentMailb
 			continue
 		}
 		if len(lost) > 0 {
-			reason := fmt.Sprintf("background job result was lost before it could be persisted: %s", strings.Join(lost, ", "))
-			rec.State = string(SubAgentStateFailed)
-			rec.ResumePolicy = taskResumePolicyExplicitOnly
-			rec.PendingJobIDs = nil
-			rec.RuntimeParked = true
-			rec.LastSummary = reason
-			rec.ClosedReason = reason
-			rec.LifecycleRevision++
-			rec.UpdatedAt = time.Now()
-			a.subs.notifyTaskChangeLocked()
 			a.subs.mu.Unlock()
+			a.settleLostWaitingJobResult(taskID, wait.attempt, lost)
 			continue
 		}
 		if len(remaining) > 0 {
@@ -516,6 +560,22 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(mailboxMsgs []SubAgentMailb
 		rec.UpdatedAt = time.Now()
 		a.subs.notifyTaskChangeLocked()
 		a.subs.mu.Unlock()
+	}
+}
+
+// settleLostWaitingJobResult commits the durable failed settlement for a
+// restored wait whose background result is gone. The settlement journal append
+// is a precondition: a strict commit failure keeps the waiting_job record and
+// its pending job IDs, so the wait stays visible and the next restore retries
+// instead of waking the task without the result it was waiting for.
+func (a *MainAgent) settleLostWaitingJobResult(taskID string, attempt uint64, lost []string) {
+	reason := fmt.Sprintf("background job result was lost before it could be persisted: %s", strings.Join(lost, ", "))
+	guard := func(rec *DurableTaskRecord) bool {
+		return rec.Attempt == attempt &&
+			SubAgentState(strings.TrimSpace(rec.State)) == SubAgentStateWaitingJob
+	}
+	if _, err := a.settleDetachedTerminalTaskStrict(taskID, SubAgentStateFailed, reason, reason, guard); err != nil {
+		a.reportWaitingJobRecoveryBlocked(taskID, attempt, lost, err)
 	}
 }
 
@@ -553,11 +613,11 @@ func restoredWaitingJobOutboxDurable(outbox []tools.JobResultOutboxEntry, taskID
 	return false
 }
 
-// reportWaitingJobRecoveryBlocked keeps the durable wait visible when the
-// outbox enumeration itself failed: without a complete enumeration the absence
-// of a result row proves nothing, so the task must not settle as lost.
-func (a *MainAgent) reportWaitingJobRecoveryBlocked(taskID string, attempt uint64, pending []string, outboxErr error) {
-	err := fmt.Errorf("SubAgent waiting-job recovery is blocked by an incomplete job result outbox task_id=%v attempt=%d pending=%v: %w", taskID, attempt, pending, outboxErr)
+// reportWaitingJobRecoveryBlocked keeps the durable wait visible when recovery
+// cannot commit its terminal fact: without a complete outbox enumeration or a
+// landed settlement append, the task must not settle as lost.
+func (a *MainAgent) reportWaitingJobRecoveryBlocked(taskID string, attempt uint64, pending []string, cause error) {
+	err := fmt.Errorf("SubAgent waiting-job recovery is blocked task_id=%v attempt=%d pending=%v: %w", taskID, attempt, pending, cause)
 	log.Errorf("%v", err)
 	a.emitToTUI(ErrorEvent{Err: err})
 }

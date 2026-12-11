@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,6 +273,7 @@ func (a *MainAgent) resetSubAgentMailboxRuntime() {
 	a.subAgentMailboxIDs = make(map[string]struct{})
 	a.subAgentMailboxConsumed = make(map[string]struct{})
 	a.subAgentMailboxIDsMu.Unlock()
+	a.mailboxWritesBlocked.Store(false)
 	// Deferred overlay cards belong to the replaced session's transcript, so
 	// they must not be replayed into the new session's viewport.
 	a.clearPendingOverlayAppends()
@@ -506,6 +508,9 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 	}
 	a.mailboxAckMu.Lock()
 	defer a.mailboxAckMu.Unlock()
+	if a.mailboxWritesBlocked.Load() {
+		return fmt.Errorf("append mailbox ack: %w", errMailboxWritesBlocked)
+	}
 	alreadyConsumed := a.isSubAgentMailboxConsumed(record.MessageID)
 	if record.Outcome == mailboxAckOutcomeRetryable && alreadyConsumed {
 		return nil
@@ -523,15 +528,25 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 	if err != nil {
 		return fmt.Errorf("open mailbox ack log: %w", err)
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	recordBytes := append(line, '\n')
+	n, writeErr := f.Write(recordBytes)
+	if writeErr != nil {
+		a.mailboxWritesBlocked.Store(true)
 		_ = f.Close()
-		return fmt.Errorf("append mailbox ack: %w", err)
+		return fmt.Errorf("append mailbox ack: %w", writeErr)
+	}
+	if n != len(recordBytes) {
+		a.mailboxWritesBlocked.Store(true)
+		_ = f.Close()
+		return fmt.Errorf("append mailbox ack: %w", io.ErrShortWrite)
 	}
 	if err := f.Sync(); err != nil {
+		a.mailboxWritesBlocked.Store(true)
 		_ = f.Close()
 		return fmt.Errorf("sync mailbox ack log: %w", err)
 	}
 	if err := f.Close(); err != nil {
+		a.mailboxWritesBlocked.Store(true)
 		return fmt.Errorf("close mailbox ack log: %w", err)
 	}
 	if record.Outcome == mailboxAckOutcomeConsumed {

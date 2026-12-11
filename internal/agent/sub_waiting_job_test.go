@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -176,13 +178,108 @@ func TestEnterWaitingJobExcludesForeignAndInactiveJobs(t *testing.T) {
 		sub.setState(SubAgentStateRunning, "working")
 		jobID := startTaskJobForTest(t, sub, "sleep 60")
 		stopTestJobAndWaitInactive(t, jobID)
-		if active := tools.ActiveJobIDsForTask(sub.taskID, sub.Attempt()); len(active) != 0 {
+		// The job is terminal before finish() commits its durable result row, so
+		// wait for the handshake to settle before asserting nothing is owed.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			state, ok := tools.JobStateByID(jobID)
+			if ok && !state.Active() && !state.ResultPending {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("job result handshake did not settle: %+v", state)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if active := tools.ActiveJobIDsForTask(sub.taskID, sub.Attempt(), sub.sessionDir); len(active) != 0 {
 			t.Fatalf("ActiveJobIDsForTask() = %v, want no active obligation", active)
+		}
+		if pending := tools.PendingResultJobIDsForTask(sub.taskID, sub.Attempt(), sub.sessionDir); len(pending) != 0 {
+			states := tools.SnapshotJobs()
+			t.Fatalf("PendingResultJobIDsForTask() = %v, want no delivery owed; states=%+v", pending, states)
 		}
 		if sub.enterWaitingJobIfActive() {
 			t.Fatal("enterWaitingJobIfActive() = true for a terminal job")
 		}
 	})
+}
+
+func TestEnterWaitingJobIgnoresReplacedSessionJob(t *testing.T) {
+	stopAllJobsForTest(t)
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "task-session-wait")
+	sub.setState(SubAgentStateRunning, "working")
+
+	// A replaced session rebuilds the same adhoc task ID and attempt, so a job
+	// from the old session must neither park the new session's task nor be
+	// persisted as its pending job ID.
+	oldSession := t.TempDir()
+	ctx := tools.WithAgentID(context.Background(), sub.instanceID)
+	ctx = tools.WithTaskID(ctx, sub.taskID)
+	ctx = tools.WithTaskAttempt(ctx, sub.Attempt())
+	ctx = tools.WithSessionDir(ctx, oldSession)
+	if _, err := tools.ExecuteJobForTest(ctx, "sleep 60", "old session job", nil); err != nil {
+		t.Fatalf("ExecuteJobForTest: %v", err)
+	}
+
+	if sub.enterWaitingJobIfActive() {
+		t.Fatal("enterWaitingJobIfActive() = true for the same task attempt in a replaced session")
+	}
+	if got := sub.State(); got != SubAgentStateRunning {
+		t.Fatalf("sub.State() = %q, want the task to keep running", got)
+	}
+	rec := waitingJobRecordForTest(t, a, sub.taskID)
+	if rec.State != string(SubAgentStateRunning) {
+		t.Fatalf("record state = %q, want running", rec.State)
+	}
+	if len(rec.PendingJobIDs) != 0 {
+		t.Fatalf("record PendingJobIDs = %v, want the replaced session's job ID not persisted", rec.PendingJobIDs)
+	}
+}
+
+func TestRestoreWaitingJobIgnoresReplacedSessionJob(t *testing.T) {
+	stopAllJobsForTest(t)
+	a := newTestMainAgent(t, t.TempDir())
+	oldSession := t.TempDir()
+	// The old session's job is still live while the new session restores a wait
+	// that reuses its task ID and attempt. Its completion is dropped as
+	// cross-session, so treating it as this wait's obligation would hang the
+	// restored task forever; the wait must settle as lost instead.
+	ctx := tools.WithAgentID(context.Background(), "worker-old")
+	ctx = tools.WithTaskID(ctx, "task-replaced-session")
+	ctx = tools.WithTaskAttempt(ctx, 1)
+	ctx = tools.WithSessionDir(ctx, oldSession)
+	jobID, err := tools.ExecuteJobForTest(ctx, "sleep 60", "old session job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest: %v", err)
+	}
+	a.setTaskRecords(map[string]*DurableTaskRecord{
+		"task-replaced-session": {
+			TaskID:            "task-replaced-session",
+			Attempt:           1,
+			State:             string(SubAgentStateWaitingJob),
+			RuntimeParked:     true,
+			PendingJobIDs:     []string{jobID},
+			LifecycleRevision: 1,
+			ResumePolicy:      taskResumePolicyNotify,
+		},
+	})
+
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+
+	got := waitingJobRecordForTest(t, a, "task-replaced-session")
+	if got.State != string(SubAgentStateFailed) {
+		t.Fatalf("record state = %q, want a replaced session's live job not to keep the wait", got.State)
+	}
+	if len(got.PendingJobIDs) != 0 {
+		t.Fatalf("record PendingJobIDs = %v, want cleared", got.PendingJobIDs)
+	}
+	if !got.SettlementDurable || got.LatestSettlement == nil || got.LatestSettlement.Outcome != string(SubAgentStateFailed) {
+		t.Fatalf("record settlement = %#v durable=%v, want a durable failed settlement", got.LatestSettlement, got.SettlementDurable)
+	}
+	if !strings.Contains(got.LastSummary, "lost before it could be persisted") {
+		t.Fatalf("record LastSummary = %q, want the lost-result reason", got.LastSummary)
+	}
 }
 
 func TestEnterWaitingJobDefersToJoinedChild(t *testing.T) {
@@ -490,7 +587,7 @@ func TestRestoreWaitingJobLostResultSurfacesFailure(t *testing.T) {
 		},
 	})
 
-	a.reconcileRestoredWaitingJobTasks(nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
 
 	got := waitingJobRecordForTest(t, a, "task-lost")
 	if got.State != string(SubAgentStateFailed) {
@@ -511,6 +608,17 @@ func TestRestoreWaitingJobLostResultSurfacesFailure(t *testing.T) {
 	if restored := a.subAgentByID("worker-lost"); restored != nil {
 		t.Fatal("restore rehydrated the task with a lost result")
 	}
+	settlements, err := loadTaskSettlements(a.sessionDir)
+	if err != nil {
+		t.Fatalf("loadTaskSettlements: %v", err)
+	}
+	settled := settlements[taskAttemptKey{TaskID: "task-lost", Attempt: 1}]
+	if settled == nil || settled.Outcome != string(SubAgentStateFailed) {
+		t.Fatalf("settlement = %#v, want a durable failed settlement", settled)
+	}
+	if got.LatestSettlement == nil || got.LatestSettlement.Outcome != string(SubAgentStateFailed) || !got.SettlementDurable {
+		t.Fatalf("record settlement = %#v durable=%v, want a durable failed settlement", got.LatestSettlement, got.SettlementDurable)
+	}
 	rows, err := loadSubAgentMailboxMessages(a.sessionDir)
 	if err != nil {
 		t.Fatalf("loadSubAgentMailboxMessages: %v", err)
@@ -530,7 +638,7 @@ func TestReconcileRestoredWaitingJobTasksKeepsActiveExactAttemptJobs(t *testing.
 	rec.PendingJobIDs = []string{jobID}
 	a.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: rec})
 
-	a.reconcileRestoredWaitingJobTasks(nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
 
 	got := waitingJobRecordForTest(t, a, sub.taskID)
 	if got.State != string(SubAgentStateWaitingJob) {
@@ -547,7 +655,7 @@ func TestReconcileRestoredWaitingJobTasksKeepsActiveExactAttemptJobs(t *testing.
 	rec = waitingJobRecordForTest(t, a, sub.taskID)
 	rec.Attempt = sub.Attempt() + 1
 	a.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: rec})
-	a.reconcileRestoredWaitingJobTasks(nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
 	got = waitingJobRecordForTest(t, a, sub.taskID)
 	if got.State != string(SubAgentStateFailed) {
 		t.Fatalf("old-attempt wait state = %q, want failed", got.State)
@@ -727,7 +835,7 @@ func TestRestoreWaitingJobDurableResultWakesOwnTask(t *testing.T) {
 		Summary:      "[Background job job-replay finished]",
 	}}
 
-	a.reconcileRestoredWaitingJobTasks(rows, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), rows, nil, nil)
 
 	rec := waitingJobRecordForTest(t, a, "task-replay")
 	if rec.State != string(SubAgentStateIdle) {
@@ -836,7 +944,7 @@ func TestRestoreWaitingJobOutboxEnumerationErrorKeepsWait(t *testing.T) {
 				ResumePolicy:      taskResumePolicyNotify,
 			},
 		})
-		a.reconcileRestoredWaitingJobTasks(nil, nil, errors.New("outbox directory unreadable"))
+		a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, errors.New("outbox directory unreadable"))
 		rec := waitingJobRecordForTest(t, a, "task-outbox-blocked")
 		if rec.State != string(SubAgentStateWaitingJob) || !slices.Equal(rec.PendingJobIDs, []string{"job-missing"}) {
 			t.Fatalf("record = state %q pending %v, want the wait kept while enumeration is incomplete", rec.State, rec.PendingJobIDs)
@@ -867,7 +975,7 @@ func TestRestoreWaitingJobOutboxEnumerationErrorKeepsWait(t *testing.T) {
 		if err == nil {
 			t.Fatal("LoadJobResultOutbox() error = nil, want corruption reported")
 		}
-		a.reconcileRestoredWaitingJobTasks(nil, entries, err)
+		a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, entries, err)
 		rec := waitingJobRecordForTest(t, a, "task-outbox-blocked")
 		if rec.State != string(SubAgentStateWaitingJob) || !slices.Equal(rec.PendingJobIDs, []string{"job-missing"}) {
 			t.Fatalf("record = state %q pending %v, want the wait kept while enumeration is incomplete", rec.State, rec.PendingJobIDs)
@@ -933,7 +1041,7 @@ func TestRestoreWaitingJobOutboxResultWakesTask(t *testing.T) {
 		t.Fatalf("LoadJobResultOutbox() = %d entries, %v; want one", len(outbox), err)
 	}
 
-	a.reconcileRestoredWaitingJobTasks(nil, outbox, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, outbox, nil)
 
 	rec := waitingJobRecordForTest(t, a, "task-outbox")
 	if rec.State != string(SubAgentStateIdle) {
@@ -1074,6 +1182,10 @@ func TestLoadSubAgentMailboxMessagesReportsMidFileCorruption(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
+	ackPath := filepath.Join(dir, "subagents", "mailbox-acks.jsonl")
+	if err := os.WriteFile(ackPath, []byte(`{"message_id":"m-mid-1","outcome":"consumed"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile acks: %v", err)
+	}
 	rows, err := loadSubAgentMailboxMessages(dir)
 	if err == nil {
 		t.Fatal("loadSubAgentMailboxMessages() error = nil, want mid-file corruption reported")
@@ -1084,12 +1196,226 @@ func TestLoadSubAgentMailboxMessagesReportsMidFileCorruption(t *testing.T) {
 	if len(rows) != 1 || rows[0].MessageID != "m-mid-1" {
 		t.Fatalf("rows = %#v, want the valid prefix", rows)
 	}
+	if !rows[0].Consumed {
+		t.Fatal("the valid prefix must still apply its consumed ack")
+	}
+	if got := maxSubAgentMailboxSeq(dir, rows); got != 1 {
+		t.Fatalf("maxSubAgentMailboxSeq() = %d, want the prefix/ack watermark 1", got)
+	}
 	data, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("ReadFile: %v", readErr)
 	}
 	if string(data) != content {
 		t.Fatal("mid-file corruption must not delete or rewrite bytes")
+	}
+}
+
+func TestCorruptMailboxBlocksAppendsUntilCleanRestore(t *testing.T) {
+	projectRoot := t.TempDir()
+	sessionDir := testProjectSessionDir(t, projectRoot, "corrupt-mailbox")
+	path := filepath.Join(sessionDir, "subagents", "mailbox.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	content := `{"message_id":"worker-1","agent_id":"worker"}` + "\nnot-json\n" +
+		`{"message_id":"worker-9","agent_id":"worker","kind":"notice","summary":"after corruption"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	ackPath := filepath.Join(sessionDir, "subagents", "mailbox-acks.jsonl")
+	ackContent := `{"message_id":"worker-1","outcome":"consumed"}` + "\nnot-json\n" +
+		`{"message_id":"worker-9","outcome":"consumed"}` + "\n"
+	if err := os.WriteFile(ackPath, []byte(ackContent), 0o600); err != nil {
+		t.Fatalf("WriteFile acks: %v", err)
+	}
+	rm := recovery.NewRecoveryManager(sessionDir)
+	if err := rm.PersistMessage("main", message.Message{Role: "user", Content: "resume this session"}); err != nil {
+		t.Fatalf("PersistMessage(main): %v", err)
+	}
+	rm.Close()
+
+	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	loaded, err := a.loadSessionState(sessionDir)
+	if err != nil {
+		t.Fatalf("loadSessionState: %v", err)
+	}
+	if !loaded.MailboxWritesBlocked {
+		t.Fatal("corrupt mailbox restore did not block later writes")
+	}
+	if loaded.MailboxSeqMax != 1 {
+		t.Fatalf("MailboxSeqMax = %d, want the valid-prefix watermark 1", loaded.MailboxSeqMax)
+	}
+	a.activateLoadedSession(loaded)
+
+	messageID := a.nextSubAgentMailboxMessageID("worker")
+	if messageID != "worker-2" {
+		t.Fatalf("next mailbox id = %q, want worker-2 above the loaded prefix", messageID)
+	}
+	msg := SubAgentMailboxMessage{
+		MessageID: messageID,
+		AgentID:   "worker",
+		Kind:      "notice",
+		Summary:   "later append",
+		CreatedAt: time.Now(),
+	}
+	if err := a.prepareSubAgentMailboxMessage(&msg); err == nil {
+		t.Fatal("persistSubAgentMailboxMessage succeeded on a corrupt mailbox")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile after blocked append: %v", err)
+	}
+	if string(data) != content {
+		t.Fatal("blocked append changed the corrupt mailbox bytes")
+	}
+	if err := a.appendSubAgentMailboxAck(SubAgentMailboxAckRecord{
+		MessageID: messageID,
+		Outcome:   mailboxAckOutcomeConsumed,
+	}); err == nil {
+		t.Fatal("appendSubAgentMailboxAck succeeded while mailbox state was corrupt")
+	}
+	ackData, err := os.ReadFile(ackPath)
+	if err != nil {
+		t.Fatalf("ReadFile acks after blocked append: %v", err)
+	}
+	if string(ackData) != ackContent {
+		t.Fatal("blocked append changed the corrupt mailbox ack bytes")
+	}
+
+	repaired := `{"message_id":"worker-1","agent_id":"worker"}` + "\n" +
+		`{"message_id":"worker-9","agent_id":"worker","kind":"notice","summary":"after corruption"}` + "\n"
+	if err := os.WriteFile(path, []byte(repaired), 0o600); err != nil {
+		t.Fatalf("WriteFile repaired: %v", err)
+	}
+	repairedAcks := `{"message_id":"worker-1","outcome":"consumed"}` + "\n" +
+		`{"message_id":"worker-9","outcome":"consumed"}` + "\n"
+	if err := os.WriteFile(ackPath, []byte(repairedAcks), 0o600); err != nil {
+		t.Fatalf("WriteFile repaired acks: %v", err)
+	}
+	loaded, err = a.loadSessionState(sessionDir)
+	if err != nil {
+		t.Fatalf("loadSessionState repaired: %v", err)
+	}
+	if loaded.MailboxWritesBlocked {
+		t.Fatal("clean mailbox restore left writes blocked")
+	}
+	a.activateLoadedSession(loaded)
+	messageID = a.nextSubAgentMailboxMessageID("worker")
+	if messageID != "worker-10" {
+		t.Fatalf("next mailbox id after clean restore = %q, want worker-10", messageID)
+	}
+	msg.MessageID = messageID
+	if err := a.prepareSubAgentMailboxMessage(&msg); err != nil {
+		t.Fatalf("prepareSubAgentMailboxMessage after clean restore: %v", err)
+	}
+	rows, err := loadSubAgentMailboxMessages(sessionDir)
+	if err != nil {
+		t.Fatalf("loadSubAgentMailboxMessages after append: %v", err)
+	}
+	if len(rows) != 3 || rows[2].MessageID != messageID || rows[2].Summary != "later append" {
+		t.Fatalf("rows after clean restore = %#v, want the new row persisted after both prior rows", rows)
+	}
+}
+
+func TestRestoreWaitingJobLostResultKeepsWaitWhenSettlementAppendFails(t *testing.T) {
+	stopAllJobsForTest(t)
+	a := newTestMainAgent(t, t.TempDir())
+	a.setTaskRecords(map[string]*DurableTaskRecord{
+		"task-lost-degraded": {
+			TaskID:            "task-lost-degraded",
+			Attempt:           1,
+			LatestInstanceID:  "worker-lost-degraded",
+			State:             string(SubAgentStateWaitingJob),
+			RuntimeParked:     true,
+			PendingJobIDs:     []string{"job-lost-degraded"},
+			LifecycleRevision: 2,
+			ResumePolicy:      taskResumePolicyNotify,
+		},
+	})
+	// A directory at the journal path makes the durable append fail
+	// deterministically.
+	journalPath := taskSettlementJournalPath(a.sessionDir)
+	if err := os.MkdirAll(journalPath, 0o700); err != nil {
+		t.Fatalf("MkdirAll journal path: %v", err)
+	}
+
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+
+	rec := waitingJobRecordForTest(t, a, "task-lost-degraded")
+	if rec.State != string(SubAgentStateWaitingJob) {
+		t.Fatalf("record state = %q, want the wait kept when the settlement append failed", rec.State)
+	}
+	if !slices.Equal(rec.PendingJobIDs, []string{"job-lost-degraded"}) {
+		t.Fatalf("record PendingJobIDs = %v, want the wait kept", rec.PendingJobIDs)
+	}
+	if rec.LatestSettlement != nil || rec.SettlementDurable {
+		t.Fatalf("record settlement = %#v durable=%v, want none", rec.LatestSettlement, rec.SettlementDurable)
+	}
+
+	// The same recovery must succeed once the journal is writable again: the
+	// kept wait is what makes the retry possible.
+	if err := os.Remove(journalPath); err != nil {
+		t.Fatalf("Remove journal dir: %v", err)
+	}
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	rec = waitingJobRecordForTest(t, a, "task-lost-degraded")
+	if rec.State != string(SubAgentStateFailed) {
+		t.Fatalf("record state after retry = %q, want failed", rec.State)
+	}
+	if !rec.SettlementDurable || rec.LatestSettlement == nil || rec.LatestSettlement.Outcome != string(SubAgentStateFailed) {
+		t.Fatalf("record settlement after retry = %#v durable=%v, want a durable failed settlement", rec.LatestSettlement, rec.SettlementDurable)
+	}
+}
+
+func TestReconcileWaitingJobClearsClaimedResult(t *testing.T) {
+	stopAllJobsForTest(t)
+	a := newTestMainAgent(t, t.TempDir())
+	a.activateLoadedSession(&loadedSessionState{SessionPath: a.SessionDir()})
+	sub := newControllableTestSubAgent(t, a, "task-claimed-result")
+	if !sub.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set runtime running")
+	}
+	jobID, sender := startJobWithSenderForTest(t, a, sub, "printf done")
+	_ = takeJobFinishedPayload(t, sender)
+	if !tools.ClaimJobReported(jobID) {
+		t.Fatal("first claim of the completion must deliver")
+	}
+	// Model the completion handler finishing its durable delivery before the
+	// wait was registered: the claimed result already has its mailbox row.
+	mailbox := SubAgentMailboxMessage{
+		MessageID:    tools.JobResultMessageID(jobID),
+		TaskID:       sub.taskID,
+		Attempt:      sub.Attempt(),
+		BackgroundID: jobID,
+		OwnerAgentID: sub.instanceID,
+		OwnerTaskID:  sub.taskID,
+		Kind:         SubAgentMailboxKindBackgroundResult,
+		Priority:     SubAgentMailboxPriorityNotify,
+		Summary:      "sample result",
+	}
+	if err := a.persistSubAgentMailboxMessage(mailbox); err != nil {
+		t.Fatalf("persistSubAgentMailboxMessage: %v", err)
+	}
+	a.markSubAgentMailboxSeen(mailbox.MessageID)
+	a.setTaskRecords(map[string]*DurableTaskRecord{
+		sub.taskID: {
+			TaskID:            sub.taskID,
+			Attempt:           sub.Attempt(),
+			LatestInstanceID:  sub.instanceID,
+			State:             string(SubAgentStateWaitingJob),
+			RuntimeParked:     true,
+			PendingJobIDs:     []string{jobID},
+			LifecycleRevision: 1,
+			ResumePolicy:      taskResumePolicyNotify,
+		},
+	})
+
+	a.reconcileWaitingJobWait(sub.taskID, sub.Attempt())
+
+	rec := waitingJobRecordForTest(t, a, sub.taskID)
+	if len(rec.PendingJobIDs) != 0 {
+		t.Fatalf("record PendingJobIDs = %v, want a claimed result with a durable row to clear the wait", rec.PendingJobIDs)
 	}
 }
 

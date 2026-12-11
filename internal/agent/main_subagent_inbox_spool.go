@@ -16,6 +16,8 @@ import (
 	"github.com/keakon/chord/internal/recovery"
 )
 
+var errMailboxWritesBlocked = errors.New("subagent mailbox writes are blocked until mailbox state can be restored cleanly")
+
 func (a *MainAgent) loadSpooledMailbox(messageID string) (*SubAgentMailboxMessage, bool, error) {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" || a.isSubAgentMailboxConsumed(messageID) {
@@ -208,12 +210,14 @@ func (a *MainAgent) persistSubAgentMailboxMessageWithOffset(msg SubAgentMailboxM
 	path := filepath.Join(sessionDir, "subagents", "mailbox.jsonl")
 	startOffset, endOffset, err := a.appendSubAgentMailboxLog(sessionDir, path, msg)
 	if err != nil {
-		a.subAgentMailboxIDsMu.Lock()
-		// The failed write may still have extended the file; treat the log as
-		// touched so an in-flight index rebuild does not publish over it.
-		a.subAgentInbox.spoolWriteGen++
-		a.subAgentInbox.spoolIndexReady = false
-		a.subAgentMailboxIDsMu.Unlock()
+		if !errors.Is(err, errMailboxWritesBlocked) {
+			a.subAgentMailboxIDsMu.Lock()
+			// The failed write may still have extended the file; treat the log as
+			// touched so an in-flight index rebuild does not publish over it.
+			a.subAgentInbox.spoolWriteGen++
+			a.subAgentInbox.spoolIndexReady = false
+			a.subAgentMailboxIDsMu.Unlock()
+		}
 		return -1, err
 	}
 	messageID := strings.TrimSpace(msg.MessageID)
@@ -241,6 +245,9 @@ func (a *MainAgent) persistSubAgentMailboxMessageWithOffset(msg SubAgentMailboxM
 func (a *MainAgent) appendSubAgentMailboxLog(sessionDir, path string, msg SubAgentMailboxMessage) (int64, int64, error) {
 	a.spoolAppendMu.Lock()
 	defer a.spoolAppendMu.Unlock()
+	if a.mailboxWritesBlocked.Load() {
+		return -1, -1, fmt.Errorf("append mailbox log: %w", errMailboxWritesBlocked)
+	}
 	f, err := privatefs.OpenFile(sessionDir, path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return -1, -1, fmt.Errorf("open mailbox log: %w", err)
@@ -258,6 +265,9 @@ func (a *MainAgent) appendSubAgentMailboxLog(sessionDir, path string, msg SubAge
 	}
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		rollbackErr := truncateSubAgentMailboxLog(sessionDir, startOffset)
+		if rollbackErr != nil {
+			a.mailboxWritesBlocked.Store(true)
+		}
 		return startOffset, endOffset, &recovery.PersistWriteError{
 			RetrySafe: rollbackErr == nil,
 			Cause:     fmt.Errorf("append mailbox message: %w", errors.Join(err, rollbackErr)),

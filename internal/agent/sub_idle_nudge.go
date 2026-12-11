@@ -68,6 +68,7 @@ func (s *SubAgent) exhaustIdleNudges() {
 			TaskID:     s.taskID,
 			Attempt:    s.Attempt(),
 			InstanceID: s.instanceID,
+			TurnID:     s.turn.ID,
 			Count:      s.turn.SubAgentIdleNudgeCount,
 			Reason:     reason,
 		},

@@ -1197,11 +1197,15 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 	if _, err := a.canCallerControlTask(callerAgentID, callerTaskID, taskID); err != nil {
 		return tools.TaskHandle{}, err
 	}
-	stoppedJobs := a.stopTaskTreeJobs(taskID, blankToDefault(reason, "stopped by main agent"))
-	if worker, ok := a.subs.runtimeByTaskID(taskID).(*externalWorker); ok && worker != nil {
-		reasonText := blankToDefault(reason, "stopped by main agent")
-		cascadeFailures := a.cancelDescendantTasks(worker.instanceID, worker.taskID)
-		a.emitActivity(worker.instanceID, ActivityIdle, "")
+	reasonText := blankToDefault(reason, "stopped by main agent")
+	// Close the turn-admission gate before any step that can block. Stopping
+	// the task-tree jobs waits on process teardown and cancelling descendants
+	// recurses into their own stop, so a message already queued for this task
+	// would otherwise start a fresh turn while the cancellation is in flight.
+	// The same gate refuses a late completion, which keeps the accepted
+	// cancellation authoritative instead of letting it be rewritten.
+	worker, _ := a.subs.runtimeByTaskID(taskID).(*externalWorker)
+	if worker != nil {
 		a.handleSubAgentCloseRequestedEvent(Event{
 			Type:     EventSubAgentCloseRequested,
 			SourceID: worker.instanceID,
@@ -1211,6 +1215,13 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 				FinalState:   SubAgentStateCancelled,
 			},
 		})
+	} else if live := a.subAgentByTaskID(taskID); live != nil && !isTerminalSubAgentState(live.State()) {
+		live.requestStop()
+	}
+	stoppedJobs := a.stopTaskTreeJobs(taskID, reasonText)
+	if worker != nil {
+		cascadeFailures := a.cancelDescendantTasks(worker.instanceID, worker.taskID)
+		a.emitActivity(worker.instanceID, ActivityIdle, "")
 		a.saveRecoverySnapshot()
 		return tools.TaskHandle{
 			Status:  "cancelled",
@@ -1272,11 +1283,10 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 
 	cascadeFailures := a.cancelDescendantTasks(sub.instanceID, sub.taskID)
 
-	// Close the turn-admission gate before cancelling the turn, then drop what
-	// the task can no longer read. turn.Cancel() wakes the run loop
-	// synchronously; without the gate a message already sitting in inputCh
-	// starts a fresh turn on a task that is about to settle.
-	sub.requestStop()
+	// The turn-admission gate was closed before the job-tree stop above;
+	// drop what the task can no longer read. turn.Cancel() wakes the run loop
+	// synchronously, so a message already sitting in inputCh must not survive
+	// into the settlement.
 	if dropped := sub.drainStoppedUserInput(); dropped > 0 {
 		log.Warnf("dropping messages queued for a cancelled SubAgent agent_id=%v task_id=%v dropped=%v", sub.instanceID, sub.taskID, dropped)
 		a.noteCancellationDroppedInputs(sub.taskID, dropped)
@@ -1390,12 +1400,13 @@ func (a *MainAgent) taskTreeAttempts(taskID string, targetAttempt uint64) []tool
 		}
 	}
 	attempts := make(map[tools.TaskAttempt]struct{})
+	sessionDir := a.SessionDir()
 	add := func(id string, attempt uint64) {
 		id = strings.TrimSpace(id)
 		if id == "" || attempt == 0 {
 			return
 		}
-		attempts[tools.TaskAttempt{TaskID: id, Attempt: attempt}] = struct{}{}
+		attempts[tools.TaskAttempt{TaskID: id, Attempt: attempt, SessionDir: sessionDir}] = struct{}{}
 	}
 	add(taskID, targetAttempt)
 	seen := make(map[string]struct{})

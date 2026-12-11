@@ -531,7 +531,7 @@ func (t ShellTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 // cancelled; one that had already exited keeps its real exit status instead of
 // being overwritten by a stop that lost the race.
 func (t ShellTool) cancelOrForegroundResult(j *job, started time.Time) (string, error) {
-	globalJobRegistry.kill(j.ID, "cancelled")
+	j.requestCancel("cancelled", false, false)
 	<-j.done
 	if j.isKilled() {
 		return t.cancelledResult(j)

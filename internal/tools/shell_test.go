@@ -74,7 +74,7 @@ func TestShellBackgroundWithoutTimeoutHasNoHardDeadline(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	id := parseBackgroundJobID(t, out)
-	t.Cleanup(func() { globalJobRegistry.kill(id, "test cleanup") })
+	t.Cleanup(func() { StopJobByUser(id, "test cleanup") })
 	j, ok := globalJobRegistry.get(id)
 	if !ok {
 		t.Fatalf("job %s not registered", id)
@@ -388,7 +388,7 @@ func TestShellParametersExposeYieldAndBackgroundControls(t *testing.T) {
 
 func TestJobKillDescriptionClarifiesLifecycle(t *testing.T) {
 	desc := JobKillTool{}.Description()
-	for _, want := range []string{"SIGTERM", "grace period", "does not produce a completion notification"} {
+	for _, want := range []string{"SIGTERM", "grace period", "result is still delivered to its owner at the next request", "owner waiting on the job is woken"} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("description missing %q in %q", want, desc)
 		}

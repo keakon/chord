@@ -331,7 +331,7 @@ func TestJobOutputWaitExitTimesOutWithNoticeWhileJobKeepsRunning(t *testing.T) {
 		"still running",
 		"no output 0s",
 		"Waiting again only repeats this check",
-		"if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and stopping a job can suppress it",
+		"if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and a session switch or agent stop can suppress it",
 		"end the turn with a one-line note that the result is pending",
 	} {
 		if !strings.Contains(out, want) {
@@ -506,7 +506,7 @@ func TestSummarizeJobCommandKeepsFirstLineAndTruncates(t *testing.T) {
 // detached flag: the terminal state is delivered as a foreground result or not
 // at all, never twice, and never into a session that no longer owns the job.
 // This pins the last-writer-wins contract between detach and requestCancel that
-// a session switch, an agent stop, and job_kill all rely on.
+// a session switch and an agent stop rely on.
 func TestRequestCancelClearsPromotedDetach(t *testing.T) {
 	j := &job{status: jobStatusRunning, cancelCh: make(chan string, 1)}
 	if !j.detach() {
@@ -534,8 +534,8 @@ func TestRequestCancelClearsPromotedDetach(t *testing.T) {
 // NotifiesOnFinish is the live half of PendingWake, which headless running_jobs
 // counts, so it must say exactly whether finish will deliver a completion
 // notification: a detached job and an operator stop of one do, a foreground job
-// and a notification-suppressing cancel (job_kill) do not, and a finished job
-// has nothing left to deliver.
+// and a notification-suppressing cancel (session switch, agent stop) do not,
+// and a finished job has nothing left to deliver.
 func TestJobStateNotifiesOnFinishTracksCompletionDelivery(t *testing.T) {
 	sender := &recordingEventSender{ch: make(chan any, 1)}
 	newJob := func(detached bool) *job {
@@ -563,7 +563,7 @@ func TestJobStateNotifiesOnFinishTracksCompletionDelivery(t *testing.T) {
 	}
 
 	killed := newJob(true)
-	if !killed.requestCancel("cancelled by job_kill", false, false) {
+	if !killed.requestCancel("terminated on session switch", false, false) {
 		t.Fatal("requestCancel on a running job must report true")
 	}
 	if state := killed.state(); state.Status != string(jobStatusStopping) || state.NotifiesOnFinish {

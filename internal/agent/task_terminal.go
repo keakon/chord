@@ -338,7 +338,7 @@ func (a *MainAgent) settleDetachedTerminalTask(taskID string, state SubAgentStat
 }
 
 func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) SubAgentState {
-	outcome := a.settleDetachedTerminalTaskGuardedCommit(taskID, state, summary, closedReason, guard)
+	outcome, _ := a.settleDetachedTerminalTaskCommit(taskID, state, summary, closedReason, guard, false)
 	if outcome == SubAgentStateCancelled {
 		if record := a.taskRecordByTaskID(taskID); record != nil {
 			a.appendSubAgentCancellationNotice(record.LatestInstanceID, taskID, record.CancellationDroppedInputs)
@@ -347,16 +347,34 @@ func (a *MainAgent) settleDetachedTerminalTaskGuarded(taskID string, state SubAg
 	return outcome
 }
 
-// settleDetachedTerminalTaskGuarded is settleDetachedTerminalTask with an
+// settleDetachedTerminalTaskStrict commits a detached terminal settlement only
+// once its journal append landed. The generic guarded commit still mutates the
+// record and clears its pending job IDs when the append fails, which is
+// acceptable for a task that is already settling; a recovery path that must
+// keep a durable wait intact until its terminal fact is durable uses this
+// strict form instead.
+func (a *MainAgent) settleDetachedTerminalTaskStrict(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) (SubAgentState, error) {
+	outcome, err := a.settleDetachedTerminalTaskCommit(taskID, state, summary, closedReason, guard, true)
+	if err == nil && outcome == SubAgentStateCancelled {
+		if record := a.taskRecordByTaskID(taskID); record != nil {
+			a.appendSubAgentCancellationNotice(record.LatestInstanceID, taskID, record.CancellationDroppedInputs)
+		}
+	}
+	return outcome, err
+}
+
+// settleDetachedTerminalTaskCommit is settleDetachedTerminalTask with an
 // optional precondition. The guard re-runs against the current record under
 // settlementJournalMu — once after the record is read and again inside the
 // final registry commit — so a caller that decided to settle from a stale
 // scan (the WaitingOwner expiry sweep) backs off when the task was revived
-// in between instead of minting a cancel for a live attempt.
-func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool) SubAgentState {
+// in between instead of minting a cancel for a live attempt. strict makes
+// durability a precondition instead of a degradation: a failed journal append
+// leaves the record and its pending job IDs untouched and reports the error.
+func (a *MainAgent) settleDetachedTerminalTaskCommit(taskID string, state SubAgentState, summary, closedReason string, guard func(*DurableTaskRecord) bool, strict bool) (SubAgentState, error) {
 	taskID = strings.TrimSpace(taskID)
 	if a == nil || taskID == "" || !isTerminalSubAgentState(state) {
-		return ""
+		return "", nil
 	}
 	summary = strings.TrimSpace(summary)
 
@@ -368,10 +386,10 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 	previous := cloneDurableTaskRecord(a.subs.taskRecords[taskID])
 	a.subs.mu.RUnlock()
 	if previous == nil {
-		return ""
+		return "", nil
 	}
 	if guard != nil && !guard(previous) {
-		return ""
+		return "", nil
 	}
 	attempt := previous.Attempt
 	if attempt == 0 {
@@ -392,7 +410,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 	settleState := state
 	if state == SubAgentStateCancelled {
 		if existing != nil && existing.Outcome != string(state) {
-			return SubAgentState(existing.Outcome)
+			return SubAgentState(existing.Outcome), nil
 		}
 		// A terminal record without a settlement is a durability gap (for
 		// example a completion mailbox replayed after a crash), not a live
@@ -453,9 +471,16 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 	}
 	var persistErr error
 	journalRollbackOffset := int64(-1)
-	if !durable {
+	// A minted settlement was never appended for this attempt, even when the
+	// record still carries an older attempt's durable flag.
+	if !durable || minted {
 		journalRollbackOffset, persistErr = appendTaskSettlementWithRollbackOffset(sessionDir, settlement)
 		durable = persistErr == nil
+	}
+	if strict && persistErr != nil {
+		// A strict caller keeps its durable wait intact instead of replacing it
+		// with a terminal fact that never landed.
+		return "", fmt.Errorf("append task settlement for task %s attempt %d: %w", taskID, attempt, persistErr)
 	}
 	// The task lifecycle hook fires only when this call's journal append landed
 	// and the record commit below accepts it: an already-durable settlement
@@ -467,7 +492,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 	if rec == nil || (rec.Attempt != 0 && rec.Attempt != attempt) || (guard != nil && !guard(rec)) {
 		a.subs.mu.Unlock()
 		rollbackAppendedSettlement(sessionDir, taskID, journalRollbackOffset, persistErr)
-		return ""
+		return "", nil
 	}
 	next := cloneDurableTaskRecord(rec)
 	next.Attempt = attempt
@@ -511,7 +536,7 @@ func (a *MainAgent) settleDetachedTerminalTaskGuardedCommit(taskID string, state
 		a.retireSubTakeoverTask(epoch, taskID)
 	}
 	a.notifyWorkflowTaskChanged(change)
-	return SubAgentState(settlement.Outcome)
+	return SubAgentState(settlement.Outcome), nil
 }
 
 func (a *MainAgent) retryTaskSettlementDurability(key taskAttemptKey) (*DurableTaskRecord, error) {

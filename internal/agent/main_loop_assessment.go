@@ -156,7 +156,7 @@ func (a *MainAgent) hasActiveSubAgentWork() bool {
 		if SubAgentState(strings.TrimSpace(rec.State)) != SubAgentStateWaitingJob {
 			continue
 		}
-		if len(tools.ActiveJobIDsForTask(rec.TaskID, rec.Attempt)) > 0 {
+		if len(tools.ActiveJobIDsForTask(rec.TaskID, rec.Attempt, a.SessionDir())) > 0 {
 			return true
 		}
 	}

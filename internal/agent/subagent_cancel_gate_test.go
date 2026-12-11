@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/message"
 )
@@ -72,6 +73,55 @@ func TestStopSubAgentDropsQueuedInputAndStartsNoTurn(t *testing.T) {
 	sub.llmRequestInFlight.Store(false)
 	if !sub.canPark() {
 		t.Fatal("cancelled worker cannot park; its run loop and LLM client would leak")
+	}
+}
+
+// The parent-cancel gate must close before the task-tree job stop: that stop
+// waits on process teardown, and a message already queued for the task must not
+// start a fresh turn (whose completion could then rewrite the cancellation).
+func TestParentCancelClosesTurnAdmissionBeforeJobStop(t *testing.T) {
+	stopAllJobsForTest(t)
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "task-cancel-gate-order")
+	if !sub.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set runtime running")
+	}
+	a.syncTaskRecordFromSub(sub, "")
+	// The job ignores SIGTERM, so the tree stop stays blocked after signalling
+	// until the SIGKILL escalation, which is the window this test inspects.
+	jobID := startTaskJobForTest(t, sub, "trap '' TERM; sleep 60")
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		if _, err := a.stopSubAgentNow("", "", sub.taskID, "stopped by main agent"); err != nil {
+			t.Errorf("stopSubAgentNow: %v", err)
+		}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for jobStateForTest(t, jobID).Status != "stopping" {
+		if time.Now().After(deadline) {
+			t.Fatal("job never entered stopping")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sub.rejectsNewTurns() {
+		t.Fatal("turn admission stayed open while the job stop was in progress")
+	}
+	sub.handleUserInput(mailboxInputFor("mb-gate-order", "late status check"))
+	if sub.nextTurnID != 0 {
+		t.Fatalf("late input started turn %d while the cancel was in progress", sub.nextTurnID)
+	}
+
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stopSubAgentNow did not finish")
+	}
+	record := a.taskRecordByTaskID(sub.taskID)
+	if record == nil || record.State != string(SubAgentStateCancelled) {
+		t.Fatalf("record = %#v, want a cancelled settlement", record)
 	}
 }
 

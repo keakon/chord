@@ -82,10 +82,10 @@ func headlessBackendSessionID(backend headlessBackend) string {
 // group keeps the count above zero after a job finishes but before the queued
 // JOB RESULT has been handled, so an integration cannot read a final idle and
 // stop consuming events early. Idle is not held back for the live jobs
-// themselves: services and watchers may keep running indefinitely. Silent
-// cancellation removes a job from the next snapshot; tool-driven stops are
-// reported by the active work's next idle, while session switches have their
-// own explicit notification.
+// themselves: services and watchers may keep running indefinitely. A
+// notification-suppressing cancellation removes a job from the next snapshot;
+// standalone job_kill keeps its user-stopped result pending until the agent
+// consumes it, while session switches have their own explicit notification.
 //
 // status_response reads it live; idle carries the count the agent captured
 // when it went idle (GlobalIdleEvent.RunningJobs), because a snapshot taken

@@ -183,11 +183,25 @@ func (a *MainAgent) handleSubAgentIdleNudgesExhaustedEvent(evt Event) {
 	if payload.Attempt != 0 && payload.Attempt != sub.Attempt() {
 		return
 	}
+	// The event is only actionable for the turn whose exhausted budget it
+	// reports. A newer turn or a request already in flight means the worker
+	// moved on (an owner message or a background result arrived), so a stale
+	// exhaustion must not park it or raise an alert that contradicts live work.
+	turn := sub.currentTurn()
+	if payload.TurnID == 0 || turn == nil || turn.ID != payload.TurnID {
+		return
+	}
+	if turn.SubAgentIdleNudgeCount < maxSubAgentIdleNudges {
+		return
+	}
+	if sub.llmRequestInFlight.Load() || sub.hasPendingUserInput() {
+		return
+	}
 	reason := strings.TrimSpace(payload.Reason)
 	if reason == "" {
 		reason = fmt.Sprintf("stopped without completing or reporting a blocker after %d idle prompts", maxSubAgentIdleNudges)
 	}
-	if !sub.setState(SubAgentStateIdle, reason) {
+	if !sub.setStateFrom(SubAgentStateRunning, SubAgentStateIdle, reason) {
 		return
 	}
 	a.noteSubAgentStateTransition(sub, SubAgentStateIdle)

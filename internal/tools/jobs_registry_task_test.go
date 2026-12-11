@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestTaskTreeCancelRetainsResultAndRejectsCancelledAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
 	}
-	if stopped := StopAllJobsForTaskTree([]TaskAttempt{{TaskID: "task-tree-cancel", Attempt: 1}}, "parent cancelled", true); stopped != 1 {
+	if stopped := StopAllJobsForTaskTree([]TaskAttempt{{TaskID: "task-tree-cancel", Attempt: 1, SessionDir: sessionDir}}, "parent cancelled", true); stopped != 1 {
 		t.Fatalf("StopAllJobsForTaskTree() = %d, want 1", stopped)
 	}
 
@@ -52,7 +53,87 @@ func TestTaskTreeCancelRetainsResultAndRejectsCancelledAttempt(t *testing.T) {
 	if _, err := ExecuteJobForTest(nextAttempt, "sleep 60", "next attempt job", nil); err != nil {
 		t.Fatalf("next-attempt start: %v", err)
 	}
-	if stopped := StopAllJobsForTaskTree([]TaskAttempt{{TaskID: "task-tree-cancel", Attempt: 2}}, "cleanup", false); stopped != 1 {
+	if stopped := StopAllJobsForTaskTree([]TaskAttempt{{TaskID: "task-tree-cancel", Attempt: 2, SessionDir: sessionDir}}, "cleanup", false); stopped != 1 {
 		t.Fatalf("cleanup StopAllJobsForTaskTree() = %d, want 1", stopped)
+	}
+
+	// A replaced session rebuilds the same adhoc task IDs, so the tombstone left
+	// by one session must neither reject another session's job nor let a tree
+	// cancel stop it.
+	otherSession := t.TempDir()
+	otherCtx := WithAgentID(context.Background(), "worker-task-tree")
+	otherCtx = WithTaskID(otherCtx, "task-tree-cancel")
+	otherCtx = WithTaskAttempt(otherCtx, 1)
+	otherCtx = WithSessionDir(otherCtx, otherSession)
+	otherCtx = WithEventSender(otherCtx, sender)
+	otherJobID, err := ExecuteJobForTest(otherCtx, "sleep 60", "other session job", nil)
+	if err != nil {
+		t.Fatalf("cross-session start for a cancelled task attempt: %v", err)
+	}
+	if stopped := StopAllJobsForTaskTree([]TaskAttempt{{TaskID: "task-tree-cancel", Attempt: 1, SessionDir: sessionDir}}, "cleanup", false); stopped != 0 {
+		t.Fatalf("cross-session StopAllJobsForTaskTree() = %d, want 0", stopped)
+	}
+	if _, ok := JobStateByID(otherJobID); !ok {
+		t.Fatalf("other session's job %s disappeared", otherJobID)
+	}
+}
+
+func TestTaskJobQueriesRequireExactSession(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+
+	sessionA := t.TempDir()
+	sessionB := t.TempDir()
+	sender := &recordingEventSender{ch: make(chan any, 2)}
+	base := WithAgentID(context.Background(), "worker-session-scope")
+	base = WithTaskID(base, "task-session-scope")
+	base = WithTaskAttempt(base, 1)
+	base = WithEventSender(base, sender)
+	ctxA := WithSessionDir(base, sessionA)
+
+	runningID, err := ExecuteJobForTest(ctxA, "sleep 60", "session-scoped running job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest running: %v", err)
+	}
+	finishedID, err := ExecuteJobForTest(ctxA, "printf done", "session-scoped finished job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest finished: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		state, ok := JobStateByID(finishedID)
+		if ok && !state.Active() && (state.NotificationPending || state.ResultPending) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("finished job did not leave its result owed: %+v", state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{runningID}) {
+		t.Fatalf("ActiveJobIDsForTask(session A) = %v, want [%s]", got, runningID)
+	}
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionB); len(got) != 0 {
+		t.Fatalf("ActiveJobIDsForTask(session B) = %v, want the replaced session's active job excluded", got)
+	}
+	if got := PendingResultJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{finishedID}) {
+		t.Fatalf("PendingResultJobIDsForTask(session A) = %v, want [%s]", got, finishedID)
+	}
+	if got := PendingResultJobIDsForTask("task-session-scope", 1, sessionB); len(got) != 0 {
+		t.Fatalf("PendingResultJobIDsForTask(session B) = %v, want the replaced session's owed result excluded", got)
+	}
+
+	// An empty requested session is its own identity: it matches only jobs
+	// started without one, never every session.
+	sessionlessID, err := ExecuteJobForTest(base, "sleep 60", "session-less running job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest session-less: %v", err)
+	}
+	if got := ActiveJobIDsForTask("task-session-scope", 1, ""); !slices.Equal(got, []string{sessionlessID}) {
+		t.Fatalf("ActiveJobIDsForTask(empty session) = %v, want only [%s]", got, sessionlessID)
+	}
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{runningID}) {
+		t.Fatalf("ActiveJobIDsForTask(session A) = %v, want the session-less job excluded", got)
 	}
 }

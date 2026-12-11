@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
@@ -1089,15 +1090,15 @@ func TestHeadlessRunningJobsCountsUnconsumedJobNotifications(t *testing.T) {
 	}
 }
 
-// A job the model stops with job_kill ends without a completion notification,
-// so nothing would ever wake the agent to report a lower count: it has to leave
-// running_jobs the moment the stop is requested, not when the process exits,
-// or the idle ending the job_kill turn would read as "more work pending"
-// forever.
-func TestHeadlessRunningJobsExcludesJobsStoppedWithoutNotification(t *testing.T) {
+// A standalone job_kill delivers a user-stopped result to the owner, so the
+// detached job remains counted until the agent consumes that notification.
+func TestHeadlessRunningJobsTracksJobKillUntilNotificationConsumed(t *testing.T) {
 	t.Cleanup(tools.ResetJobRegistryForTest())
 	active := t.TempDir()
-	ctx := headlessJobContext(t.Context(), active)
+	sender := &gatedEventSender{entered: make(chan struct{}), release: make(chan struct{})}
+	ctx := tools.WithSessionDir(t.Context(), active)
+	ctx = tools.WithAgentID(ctx, "main")
+	ctx = tools.WithEventSender(ctx, sender)
 	runningJobs := func() int {
 		return headlessRunningJobs(sessionDirBackend{mockBackend: &mockBackend{}, dir: active})
 	}
@@ -1106,7 +1107,16 @@ func TestHeadlessRunningJobsExcludesJobsStoppedWithoutNotification(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(killedID, "test cleanup") })
+	t.Cleanup(func() {
+		sender.releaseDelivery()
+		tools.StopJobByUser(killedID, "test cleanup")
+		select {
+		case <-sender.entered:
+		case <-time.After(3 * time.Second):
+			t.Error("stopped job did not deliver its completion notification")
+		}
+		tools.AckJobFinishedNotification(killedID)
+	})
 	if got := runningJobs(); got != 1 {
 		t.Fatalf("running_jobs with a live background job = %v, want 1", got)
 	}
@@ -1117,8 +1127,24 @@ func TestHeadlessRunningJobsExcludesJobsStoppedWithoutNotification(t *testing.T)
 	if _, err := (tools.JobKillTool{}).Execute(ctx, args); err != nil {
 		t.Fatalf("job_kill: %v", err)
 	}
+	if got := runningJobs(); got != 1 {
+		t.Fatalf("running_jobs after job_kill before its result is consumed = %v, want 1", got)
+	}
+	select {
+	case <-sender.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job_kill did not deliver its completion notification")
+	}
+	if got := runningJobs(); got != 1 {
+		t.Fatalf("running_jobs after result delivery but before consumption = %v, want 1", got)
+	}
+	sender.releaseDelivery()
+	if got := runningJobs(); got != 1 {
+		t.Fatalf("running_jobs after delivery returns but before consumption = %v, want 1", got)
+	}
+	tools.AckJobFinishedNotification(killedID)
 	if got := runningJobs(); got != 0 {
-		t.Fatalf("running_jobs after job_kill = %v, want 0", got)
+		t.Fatalf("running_jobs after the agent consumed the notification = %v, want 0", got)
 	}
 }
 

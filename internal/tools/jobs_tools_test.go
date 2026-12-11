@@ -75,11 +75,15 @@ func TestJobOutputReadsIncrementallyAndWaitTimeoutKeepsJobRunning(t *testing.T) 
 	}
 }
 
-func TestJobKillSuppressesCompletionNotification(t *testing.T) {
+// A standalone job_kill is an operator stop, not a parent cancel: the owner
+// still receives the terminal result, marked UserStopped so the completion toast
+// is suppressed, and the durable outbox row exists before the event.
+func TestJobKillDeliversUserStoppedResult(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })
+	sessionDir := t.TempDir()
 	sender := &recordingEventSender{ch: make(chan any, 1)}
-	ctx := WithEventSender(jobTestCtx(), sender)
+	ctx := WithSessionDir(WithEventSender(jobTestCtx(), sender), sessionDir)
 	id, err := ExecuteJobForTest(ctx, "sleep 5", "kill me", nil)
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
@@ -92,9 +96,22 @@ func TestJobKillSuppressesCompletionNotification(t *testing.T) {
 		t.Fatalf("kill output = %q, want stopping status", out)
 	}
 	select {
-	case payload := <-sender.ch:
-		t.Fatalf("job_kill must not emit a completion notification, got %T", payload)
-	case <-time.After(300 * time.Millisecond):
+	case raw := <-sender.ch:
+		payload, ok := raw.(*JobFinishedPayload)
+		if !ok || payload == nil {
+			t.Fatalf("completion payload = %T, want *JobFinishedPayload", raw)
+		}
+		if !payload.UserStopped || payload.RetainForOwner || payload.ParentCancelled {
+			t.Fatalf("payload = %+v, want a user stop that is neither retained nor a parent cancel", payload)
+		}
+		if !strings.Contains(payload.Status, "killed") {
+			t.Fatalf("payload status = %q, want killed", payload.Status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("job_kill must deliver the user-stopped result to its owner")
+	}
+	if !JobResultOutboxExists(sessionDir, id) {
+		t.Fatal("durable result outbox row missing for a user-stopped job")
 	}
 }
 
@@ -408,7 +425,7 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 	}
 }
 
-func TestJobOutputPendingNoticeDoesNotPromiseSuppressedNotification(t *testing.T) {
+func TestJobKillKeepsDetachedNotificationPromise(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	sender := &recordingEventSender{ch: make(chan any, 1)}
 	j := &job{
@@ -422,23 +439,24 @@ func TestJobOutputPendingNoticeDoesNotPromiseSuppressedNotification(t *testing.T
 	if _, err := (JobKillTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": j.ID})); err != nil {
 		t.Fatalf("JobKillTool.Execute: %v", err)
 	}
-	if state := j.state(); state.NotifiesOnFinish {
-		t.Fatalf("job_kill of a detached job still reports a completion notification: %+v", state)
+	if state := j.state(); !state.NotifiesOnFinish {
+		t.Fatalf("job_kill must keep the user-stopped result deliverable: %+v", state)
 	}
 	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
 	requireJobOutputStopPolling(t, out)
-	if strings.Contains(out, "completion notification is enabled") || strings.Contains(out, "wake an idle agent") {
-		t.Fatalf("job_output promised a suppressed completion notification: %q", out)
-	}
-	if !strings.Contains(out, "completion notification is not currently enabled") {
-		t.Fatalf("job_output = %q, want notification-disabled guidance", out)
+	if !strings.Contains(out, "completion notification is enabled") {
+		t.Fatalf("job_output = %q, want the enabled-notification guidance for a stopped detached job", out)
 	}
 
-	globalJobRegistry.finish(j, jobStatusKilled, "cancelled by job_kill", nil)
+	globalJobRegistry.finish(j, jobStatusKilled, "no longer needed", nil)
 	select {
 	case raw := <-sender.ch:
-		t.Fatalf("job_kill delivered a completion notification: %T", raw)
-	default:
+		payload, ok := raw.(*JobFinishedPayload)
+		if !ok || payload == nil || !payload.UserStopped {
+			t.Fatalf("job_kill completion payload = %T %#v, want a user-stopped result", raw, payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("job_kill completion was not delivered")
 	}
 }
 
@@ -478,7 +496,7 @@ func TestJobOutputDescriptionDistinguishesWaitPurposes(t *testing.T) {
 func TestJobOutputDescriptionLimitsCompletionNotificationsToOwner(t *testing.T) {
 	desc := JobOutputTool{}.Description()
 	for _, want := range []string{
-		"For your own jobs, if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and stopping a job can suppress it",
+		"For your own jobs, if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and a session switch or agent stop can suppress it",
 		"Reading another agent's job does not subscribe you to its completion notification",
 		"coordinate with its owner instead",
 	} {

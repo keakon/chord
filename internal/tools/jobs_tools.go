@@ -269,7 +269,7 @@ const (
 const jobOutputWaitGuidance = "Use `wait: output` when the next step needs an output chunk expected within the wait cap; the job may keep running. " +
 	"Use `wait: exit` when the next step needs a terminal result expected within the cap. " +
 	"Renew `wait: output` only while new chunks advance the next step; progress logs alone do not justify renewals when only the final result matters. " +
-	"For your own jobs, if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and stopping a job can suppress it. Do other work instead of waiting again; if nothing is left, end the turn with a one-line note that the result is pending. " +
+	"For your own jobs, if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and a session switch or agent stop can suppress it. Do other work instead of waiting again; if nothing is left, end the turn with a one-line note that the result is pending. " +
 	"Reading another agent's job does not subscribe you to its completion notification; coordinate with its owner instead."
 
 func jobOutputPollNotice(streak int) string {
@@ -422,7 +422,7 @@ func (JobKillTool) Name() string { return NameJobKill }
 func (JobKillTool) IsReadOnly() bool { return false }
 
 func (JobKillTool) Description() string {
-	return "Stop a background job. Sends SIGTERM, then SIGKILL after a grace period. Use it for jobs that no longer matter or are clearly stuck; the kill does not produce a completion notification, so check job_output if you need the final output."
+	return "Stop a background job. Sends SIGTERM, then SIGKILL after a grace period. Use it for jobs that no longer matter or are clearly stuck; the job's result is still delivered to its owner at the next request, and an owner waiting on the job is woken with the stopped result."
 }
 
 func (JobKillTool) Parameters() map[string]any {
@@ -466,7 +466,7 @@ func (JobKillTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	if j.isFinished() {
 		return fmt.Sprintf("job %s already finished\n[status: %s]", id, j.statusText()), nil
 	}
-	if !globalJobRegistry.kill(id, reason) {
+	if !j.stopByUser(reason) {
 		return fmt.Sprintf("job %s already finished\n[status: %s]", id, j.statusText()), nil
 	}
 	return fmt.Sprintf("job %s stopping (%s)\n[status: stopping]", id, reason), nil

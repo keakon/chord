@@ -78,6 +78,7 @@ type loadedSessionState struct {
 	SubAgentStates                       []loadedSubAgentState
 	MailboxMessages                      []SubAgentMailboxMessage
 	MailboxSeqMax                        uint64
+	MailboxWritesBlocked                 bool
 	JobResultOutbox                      []tools.JobResultOutboxEntry
 	JobResultOutboxErr                   error
 	Summary                              *SessionSummary
@@ -594,6 +595,12 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	if mailboxMsgs, mailboxErr := loadSubAgentMailboxMessages(sessionPath); mailboxErr != nil {
 		log.Warnf("failed to load subagent mailbox log session=%v error=%v", sessionPath, mailboxErr)
 		loaded.MailboxMessages = mailboxMsgs
+		loaded.MailboxWritesBlocked = true
+		// The valid prefix (with its consumed acks already applied) still owns
+		// its message ids: the watermark must start above it, or a later append
+		// would reuse a prefix id and be deduped away once the corrupt row is
+		// repaired. The log is deliberately left untouched.
+		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
 	} else {
 		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
 		if compactErr := compactSubAgentMailboxLogs(sessionPath, mailboxMsgs); compactErr != nil {
@@ -886,6 +893,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	// below from the loaded mailbox log before its unconsumed messages are
 	// replayed.
 	a.resetSubAgentMailboxRuntime()
+	a.mailboxWritesBlocked.Store(loaded.MailboxWritesBlocked)
 	restoredMessages := a.ctxMgr.Snapshot()
 	a.resetRuntimeEvidenceFromMessages(restoredMessages)
 	a.fileTrack = filelock.NewFileTracker()
@@ -1011,7 +1019,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.resetPersistenceHealthForSessionTarget()
 	a.setTaskRecords(loaded.TaskRecords)
 	a.normalizeRestoredExternalTaskRecords()
-	a.reconcileRestoredWaitingJobTasks(loaded.MailboxMessages, loaded.JobResultOutbox, loaded.JobResultOutboxErr)
+	a.reconcileRestoredWaitingJobTasks(loaded.SessionPath, loaded.MailboxMessages, loaded.JobResultOutbox, loaded.JobResultOutboxErr)
 	a.resetTaskCoordination(a.sessionEpoch, loaded.TaskSettlements)
 	a.resetAgentRequests(loaded.AgentRequests)
 	a.guardDegradedAgentRequestSeq(loaded.AgentRequestsDegraded)
@@ -1491,6 +1499,7 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 	}
 	lines := bytes.SplitAfter(data, []byte("\n"))
 	out := make([]SubAgentMailboxMessage, 0, len(lines))
+	var corruptionErr error
 	var lastValidEnd int64
 	var cursor int64
 	for i, line := range lines {
@@ -1514,8 +1523,13 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 			}
 			if !last {
 				// A complete record after the bad bytes proves mid-file damage.
-				// Keep the file intact and report it; the valid prefix still loads.
-				return out, &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: err}
+				// Keep the file intact and report it after the valid prefix has
+				// gone through the same ack application and dedup as a clean log:
+				// otherwise consumed prefix rows would be replayed and the
+				// sequence watermark would restart below the corrupt row, so a
+				// later append could reuse a prefix id and stay hidden forever.
+				corruptionErr = &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: err}
+				break
 			}
 			// A torn final record is recoverable only when every prefix row is
 			// valid. Truncate and sync before any later append can join the tail.
@@ -1537,7 +1551,7 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 	}
 	acks, err := loadSubAgentMailboxAcks(sessionPath)
 	if err != nil {
-		return out, err
+		return out, errors.Join(corruptionErr, err)
 	}
 	out = applyMailboxAcks(out, acks)
 	seen := make(map[string]struct{}, len(out))
@@ -1552,7 +1566,7 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 		}
 		deduped = append(deduped, msg)
 	}
-	return deduped, nil
+	return deduped, corruptionErr
 }
 
 // appendMailboxLogNewline terminates a complete final record that lost only its

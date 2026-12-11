@@ -218,8 +218,12 @@ type SubAgentIdleNudgesExhaustedPayload struct {
 	TaskID     string
 	InstanceID string
 	Attempt    uint64
-	Count      int
-	Reason     string
+	// TurnID binds the exhaustion to the turn whose budget it spent. A stale
+	// event that reaches the loop after the worker started a new turn (or a new
+	// request) must not park it or raise an owner alert.
+	TurnID uint64
+	Count  int
+	Reason string
 }
 
 type SubAgentCloseRequestedPayload struct {
