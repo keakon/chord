@@ -548,6 +548,13 @@ func (a *MainAgent) interruptCurrentTurnForReplacement() {
 		return
 	}
 	turn := a.turn
+	// A compact_context call still waiting for its barrier is not terminal yet;
+	// the closeout below appends its terminal result once the call is included
+	// in the cancelled set. Drop the armed request so no later barrier can run,
+	// but keep the deferred result for the closeout to settle as not applied.
+	if a.pendingModelDriven != nil {
+		a.pendingModelDriven = nil
+	}
 	pending := turn.PendingToolCalls.Load()
 	a.savePartialAssistantMsgForTurn(turn)
 
@@ -572,9 +579,8 @@ func (a *MainAgent) interruptCurrentTurnForReplacement() {
 		if !ok {
 			return false
 		}
-		return a.handleCompletedInterruptedToolResult(call, payload, "not_in_context")
+		return a.handleCompletedInterruptedToolResult(call, payload, message.ToolStatusError, modelDrivenTurnReplacedBeforeBarrier, "not_in_context")
 	})
-
 	if len(reallyInterrupted) > 0 {
 		persistedResults := finalizeInterruptedToolCalls(a.ctxMgr, a.emitToTUI, a.persistInterruptedToolResults, reallyInterrupted, message.ToolStatusError, context.Canceled)
 		if persistedResults > 0 {
@@ -693,6 +699,10 @@ func (a *MainAgent) rememberIdleTurn(turnID uint64) {
 // agent was busy and messages were queued). Call this wherever IdleEvent was previously
 // emitted so that queued input is injected after the model has finished.
 func (a *MainAgent) setIdleAndDrainPending() {
+	// An armed checkpoint request that never reached its tool-batch barrier
+	// dies with this turn: settle the originating call before the turn is
+	// dropped so the transcript carries no unanswered compact_context call.
+	a.discardArmedModelDrivenBeforeTurnEnd(modelDrivenTurnEndedBeforeBarrier)
 	// Idle is only a chance to recheck the durable gate. It never supplies a
 	// completed outcome (mailbox/control turns may have no user work).
 	if a.delivery.committed != nil {
@@ -859,6 +869,7 @@ func (a *MainAgent) setIdleAndDrainPending() {
 // mailbox results must remain queued until the user explicitly submits or
 // otherwise leaves the edit flow.
 func (a *MainAgent) setIdleForComposerEdit() {
+	a.discardArmedModelDrivenBeforeTurnEnd(modelDrivenTurnEndedBeforeBarrier)
 	a.clearPendingThinkingReplay()
 	turnID := uint64(0)
 	a.turnMu.Lock()

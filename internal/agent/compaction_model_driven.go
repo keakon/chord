@@ -43,12 +43,10 @@ type modelDrivenCheckpointRequest struct {
 	CarriedOpenIssues []string
 }
 
-// requestAcceptedToolResult is the canonical compact_context success text. It
-// deliberately says "accepted", not "applied": a crash between acceptance and
-// apply must not let the restored transcript read as a successful reset. The
-// state_files note repeats the tool contract at the only point the model reads
-// on the critical path: paths are references, never verified.
-const requestAcceptedToolResult = "Context checkpoint request accepted. No reset has occurred yet; only a later model-driven context checkpoint confirms successful application. state_files are recorded as model-declared references; the tool did not read or verify them."
+// requestAcceptedToolResult is the canonical compact_context success text.
+// It confirms runtime acceptance only; durable history may be rewritten later.
+// state_files are recorded as model-declared references, never verified.
+const requestAcceptedToolResult = "Context checkpoint request accepted. No durable history has been rewritten yet. state_files are recorded as model-declared references; the tool did not read or verify them."
 
 const (
 	// compactionSummaryModeModelDriven is the stable summary-mode marker for
@@ -105,8 +103,8 @@ const (
 // already owning the slot does not reject the request: an explicit model
 // checkpoint may override it (see maybeStartModelDrivenBarrier). On success
 // it returns the canonical accepted text together with the parsed arguments,
-// so the caller arms the pending request without re-parsing the raw args on
-// the event loop.
+// so the caller can record the terminal result and arm the pending request
+// without re-parsing the raw args on the event loop.
 func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) (string, tools.CompactContextArgs, error) {
 	if a.turn == nil {
 		return "", tools.CompactContextArgs{}, fmt.Errorf("compact_context requires an active turn")

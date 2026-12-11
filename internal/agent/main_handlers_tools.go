@@ -63,9 +63,8 @@ func (a *MainAgent) failPendingToolCalls(turn *Turn, err error) {
 		if !ok {
 			return false
 		}
-		return a.handleCompletedInterruptedToolResult(call, payload, "not_in_context")
+		return a.handleCompletedInterruptedToolResult(call, payload, message.ToolStatusError, modelDrivenTurnFailedBeforeBarrier, "not_in_context")
 	})
-
 	log.Warnf("failing pending tool calls after terminal turn error turn_id=%v pending_tools=%v failed_tools=%v completed_tools=%v error=%v", turn.ID, pending, len(reallyFailed), completedCount, err)
 
 	if len(reallyFailed) > 0 {
@@ -105,7 +104,7 @@ func splitPendingCallsByDeclaredTools(m *ctxmgr.Manager, calls []PendingToolCall
 	return declared, undeclared
 }
 
-func (a *MainAgent) handleCompletedInterruptedToolResult(call PendingToolCall, payload *ToolResultPayload, discardReason string) bool {
+func (a *MainAgent) handleCompletedInterruptedToolResult(call PendingToolCall, payload *ToolResultPayload, status message.ToolResultStatus, reason, discardReason string) bool {
 	if a == nil || payload == nil {
 		return false
 	}
@@ -115,6 +114,16 @@ func (a *MainAgent) handleCompletedInterruptedToolResult(call PendingToolCall, p
 		}
 		emitToolCallDiscards(a.emitToTUI, []PendingToolCall{call}, discardReason)
 		return false
+	}
+	// If closeout wins before an executed compact_context result is accepted by
+	// the event loop, report that it was not applied. An already recorded
+	// acceptance result is terminal and must not be replaced.
+	if payload.Name == tools.NameCompactContext && payload.Error == nil {
+		if compactContextToolResultRecorded(a.ctxMgr, call.CallID) {
+			return false
+		}
+		a.settleUnacceptedModelDrivenToolResult(call, payload, status, reason)
+		return true
 	}
 	tc := message.ToolCall{ID: call.CallID, Name: call.Name, Args: json.RawMessage(call.ArgsJSON)}
 	if err := a.commitPromotedToolSideEffects(tc, payload); err != nil {
@@ -127,6 +136,36 @@ func (a *MainAgent) handleCompletedInterruptedToolResult(call PendingToolCall, p
 	}
 	a.appendCompletedInterruptedToolResult(payload)
 	return true
+}
+
+func (a *MainAgent) settleUnacceptedModelDrivenToolResult(call PendingToolCall, payload *ToolResultPayload, status message.ToolResultStatus, reason string) {
+	if a == nil || payload == nil {
+		return
+	}
+	if turn := a.currentTurn(); turn != nil {
+		turn.markToolCallCompleted(call.CallID)
+	}
+	text := modelDrivenNotAppliedText(reason)
+	payloadCopy := *payload
+	payloadCopy.Result = text
+	if a.toolCallDeclared(call.CallID) {
+		toolMsg := a.buildToolResultMessage(&payloadCopy, text, nil, true, toolProvenanceFromContext(a.ctxMgr, call.CallID))
+		toolMsg.ToolStatus = string(status)
+		a.ctxMgr.Append(toolMsg)
+		if a.recoveryManager() != nil {
+			a.persistAsync(identity.MainAgentID, toolMsg)
+		}
+		a.recordEvidenceFromMessage(toolMsg)
+	}
+	a.emitToTUI(ToolCallUpdateEvent{ID: call.CallID, Name: payload.Name, ArgsJSON: payload.ArgsJSON, ArgsStreamingDone: true, AgentID: identity.MainAgentID})
+	a.emitToTUI(ToolResultEvent{
+		CallID:   call.CallID,
+		Name:     payload.Name,
+		ArgsJSON: payload.ArgsJSON,
+		Result:   text,
+		Status:   status,
+		AgentID:  identity.MainAgentID,
+	})
 }
 
 // finalizeInterruptedToolCalls is the shared tail of every turn cancel / fail /
@@ -552,7 +591,6 @@ func (a *MainAgent) handleToolResult(evt Event) {
 	if a.walltime != nil {
 		a.walltime.recordTarget(payload.walltimeTarget, analytics.WalltimePurposeTool, payload.Duration)
 	}
-	a.turn.markToolCallCompleted(payload.CallID)
 	a.loopState.markProgress()
 	if payload.Error == nil {
 		if isVerificationLikeToolResult(payload, rawToolResultForVerification(payload)) {
@@ -669,10 +707,8 @@ func (a *MainAgent) handleToolResult(evt Event) {
 	}
 
 	// Model-driven checkpoint: validate and arm the pending request BEFORE the
-	// tool message is appended. A validation failure becomes an ordinary error
-	// result and never arms a barrier; success writes the canonical "accepted"
-	// text so a crash between acceptance and apply cannot read as a reset.
-	modelDrivenAccepted := false
+	// tool message is appended. The success result confirms acceptance only;
+	// applying or skipping the checkpoint is reported separately.
 	if payload.Name == tools.NameCompactContext && payload.Error == nil {
 		if result, err := a.tryArmModelDrivenCheckpoint(payload.CallID, payload.ArgsJSON); err != nil {
 			log.Warnf("compact_context rejected call_id=%v error=%v", payload.CallID, err)
@@ -683,14 +719,14 @@ func (a *MainAgent) handleToolResult(evt Event) {
 			rawResult = result
 			displayResult, contextResult, errorText, isError = composeToolResultTexts(rawResult, nil)
 			contextResult = applyToolArgsAuditToContextResult(contextResult, payload.Audit)
-			modelDrivenAccepted = true
 		}
 	}
 
-	// A rejected compact_context result is still a real tool result the model
-	// must see; only an accepted (or errored-at-execution) call defers emission
-	// to the batch-end barrier.
-	deferToolResultEmission := payload.Error == nil && (payload.Name == tools.NameDone || payload.Name == tools.NameHandoff || (payload.Name == tools.NameCompactContext && modelDrivenAccepted))
+	a.turn.markToolCallCompleted(payload.CallID)
+
+	// A compact_context acceptance result is durable before the batch barrier;
+	// only done and handoff defer their results to their respective barriers.
+	deferToolResultEmission := payload.Error == nil && (payload.Name == tools.NameDone || payload.Name == tools.NameHandoff)
 	parts := a.toolResultParts(contextResult, payload.Images)
 	var imageEvent ToolResultEvent
 	if !deferToolResultEmission {
@@ -848,14 +884,9 @@ func (a *MainAgent) handleToolResult(evt Event) {
 		a.turn.CompletedToolCalls = nil
 		a.turn.ChangedFiles = nil
 		if a.pendingModelDriven != nil {
-			// Tool-batch barrier for a model-driven checkpoint: append the
-			// accepted tool result so it is part of the archived head, emit the
-			// terminal TUI event, then hand control to the compaction worker.
-			// The worker snapshot is taken after this append, so the declaring
-			// tool message and its result are always archived together.
-			if modelDrivenAccepted {
-				a.appendDeferredModelDrivenToolResult(payload, contextResult, parts, isError)
-			}
+			// Tool-batch barrier for a model-driven checkpoint. The accepted
+			// tool result is already durable; the barrier only controls the
+			// subsequent checkpoint lifecycle.
 			if a.maybeStartModelDrivenBarrier() {
 				return
 			}

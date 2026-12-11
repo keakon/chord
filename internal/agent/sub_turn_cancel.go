@@ -35,6 +35,9 @@ func (s *SubAgent) cancelCurrentTurnFromLoop() {
 		return
 	}
 	pending := turn.PendingToolCalls.Load()
+	// The acceptance result is already terminal; cancellation drops only the
+	// pending checkpoint request.
+	s.discardPendingModelDrivenCompactionOnTurn(turn)
 	if turn.activeToolBatchCancel != nil {
 		turn.activeToolBatchCancel()
 		turn.activeToolBatchCancel = nil
@@ -50,7 +53,7 @@ func (s *SubAgent) cancelCurrentTurnFromLoop() {
 	turn.Cancel()
 	merged := turn.snapshotPendingToolCalls()
 	merged = turn.filterCompletedToolCalls(merged)
-	synthetic, preserved := s.settleInterruptedSubToolCalls(turn, evidence, merged)
+	synthetic, preserved := s.settleInterruptedSubToolCalls(turn, evidence, merged, message.ToolStatusCancelled, subModelDrivenSkipTurnCancelled)
 	turn.PendingToolMeta = nil
 	persistedResults := finalizeInterruptedToolCalls(s.ctxMgr, s.parent.emitToTUI, s.persistInterruptedToolResults, synthetic, message.ToolStatusCancelled, context.Canceled)
 	if persistedResults > 0 {

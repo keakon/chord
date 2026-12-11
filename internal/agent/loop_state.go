@@ -141,6 +141,7 @@ func (a *MainAgent) markLoopExitDecisionRequired() {
 }
 
 func (a *MainAgent) clearCurrentTurnKeepLoopState() {
+	a.discardArmedModelDrivenBeforeTurnEnd(modelDrivenTurnEndedBeforeBarrier)
 	turnID := a.currentTurnID()
 	a.clearPendingThinkingReplay()
 	a.turnMu.Lock()

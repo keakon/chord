@@ -167,6 +167,11 @@ func (a *MainAgent) maybeStartModelDrivenBarrier() bool {
 		a.settleModelDrivenCancelled("the turn ended before the model-driven checkpoint could start; no reset occurred")
 		return false
 	}
+	if a.turn.Ctx.Err() != nil {
+		log.Infof("model-driven checkpoint pending but the turn is cancelled; settling request as cancelled request_id=%v", req.ToolCallID)
+		a.settleModelDrivenCancelled("the requesting turn was cancelled by the user")
+		return false
+	}
 	snapshot := a.ctxMgr.Snapshot()
 	bundle := a.captureModelDrivenBarrierSnapshot(snapshot)
 	reason, skipReason, skip := a.modelDrivenCheckpointSkipVerdict(bundle, req)

@@ -1671,12 +1671,13 @@ func (s *SubAgent) newTurn() *Turn {
 		// the old turn is cancelled: a completed result outranks the
 		// cancellation, while an admitted call without a result must report
 		// outcome_unknown.
+		s.discardPendingModelDrivenCompactionOnTurn(s.turn)
 		evidence := s.collectToolSettlement(s.turn)
 		cancelledExec := s.turn.cancelPendingToolCalls()
 		cancelledStream := s.turn.drainStreamingToolCalls()
 		merged := mergePendingToolCalls(cancelledExec, cancelledStream)
 		merged = s.turn.filterCompletedToolCalls(merged)
-		synthetic, _ := s.settleInterruptedSubToolCalls(s.turn, evidence, merged)
+		synthetic, _ := s.settleInterruptedSubToolCalls(s.turn, evidence, merged, message.ToolStatusCancelled, subModelDrivenSkipTurnEnded)
 		if len(synthetic) > 0 {
 			persistedResults := finalizeInterruptedToolCalls(s.ctxMgr, s.parent.emitToTUI, s.persistInterruptedToolResults, synthetic, message.ToolStatusCancelled, context.Canceled)
 			if persistedResults > 0 {

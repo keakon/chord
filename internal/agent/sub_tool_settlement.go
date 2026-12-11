@@ -34,17 +34,17 @@ func (s *SubAgent) collectToolSettlement(turn *Turn) toolSettlementEvidence {
 // settleInterruptedSubToolCalls settles the given pending calls exactly once,
 // preserving results that finished before the closeout. The returned calls still
 // need a synthetic terminal result.
-func (s *SubAgent) settleInterruptedSubToolCalls(turn *Turn, evidence toolSettlementEvidence, calls []PendingToolCall) (synthetic []PendingToolCall, preserved int) {
+func (s *SubAgent) settleInterruptedSubToolCalls(turn *Turn, evidence toolSettlementEvidence, calls []PendingToolCall, status message.ToolResultStatus, reason string) (synthetic []PendingToolCall, preserved int) {
 	return closeInterruptedToolCalls(turn, evidence, calls, func(call PendingToolCall, ready any) bool {
 		result, ok := ready.(*toolResult)
 		if !ok {
 			return false
 		}
-		return s.handleCompletedInterruptedToolResult(call, result)
+		return s.handleCompletedInterruptedToolResult(turn, call, result, status, reason)
 	})
 }
 
-func (s *SubAgent) handleCompletedInterruptedToolResult(call PendingToolCall, result *toolResult) bool {
+func (s *SubAgent) handleCompletedInterruptedToolResult(turn *Turn, call PendingToolCall, result *toolResult, status message.ToolResultStatus, reason string) bool {
 	if s == nil || result == nil {
 		return false
 	}
@@ -53,6 +53,15 @@ func (s *SubAgent) handleCompletedInterruptedToolResult(call PendingToolCall, re
 			emitToolCallDiscards(s.parent.emitToTUI, []PendingToolCall{call}, "not_in_context")
 		}
 		return false
+	}
+	// If closeout overtakes event-loop acceptance, report a non-success result.
+	// An accepted result already in the transcript is terminal and is preserved.
+	if result.Name == tools.NameCompactContext && result.Error == nil {
+		if compactContextToolResultRecorded(s.ctxMgr, call.CallID) {
+			return false
+		}
+		s.settleUnacceptedModelDrivenToolResultOnTurn(turn, result, status, reason)
+		return true
 	}
 	tc := message.ToolCall{ID: call.CallID, Name: call.Name, Args: json.RawMessage(call.ArgsJSON)}
 	if err := s.commitPromotedToolSideEffects(tc, result); err != nil {

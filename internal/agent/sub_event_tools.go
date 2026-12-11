@@ -427,11 +427,12 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	))
 
 	// Model-driven checkpoint: validate and arm the pending request BEFORE the
-	// tool-result event and message are built — an executed compact_context
-	// call whose validation fails must settle as an ordinary error result, and
-	// a success must not flash a success card that later turns into an error.
-	// Ordering mirrors the MainAgent: the background result hook saw the raw
-	// text, the event and the message carry the settled one.
+	// tool-result event and message are built. Acceptance is the tool call's
+	// terminal success; apply/skip is reported separately. Ordering mirrors
+	// the MainAgent: the background result hook saw the raw text, the event and
+	// the message carry the settled one.
+	modelDrivenAccepted := false
+	var modelDrivenArgs tools.CompactContextArgs
 	if result.Name == tools.NameCompactContext && result.Error == nil {
 		if args, err := s.validateModelDrivenCheckpointRequest(result.CallID, result.ArgsJSON); err != nil {
 			log.Warnf("SubAgent compact_context rejected agent=%v call_id=%v error=%v", s.instanceID, result.CallID, err)
@@ -439,15 +440,22 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 			displayResult, contextResult, errorText, isError = composeToolResultTexts(rawResult, fmt.Errorf("%v", err))
 			contextResult = applyToolArgsAuditToContextResult(contextResult, result.Audit)
 		} else {
+			modelDrivenArgs = args
 			rawResult = requestAcceptedToolResult
 			displayResult, contextResult, errorText, isError = composeToolResultTexts(rawResult, nil)
 			contextResult = applyToolArgsAuditToContextResult(contextResult, result.Audit)
-			s.turn.PendingModelDrivenCompaction = &subModelDrivenRequest{CallID: result.CallID, Args: args}
+			modelDrivenAccepted = true
 			s.noteSubCompactContextCalled()
 		}
 	}
 
 	parts := s.toolResultParts(contextResult, result.Images)
+	if modelDrivenAccepted {
+		s.turn.PendingModelDrivenCompaction = &subModelDrivenRequest{
+			CallID: result.CallID,
+			Args:   modelDrivenArgs,
+		}
+	}
 
 	// Record the adopted tool walltime once per call. The speculative preview
 	// event bypasses this path, so each call settles exactly one segment.
@@ -455,7 +463,6 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 		s.parent.walltime.recordTarget(result.walltimeTarget, analytics.WalltimePurposeTool, result.Duration)
 	}
 
-	// Emit tool result to TUI so the tool call block shows its result.
 	s.turn.markToolCallCompleted(result.CallID)
 	event := ToolResultEvent{
 		CallID:         result.CallID,
@@ -483,7 +490,6 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 		s.parent.emitToTUI(event)
 	}
 
-	s.directoryInstructions.Load().collectDiscovery(result.DirectoryDiscovery)
 	toolMsg := s.buildToolResultMessage(result, contextResult, parts, isError, toolChangedPaths, fileAttributionIncomplete)
 	if result.deliveryCommit != nil && result.deliveryCommit.Err == nil {
 		toolMsg = result.deliveryCommit.Message.Clone()
@@ -496,6 +502,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	} else if result.deliveryCommit == nil {
 		s.persistMessageAsync(toolMsg, "tool result", nil)
 	}
+	s.directoryInstructions.Load().collectDiscovery(result.DirectoryDiscovery)
 
 	hookPayload := &ToolResultPayload{
 		CallID:      result.CallID,

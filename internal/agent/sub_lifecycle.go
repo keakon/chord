@@ -478,6 +478,9 @@ func (s *SubAgent) drainPendingToolFailureSets(err error) (emit []PendingToolCal
 	if s == nil || s.turn == nil {
 		return nil, nil
 	}
+	// The acceptance result is already terminal; a terminal failure only drops
+	// the pending checkpoint request.
+	s.discardPendingModelDrivenCompactionOnTurn(s.turn)
 	// Close admissions and collect every result that already finished before the
 	// failure: a completed result outranks the synthetic failure, while an
 	// admitted call without a result must report outcome_unknown.
@@ -486,7 +489,7 @@ func (s *SubAgent) drainPendingToolFailureSets(err error) (emit []PendingToolCal
 	failedExec := s.turn.cancelPendingToolCalls()
 	merged := mergePendingToolCalls(streaming, failedExec)
 	merged = s.turn.filterCompletedToolCalls(merged)
-	synthetic, _ := s.settleInterruptedSubToolCalls(s.turn, evidence, merged)
+	synthetic, _ := s.settleInterruptedSubToolCalls(s.turn, evidence, merged, message.ToolStatusError, subModelDrivenSkipTurnFailed)
 	if len(merged) == 0 {
 		return nil, nil
 	}

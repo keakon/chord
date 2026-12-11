@@ -6,7 +6,84 @@ import (
 	"strings"
 
 	"github.com/keakon/golog/log"
+
+	"github.com/keakon/chord/internal/ctxmgr"
+	"github.com/keakon/chord/internal/message"
 )
+
+const (
+	modelDrivenTurnEndedBeforeBarrier     = "the turn ended before the model-driven checkpoint could start; no reset occurred"
+	modelDrivenTurnReplacedBeforeBarrier  = "the turn was replaced before the model-driven checkpoint could apply"
+	modelDrivenTurnFailedBeforeBarrier    = "the turn failed before the model-driven checkpoint could apply"
+	modelDrivenTurnCancelledBeforeBarrier = "the requesting turn was cancelled by the user"
+)
+
+// modelDrivenNotAppliedText is the terminal tool-result text every unapplied
+// checkpoint path shares. The same wording reaches the model through the
+// durable tool message and the user through the tool card.
+func modelDrivenNotAppliedText(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "the checkpoint request did not apply"
+	}
+	if !strings.HasSuffix(reason, ".") {
+		reason += "."
+	}
+	return "Context checkpoint not applied: " + reason + " The session continues on the previous context."
+}
+
+// compactContextToolResultRecorded reports whether callID already has a
+// durable tool result.
+func compactContextToolResultRecorded(mgr *ctxmgr.Manager, callID string) bool {
+	if mgr == nil || strings.TrimSpace(callID) == "" {
+		return false
+	}
+	found := false
+	mgr.ScanBackward(func(msg *message.Message) bool {
+		if msg.Role == message.RoleTool && msg.ToolCallID == callID {
+			found = true
+			return true
+		}
+		return false
+	})
+	return found
+}
+
+// toolCallDeclared reports whether callID's assistant declaration is still in
+// the live transcript. A durable rewrite may have archived the declaration
+// together with the call it answers, in which case the pair needs no result.
+func (a *MainAgent) toolCallDeclared(callID string) bool {
+	if a == nil || a.ctxMgr == nil || strings.TrimSpace(callID) == "" {
+		return false
+	}
+	found := false
+	a.ctxMgr.ScanBackward(func(msg *message.Message) bool {
+		if msg.Role != message.RoleAssistant {
+			return false
+		}
+		for _, call := range msg.ToolCalls {
+			if call.ID == callID {
+				found = true
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// discardArmedModelDrivenBeforeTurnEnd settles a checkpoint request that was
+// accepted but never handed to the worker. Turn closeout paths call it before
+// dropping the turn so the call cannot stay pending or read as a success.
+// A request already consumed by the barrier is owned by the worker and is not
+// touched here.
+func (a *MainAgent) discardArmedModelDrivenBeforeTurnEnd(reason string) {
+	if a == nil || a.pendingModelDriven == nil {
+		return
+	}
+	a.pendingModelDriven = nil
+	a.settleModelDrivenOutcome(CompactionStatusCancelled, reason, nil, 0)
+}
 
 // settleModelDrivenOutcome is the single settlement point for model-driven
 // checkpoints that did not apply (skip / failure / cancel / discard). It
@@ -16,6 +93,14 @@ import (
 // autoCompactRequested, or the usage-driven failure state: the safety net
 // stays armed and the next gate decides.
 func (a *MainAgent) settleModelDrivenOutcome(status string, reason string, preflight *modelDrivenPreflightStats, eventPlanID uint64) {
+	// A checkpoint whose durable rewrite already committed is a success even
+	// if a late worker event or turn teardown arrives afterwards: the call's
+	// terminal result was emitted at the commit point and must not be
+	// replaced by a cancellation/error.
+	if a.modelDrivenProposal.status == modelDrivenProposalApplied {
+		log.Debugf("ignoring model-driven settle after durable apply status=%v reason=%q", status, reason)
+		return
+	}
 	// A terminal outcome must never survive into a later recovery snapshot as
 	// an accepted request. The lifecycle event has already captured the
 	// request identity before this state is cleared.

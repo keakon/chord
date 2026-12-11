@@ -214,31 +214,6 @@ func (a *MainAgent) awaitDoneConfirmation(ctx context.Context, reason, argsJSON,
 	return a.AwaitConfirm(ctx, tools.NameDone, string(encoded), 0, nil, nil, report)
 }
 
-func (a *MainAgent) appendDeferredModelDrivenToolResult(payload *ToolResultPayload, contextResult string, parts []message.ContentPart, isError bool) {
-	if a == nil || a.turn == nil || payload == nil {
-		return
-	}
-	status := toolResultStatusFromError(isError)
-	// Deferred emission must produce the same durable message shape as the
-	// normal batch path: the shared constructor keeps payload/notes, diffs,
-	// audit, LSP reviews and provenance from silently going missing here.
-	toolMsg := a.buildToolResultMessage(payload, strings.TrimSpace(contextResult), parts, isError, toolProvenanceFromContext(a.ctxMgr, payload.CallID))
-	a.ctxMgr.Append(toolMsg)
-	if a.recoveryManager() != nil {
-		a.persistAsync(identity.MainAgentID, toolMsg)
-	}
-	a.recordEvidenceFromMessage(toolMsg)
-	a.emitToTUI(ToolCallUpdateEvent{ID: payload.CallID, Name: payload.Name, ArgsJSON: payload.ArgsJSON, ArgsStreamingDone: true, AgentID: "main"})
-	a.emitToTUI(ToolResultEvent{
-		CallID:   payload.CallID,
-		Name:     payload.Name,
-		ArgsJSON: payload.ArgsJSON,
-		Result:   payload.Result,
-		Status:   status,
-		Parts:    parts,
-	})
-}
-
 func (a *MainAgent) persistLoopDoneToolResult(callID, result string) {
 	if a == nil {
 		return

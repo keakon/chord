@@ -116,19 +116,19 @@ func (a *MainAgent) handleTurnCancelled(evt Event) {
 			evidence.addReadyResult(callID, result)
 		}
 	}
+	status := message.ToolResultStatus(message.ToolStatusCancelled)
+	reason := modelDrivenTurnCancelledBeforeBarrier
+	if payload.MarkToolCallsFailed {
+		status = message.ToolStatusError
+		reason = modelDrivenTurnFailedBeforeBarrier
+	}
 	reallyCancelled, completedCount := closeInterruptedToolCalls(a.turn, evidence, a.turn.filterCompletedToolCalls(payload.Calls), func(call PendingToolCall, ready any) bool {
 		result, ok := ready.(*ToolResultPayload)
 		if !ok {
 			return false
 		}
-		return a.handleCompletedInterruptedToolResult(call, result, "not_in_context")
+		return a.handleCompletedInterruptedToolResult(call, result, status, reason, "not_in_context")
 	})
-
-	status := message.ToolResultStatus(message.ToolStatusCancelled)
-	if payload.MarkToolCallsFailed {
-		status = message.ToolStatusError
-	}
-
 	if len(reallyCancelled) > 0 {
 		persistedResults := finalizeInterruptedToolCalls(a.ctxMgr, a.emitToTUI, a.persistInterruptedToolResults, reallyCancelled, status, context.Canceled)
 		if persistedResults > 0 {

@@ -44,6 +44,17 @@ func armWorkerCompactCall(t *testing.T, sub *SubAgent, raw string) string {
 	return callID
 }
 
+func acceptSubCompactContextAtOpenBatch(sub *SubAgent, callID, raw string) {
+	sub.turn.PendingToolCalls.Store(2)
+	sub.handleToolResult(&toolResult{
+		CallID:   callID,
+		Name:     tools.NameCompactContext,
+		ArgsJSON: raw,
+		Result:   "raw tool output",
+		TurnID:   sub.turn.ID,
+	})
+}
+
 func workerCompactionHistory() []message.Message {
 	messages := []message.Message{{Role: message.RoleUser, Content: "refactor the parser"}}
 	for range 12 {
@@ -126,25 +137,17 @@ func TestSubAgentModelDrivenCheckpointAppliesAtBatchClose(t *testing.T) {
 	sub.compactContextRegistered = true
 	sub.taskDesc = "preserve the delegated task"
 	sub.ownerAgentID = "main"
-	// A cancelled turn context stops the LLM continuation that would normally
-	// consume the transient overlay, so the test can inspect it directly. The
-	// apply happens before that exit, exactly as it would on a live turn.
-	stopCtx, stop := context.WithCancel(sub.parentCtx)
-	stop()
-	sub.turn.Ctx = stopCtx
 
 	messages := workerCompactionHistory()
 	sub.ctxMgr.RestoreMessages(messages)
 	raw := workerCompactCallJSON(t, "finish the delegated refactor", "run the package tests", nil)
 	callID := armWorkerCompactCall(t, sub, raw)
-
-	sub.handleToolResult(&toolResult{
-		CallID:   callID,
-		Name:     tools.NameCompactContext,
-		ArgsJSON: raw,
-		Result:   requestAcceptedToolResult,
-		TurnID:   sub.turn.ID,
-	})
+	acceptSubCompactContextAtOpenBatch(sub, callID, raw)
+	if results := toolResultsForCall(sub.ctxMgr.Snapshot(), callID); len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess || results[0].Content != requestAcceptedToolResult {
+		t.Fatalf("accepted tool result = %+v, want request-accepted success before apply", results)
+	}
+	sub.turn.PendingToolCalls.Store(0)
+	sub.consumePendingModelDrivenCompaction()
 
 	if sub.turn.PendingModelDrivenCompaction != nil {
 		t.Fatal("pending checkpoint request must be consumed at the batch close")
@@ -168,6 +171,16 @@ func TestSubAgentModelDrivenCheckpointAppliesAtBatchClose(t *testing.T) {
 	}
 	if _, dropped := message.RepairOrphanToolResults(snapshot); dropped != 0 {
 		t.Fatalf("compaction left %d orphan tool results", dropped)
+	}
+	event := awaitToolResultEvent(t, parent.Events(), callID)
+	if event.Status != message.ToolStatusSuccess {
+		t.Fatalf("TUI result status = %q, want request-accepted success", event.Status)
+	}
+	if event.Result != requestAcceptedToolResult {
+		t.Fatalf("TUI result = %q, want the request-accepted text", event.Result)
+	}
+	if event.AgentID != sub.instanceID {
+		t.Fatalf("TUI result agent = %q, want %q", event.AgentID, sub.instanceID)
 	}
 	if len(snapshot) > 1 && snapshot[1].IsCompactionSummary {
 		t.Fatalf("second compacted message is another checkpoint: %+v", snapshot[1])
@@ -204,9 +217,6 @@ func TestSubAgentModelDrivenCheckpointAppliesWithLargeArguments(t *testing.T) {
 	t.Cleanup(sub.cancel)
 	parent.modelDrivenCompactionEnabled.Store(true)
 	sub.compactContextRegistered = true
-	stopCtx, stop := context.WithCancel(sub.parentCtx)
-	stop()
-	sub.turn.Ctx = stopCtx
 
 	var messages []message.Message
 	for range 4 {
@@ -227,14 +237,9 @@ func TestSubAgentModelDrivenCheckpointAppliesWithLargeArguments(t *testing.T) {
 		t.Fatalf("arguments too small to cover the large-checkpoint path: %d bytes", len(raw))
 	}
 	callID := armWorkerCompactCall(t, sub, raw)
-
-	sub.handleToolResult(&toolResult{
-		CallID:   callID,
-		Name:     tools.NameCompactContext,
-		ArgsJSON: raw,
-		Result:   requestAcceptedToolResult,
-		TurnID:   sub.turn.ID,
-	})
+	acceptSubCompactContextAtOpenBatch(sub, callID, raw)
+	sub.turn.PendingToolCalls.Store(0)
+	sub.consumePendingModelDrivenCompaction()
 
 	snapshot := sub.ctxMgr.Snapshot()
 	if len(snapshot) >= len(messages) {
@@ -251,12 +256,8 @@ func TestSubAgentModelDrivenCheckpointLowGainSkipsWithTransient(t *testing.T) {
 	t.Cleanup(sub.cancel)
 	parent.modelDrivenCompactionEnabled.Store(true)
 	sub.compactContextRegistered = true
-	// See the apply test: the cancelled turn context keeps the transient from
-	// being consumed by the LLM continuation.
-	stopCtx, stop := context.WithCancel(sub.parentCtx)
-	stop()
-	sub.turn.Ctx = stopCtx
-
+	// See the apply test: the direct consumer call keeps the LLM continuation
+	// out of the assertion while exercising the same batch-close path.
 	messages := []message.Message{
 		{Role: message.RoleUser, Content: "small task"},
 		{Role: message.RoleAssistant, Content: strings.Repeat("short ", 40)},
@@ -264,20 +265,23 @@ func TestSubAgentModelDrivenCheckpointLowGainSkipsWithTransient(t *testing.T) {
 	sub.ctxMgr.RestoreMessages(messages)
 	raw := workerCompactCallJSON(t, "finish the small task", "report back", nil)
 	callID := armWorkerCompactCall(t, sub, raw)
-
-	sub.handleToolResult(&toolResult{
-		CallID:   callID,
-		Name:     tools.NameCompactContext,
-		ArgsJSON: raw,
-		Result:   requestAcceptedToolResult,
-		TurnID:   sub.turn.ID,
-	})
+	acceptSubCompactContextAtOpenBatch(sub, callID, raw)
+	sub.turn.PendingToolCalls.Store(0)
+	sub.consumePendingModelDrivenCompaction()
 
 	if sub.turn.PendingModelDrivenCompaction != nil {
 		t.Fatal("pending request must be consumed even when skipped")
 	}
 	if got := len(sub.ctxMgr.Snapshot()); got != len(messages)+2 {
 		t.Fatalf("history changed on skip: want the untouched %d plus assistant and result, got %d", len(messages), got)
+	}
+	results := toolResultsForCall(sub.ctxMgr.Snapshot(), callID)
+	if len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess || results[0].Content != requestAcceptedToolResult {
+		t.Fatalf("skip replaced the accepted tool result: %+v", results)
+	}
+	event := awaitToolResultEvent(t, parent.Events(), callID)
+	if event.Status != message.ToolStatusSuccess || event.Result != requestAcceptedToolResult {
+		t.Fatalf("tool result event = status %q text %q, want request-accepted success", event.Status, event.Result)
 	}
 	transient := sub.takeCompactionTransient()
 	if !strings.Contains(transient, "Context checkpoint not applied") || !strings.Contains(transient, "low-gain") {

@@ -16,11 +16,10 @@ import (
 // its acceptance path, and the synchronous apply at the batch-close point.
 //
 // The worker keeps its own light barrier: an accepted request is validated
-// before the tool-result event is built, parked on the turn, and consumed at
-// the single batch-close point in handleToolResult. compact_context must be
-// the only tool call in its response, so that point is the barrier — no async
-// worker, evidence pack or continuation machinery is shared with the
-// MainAgent.
+// before the tool-result event is built and parked on the turn for the
+// single batch-close point in handleToolResult. compact_context must be the
+// only tool call in its response, so that point is the barrier — no async
+// worker, evidence pack or continuation machinery is shared with the MainAgent.
 
 // subModelDrivenRequest is an accepted compact_context request waiting to be
 // applied at the batch-close point. Event-loop-goroutine only; it dies with
@@ -49,6 +48,9 @@ const (
 	subModelDrivenSkipDropsPauseInput = "compression would drop inputs whose delivery is not durable yet"
 	subModelDrivenSkipArchiveFailed   = "the pre-checkpoint history could not be archived"
 	subModelDrivenSkipRewriteFailed   = "session history could not be rewritten durably"
+	subModelDrivenSkipTurnEnded       = "the turn ended before the model-driven checkpoint could apply; no reset occurred"
+	subModelDrivenSkipTurnFailed      = "the turn failed before the model-driven checkpoint could apply"
+	subModelDrivenSkipTurnCancelled   = "the requesting turn was cancelled by the user"
 	subModelDrivenApplyReason         = "model-requested context checkpoint"
 )
 
@@ -129,15 +131,28 @@ func (s *SubAgent) consumePendingModelDrivenCompaction() {
 		log.Warnf("SubAgent dropping model-driven checkpoint request on abort path agent=%v turn_id=%v", s.instanceID, s.turn.ID)
 		return
 	}
+	if s.turn.Ctx.Err() != nil {
+		log.Infof("SubAgent dropping model-driven checkpoint request on cancelled turn agent=%v turn_id=%v", s.instanceID, s.turn.ID)
+		return
+	}
 	s.applyModelDrivenCheckpoint(req)
+}
+
+// discardPendingModelDrivenCompactionOnTurn drops an accepted request when its
+// turn closes before the batch barrier. The acceptance result remains terminal.
+func (s *SubAgent) discardPendingModelDrivenCompactionOnTurn(turn *Turn) {
+	if s == nil || turn == nil || turn.PendingModelDrivenCompaction == nil {
+		return
+	}
+	turn.PendingModelDrivenCompaction = nil
 }
 
 // applyModelDrivenCheckpoint compacts this worker's history to the
 // model-authored checkpoint. The target is derived from the checkpoint body's
 // own estimate plus a minimal retained tail — never a fixed ratio — so the
-// result always fits the checkpoint the model wrote. Skip and failure settle
-// as a transient notice plus a toast; success leaves the verification
-// guidance for the next request.
+// result always fits the checkpoint the model wrote. Skip and failure leave
+// the accepted tool result intact and publish a transient notice and toast;
+// success leaves verification guidance for the next request.
 func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 	messages := s.ctxMgr.Snapshot()
 	if len(messages) <= 2 {
@@ -167,8 +182,8 @@ func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 		s.settleModelDrivenSkip(skipReason)
 		return
 	}
-	// Success: the next request carries the reading rule so the continuation
-	// starts from the checkpoint instead of re-exploring.
+	// The next request carries the reading rule so the continuation starts
+	// from the checkpoint instead of re-exploring.
 	s.setCompactionTransient("A model-driven context checkpoint was applied; continue the delegated task on the compacted context, processing any new input or tool results first. If the task is complete, report completion without another checkpoint. " + subCheckpointVerificationGuidance)
 }
 
@@ -182,10 +197,8 @@ func modelDrivenCheckpointTarget(messages []message.Message) int {
 	return message.EstimateMessageTokens(messages[0]) + subModelDrivenCheckpointTailTokens
 }
 
-// settleModelDrivenSkip queues the one-shot "not applied" transient and toasts
-// the reason, mirroring the MainAgent's continuation notice: the model learns
-// why the checkpoint did not apply without the reason becoming a durable user
-// message a later compaction could misread as the latest request.
+// settleModelDrivenSkip queues the one-shot "not applied" transient and
+// toasts the reason without replacing the accepted tool result.
 func (s *SubAgent) settleModelDrivenSkip(reason string) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -198,6 +211,54 @@ func (s *SubAgent) settleModelDrivenSkip(reason string) {
 	if s.parent != nil {
 		s.parent.emitToTUI(ToastEvent{Message: "Context checkpoint not applied: " + strings.TrimSuffix(reason, "."), Level: "info", AgentID: s.instanceID})
 	}
+}
+
+// settleUnacceptedModelDrivenToolResultOnTurn reports a completed call whose
+// acceptance was overtaken by turn closeout.
+func (s *SubAgent) settleUnacceptedModelDrivenToolResultOnTurn(turn *Turn, result *toolResult, status message.ToolResultStatus, reason string) {
+	if s == nil || result == nil {
+		return
+	}
+	if turn != nil {
+		turn.markToolCallCompleted(result.CallID)
+	}
+	if compactContextToolResultRecorded(s.ctxMgr, result.CallID) {
+		return
+	}
+	text := modelDrivenNotAppliedText(reason)
+	toolMsg := s.buildToolResultMessage(result, text, nil, true, nil, false)
+	toolMsg.ToolStatus = string(status)
+	s.ctxMgr.Append(toolMsg)
+	s.persistMessageAsync(toolMsg, "tool result", nil)
+	s.emitModelDrivenToolResult(result, status, text)
+}
+
+// emitModelDrivenToolResult publishes the synthetic closeout result card.
+func (s *SubAgent) emitModelDrivenToolResult(result *toolResult, status message.ToolResultStatus, text string) {
+	if s == nil || result == nil || s.parent == nil {
+		return
+	}
+	event := ToolResultEvent{
+		CallID:         result.CallID,
+		Name:           tools.NameCompactContext,
+		ArgsJSON:       result.ArgsJSON,
+		Audit:          result.Audit.Clone(),
+		Result:         text,
+		Payload:        result.Payload,
+		Notes:          append([]string(nil), result.Notes...),
+		Status:         status,
+		AgentID:        s.instanceID,
+		Diff:           result.Diff,
+		DiffAdded:      result.DiffAdded,
+		DiffRemoved:    result.DiffRemoved,
+		FileCreated:    result.FileCreated,
+		FileState:      result.FileState.Clone(),
+		Duration:       result.Duration,
+		RecoveryState:  result.RecoveryState,
+		DeliveredFiles: successfulDeliveredFiles(result.DeliveredFiles, status != message.ToolStatusSuccess),
+	}
+	s.parent.emitToTUI(ToolCallUpdateEvent{ID: result.CallID, Name: tools.NameCompactContext, ArgsJSON: result.ArgsJSON, ArgsStreamingDone: true, AgentID: s.instanceID})
+	s.parent.emitToTUI(event)
 }
 
 // setCompactionTransient stores the one-shot request overlay; the next request

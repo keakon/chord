@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/keakon/chord/internal/message"
@@ -61,8 +60,8 @@ func TestTryArmModelDrivenCheckpointAcceptsValidArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tryArmModelDrivenCheckpoint: %v", err)
 	}
-	if !strings.Contains(result, "accepted") {
-		t.Fatalf("result = %q, want accepted wording", result)
+	if result != requestAcceptedToolResult {
+		t.Fatalf("result = %q, want the request-accepted text", result)
 	}
 	if a.pendingModelDriven == nil {
 		t.Fatal("pendingModelDriven should be armed")

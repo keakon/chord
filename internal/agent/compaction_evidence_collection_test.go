@@ -221,15 +221,11 @@ func TestToolFailureSupersededOnlyOnMatchingTargets(t *testing.T) {
 			want: "fail",
 		},
 		{
-			// The accepted retry's result is deferred to the barrier, so the
-			// snapshot that decides retention holds the declaration without a
-			// result. That is still the retry that replaced the rejection.
-			name: "in-flight compact_context retry supersedes the rejection",
+			name: "unanswered compact_context declaration does not supersede the rejection",
 			msgs: []message.Message{
 				call("fail", tools.NameCompactContext, `{"active_objective":"a","next_step":"b"}`), failure("fail"),
 				call("ok", tools.NameCompactContext, `{"active_objective":"a","next_step":"b"}`),
 			},
-			want: "fail",
 		},
 		{
 			name: "unanswered declaration of another tool does not supersede",

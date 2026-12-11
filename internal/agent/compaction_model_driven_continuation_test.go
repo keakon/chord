@@ -9,11 +9,9 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
-// TestAppendDeferredModelDrivenToolResultCarriesFullMessageShape pins that the
-// deferred emission path writes the same durable tool-message fields as the
-// normal batch path: it used to hand-assemble a thin message and silently drop
-// the payload/notes split, diff counters, audit, LSP reviews and provenance.
-func TestAppendDeferredModelDrivenToolResultCarriesFullMessageShape(t *testing.T) {
+// TestBuildToolResultMessageCarriesFullMessageShape pins the durable tool
+// message fields shared by normal tool-result paths.
+func TestBuildToolResultMessageCarriesFullMessageShape(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	a.newTurn("")
@@ -37,12 +35,9 @@ func TestAppendDeferredModelDrivenToolResultCarriesFullMessageShape(t *testing.T
 		LSPReviews:  []message.LSPReview{{Path: "internal/agent/main.go"}},
 		FileState:   &message.ToolFileState{Reads: []message.TrackedFileState{{Path: "internal/agent/main.go"}}},
 	}
-	a.appendDeferredModelDrivenToolResult(payload, "accepted", nil, false)
-
-	snapshot := a.ctxMgr.Snapshot()
-	last := snapshot[len(snapshot)-1]
+	last := a.buildToolResultMessage(payload, "accepted", nil, false, toolProvenanceFromContext(a.ctxMgr, "cc-1"))
 	if last.Role != message.RoleTool || last.ToolCallID != "cc-1" {
-		t.Fatalf("deferred append must write the tool message, got %+v", last)
+		t.Fatalf("tool result message = %+v", last)
 	}
 	if last.ToolPayload != "tool output" || len(last.ToolNotes) != 1 {
 		t.Fatalf("payload/notes split lost: payload=%q notes=%v", last.ToolPayload, last.ToolNotes)

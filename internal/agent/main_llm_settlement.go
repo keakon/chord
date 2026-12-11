@@ -16,6 +16,7 @@ import (
 // goes idle.
 func (a *MainAgent) finishTerminalResponse(assistantMsg message.Message, payload *LLMResponsePayload, isTruncated bool) {
 	if assessment := a.nextLoopAssessmentFromAssistant(assistantMsg); assessment != nil {
+		a.discardArmedModelDrivenBeforeTurnEnd(modelDrivenTurnEndedBeforeBarrier)
 		a.rememberIdleTurn(a.turn.ID)
 		a.clearPendingThinkingReplay()
 		a.turn = nil
