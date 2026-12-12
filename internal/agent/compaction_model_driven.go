@@ -131,7 +131,7 @@ func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) 
 	}
 	selected, err := resolveCheckpointConstraints(a.ctxMgr.Snapshot(), args.Constraints)
 	if err != nil {
-		return "", tools.CompactContextArgs{}, err
+		return "", args, err
 	}
 	expandedArgs := args
 	expandedArgs.Constraints = make([]string, len(selected))
@@ -139,7 +139,7 @@ func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) 
 		expandedArgs.Constraints[i] = selected[i].AnchorText
 	}
 	if err := a.compactContextValidator().ValidateContinuationStateBudget(expandedArgs); err != nil {
-		return "", tools.CompactContextArgs{}, err
+		return "", args, err
 	}
 	return requestAcceptedToolResult, args, nil
 }
@@ -185,33 +185,27 @@ func compactContextSoleToolCall(messages []message.Message, callID string) bool 
 func (a *MainAgent) tryArmModelDrivenCheckpoint(callID string, rawArgs string) (string, error) {
 	result, args, err := a.validateCompactContextResult(callID, rawArgs)
 	if err != nil {
-		return "", err
+		args, _ = a.downgradeUnsupportedObservedClaims(args)
+		refErr := a.validateModelDrivenEvidenceRefGroups(checkpointEvidenceRefGroups(args))
+		return "", joinCheckpointValidationProblems([]error{err, refErr})
 	}
 	args, downgraded := a.downgradeUnsupportedObservedClaims(args)
-	// claim_evidence is validated before the merged top-level list: the tool
-	// folds claim_evidence values into evidence_refs, so a bad reference
-	// authored under a claim would otherwise be reported as an evidence_refs
-	// entry and send the model to edit the field it authored correctly.
-	claims := make([]string, 0, len(args.ClaimEvidence))
-	for claim := range args.ClaimEvidence {
-		claims = append(claims, claim)
-	}
-	slices.Sort(claims)
-	for _, claim := range claims {
-		if err := a.validateModelDrivenEvidenceRefs(fmt.Sprintf("claim_evidence[%q]", claim), args.ClaimEvidence[claim]); err != nil {
-			return "", err
-		}
-	}
-	if err := a.validateModelDrivenEvidenceRefs("evidence_refs", args.EvidenceRefs); err != nil {
+	if err := a.validateModelDrivenEvidenceRefGroups(checkpointEvidenceRefGroups(args)); err != nil {
 		return "", err
 	}
+	var validationProblems []error
 	if err := validateModelDrivenCheckpointKind(args); err != nil {
-		return "", a.explainCheckpointRejection(err)
+		validationProblems = append(validationProblems, a.explainCheckpointRejection(err))
 	}
-	if err := a.validateObservedClaimEvidence(args); err != nil {
-		return "", err
+	strictEvidence := args.CheckpointKind == checkpointKindCommitted || args.StageStatus == stageStatusCompleted
+	if strictEvidence {
+		if err := a.validateCommittedEvidence(args); err != nil {
+			validationProblems = append(validationProblems, err)
+		}
+	} else if err := a.validateObservedClaimEvidence(args); err != nil {
+		validationProblems = append(validationProblems, err)
 	}
-	if err := a.validateCommittedEvidence(args); err != nil {
+	if err := joinCheckpointValidationProblems(validationProblems); err != nil {
 		return "", err
 	}
 	a.pendingModelDriven = &modelDrivenCheckpointRequest{

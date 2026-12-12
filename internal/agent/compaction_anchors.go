@@ -9,6 +9,7 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 // Session anchors are the immutable part of a compaction checkpoint.
@@ -21,7 +22,7 @@ import (
 // fresh chance to drop them. Anchors are therefore copied forward verbatim and
 // the summarizer is told not to reproduce them.
 const (
-	compactAnchorsMaxConstraints          = 12
+	compactAnchorsMaxConstraints          = tools.MaxCompactContextConstraints
 	compactAnchorsOriginalConstraintChars = 240
 	compactAnchorsRequestChars            = message.CompactionAnchorRequestChars
 	// When the constraint list overflows, the oldest entries are kept as well

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,10 +28,12 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 		}
 	}
 	var resolved []evidenceItem
+	var problems []error
 	for i, quote := range constraints {
 		quote = strings.TrimSpace(strings.ReplaceAll(quote, "\r\n", "\n"))
 		if quote == "" {
-			return nil, fmt.Errorf("constraints[%d]: copy a non-empty user instruction", i)
+			problems = append(problems, fmt.Errorf("constraints[%d]: copy a non-empty user instruction", i))
+			continue
 		}
 		var source, sourceMessage string
 		ambiguous := false
@@ -58,7 +61,8 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			}
 		}
 		if ambiguous {
-			return nil, fmt.Errorf("constraints[%d]: quote matches multiple user instructions; copy the complete intended instruction unit", i)
+			problems = append(problems, fmt.Errorf("constraints[%d]: quote matches multiple user instructions; copy the complete intended instruction unit", i))
+			continue
 		}
 		if source == "" {
 			originalKey := anchorDedupKey(message.CompactionAnchorLine(active.OriginalRequest, compactAnchorsOriginalConstraintChars))
@@ -68,10 +72,12 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			if slices.Contains(active.Constraints, quote) || originalActive {
 				continue
 			}
-			return nil, fmt.Errorf("constraints[%d]: no matching user instruction after the latest checkpoint; copy user-authored text, not file contents, tool output, or historical quotes, or omit this entry", i)
+			problems = append(problems, fmt.Errorf("constraints[%d]: no matching user instruction after the latest checkpoint; copy user-authored text, not file contents, tool output, or historical quotes, or omit this entry", i))
+			continue
 		}
 		if utf8.RuneCountInString(source) > compactAnchorsOriginalConstraintChars {
-			return nil, fmt.Errorf("constraints[%d]: matching user instruction exceeds %d Unicode characters; omit this entry and preserve its full wording in task notes referenced by state_files", i, compactAnchorsOriginalConstraintChars)
+			problems = append(problems, fmt.Errorf("constraints[%d]: matching user instruction exceeds %d Unicode characters; omit this entry and preserve its full wording in task notes referenced by state_files", i, compactAnchorsOriginalConstraintChars))
+			continue
 		}
 		item := buildEvidenceItem(
 			evidenceStatedConstraint,
@@ -84,6 +90,9 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 		item.RequestSource = checkpointRequestSource(sourceMessage)
 		item.Key = string(item.Kind) + "\x00" + item.RequestSource
 		resolved = append(resolved, item)
+	}
+	if len(problems) > 0 {
+		return nil, errors.Join(problems...)
 	}
 	return resolved, nil
 }

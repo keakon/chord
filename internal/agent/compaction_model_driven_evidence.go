@@ -13,7 +13,60 @@ import (
 // evidenceHintMaxIDs bounds how many IDs the rejection hint names: it rides on
 // the tool result of a rejected request, so it stays short — the model needs
 // one ID that supports its claim, not the whole menu.
-const evidenceHintMaxIDs = 8
+const (
+	evidenceHintMaxIDs              = 8
+	maxCheckpointValidationProblems = 8
+)
+
+type modelDrivenEvidenceRefGroup struct {
+	field string
+	refs  []string
+}
+
+func checkpointEvidenceRefGroups(args tools.CompactContextArgs) []modelDrivenEvidenceRefGroup {
+	// Keep each reference grouped by its authored field: the tool also folds
+	// claim_evidence values into evidence_refs, but that merged list must not
+	// obscure which claim supplied an invalid reference.
+	claims := make([]string, 0, len(args.ClaimEvidence))
+	claimEvidenceRefs := make(map[string]struct{})
+	groups := make([]modelDrivenEvidenceRefGroup, 0, len(args.ClaimEvidence)+1)
+	for claim := range args.ClaimEvidence {
+		claims = append(claims, claim)
+	}
+	slices.Sort(claims)
+	for _, claim := range claims {
+		refs := args.ClaimEvidence[claim]
+		groups = append(groups, modelDrivenEvidenceRefGroup{
+			field: fmt.Sprintf("claim_evidence[%q]", claim),
+			refs:  refs,
+		})
+		for _, ref := range refs {
+			claimEvidenceRefs[ref] = struct{}{}
+		}
+	}
+	var unclaimedEvidenceRefs []string
+	for _, ref := range args.EvidenceRefs {
+		if _, claimed := claimEvidenceRefs[ref]; !claimed {
+			unclaimedEvidenceRefs = append(unclaimedEvidenceRefs, ref)
+		}
+	}
+	if len(unclaimedEvidenceRefs) > 0 {
+		groups = append(groups, modelDrivenEvidenceRefGroup{
+			field: "evidence_refs",
+			refs:  unclaimedEvidenceRefs,
+		})
+	}
+	return groups
+}
+
+func joinCheckpointValidationProblems(problems []error) error {
+	if len(problems) > maxCheckpointValidationProblems {
+		omitted := len(problems) - maxCheckpointValidationProblems
+		problems = append(problems[:maxCheckpointValidationProblems:maxCheckpointValidationProblems],
+			fmt.Errorf("%d additional checkpoint validation errors omitted; correct the reported fields and retry", omitted))
+	}
+	return errors.Join(problems...)
+}
 
 // resolvableEvidenceHint reports the evidence IDs an observed claim can cite
 // in this context right now, or that none are resolvable. Only IDs the
@@ -135,31 +188,56 @@ func evidenceKindSupportsCompletion(kind evidenceKind) bool {
 // claim_evidence values into the top-level list, so a rejection must say which
 // field the model has to edit rather than reporting the merged union.
 func (a *MainAgent) validateModelDrivenEvidenceRefs(field string, refs []string) error {
-	if len(refs) == 0 {
+	return a.validateModelDrivenEvidenceRefGroups([]modelDrivenEvidenceRefGroup{{field: field, refs: refs}})
+}
+
+func (a *MainAgent) validateModelDrivenEvidenceRefGroups(groups []modelDrivenEvidenceRefGroup) error {
+	hasRefs := false
+	for _, group := range groups {
+		if len(group.refs) > 0 {
+			hasRefs = true
+			break
+		}
+	}
+	if !hasRefs {
 		return nil
 	}
 	known := evidenceItemsByID(a.evidence.snapshot())
 	var carried map[string]evidencePackRefMeta
-	for _, ref := range refs {
-		item, ok := known[ref]
-		if ok {
-			if item.Validity == evidenceValidityInvalidated {
-				return fmt.Errorf("compact_context %s contains %s evidence %q", field, item.Validity, ref)
+	var problems []error
+	unknownReference := false
+	for _, group := range groups {
+		seen := make(map[string]struct{}, len(group.refs))
+		for _, ref := range group.refs {
+			if _, ok := seen[ref]; ok {
+				continue
 			}
-			continue
-		}
-		if carried == nil {
-			carried = a.contextEvidencePackMetadata()
-		}
-		meta, ok := carried[ref]
-		if !ok {
-			return fmt.Errorf("compact_context %s contains unknown evidence ID %q; %s", field, ref, a.unknownEvidenceRefHint())
-		}
-		if meta.invalidated {
-			return fmt.Errorf("compact_context %s contains %s evidence %q", field, evidenceValidityInvalidated, ref)
+			seen[ref] = struct{}{}
+			item, ok := known[ref]
+			if ok {
+				if item.Validity == evidenceValidityInvalidated {
+					problems = append(problems, fmt.Errorf("compact_context %s contains %s evidence %q", group.field, item.Validity, ref))
+				}
+				continue
+			}
+			if carried == nil {
+				carried = a.contextEvidencePackMetadata()
+			}
+			meta, ok := carried[ref]
+			if !ok {
+				problems = append(problems, fmt.Errorf("compact_context %s contains unknown evidence ID %q", group.field, ref))
+				unknownReference = true
+				continue
+			}
+			if meta.invalidated {
+				problems = append(problems, fmt.Errorf("compact_context %s contains %s evidence %q", group.field, evidenceValidityInvalidated, ref))
+			}
 		}
 	}
-	return nil
+	if unknownReference {
+		problems = append(problems, fmt.Errorf("%s", a.unknownEvidenceRefHint()))
+	}
+	return joinCheckpointValidationProblems(problems)
 }
 
 // evidencePackRefMeta is the machine-readable metadata a checkpoint evidence
@@ -362,21 +440,29 @@ func (r *observedEvidenceResolver) defect(ref string) (defect string, invalidate
 
 func (a *MainAgent) validateObservedClaimEvidence(args tools.CompactContextArgs) error {
 	resolver := a.newObservedEvidenceResolver()
-	for claim, kind := range args.ClaimKinds {
+	claims := make([]string, 0, len(args.ClaimKinds))
+	for claim := range args.ClaimKinds {
+		claims = append(claims, claim)
+	}
+	slices.Sort(claims)
+	var problems []error
+	for _, claim := range claims {
+		kind := args.ClaimKinds[claim]
 		if kind != claimKindObserved {
 			continue
 		}
 		for _, ref := range args.ClaimEvidence[claim] {
 			defect, _, unknown := resolver.defect(ref)
 			if unknown {
-				return fmt.Errorf("observed claim %q references unknown evidence %q", claim, ref)
+				problems = append(problems, fmt.Errorf("observed claim %q references unknown evidence %q", claim, ref))
+				continue
 			}
 			if defect != "" {
-				return fmt.Errorf("observed claim %q %s", claim, defect)
+				problems = append(problems, fmt.Errorf("observed claim %q %s", claim, defect))
 			}
 		}
 	}
-	return nil
+	return joinCheckpointValidationProblems(problems)
 }
 
 // downgradeUnsupportedObservedClaims reclassifies an observed claim as derived
@@ -477,6 +563,7 @@ func (a *MainAgent) validateCommittedEvidence(args tools.CompactContextArgs) err
 	}
 	byID := evidenceItemsByID(a.evidence.snapshot())
 	var carried map[string]evidencePackRefMeta
+	var problems []error
 	for _, ref := range args.EvidenceRefs {
 		item, ok := byID[ref]
 		if ok {
@@ -487,10 +574,9 @@ func (a *MainAgent) validateCommittedEvidence(args tools.CompactContextArgs) err
 			// open intervention request) and cannot support a claim of
 			// completion, so committed treats them uniformly.
 			if !evidenceKindSupportsCompletion(item.Kind) {
-				return fmt.Errorf("committed checkpoint cannot use %s evidence %q", item.Kind, ref)
-			}
-			if item.Validity == evidenceValidityInvalidated {
-				return fmt.Errorf("committed checkpoint cannot use %s evidence %q", item.Validity, ref)
+				problems = append(problems, fmt.Errorf("committed checkpoint cannot use %s evidence %q", item.Kind, ref))
+			} else if item.Validity == evidenceValidityInvalidated {
+				problems = append(problems, fmt.Errorf("committed checkpoint cannot use %s evidence %q", item.Validity, ref))
 			}
 			continue
 		}
@@ -505,19 +591,20 @@ func (a *MainAgent) validateCommittedEvidence(args tools.CompactContextArgs) err
 		}
 		meta, ok := carried[ref]
 		if !ok {
-			return fmt.Errorf("committed checkpoint cannot cite evidence %q that is not resolvable in the live context", ref)
+			problems = append(problems, fmt.Errorf("committed checkpoint cannot cite evidence %q that is not resolvable in the live context", ref))
+			continue
 		}
 		if meta.kind == "" {
-			return fmt.Errorf("committed checkpoint cannot cite evidence %q: the archived record does not carry the classification needed to verify acceptance semantics; reference live evidence or rebuild the checkpoint first", ref)
+			problems = append(problems, fmt.Errorf("committed checkpoint cannot cite evidence %q: the archived record does not carry the classification needed to verify acceptance semantics; reference live evidence or rebuild the checkpoint first", ref))
+			continue
 		}
 		if !evidenceKindSupportsCompletion(meta.kind) {
-			return fmt.Errorf("committed checkpoint cannot use %s evidence %q", meta.kind, ref)
-		}
-		if meta.invalidated {
-			return fmt.Errorf("committed checkpoint cannot use %s evidence %q", evidenceValidityInvalidated, ref)
+			problems = append(problems, fmt.Errorf("committed checkpoint cannot use %s evidence %q", meta.kind, ref))
+		} else if meta.invalidated {
+			problems = append(problems, fmt.Errorf("committed checkpoint cannot use %s evidence %q", evidenceValidityInvalidated, ref))
 		}
 	}
-	return nil
+	return joinCheckpointValidationProblems(problems)
 }
 
 // checkpointClaimNeedsEvidenceError marks the arm-time rejection a runtime hint
@@ -563,11 +650,5 @@ func validateModelDrivenCheckpointKind(args tools.CompactContextArgs) error {
 			}
 		}
 	}
-	// Bound rejection output while reporting independent repairs together.
-	const maxReportedProblems = 8
-	if len(problems) > maxReportedProblems {
-		omitted := len(problems) - maxReportedProblems
-		problems = append(problems[:maxReportedProblems:maxReportedProblems], fmt.Errorf("%d additional checkpoint validation errors omitted; correct the reported fields and retry", omitted))
-	}
-	return errors.Join(problems...)
+	return joinCheckpointValidationProblems(problems)
 }

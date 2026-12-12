@@ -11,10 +11,10 @@ import (
 func TestCompactContextConstraintsLimitsAndBudget(t *testing.T) {
 	tool := NewCompactContextTool(CompactContextValidator{})
 	property := tool.Parameters()["properties"].(map[string]any)["constraints"].(map[string]any)
-	if property["maxItems"] != 8 {
+	if property["maxItems"] != MaxCompactContextConstraints {
 		t.Fatalf("constraints schema limit = %v", property["maxItems"])
 	}
-	for _, count := range []int{0, 8, 9} {
+	for _, count := range []int{0, 8, 9, MaxCompactContextConstraints, MaxCompactContextConstraints + 1} {
 		args := CompactContextArgs{ActiveObjective: "Inspect the parser.", NextStep: "Read the parser."}
 		for i := range count {
 			args.Constraints = append(args.Constraints, fmt.Sprintf("Use library%d.", i))
@@ -24,8 +24,13 @@ func TestCompactContextConstraintsLimitsAndBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		parsed, err := (CompactContextValidator{}).ParseCompactContextArgs(raw)
-		if (err != nil) != (count > 8) || err == nil && len(parsed.Constraints) != count {
+		wantErr := count > MaxCompactContextConstraints
+		if (err != nil) != wantErr || err == nil && len(parsed.Constraints) != count {
 			t.Fatalf("count=%d: parsed=%+v err=%v", count, parsed, err)
+		}
+		if wantErr && (!strings.Contains(err.Error(), "existing active constraints are carried automatically") ||
+			!strings.Contains(err.Error(), "only new user constraints since the latest checkpoint")) {
+			t.Fatalf("count=%d: constraint overflow lacks corrective guidance: %v", count, err)
 		}
 	}
 	raw, err := jsonx.Marshal(CompactContextArgs{ActiveObjective: "a", NextStep: "b", Constraints: []string{strings.Repeat("x", 100)}})

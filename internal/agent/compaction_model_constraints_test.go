@@ -46,6 +46,34 @@ func TestCheckpointConstraintsRequireLiveUserSource(t *testing.T) {
 	}
 }
 
+func TestCheckpointConstraintsReportAllInvalidSelectors(t *testing.T) {
+	history := []message.Message{
+		{Role: message.RoleUser, Content: "Do not reuse the old script."},
+		{Role: message.RoleUser, IsCompactionSummary: true, Content: "Prior checkpoint."},
+		{Role: message.RoleUser, Content: "Keep the output format stable."},
+		{Role: message.RoleUser, Content: "Use the standard library."},
+	}
+	selectors := []string{
+		"Do not reuse the old script.",
+		"Invented constraint one.",
+		"Keep the output format stable.",
+		"Invented constraint two.",
+		"Use the standard library.",
+	}
+	selected, err := resolveCheckpointConstraints(history, selectors)
+	if err == nil || selected != nil {
+		t.Fatalf("invalid selectors must reject the whole selection: selected=%+v err=%v", selected, err)
+	}
+	for _, index := range []string{"constraints[0]", "constraints[1]", "constraints[3]"} {
+		if !strings.Contains(err.Error(), index) {
+			t.Fatalf("aggregate rejection %q must report %s", err, index)
+		}
+	}
+	if strings.Contains(err.Error(), "constraints[2]") || strings.Contains(err.Error(), "constraints[4]") {
+		t.Fatalf("valid selectors must not be reported as invalid: %v", err)
+	}
+}
+
 func TestCheckpointConstraintsPreserveCompleteConditions(t *testing.T) {
 	source := "For this parser only, use the standard library unless a dependency is approved."
 	selected, err := resolveCheckpointConstraints([]message.Message{{Role: message.RoleUser, Content: source}}, []string{"use the standard library"})
@@ -477,6 +505,35 @@ func TestTryArmCheckpointRejectsUnverifiedConstraint(t *testing.T) {
 	}
 	if _, err := a.tryArmModelDrivenCheckpoint(callID, string(raw)); err == nil || !strings.Contains(err.Error(), "constraints[0]") || a.pendingModelDriven != nil {
 		t.Fatalf("unverified checkpoint armed: err=%v pending=%+v", err, a.pendingModelDriven)
+	}
+}
+
+func TestTryArmCheckpointAggregatesConstraintAndEvidenceErrors(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.newTurn("")
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "Inspect the parser."})
+	const callID = "checkpoint"
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{testToolCall(callID, tools.NameCompactContext)}})
+	raw, err := jsonx.Marshal(tools.CompactContextArgs{
+		ActiveObjective: "Inspect the parser.",
+		NextStep:        "Read the parser.",
+		Constraints:     []string{"Use a new dependency."},
+		EvidenceRefs:    []string{"ev-000000000000"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.tryArmModelDrivenCheckpoint(callID, string(raw))
+	if err == nil {
+		t.Fatal("expected invalid constraint selector and evidence reference to be rejected")
+	}
+	for _, want := range []string{"constraints[0]", "ev-000000000000", "unknown evidence ID"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("aggregate rejection %q must contain %q", err, want)
+		}
+	}
+	if a.pendingModelDriven != nil {
+		t.Fatal("a rejected request must not arm a pending checkpoint")
 	}
 }
 

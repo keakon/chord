@@ -246,6 +246,36 @@ func TestTryArmModelDrivenCheckpointUnknownEvidenceRefHintsResolvable(t *testing
 	}
 }
 
+func TestTryArmModelDrivenCheckpointReportsAllUnknownEvidenceRefs(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.newTurn("")
+	a.evidence.add(evidenceItem{Kind: evidenceToolDiff, Key: "batch-unknown-refs", Excerpt: "diff"})
+	resolvableID := evidenceItemID(a.evidence.snapshot()[0])
+	ccID := "cc-multiple-unknown"
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{testToolCall(ccID, tools.NameCompactContext)}})
+
+	args := `{"active_objective":"Inspect the parser.","next_step":"Continue the review.",` +
+		`"claim_kinds":{"first":"observed","second":"observed"},` +
+		`"claim_evidence":{"first":["ev-000000000001"],"second":["ev-000000000002"]},` +
+		`"evidence_refs":["ev-000000000001","ev-000000000002","ev-000000000003"]}`
+	_, err := a.tryArmModelDrivenCheckpoint(ccID, args)
+	if err == nil {
+		t.Fatal("unknown evidence IDs must stay rejected")
+	}
+	for _, want := range []string{"ev-000000000001", "ev-000000000002", "ev-000000000003", resolvableID} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("aggregate rejection %q must contain %q", err, want)
+		}
+	}
+	if count := strings.Count(err.Error(), "evidence IDs resolvable in this context"); count != 1 {
+		t.Fatalf("resolvable evidence menu should appear once, got %d in %q", count, err)
+	}
+	if a.pendingModelDriven != nil {
+		t.Fatal("a rejected request must not arm a pending checkpoint")
+	}
+}
+
 // A provisional checkpoint keeps a weak observed claim as derived instead of
 // rejecting the whole request, and tells the model which claims moved.
 func TestTryArmModelDrivenCheckpointDowngradesUnsupportedObservedClaims(t *testing.T) {
