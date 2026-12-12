@@ -5,15 +5,13 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/config"
-	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/tui/modelref"
 )
 
 // contextPressureLinesForFocusedModel uses the committed budget identity even
-// when MODEL already previews the next request. Workers use sliding-window
-// compaction, so they keep the fixed fallback lines (both zero).
+// when MODEL already previews the next request.
 func (m *Model) contextPressureLinesForFocusedModel() (reminder, threshold float64) {
-	if m == nil || m.agent == nil || m.focusedAgentIDOrMain() != identity.MainAgentID {
+	if m == nil || m.agent == nil {
 		return 0, 0
 	}
 	state := m.focusedModelState()

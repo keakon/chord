@@ -184,9 +184,8 @@ func (a *MainAgent) GetContextUsageState() ctxmgr.ContextUsageState {
 // are 0 when the ref is empty (no model selected) or automatic compaction is
 // disabled (threshold 0); a model with no compaction config inherits the
 // global threshold, and the reminder is derived when no explicit value is set.
-// Focused SubAgents and parked targets manage their context with
-// sliding-window compaction rather than usage lines, so the TUI does not query
-// them through this method and keeps the fixed fallback lines.
+// The lookup is model-reference based so the TUI can display the configured
+// pressure lines for whichever agent is focused.
 func (a *MainAgent) ContextPressureLinesForModelRef(modelRef string) (reminder, threshold float64) {
 	modelRef = strings.TrimSpace(modelRef)
 	if modelRef == "" {

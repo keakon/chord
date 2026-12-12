@@ -103,6 +103,55 @@ func TestContextPressureLinesFollowConfirmedIdentityNotAttempt(t *testing.T) {
 	}
 }
 
+func TestContextPressureLinesUseFocusedSubAgentModel(t *testing.T) {
+	backend := newAttemptRefAgent("provider/worker-model", "provider/next-model")
+	backend.contextLimit = 100_000
+	backend.contextLinesForRef = func(ref string) (float64, float64) {
+		switch ref {
+		case "provider/worker-model":
+			return 0.6, 0.8
+		case "provider/next-model":
+			return 0.1, 0.2
+		default:
+			return 0, 0
+		}
+	}
+	m := NewModelWithSize(backend, 100, 24)
+	m.focusedAgentID = "worker-1"
+
+	renderContextLine := func(percent float64) string {
+		backend.contextCurrent = int(percent * float64(backend.contextLimit))
+		rendered := m.renderInfoPanel(80, 24)
+		for line := range strings.SplitSeq(rendered, "\n") {
+			if strings.Contains(line, "Context") {
+				return line
+			}
+		}
+		t.Fatalf("no Context line in rendered panel")
+		return ""
+	}
+
+	line := renderContextLine(0.55)
+	if strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelWarningFg)) ||
+		strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelCriticalFg)) {
+		t.Fatalf("Context at 55%% should use the focused SubAgent model's 60%% reminder: %q", line)
+	}
+	line = renderContextLine(0.65)
+	if !strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelWarningFg)) ||
+		strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelCriticalFg)) {
+		t.Fatalf("Context at 65%% should be warning at the focused SubAgent model's 60%% reminder: %q", line)
+	}
+	line = renderContextLine(0.85)
+	if !strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelCriticalFg)) {
+		t.Fatalf("Context at 85%% should be critical at the focused SubAgent model's 80%% threshold: %q", line)
+	}
+
+	reminder, threshold := m.contextPressureLinesForFocusedModel()
+	if reminder != 0.6 || threshold != 0.8 {
+		t.Fatalf("context pressure lines = (%v, %v), want focused SubAgent model's (0.6, 0.8)", reminder, threshold)
+	}
+}
+
 func TestModelSurfacesUseCompleteNextTargetWhileIdleAndPreparing(t *testing.T) {
 	for _, activity := range []agent.ActivityType{agent.ActivityIdle, agent.ActivityPreparing, agent.ActivityExecuting, agent.ActivityRetryingKey} {
 		t.Run(string(activity), func(t *testing.T) {
