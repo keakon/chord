@@ -204,6 +204,7 @@ export class Player {
   private readonly esc: HTMLElement;
   private readonly chapters: HTMLButtonElement[];
   private readonly toggle: HTMLButtonElement | null;
+  private readonly expand: HTMLButtonElement | null;
   private readonly caret: HTMLElement;
 
   private gen = 0;
@@ -283,6 +284,7 @@ export class Player {
     this.esc = q('[data-esc]');
     this.chapters = [...root.querySelectorAll<HTMLButtonElement>('[data-chapter]')];
     this.toggle = root.querySelector<HTMLButtonElement>('[data-toggle]');
+    this.expand = root.querySelector<HTMLButtonElement>('[data-expand]');
     this.caret = q('[data-caret]');
 
     q('[data-sid]').textContent = sessionID(new Date());
@@ -300,6 +302,14 @@ export class Player {
       if (!this.userPaused) this.manualStart();
       this.syncToggle();
       this.syncPlayback();
+    });
+    this.expand?.addEventListener('click', () => {
+      const expanded = this.root.dataset.mobileExpanded !== 'true';
+      this.root.dataset.mobileExpanded = String(expanded);
+      this.expand?.setAttribute('aria-expanded', String(expanded));
+      const label = expanded ? this.expand?.dataset.collapseLabel : this.expand?.dataset.expandLabel;
+      this.expand?.setAttribute('aria-label', label ?? '');
+      if (this.expand) this.expand.title = label ?? '';
     });
     if (this.reduced && this.toggle) this.toggle.hidden = true;
 

@@ -8,7 +8,7 @@ head:
 hero:
   title: '<span class="chord-accent">Faster, cheaper, lighter</span><span class="sr-only">: </span>Your terminal coding agent'
   tagline: >-
-    In one measured coding task, Chord was the fastest and cheapest of six agents.<br />Each session uses only tens of MB, so you can run several agents at once.
+    In one measured coding task, Chord was the fastest and cheapest of six agents.<br />See how it delegates work, streams code changes, and reviews the result.
   actions:
     - text: Quickstart
       link: /chord/quickstart/
@@ -18,15 +18,12 @@ hero:
       link: https://github.com/keakon/chord
       icon: github
       variant: secondary
-landing:
-  install:
-    command: brew install keakon/tap/chord
-    copyLabel: Copy
-    copiedLabel: Copied
+landing: true
 ---
 
-import { Card, CardGrid, Icon, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid, Icon, LinkCard } from '@astrojs/starlight/components';
 import Benchmark from '../../components/landing/Benchmark.astro';
+import InstallOptions from '../../components/landing/InstallOptions.astro';
 import Section from '../../components/landing/Section.astro';
 import TerminalDemo from '../../components/landing/TerminalDemo.astro';
 
@@ -42,7 +39,7 @@ import TerminalDemo from '../../components/landing/TerminalDemo.astro';
   <Benchmark lang="en" />
 </Section>
 
-<Section id="features" eyebrow="Capabilities" title="Built for long sessions and multi-agent work">
+<Section id="features" tone="soft" eyebrow="Capabilities" title="Built for long sessions and multi-agent work">
   <div class="chord-features">
     <div>
       <h3><Icon name="random" size="1.125rem" />Multi-agent workflows</h3>
@@ -64,42 +61,12 @@ import TerminalDemo from '../../components/landing/TerminalDemo.astro';
   <div class="chord-integrations"><span>Fits into your toolchain:</span><a href="/chord/headless/">Headless</a><a href="/chord/acp/">ACP</a><a href="/chord/external-agents/">External agents</a><a href="/chord/customization/">MCP · Skills · LSP</a><a href="/chord/hooks/">Hooks</a><a href="/chord/project-memory/">Project memory</a></div>
 </Section>
 
-<Section id="setup" tone="soft" eyebrow="Three-step setup" title="Install it, then start in your project">
-<div class="chord-steps">
-<CardGrid>
-  <Card title="1. Install" icon="download">
-    macOS and Linux:
-
-    ```bash
-    brew install keakon/tap/chord
-    ```
-
-    On Windows, download it from [GitHub Releases](https://github.com/keakon/chord/releases) and add `chord` to your `PATH`.
-  </Card>
-  <Card title="2. Run from your project" icon="window">
-    ```bash
-    cd my-project
-    chord
-    ```
-
-    The first run opens a setup wizard for your API key or Codex account.
-  </Card>
-  <Card title="3. Send your first task" icon="pencil">
-    Type a task and press `Enter`:
-
-    ```text
-    Explain this project's modules and tests. Don't change files yet.
-    ```
-
-    By default, Chord edits files and runs commands without asking; deleting or moving files with `delete` or `apply_patch` needs confirmation.
-  </Card>
-</CardGrid>
-</div>
-
+<Section id="setup" eyebrow="Install" title="See how Chord works. Install when you're ready.">
+<InstallOptions lang="en" />
 <p class="chord-section-more">See [Quickstart](/chord/quickstart/) for other install methods, upgrades, and full first-run setup.</p>
 </Section>
 
-<Section id="faq" eyebrow="FAQ" title="Before you install">
+<Section id="faq" tone="soft" eyebrow="FAQ" title="Before you install">
 <div class="chord-faq">
 
 <details>

@@ -192,30 +192,11 @@
   color: var(--sl-color-white);
 }
 
-/* Setup steps and next-step links reuse Starlight cards with the landing
-   page's softer frame. */
-.chord-section .card,
+/* Next-step links reuse Starlight cards with the landing page's softer frame. */
 .chord-section .sl-link-card {
   border: 1px solid var(--chord-border);
   border-radius: var(--chord-radius);
   background: var(--sl-color-bg);
-}
-.chord-section .card {
-  padding: 1.5rem;
-}
-/* Keep the three setup steps on one row once each card can still fit the
-   install command; Starlight's default two-column card grid leaves the third
-   step alone on a second row. */
-@media (min-width: 60rem) {
-  .chord-steps .card-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-/* Setup cards are narrow on phones; wrap the install command instead of
-   letting it scroll out of view. */
-.chord-steps .card pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .chord-section-more {
   margin-top: 1.5rem;

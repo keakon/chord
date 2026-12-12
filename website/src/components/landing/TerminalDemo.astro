@@ -17,6 +17,8 @@ const strings = {
     chaptersLabel: 'Demo chapters',
     pause: 'Pause animation',
     play: 'Play animation',
+    expand: 'Expand demo',
+    collapse: 'Collapse demo',
     description:
       'Animation of a Chord session: the user asks for a --json flag with tests; the main agent delegates the change to a coder subagent and presses Enter on the delegate card to open coder; apply_patch diffs stream in line by line; coder reports back, and the main agent delegates a review and opens reviewer with Enter; reviewer checks git status, reads the change diff and implementation, then runs go test; Shift+Tab cycles back to the main agent, which summarizes.',
   },
@@ -25,13 +27,21 @@ const strings = {
     chaptersLabel: '演示章节',
     pause: '暂停动画',
     play: '播放动画',
+    expand: '展开演示',
+    collapse: '收起演示',
     description:
       'Chord 会话动画：用户要求为 CLI 加上 --json 输出并补测试；主 Agent 把改动委派给 coder 子 Agent，再按 Enter 打开委派任务进入 coder 视图，apply_patch 的 diff 逐行流式出现；coder 完成后通知主 Agent，主 Agent 再委派 reviewer 并按 Enter 打开任务；reviewer 查看 Git 状态，阅读改动 diff 和实现，再运行 go test 并反馈结果，最后按 Shift+Tab 切回主 Agent 视图并汇总。',
   },
 }[lang];
 ---
 
-<div class="chord-demo not-content" data-terminal-demo data-script={JSON.stringify(demoScript(lang))}>
+<div
+  class="chord-demo not-content"
+  id="demo"
+  data-terminal-demo
+  data-mobile-expanded="false"
+  data-script={JSON.stringify(demoScript(lang))}
+>
   <TerminalFrame title="~/my-cli — chord">
     <button
       slot="titlebar-end"
@@ -51,8 +61,24 @@ const strings = {
         <path d="M4 2.5v11a1 1 0 0 0 1.5.86l9-5.5a1 1 0 0 0 0-1.72l-9-5.5A1 1 0 0 0 4 2.5Z"></path>
       </svg>
     </button>
+    <button
+      slot="titlebar-end"
+      type="button"
+      class="expand"
+      data-expand
+      data-expand-label={strings.expand}
+      data-collapse-label={strings.collapse}
+      aria-expanded="false"
+      aria-controls="terminal-demo-screen"
+      aria-label={strings.expand}
+      title={strings.expand}
+    >
+      <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4"></path>
+      </svg>
+    </button>
     <p class="sr-only">{strings.description}</p>
-    <div class="term" aria-hidden="true">
+    <div class="term" id="terminal-demo-screen" aria-hidden="true">
       <div class="main">
         <div class="views" data-views></div>
         <div class="queue" data-queue></div>
@@ -503,7 +529,7 @@ const strings = {
   @media (max-width: 48rem) {
     .chord-demo .term {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: 36em auto auto;
+      grid-template-rows: 22em auto auto;
     }
     .chord-demo .panel,
     .chord-demo .status .left .dim,
@@ -515,6 +541,14 @@ const strings = {
     }
     .chord-demo .status .center {
       text-align: end;
+    }
+    .chord-demo[data-mobile-expanded='true'] .term {
+      grid-template-rows: 22em minmax(8em, 12em) auto auto;
+    }
+    .chord-demo[data-mobile-expanded='true'] .panel {
+      display: block;
+      max-height: 12em;
+      overflow-y: auto;
     }
   }
 
@@ -530,9 +564,30 @@ const strings = {
     color: #8b8d94;
     cursor: pointer;
   }
+  .chord-demo .expand {
+    display: none;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #8b8d94;
+    cursor: pointer;
+  }
   .chord-demo .toggle:hover {
     background: rgb(255 255 255 / 8%);
     color: #e6e6e6;
+  }
+  .chord-demo .expand:hover {
+    background: rgb(255 255 255 / 8%);
+    color: #e6e6e6;
+  }
+  @media (max-width: 48rem) {
+    .chord-demo .expand {
+      display: grid;
+    }
   }
   .chord-demo .toggle[data-state='playing'] .icon-play,
   .chord-demo .toggle[data-state='paused'] .icon-pause,

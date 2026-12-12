@@ -8,7 +8,7 @@ head:
 hero:
   title: '<span class="chord-accent">更快、更省、更轻</span><span class="sr-only">，</span>最适合你的终端 Coding Agent'
   tagline: >-
-    同一编码任务实测，Chord 的用时和成本在六款编程 Agent 中最低。<br />单个会话只占几十 MB 内存，配置不高的电脑也能同时跑多个 Agent。
+    同一编码任务实测，Chord 的用时和成本在六款编程 Agent 中最低。<br />看看它如何委派任务、流式修改代码并完成审查。
   actions:
     - text: 快速开始
       link: /chord/zh/quickstart/
@@ -18,15 +18,12 @@ hero:
       link: https://github.com/keakon/chord
       icon: github
       variant: secondary
-landing:
-  install:
-    command: brew install keakon/tap/chord
-    copyLabel: 复制
-    copiedLabel: 已复制
+landing: true
 ---
 
-import { Card, CardGrid, Icon, LinkCard } from '@astrojs/starlight/components';
+import { CardGrid, Icon, LinkCard } from '@astrojs/starlight/components';
 import Benchmark from '../../../components/landing/Benchmark.astro';
+import InstallOptions from '../../../components/landing/InstallOptions.astro';
 import Section from '../../../components/landing/Section.astro';
 import TerminalDemo from '../../../components/landing/TerminalDemo.astro';
 
@@ -42,7 +39,7 @@ import TerminalDemo from '../../../components/landing/TerminalDemo.astro';
   <Benchmark lang="zh" />
 </Section>
 
-<Section id="features" eyebrow="核心能力" title="为长会话和多 Agent 协作而设计">
+<Section id="features" tone="soft" eyebrow="核心能力" title="为长会话和多 Agent 协作而设计">
   <div class="chord-features">
     <div>
       <h3><Icon name="random" size="1.125rem" />多 Agent 协作</h3>
@@ -64,42 +61,12 @@ import TerminalDemo from '../../../components/landing/TerminalDemo.astro';
   <div class="chord-integrations"><span>接入你的工具链：</span><a href="/chord/zh/headless/">Headless</a><a href="/chord/zh/acp/">ACP</a><a href="/chord/zh/external-agents/">外部 Agent</a><a href="/chord/zh/customization/">MCP · Skills · LSP</a><a href="/chord/zh/hooks/">Hooks</a><a href="/chord/zh/project-memory/">项目记忆</a></div>
 </Section>
 
-<Section id="setup" tone="soft" eyebrow="三步上手" title="装好后，在项目目录里直接开始">
-<div class="chord-steps">
-<CardGrid>
-  <Card title="1. 安装" icon="download">
-    macOS 和 Linux：
-
-    ```bash
-    brew install keakon/tap/chord
-    ```
-
-    Windows 从 [GitHub Releases](https://github.com/keakon/chord/releases) 下载压缩包，解压后把 `chord` 加入 `PATH`。
-  </Card>
-  <Card title="2. 在项目里启动" icon="window">
-    ```bash
-    cd my-project
-    chord
-    ```
-
-    首次运行会进入向导：填写 API 地址、模型名称和 API key，或用 Codex 账号登录。
-  </Card>
-  <Card title="3. 发送第一个任务" icon="pencil">
-    输入任务，按 `Enter` 发送：
-
-    ```text
-    请解释这个项目的主要模块和测试入口，先不要修改文件。
-    ```
-
-    Chord 默认会直接修改文件和执行命令；使用 `delete` 删除文件，或通过 `apply_patch` 删除、移动文件时，需要确认。
-  </Card>
-</CardGrid>
-</div>
-
+<Section id="setup" eyebrow="安装" title="看过 Chord 如何工作，再决定是否安装">
+<InstallOptions lang="zh" />
 <p class="chord-section-more">其他安装方式、升级和首次配置的完整步骤见[快速开始](/chord/zh/quickstart/)。</p>
 </Section>
 
-<Section id="faq" eyebrow="常见问题" title="安装前你可能想知道">
+<Section id="faq" tone="soft" eyebrow="常见问题" title="安装前你可能想知道">
 <div class="chord-faq">
 
 <details>

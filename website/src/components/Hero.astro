@@ -3,7 +3,6 @@
 // hero below; any other page with a `hero` falls back to Starlight's default.
 import Default from '@astrojs/starlight/components/Hero.astro';
 import { LinkButton } from '@astrojs/starlight/components';
-import CopyCommand from './landing/CopyCommand.astro';
 
 const { data } = Astro.locals.starlightRoute.entry;
 const landing = data.landing;
@@ -15,11 +14,6 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
     <div class="chord-hero not-content">
       <h1 id="_top" data-page-title set:html={title} />
       {tagline && <p class="tagline" set:html={tagline} />}
-      <CopyCommand
-        command={landing.install.command}
-        copyLabel={landing.install.copyLabel}
-        copiedLabel={landing.install.copiedLabel}
-      />
       {actions.length > 0 && (
         <div class="actions">
           {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (

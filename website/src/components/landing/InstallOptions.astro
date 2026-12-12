@@ -1,0 +1,492 @@
+---
+import CopyCommand from './CopyCommand.astro';
+
+interface Props {
+  lang: 'en' | 'zh';
+}
+
+const { lang } = Astro.props;
+
+const strings = {
+  en: {
+    step: 'Step 1 · Install',
+    title: 'Choose the computer you’ll install on',
+    description: 'We suggest a platform based on your browser. You can always change it.',
+    platform: 'Platform',
+    macos: 'macOS',
+    linux: 'Linux',
+    windows: 'Windows',
+    selectPlatform: 'Choose platform',
+    detectedPrefix: 'Detected ',
+    detectedSuffix: ' from your browser. Change it if you’ll install on another computer.',
+    showingPrefix: 'Showing ',
+    showingSuffix: ' instructions. Change this if needed.',
+    initialStatus: 'All supported platform install methods are shown below.',
+    unsure: 'Choose the operating system of the computer where you’ll run Chord.',
+    macOSHeading: 'macOS · Homebrew',
+    homebrewNote: 'Requires Homebrew.',
+    linuxHeading: 'Linux',
+    scriptInstall: 'Install script',
+    homebrewInstall: 'Homebrew',
+    linuxNote: 'The script installs the latest release.',
+    windowsHeading: 'Windows · GitHub Releases',
+    windowsNote: 'Download the archive for your system, extract it, and add chord to PATH.',
+    releases: 'Download from GitHub Releases',
+    copy: 'Copy',
+    copied: 'Copied',
+  },
+  zh: {
+    step: '第 1 步 · 安装',
+    title: '选择准备安装 Chord 的电脑系统',
+    description: '浏览器会提供一个平台建议，也可以随时手动切换。',
+    platform: '平台',
+    macos: 'macOS',
+    linux: 'Linux',
+    windows: 'Windows',
+    selectPlatform: '选择平台',
+    detectedPrefix: '根据浏览器信息，优先显示 ',
+    detectedSuffix: '。如果要安装到其他电脑，可切换平台。',
+    showingPrefix: '当前显示 ',
+    showingSuffix: ' 的安装方式；如有需要可切换平台。',
+    initialStatus: '下方列出了所有支持平台的安装方式。',
+    unsure: '请选择准备运行 Chord 的电脑系统。',
+    macOSHeading: 'macOS · Homebrew',
+    homebrewNote: '需要先安装 Homebrew。其他 macOS 安装方式见快速开始。',
+    linuxHeading: 'Linux',
+    scriptInstall: '安装脚本',
+    homebrewInstall: 'Homebrew',
+    linuxNote: '安装脚本会安装最新版本。',
+    windowsHeading: 'Windows · GitHub Releases',
+    windowsNote: '下载对应系统的压缩包、解压，再将 chord 加入 PATH。',
+    releases: '从 GitHub Releases 下载',
+    copy: '复制',
+    copied: '已复制',
+  },
+}[lang];
+---
+
+<div
+  class="chord-install not-content"
+  data-platform-install
+  data-detected-prefix={strings.detectedPrefix}
+  data-detected-suffix={strings.detectedSuffix}
+  data-showing-prefix={strings.showingPrefix}
+  data-showing-suffix={strings.showingSuffix}
+  data-select-platform={strings.selectPlatform}
+  data-unsure={strings.unsure}
+>
+  <div class="intro">
+    <div>
+      <p class="step">{strings.step}</p>
+      <h3>{strings.title}</h3>
+      <p class="description">{strings.description}</p>
+    </div>
+    <label class="platform-picker" data-platform-selector hidden>
+      <span>{strings.platform}</span>
+      <div class="menu" data-menu>
+        <button
+          class="menu-trigger"
+          type="button"
+          data-menu-trigger
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-label={strings.platform}
+        >
+          <span data-selected-label>{strings.selectPlatform}</span>
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m3.5 6 4.5 4.5L12.5 6"></path>
+          </svg>
+        </button>
+        <div class="menu-list" data-menu-list role="menu" aria-label={strings.platform} hidden>
+          {(['macos', 'linux', 'windows'] as const).map((platform) => (
+            <button
+              class="menu-option"
+              type="button"
+              role="menuitemradio"
+              data-platform-option={platform}
+              aria-checked="false"
+              tabindex="-1"
+            >
+              <span>{strings[platform]}</span>
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m3 8 3.2 3.2L13 4.5"></path>
+              </svg>
+            </button>
+          ))}
+        </div>
+      </div>
+    </label>
+  </div>
+
+  <p class="status" data-platform-status aria-live="polite">{strings.initialStatus}</p>
+
+  <div class="panels">
+    <section class="panel" data-platform-panel="macos">
+      <h4>{strings.macOSHeading}</h4>
+      <CopyCommand
+        command="brew install keakon/tap/chord"
+        copyLabel={strings.copy}
+        copiedLabel={strings.copied}
+      />
+      <p>{strings.homebrewNote}</p>
+    </section>
+
+    <section class="panel linux-panel" data-platform-panel="linux">
+      <div class="linux-method">
+        <h4>{strings.scriptInstall}</h4>
+        <CopyCommand
+          command="curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash"
+          copyLabel={strings.copy}
+          copiedLabel={strings.copied}
+        />
+        <p>{strings.linuxNote}</p>
+      </div>
+      <div class="linux-method">
+        <h4>{strings.homebrewInstall}</h4>
+        <CopyCommand
+          command="brew install keakon/tap/chord"
+          copyLabel={strings.copy}
+          copiedLabel={strings.copied}
+        />
+      </div>
+    </section>
+
+    <section class="panel" data-platform-panel="windows">
+      <h4>{strings.windowsHeading}</h4>
+      <p>{strings.windowsNote}</p>
+      <a class="download" href="https://github.com/keakon/chord/releases">{strings.releases} →</a>
+    </section>
+  </div>
+</div>
+
+<script>
+  import { detectInstallPlatform } from './install-platform';
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-platform-install]')) {
+    const selector = root.querySelector<HTMLElement>('[data-platform-selector]');
+    const status = root.querySelector<HTMLElement>('[data-platform-status]');
+    const trigger = root.querySelector<HTMLButtonElement>('[data-menu-trigger]');
+    const list = root.querySelector<HTMLElement>('[data-menu-list]');
+    const selectedLabel = root.querySelector<HTMLElement>('[data-selected-label]');
+    const options = [...root.querySelectorAll<HTMLButtonElement>('[data-platform-option]')];
+    if (!selector || !status || !trigger || !list || !selectedLabel || options.length === 0) continue;
+
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-platform-panel]')];
+    const detected = detectInstallPlatform(navigator.userAgent, navigator.maxTouchPoints);
+    let current = detected;
+    let opened = false;
+
+    const closeMenu = (returnFocus: boolean) => {
+      opened = false;
+      list.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (returnFocus) trigger.focus();
+    };
+
+    const update = (wasDetected: boolean) => {
+      root.dataset.enhanced = 'true';
+      for (const panel of panels) panel.hidden = current
+        ? panel.dataset.platformPanel !== current
+        : false;
+      for (const option of options) {
+        const selected = option.dataset.platformOption === current;
+        option.setAttribute('aria-checked', String(selected));
+        option.tabIndex = selected ? 0 : -1;
+      }
+
+      if (!current) {
+        selectedLabel.textContent = root.dataset.selectPlatform ?? '';
+        status.textContent = root.dataset.unsure ?? '';
+        return;
+      }
+      const option = options.find((item) => item.dataset.platformOption === current);
+      const label = option?.textContent?.trim() ?? '';
+      selectedLabel.textContent = label;
+      const prefix = wasDetected ? root.dataset.detectedPrefix : root.dataset.showingPrefix;
+      const suffix = wasDetected ? root.dataset.detectedSuffix : root.dataset.showingSuffix;
+      status.textContent = `${prefix ?? ''}${label}${suffix ?? ''}`;
+    };
+
+    selector.hidden = false;
+    update(Boolean(detected));
+
+    trigger.addEventListener('click', () => {
+      opened = !opened;
+      list.hidden = !opened;
+      trigger.setAttribute('aria-expanded', String(opened));
+      if (opened) (options.find((item) => item.dataset.platformOption === current) ?? options[0]).focus();
+    });
+    let focusWasInsideMenu = false;
+    for (const option of options) {
+      option.addEventListener('click', () => {
+        current = option.dataset.platformOption as typeof current;
+        update(false);
+        closeMenu(true);
+      });
+      option.addEventListener('keydown', (event) => {
+        const index = options.indexOf(option);
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeMenu(true);
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const direction = event.key === 'ArrowDown' ? 1 : -1;
+          options[(index + direction + options.length) % options.length].focus();
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          options[0].focus();
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          options.at(-1)?.focus();
+        } else if (event.key === 'Tab') {
+          closeMenu(false);
+        }
+      });
+      option.addEventListener('focus', () => {
+        focusWasInsideMenu = true;
+      });
+      option.addEventListener('blur', () => {
+        queueMicrotask(() => {
+          if (opened && focusWasInsideMenu && !list.contains(document.activeElement)) closeMenu(false);
+          focusWasInsideMenu = false;
+        });
+      });
+    }
+    trigger.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && opened) {
+        event.preventDefault();
+        closeMenu(false);
+      } else if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        opened = true;
+        list.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
+        (options.find((item) => item.dataset.platformOption === current) ?? options[0]).focus();
+      }
+    });
+    document.addEventListener('click', (event) => {
+      if (opened && event.target instanceof Node && !root.contains(event.target)) closeMenu(false);
+    });
+  }
+</script>
+
+<style>
+  .chord-install {
+    max-width: 56rem;
+    margin-inline: auto;
+  }
+  .intro {
+    display: flex;
+    align-items: end;
+    justify-content: space-between;
+    gap: 1.5rem;
+  }
+  .step {
+    margin: 0 0 0.5rem;
+    color: var(--sl-color-text-accent);
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  h3 {
+    margin: 0;
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-h3);
+  }
+  .description,
+  .panel p {
+    margin: 0.5rem 0 0;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+    line-height: 1.7;
+  }
+  .platform-picker {
+    display: grid;
+    flex: 0 0 auto;
+    gap: 0.35rem;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-xs);
+  }
+  .platform-picker[hidden] {
+    display: none;
+  }
+  .menu {
+    position: relative;
+    min-width: 11rem;
+  }
+  .menu-trigger {
+    display: flex;
+    width: 100%;
+    min-height: 2.75rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    padding: 0.6rem 0.9rem 0.6rem 1rem;
+    border: 1px solid var(--chord-border);
+    border-radius: 0.75rem;
+    background: var(--sl-color-bg);
+    color: var(--sl-color-white);
+    font: inherit;
+    font-size: var(--sl-text-sm);
+    text-align: start;
+    cursor: pointer;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .menu-trigger svg {
+    flex: 0 0 auto;
+    color: var(--sl-color-text-accent);
+    transition: transform 140ms ease;
+  }
+  .menu-trigger[aria-expanded='true'] {
+    border-color: var(--sl-color-text-accent);
+    box-shadow: 0 0 0 3px var(--chord-amber-wash);
+  }
+  .menu-trigger[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+  }
+  .menu-list {
+    position: absolute;
+    z-index: 10;
+    inset: calc(100% + 0.5rem) 0 auto;
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.4rem;
+    border: 1px solid var(--chord-border);
+    border-radius: 0.85rem;
+    background: var(--sl-color-bg);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+  }
+  .menu-list[hidden] {
+    display: none;
+  }
+  .menu-option {
+    display: flex;
+    width: 100%;
+    min-height: 2.5rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.55rem 0.7rem 0.55rem 0.8rem;
+    border: 0;
+    border-radius: 0.55rem;
+    background: transparent;
+    color: var(--sl-color-gray-2);
+    font: inherit;
+    font-size: var(--sl-text-sm);
+    text-align: start;
+    cursor: pointer;
+  }
+  .menu-option[aria-checked='true'] {
+    background: var(--chord-amber-wash);
+    color: var(--sl-color-white);
+    font-weight: 600;
+    border-color: transparent;
+  }
+  .menu-option svg {
+    color: var(--sl-color-text-accent);
+    opacity: 0;
+  }
+  .menu-option[aria-checked='true'] svg {
+    opacity: 1;
+  }
+  .menu-trigger:hover,
+  .menu-option:hover,
+  .menu-option:focus-visible {
+    border-color: var(--sl-color-text-accent);
+    background-color: var(--chord-amber-wash);
+    color: var(--sl-color-white);
+  }
+  .menu-trigger:focus-visible,
+  .menu-option:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--sl-color-text-accent);
+    outline-offset: 3px;
+  }
+  .status {
+    margin: 1rem 0;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+    line-height: 1.6;
+  }
+  .panels {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 0.75rem;
+  }
+  [data-enhanced='true'] .panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel {
+    min-width: 0;
+    padding: 1.25rem;
+    border: 1px solid var(--chord-border);
+    border-radius: var(--chord-radius);
+    background: var(--sl-color-bg);
+  }
+  .panel[hidden] {
+    display: none;
+  }
+  h4 {
+    margin: 0;
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-base);
+    font-weight: 600;
+  }
+  .panel :global(.chord-copy-command) {
+    display: flex;
+    width: fit-content;
+    margin-top: 1rem;
+  }
+  .linux-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+  .linux-method {
+    min-width: 0;
+  }
+  .linux-method + .linux-method {
+    padding-inline-start: 1.5rem;
+    border-inline-start: 1px solid var(--chord-border);
+  }
+  .panel a {
+    color: var(--sl-color-text-accent);
+  }
+  .download {
+    display: inline-flex;
+    margin-top: 1rem;
+    padding: 0.6rem 0.9rem;
+    border-radius: 0.5rem;
+    background: var(--sl-color-accent);
+    color: var(--sl-color-accent-low) !important;
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .download:hover {
+    filter: brightness(1.08);
+  }
+  @media (max-width: 40rem) {
+    .intro {
+      align-items: stretch;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .platform-picker {
+      max-width: 100%;
+    }
+    .menu {
+      width: 100%;
+    }
+    .linux-panel {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .linux-method + .linux-method {
+      padding: 1.25rem 0 0;
+      border-top: 1px solid var(--chord-border);
+      border-inline-start: 0;
+    }
+  }
+</style>

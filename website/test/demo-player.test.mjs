@@ -660,3 +660,20 @@ test('reduced motion stays static with a hidden toggle and no caret animation', 
   frame(1016);
   assert.equal(player.clock, 0);
 });
+
+test('mobile demo expansion toggles the info panel state accessibly', () => {
+  const { root } = createPlayer();
+  const expand = root.querySelector('[data-expand]');
+
+  expand.dataset.expandLabel = 'Expand demo';
+  expand.dataset.collapseLabel = 'Collapse demo';
+  expand.dispatchEvent('click');
+  assert.equal(root.dataset.mobileExpanded, 'true');
+  assert.equal(expand.getAttribute('aria-expanded'), 'true');
+  assert.equal(expand.getAttribute('aria-label'), 'Collapse demo');
+
+  expand.dispatchEvent('click');
+  assert.equal(root.dataset.mobileExpanded, 'false');
+  assert.equal(expand.getAttribute('aria-expanded'), 'false');
+  assert.equal(expand.getAttribute('aria-label'), 'Expand demo');
+});
