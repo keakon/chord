@@ -647,7 +647,8 @@ type MainAgent struct {
 	// before releasing it, and a finish either sees the wait or the gate sees
 	// that the job already ended. It is always acquired first; nested code may
 	// take subs.mu, the mailbox locks, and the job registry, never jobWaitMu.
-	jobWaitMu sync.Mutex
+	jobWaitMu             sync.Mutex
+	waitingJobWakeRetries map[taskAttemptKey]struct{}
 	// waitingJobResults holds job completions whose owned-mailbox append failed.
 	// The durable wait ID and the unacked notification stay in place until the
 	// retry lands, so a transient append error can never lose or misroute the

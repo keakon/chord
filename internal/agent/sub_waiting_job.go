@@ -72,14 +72,12 @@ func (s *SubAgent) enterWaitingJobIfActive() bool {
 	// handler can observe a running (and therefore attributable-to-main) task.
 	a.persistWaitingJobState(s)
 	a.jobWaitMu.Unlock()
-	if s.State() != SubAgentStateWaitingJob {
+	if !a.releaseWaitingJobRuntimeSlot(s) {
 		// A finish converged between registration and here and already woke
 		// the runtime; parking or repainting it as waiting would undo that.
 		return true
 	}
 
-	a.noteSubAgentStateTransition(s, SubAgentStateWaitingJob)
-	a.releaseSubAgentSlot(s)
 	a.emitActivity(s.instanceID, ActivityIdle, "")
 	a.emitToTUI(AgentStatusEvent{
 		AgentID: s.instanceID,
@@ -92,6 +90,20 @@ func (s *SubAgent) enterWaitingJobIfActive() bool {
 	// registration and the runtime leaving; converge here instead of leaving a
 	// parked task whose obligation already ended.
 	a.reconcileWaitingJobWait(taskID, attempt)
+	return true
+}
+
+func (a *MainAgent) releaseWaitingJobRuntimeSlot(sub *SubAgent) bool {
+	if sub == nil {
+		return false
+	}
+	sub.lifecycleMu.Lock()
+	defer sub.lifecycleMu.Unlock()
+	if sub.State() != SubAgentStateWaitingJob {
+		return false
+	}
+	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingJob)
+	a.releaseSubAgentSlot(sub)
 	return true
 }
 
@@ -269,10 +281,26 @@ func (a *MainAgent) wakeWaitingJobRuntime(sub *SubAgent) {
 	if sub == nil {
 		return
 	}
+	sub.lifecycleMu.Lock()
 	if sub.State() == SubAgentStateWaitingJob {
-		if !sub.setState(SubAgentStateRunning, waitingJobResumeReason) {
+		held, _ := sub.slotState()
+		if err := a.acquireWakeReactivationSlot(sub); err != nil {
+			taskID, attempt := sub.taskID, sub.Attempt()
+			sub.lifecycleMu.Unlock()
+			a.rememberWaitingJobWakeRetry(taskID, attempt)
+			log.Warnf("failed to acquire runtime slot for waiting_job task task_id=%v error=%v", taskID, err)
 			return
 		}
+		if !sub.setState(SubAgentStateRunning, waitingJobResumeReason) {
+			if !held {
+				a.releaseSubAgentSlot(sub)
+			}
+			sub.lifecycleMu.Unlock()
+			a.forgetWaitingJobWakeRetry(sub.taskID, sub.Attempt())
+			return
+		}
+		sub.lifecycleMu.Unlock()
+		a.forgetWaitingJobWakeRetry(sub.taskID, sub.Attempt())
 		a.noteSubAgentStateTransition(sub, SubAgentStateRunning)
 		a.emitActivity(sub.instanceID, ActivityExecuting, waitingJobReleaseReason)
 		a.emitToTUI(AgentStatusEvent{
@@ -283,8 +311,62 @@ func (a *MainAgent) wakeWaitingJobRuntime(sub *SubAgent) {
 		sub.armStartupWatchdog()
 		a.persistWaitingJobState(sub)
 		a.saveRecoverySnapshot()
+	} else {
+		state := sub.State()
+		sub.lifecycleMu.Unlock()
+		if state != SubAgentStateWaitingJob {
+			a.forgetWaitingJobWakeRetry(sub.taskID, sub.Attempt())
+		}
 	}
 	a.drainOwnedSubAgentMailboxes(sub.instanceID)
+}
+
+func (a *MainAgent) rememberWaitingJobWakeRetry(taskID string, attempt uint64) {
+	if a == nil || strings.TrimSpace(taskID) == "" || attempt == 0 {
+		return
+	}
+	a.jobWaitMu.Lock()
+	if a.waitingJobWakeRetries == nil {
+		a.waitingJobWakeRetries = make(map[taskAttemptKey]struct{})
+	}
+	a.waitingJobWakeRetries[taskAttemptKey{TaskID: taskID, Attempt: attempt}] = struct{}{}
+	a.jobWaitMu.Unlock()
+}
+
+func (a *MainAgent) forgetWaitingJobWakeRetry(taskID string, attempt uint64) {
+	if a == nil || attempt == 0 {
+		return
+	}
+	a.jobWaitMu.Lock()
+	delete(a.waitingJobWakeRetries, taskAttemptKey{TaskID: strings.TrimSpace(taskID), Attempt: attempt})
+	a.jobWaitMu.Unlock()
+}
+
+func (a *MainAgent) retryWaitingJobWakes() {
+	if a == nil {
+		return
+	}
+	a.jobWaitMu.Lock()
+	if len(a.waitingJobWakeRetries) == 0 {
+		a.jobWaitMu.Unlock()
+		return
+	}
+	retries := make([]taskAttemptKey, 0, len(a.waitingJobWakeRetries))
+	for key := range a.waitingJobWakeRetries {
+		retries = append(retries, key)
+	}
+	a.jobWaitMu.Unlock()
+	for _, key := range retries {
+		rec := a.taskRecordByTaskID(key.TaskID)
+		live := a.subAgentByTaskID(key.TaskID)
+		if rec == nil || rec.Attempt != key.Attempt || rec.State != string(SubAgentStateWaitingJob) ||
+			len(rec.PendingJobIDs) != 0 || live == nil || live.Attempt() != key.Attempt ||
+			live.State() != SubAgentStateWaitingJob {
+			a.forgetWaitingJobWakeRetry(key.TaskID, key.Attempt)
+			continue
+		}
+		a.convergeWaitingJobWait(key.TaskID, key.Attempt)
+	}
 }
 
 // claimWaitingJobFinished reconciles one finished job with the exact waiting

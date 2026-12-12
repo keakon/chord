@@ -1218,7 +1218,8 @@ func (a *MainAgent) stopSubAgentNow(callerAgentID, callerTaskID, taskID, reason 
 	} else if live := a.subAgentByTaskID(taskID); live != nil && !isTerminalSubAgentState(live.State()) {
 		live.requestStop()
 	}
-	stoppedJobs := a.stopTaskTreeJobs(taskID, reasonText)
+	stoppedJobs, cancellation := a.stopTaskTreeJobs(taskID, reasonText)
+	defer cancellation.Release()
 	if worker != nil {
 		cascadeFailures := a.cancelDescendantTasks(worker.instanceID, worker.taskID)
 		a.emitActivity(worker.instanceID, ActivityIdle, "")
@@ -1355,12 +1356,12 @@ func (a *MainAgent) noteCancellationDroppedInputs(taskID string, dropped int) {
 // jobs: the task did not kill them itself, so the parent is taking ownership of
 // the cleanup. Results stay durable (retain=true) for the task's later
 // activation; they must not wake the cancelled task. Attempts are registered
-// before the scan so a job starting concurrently is either caught by the scan
-// or rejected by the tombstone.
-func (a *MainAgent) stopTaskTreeJobs(taskID, reason string) int {
+// before the scan so a concurrent start is either caught by the scan or
+// rejected until the task-tree stop releases its lease.
+func (a *MainAgent) stopTaskTreeJobs(taskID, reason string) (int, *tools.TaskTreeCancellation) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
-		return 0
+		return 0, nil
 	}
 	targetAttempt := uint64(0)
 	if record := a.taskRecordByTaskID(taskID); record != nil {
@@ -1370,7 +1371,7 @@ func (a *MainAgent) stopTaskTreeJobs(taskID, reason string) int {
 		targetAttempt = sub.Attempt()
 	}
 	if targetAttempt == 0 {
-		return 0
+		return 0, nil
 	}
 	return tools.StopAllJobsForTaskTree(a.taskTreeAttempts(taskID, targetAttempt), reason, true)
 }
@@ -1379,7 +1380,7 @@ func (a *MainAgent) stopTaskTreeJobs(taskID, reason string) int {
 // still present in the registry, including terminal records whose jobs may
 // outlive the runtime that started them. The job scan also matches stale
 // attempts by TaskID, so an old orphan is stopped even though only the current
-// attempt is registered as a tombstone.
+// attempt is registered for the cancellation flow.
 func (a *MainAgent) taskTreeAttempts(taskID string, targetAttempt uint64) []tools.TaskAttempt {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {

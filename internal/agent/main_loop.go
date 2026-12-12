@@ -563,6 +563,7 @@ func (a *MainAgent) drainRunnableMailboxWork() {
 	if a.mailboxDeliveryPaused.Load() {
 		return
 	}
+	a.retryWaitingJobWakes()
 	if a.currentTurn() == nil {
 		a.drainSubAgentInbox()
 	}

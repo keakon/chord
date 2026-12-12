@@ -62,13 +62,40 @@ const (
 
 // TaskAttempt is the durable task identity a job belongs to. Cancellation and
 // start-gating use it so a rehydrated runtime or a stale attempt cannot bypass
-// a parent's explicit cancel. SessionDir scopes the identity to one session:
-// adhoc task IDs are rebuilt from each session's task records, so a tombstone
-// left by a replaced session must not reject the new session's job.
+// a parent's explicit cancel. SessionDir scopes cancellation state to one
+// session because adhoc task IDs are rebuilt from each session's task records.
 type TaskAttempt struct {
 	TaskID     string
 	Attempt    uint64
 	SessionDir string
+}
+
+// TaskTreeCancellation keeps job starts blocked until the caller finishes
+// stopping the corresponding task runtimes.
+type TaskTreeCancellation struct {
+	registry *JobRegistry
+	attempts []TaskAttempt
+	once     sync.Once
+}
+
+func (c *TaskTreeCancellation) Release() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() {
+		if c.registry == nil {
+			return
+		}
+		c.registry.mu.Lock()
+		for _, attempt := range c.attempts {
+			if refs := c.registry.cancelledTasks[attempt]; refs <= 1 {
+				delete(c.registry.cancelledTasks, attempt)
+			} else {
+				c.registry.cancelledTasks[attempt] = refs - 1
+			}
+		}
+		c.registry.mu.Unlock()
+	})
 }
 
 type jobStartRequest struct {
@@ -195,10 +222,9 @@ type JobRegistry struct {
 	// without it a notification replayed after a resume is delivered twice.
 	claimed      map[string]struct{}
 	claimedOrder []string
-	// cancelledTasks closes the job-start race for an explicitly cancelled
-	// task attempt. It is checked under mu by start and written under mu before
-	// StopAllJobsForTaskTree scans, so a job cannot slip in after cancellation.
-	cancelledTasks map[TaskAttempt]struct{}
+	// cancelledTasks keeps job starts blocked while one or more task-tree stop
+	// flows are cancelling the corresponding runtimes and jobs.
+	cancelledTasks map[TaskAttempt]int
 
 	// pruneMu guards the rate-limit state of the job-log retention sweep.
 	pruneMu      sync.Mutex
@@ -286,15 +312,18 @@ var jobOutputDrainGrace = time.Second
 var jobGroupMembers = processGroupMembers
 
 func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	taskID := strings.TrimSpace(TaskIDFromContext(ctx))
 	taskAttempt := TaskAttemptFromContext(ctx)
 	// The sweep does directory I/O outside r.mu so it cannot block concurrent
 	// job_output / job_list calls.
 	r.maybePruneJobLogs(req.LogDir)
-	// The session directory the job belongs to scopes the cancellation
-	// tombstone and travels with the completion event so a job that finishes
-	// across a session switch is not delivered into the new session's
-	// transcript. It is resolved before the tombstone check below: the same
+	// The session directory the job belongs to scopes cancellation state and
+	// travels with the completion event so a job that finishes across a session
+	// switch is not delivered into the new session's transcript. It is resolved
+	// before the cancellation check below: the same
 	// task ID and attempt can belong to a different, replaced session.
 	jobSessionDir := SessionDirFromContext(ctx)
 	if jobSessionDir == "" && req.LogDir != "" {
@@ -320,8 +349,16 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 		logWriter = writer
 	}
 	r.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
+		if logWriter != nil {
+			_ = logWriter.Close()
+			_ = os.Remove(logPath)
+		}
+		return nil, err
+	}
 	if taskID != "" && taskAttempt != 0 {
-		if _, cancelled := r.cancelledTasks[TaskAttempt{TaskID: taskID, Attempt: taskAttempt, SessionDir: jobSessionDir}]; cancelled {
+		if r.cancelledTasks[TaskAttempt{TaskID: taskID, Attempt: taskAttempt, SessionDir: jobSessionDir}] > 0 {
 			r.mu.Unlock()
 			if logWriter != nil {
 				_ = logWriter.Close()
@@ -1991,21 +2028,20 @@ func (r *JobRegistry) stopAll(reason string) int {
 }
 
 // StopAllJobsForTaskTree registers every supplied task attempt before it scans
-// the live jobs, so a job starting concurrently cannot slip past the stop. The
-// job scan matches by TaskID across attempts within the attempt's session: a
-// terminal task attempt may leave an orphan job from an older attempt that
-// still needs to die, while a replaced session reusing the same adhoc task ID
-// keeps its own jobs.
-func StopAllJobsForTaskTree(tasks []TaskAttempt, reason string, retain bool) int {
+// the live jobs, so a job starting concurrently cannot slip past the stop.
+// The returned cancellation must be released after those task runtimes have
+// stopped accepting work. The job scan matches by TaskID across attempts
+// within the attempt's session: a terminal task attempt may leave an orphan
+// job from an older attempt that still needs to die, while a replaced session
+// reusing the same adhoc task ID keeps its own jobs.
+func StopAllJobsForTaskTree(tasks []TaskAttempt, reason string, retain bool) (int, *TaskTreeCancellation) {
 	return globalJobRegistry.stopForTaskTree(tasks, reason, retain)
 }
 
-func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain bool) int {
+func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain bool) (int, *TaskTreeCancellation) {
 	sessions := make(map[string]map[string]struct{}, len(tasks))
+	cancelled := make(map[TaskAttempt]struct{}, len(tasks))
 	r.mu.Lock()
-	if len(tasks) > 0 && r.cancelledTasks == nil {
-		r.cancelledTasks = make(map[TaskAttempt]struct{}, len(tasks))
-	}
 	for _, task := range tasks {
 		taskID := strings.TrimSpace(task.TaskID)
 		if taskID == "" || task.Attempt == 0 {
@@ -2013,7 +2049,7 @@ func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain
 		}
 		task.TaskID = taskID
 		task.SessionDir = strings.TrimSpace(task.SessionDir)
-		r.cancelledTasks[task] = struct{}{}
+		cancelled[task] = struct{}{}
 		set := sessions[taskID]
 		if set == nil {
 			set = make(map[string]struct{}, 1)
@@ -2023,7 +2059,7 @@ func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain
 	}
 	if len(sessions) == 0 {
 		r.mu.Unlock()
-		return 0
+		return 0, nil
 	}
 	ids := make([]string, 0)
 	for id, j := range r.jobs {
@@ -2039,12 +2075,20 @@ func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain
 		// the task. Register its exact attempt too, or a concurrent start from
 		// a stale runtime could slip in after this scan.
 		if j.TaskAttempt != 0 {
-			r.cancelledTasks[TaskAttempt{TaskID: j.TaskID, Attempt: j.TaskAttempt, SessionDir: j.SessionDir}] = struct{}{}
+			cancelled[TaskAttempt{TaskID: j.TaskID, Attempt: j.TaskAttempt, SessionDir: j.SessionDir}] = struct{}{}
 		}
+	}
+	if len(cancelled) > 0 && r.cancelledTasks == nil {
+		r.cancelledTasks = make(map[TaskAttempt]int, len(cancelled))
+	}
+	attempts := make([]TaskAttempt, 0, len(cancelled))
+	for attempt := range cancelled {
+		r.cancelledTasks[attempt]++
+		attempts = append(attempts, attempt)
 	}
 	r.mu.Unlock()
 	r.cancelAll(ids, reason, retain)
-	return len(ids)
+	return len(ids), &TaskTreeCancellation{registry: r, attempts: attempts}
 }
 
 // evictFinishedLocked drops the oldest terminal jobs once their retained count
