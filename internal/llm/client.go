@@ -1103,14 +1103,14 @@ func fallbackModelCanReplayToolResultModalities(model FallbackModel, modalities 
 // CompleteStream sends a streaming completion request with automatic retries.
 // Routing uses completeStreamWithRetry: within each model, keys are tried
 // according to isRetriable/shouldFallback plus overrides (currently
-// 401/403/429). Timeouts before any visible output skip remaining keys on the
-// provider and may skip other models on the same provider
-// (skipRemainingModelsOnProvider); visible stream interruptions retry on the
-// same key, except auth and 429 errors, which cool the key down and rotate to
-// the next one.
+// 401/403/429). Timeouts before visible output mark the current key recovering;
+// provider-wide connection-establishment failures may skip sibling models on
+// that provider. Visible stream interruptions retry on the same key, except
+// auth and 429 errors, which cool the key down and rotate to the next one.
 //
 // Retries happen in full rounds with provider-configured pacing between rounds;
-// each round walks the model pool and each model's selectable keys.
+// each round walks the model pool and each model's selectable keys, rotating
+// the first retryable candidate so a terminal sibling is not retried first.
 //
 // If additional model-pool entries are configured and the current cursor-head
 // model fails with a fallback-eligible error after exhausting keys (and any

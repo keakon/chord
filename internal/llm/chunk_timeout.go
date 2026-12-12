@@ -23,7 +23,7 @@ const (
 
 // ChunkTimeoutError is a net.Error-compatible error returned when no SSE chunk
 // arrives within the configured timeout. Before any visible output it is treated
-// like a provider-skip timeout (advance to another provider/model); after visible
+// as a model-target failure so a sibling model can be tried; after visible
 // output the caller may retry on the same key.
 type ChunkTimeoutError struct{ d time.Duration }
 

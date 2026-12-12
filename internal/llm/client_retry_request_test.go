@@ -470,7 +470,7 @@ func TestClientReadTimeoutSkipsRemainingKeysAndFallsBack(t *testing.T) {
 	}
 }
 
-func TestClientReadTimeoutSkipsSiblingTargetsOnSameProvider(t *testing.T) {
+func TestClientReadTimeoutTriesSiblingTargetsOnSameProvider(t *testing.T) {
 	primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
 		Type: config.ProviderTypeChatCompletions,
 		Models: map[string]config.ModelConfig{
@@ -487,7 +487,7 @@ func TestClientReadTimeoutSkipsSiblingTargetsOnSameProvider(t *testing.T) {
 	primaryImpl := &recordingProvider{}
 	primaryImpl.calls = []scriptedCall{{err: testNetTimeoutErr{timeout: true}}}
 	siblingImpl := &recordingProvider{}
-	siblingImpl.calls = []scriptedCall{{resp: &message.Response{Content: "sibling should not run"}}}
+	siblingImpl.calls = []scriptedCall{{resp: &message.Response{Content: "sibling model reply"}}}
 	fallbackImpl := &scriptedProvider{
 		calls: []scriptedCall{{resp: &message.Response{Content: "from fallback"}}},
 	}
@@ -514,8 +514,8 @@ func TestClientReadTimeoutSkipsSiblingTargetsOnSameProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompleteStream: %v", err)
 	}
-	if resp == nil || resp.Content != "from fallback" {
-		t.Fatalf("unexpected response: %#v", resp)
+	if resp == nil || resp.Content != "sibling model reply" {
+		t.Fatalf("response = %#v, want sibling model reply", resp)
 	}
 	if primaryImpl.CallCount() != 1 {
 		t.Fatalf("primary CallCount=%d, want 1", primaryImpl.CallCount())
@@ -523,11 +523,11 @@ func TestClientReadTimeoutSkipsSiblingTargetsOnSameProvider(t *testing.T) {
 	if len(primaryImpl.apiKeys) != 1 || primaryImpl.apiKeys[0] != "k1" {
 		t.Fatalf("primary keys = %#v, want [k1]", primaryImpl.apiKeys)
 	}
-	if siblingImpl.CallCount() != 0 {
-		t.Fatalf("sibling same-provider CallCount=%d, want 0", siblingImpl.CallCount())
+	if siblingImpl.CallCount() != 1 {
+		t.Fatalf("sibling same-provider CallCount=%d, want 1", siblingImpl.CallCount())
 	}
-	if fallbackImpl.CallCount() != 1 {
-		t.Fatalf("fallback CallCount=%d, want 1", fallbackImpl.CallCount())
+	if fallbackImpl.CallCount() != 0 {
+		t.Fatalf("other-provider fallback CallCount=%d, want 0", fallbackImpl.CallCount())
 	}
 	status := c.LastCallStatus()
 	if !status.FallbackTriggered {

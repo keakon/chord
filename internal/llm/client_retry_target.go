@@ -671,8 +671,7 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			}
 			if !retriable && isTimeoutLikeError(err) {
 				t.provider.MarkRecovering(apiKey)
-				log.Warnf("invisible timeout before visible output; marking current key recovering and skipping remaining provider targets provider=%v model=%v key_id=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), err)
-				result.skipProvider = true
+				log.Warnf("invisible timeout before visible output; marking current key recovering before trying sibling model targets provider=%v model=%v key_id=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), err)
 			}
 
 			if !retriable {

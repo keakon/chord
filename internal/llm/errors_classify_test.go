@@ -193,11 +193,6 @@ func TestProviderSkipReason(t *testing.T) {
 			want: providerSkipReasonProviderUnreachable,
 		},
 		{
-			name: "chunk timeout is timeout before visible output",
-			err:  &ChunkTimeoutError{d: time.Second},
-			want: providerSkipReasonTimeoutBeforeVisibleOutput,
-		},
-		{
 			name: "generic non-timeout error",
 			err:  errors.New("boom"),
 			want: providerSkipReasonGeneric,
@@ -210,6 +205,13 @@ func TestProviderSkipReason(t *testing.T) {
 				t.Fatalf("providerSkipReason(%T: %v) = %q, want %q", tt.err, tt.err, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestChunkTimeoutDoesNotSkipSiblingModelsOnProvider(t *testing.T) {
+	t.Parallel()
+	if skipRemainingModelsOnProvider(&ChunkTimeoutError{d: time.Second}) {
+		t.Fatal("chunk timeout should advance to sibling model targets")
 	}
 }
 

@@ -81,6 +81,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Model-pool retries now try sibling models on the same provider after a model times out before visible output. Each retry round starts with the next retryable candidate instead of returning to the pool head.
 - `on_wait_question` hooks run again when an agent starts waiting for answers to its questions. The hook data lists each pending question's `question_id`, `header`, `question`, option labels, and `multiple`.
 - In Normal mode, pressing the configured quit key twice in succession now exits; pressing a different key still cancels the pending confirmation.
 - SubAgents retain their configured role colors in the sidebar and focused-agent status-bar pill.

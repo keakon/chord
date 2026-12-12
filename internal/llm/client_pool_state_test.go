@@ -287,20 +287,20 @@ func TestClient_ModelPoolNoUsableKeysDoesNotStopRetryRounds(t *testing.T) {
 		t.Fatalf("primary calls = %d, want 2", got)
 	}
 	if got := len(fallbackImpl.apiKeys); got != 1 {
-		t.Fatalf("fallback calls = %d, want 1", got)
+		t.Fatalf("fallback calls = %d, want 1 while its retry cooldown remains active", got)
 	}
 	if got := len(disabledImpl.apiKeys); got != 0 {
 		t.Fatalf("disabled provider should not be called, got %d calls", got)
 	}
 	foundRetryStartRef := false
 	for _, st := range statuses {
-		if st.Type == "retrying" && st.Detail == "round 2" && st.ModelRef == "linux/gpt-5.5" {
+		if st.Type == "retrying" && st.Detail == "round 2" && st.ModelRef == "codex2/gpt-5.5" {
 			foundRetryStartRef = true
 			break
 		}
 	}
 	if !foundRetryStartRef {
-		t.Fatalf("missing round retry status with start model ref; statuses=%#v", statuses)
+		t.Fatalf("missing round retry status with next retryable model ref; statuses=%#v", statuses)
 	}
 }
 

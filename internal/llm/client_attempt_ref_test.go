@@ -174,8 +174,8 @@ func TestAttemptModelRefFollowsUpcomingRoundDuringWait(t *testing.T) {
 	}()
 	select {
 	case ref := <-waitRef:
-		if ref != "provider-a/model-a" {
-			t.Fatalf("round wait target = %q, want provider-a/model-a", ref)
+		if ref != "provider-b/model-b" {
+			t.Fatalf("round wait target = %q, want provider-b/model-b", ref)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the next round")

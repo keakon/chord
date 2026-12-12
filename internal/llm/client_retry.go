@@ -128,15 +128,28 @@ func (s streamRoundAttemptSummary) allAttemptedTargetsContextLengthExceeded() bo
 		s.lastContextLengthErr != nil
 }
 
+func nextRetryRoundTargetStart(targetCount, currentStart int, retryAt map[int]time.Time) int {
+	if targetCount <= 1 {
+		return 0
+	}
+	for offset := 1; offset <= targetCount; offset++ {
+		candidate := (currentStart + offset) % targetCount
+		if _, retryable := retryAt[candidate]; retryable {
+			return candidate
+		}
+	}
+	return (currentStart + 1) % targetCount
+}
+
 // completeStreamWithRetry walks the model pool (cursor-start entry + optional
 // remaining entries) and, for each model, loops over keys until success, a permanent failure, or
 // keys exhausted. Retriable API errors rotate keys; 401/403/429 force key
 // rotation (OAuth refresh when possible for auth errors). Timeouts before any
-// visible output do not rotate to another key on the same provider; they skip
-// sibling targets on that provider for the current round and advance to the
-// next provider/model. Visible stream interruptions are retried by the caller
-// on the same key, except auth and 429 errors, which cool the key down and
-// rotate to the next one. Provider-configured pacing applies between full
+// visible output mark the current key recovering so sibling models can still
+// be tried; provider-wide connection-establishment failures skip sibling
+// targets on that provider. Visible stream interruptions are retried by the
+// caller on the same key, except auth and 429 errors, which cool the key down
+// and rotate to the next one. Provider-configured pacing applies between full
 // rounds, not between keys.
 func (c *Client) completeStreamWithRetry(
 	ctx context.Context,
@@ -242,6 +255,7 @@ func (c *Client) completeStreamWithRetry(
 	variantForStart := validVariantForModel(startProvider, startModelID, startVariant)
 
 	retryCount := 0
+	roundTargetStart := 0
 	replayEchoRejectedTargets := make(map[replayEchoTarget]struct{})
 	exhaustedTargets := make(map[replayEchoTarget]struct{})
 
@@ -252,8 +266,8 @@ func (c *Client) completeStreamWithRetry(
 	for round := 0; shouldContinueRetryMode(retryCount, maxAttempts, lastErr, hardCap) &&
 		!(defaultUncapped && lastErr != nil && IsUpstreamStreamFailure(lastErr) && round > upstreamStreamFailureRetryRounds); round++ {
 		// skippedProviders only applies within the current round. Provider-level
-		// failures (including pre-visible timeouts) should skip sibling targets on
-		// the same provider for this round, but the next round must probe again.
+		// connection failures should skip sibling targets on the same provider for
+		// this round, but the next round must probe again.
 		skippedProviders := map[*ProviderConfig]string{}
 		oversizeSeen := newOversizeRegistry()
 		if err := abortIfCancelled(); err != nil {
@@ -267,6 +281,13 @@ func (c *Client) completeStreamWithRetry(
 		startDisplayRef := providerModelRef(startProvider, startModelID)
 		if variantForStart != "" {
 			startDisplayRef += "@" + variantForStart
+		}
+		if fallbackEnabled && roundTargetStart > 0 && roundTargetStart <= len(fallbackModels) {
+			fallback := fallbackModels[roundTargetStart-1]
+			startDisplayRef = providerModelRef(fallback.ProviderConfig, fallback.ModelID)
+			if fallback.Variant != "" {
+				startDisplayRef += "@" + fallback.Variant
+			}
 		}
 		c.noteAttemptModelRef(startDisplayRef)
 		// Apply backoff delay only between full retry rounds.
@@ -344,10 +365,9 @@ func (c *Client) completeStreamWithRetry(
 		roundHadUsableReply := false
 		roundAttemptSummary := streamRoundAttemptSummary{}
 
-		// Define the list of models to try in this round.
-		// Models are tried in order: current cursor-start entry first, then the
-		// remaining pool entries. This implements sticky-cursor failover: the
-		// current successful entry stays pinned until it fails.
+		// Define the list of models to try in this round. The cursor-start entry
+		// leads the first round; later rounds start with the next retryable target
+		// so a failed model does not keep leading every retry.
 		targets := c.buildStreamRetryTargets(
 			startProvider,
 			startImpl,
@@ -360,7 +380,9 @@ func (c *Client) completeStreamWithRetry(
 			fallbackModels,
 		)
 		retryRoundPrepared := false
-		for ti := range targets {
+		targetStart := roundTargetStart % len(targets)
+		for offset := range targets {
+			ti := (targetStart + offset) % len(targets)
 			if err := abortIfCancelled(); err != nil {
 				return nil, err
 			}
@@ -578,6 +600,7 @@ func (c *Client) completeStreamWithRetry(
 		}
 		retryCount = nextRetryCount(retryCount, roundHadRequestAttempt, roundHadUsableReply, lastErr, hardCap)
 		pendingRoundPlan = roundAttemptSummary.nextRetryWaitPlan(retryCount, startProvider.GetRetryDelay(retryCount), retryAt)
+		roundTargetStart = nextRetryRoundTargetStart(len(targets), targetStart, retryAt)
 	} // end attempts loop
 
 	log.Errorf("LLM all retries exhausted max_attempts=%v provider=%v model=%v error=%v", maxAttempts, startProvider.Name(), startModelID, lastErr)

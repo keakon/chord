@@ -94,12 +94,12 @@ func TestConnectLadderPacesSiblingAfterLocalAndServerContextRejection(t *testing
 				if err != nil || resp == nil || resp.Content != "recovered" || retry == nil {
 					t.Fatalf("response=%#v retry=%#v err=%v", resp, retry, err)
 				}
-				wantCalls := 2
+				wantPrimaryCalls := 1
 				if local {
-					wantCalls = 0
+					wantPrimaryCalls = 0
 				}
-				if primaryImpl.CallCount() != wantCalls || siblingImpl.CallCount() != 2 {
-					t.Fatalf("provider calls=%d/%d, want %d/2", primaryImpl.CallCount(), siblingImpl.CallCount(), wantCalls)
+				if primaryImpl.CallCount() != wantPrimaryCalls || siblingImpl.CallCount() != 2 {
+					t.Fatalf("provider calls=%d/%d, want %d/2", primaryImpl.CallCount(), siblingImpl.CallCount(), wantPrimaryCalls)
 				}
 				if retry.Deadline.IsZero() {
 					t.Fatalf("local=%v: sibling connect failure should retain its own retry deadline", local)

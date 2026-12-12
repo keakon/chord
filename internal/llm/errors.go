@@ -598,8 +598,9 @@ func classifyContextLengthExceeded(apiErr *APIError) bool {
 // shouldFallback determines whether the error warrants falling back to an
 // alternative model once the current model's keys are exhausted.
 // Ordering vs key rotation is implemented in client.completeStreamWithRetry
-// (for example: invisible timeouts skip the current provider, while visible
-// stream timeouts retry on the same key).
+// (for example: timeouts before visible output advance to the next model
+// target; only connection-establishment failures skip sibling targets on the
+// same provider, while visible stream timeouts retry on the same key).
 func shouldFallback(err error) bool {
 	if IsContextLengthExceeded(err) {
 		return true
@@ -624,8 +625,8 @@ func shouldFallback(err error) bool {
 		return true
 	}
 
-	// Network timeouts: always eligible to try another model. Exact routing
-	// order (skip-provider vs same-key visible retry) is decided in client.go.
+	// Network timeouts: always eligible to try another model. Only connection
+	// establishment failures skip sibling models on the same provider.
 	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 		return true
 	}
@@ -801,11 +802,10 @@ func skipRemainingModelsOnProvider(err error) bool {
 }
 
 const (
-	providerSkipReasonNoUsableKeys               = "no_usable_keys"
-	providerSkipReasonConnectionEstablishment    = "connection_establishment_timeout"
-	providerSkipReasonProviderUnreachable        = "provider_unreachable"
-	providerSkipReasonTimeoutBeforeVisibleOutput = "timeout_before_visible_output"
-	providerSkipReasonGeneric                    = "provider_skipped"
+	providerSkipReasonNoUsableKeys            = "no_usable_keys"
+	providerSkipReasonConnectionEstablishment = "connection_establishment_timeout"
+	providerSkipReasonProviderUnreachable     = "provider_unreachable"
+	providerSkipReasonGeneric                 = "provider_skipped"
 )
 
 func providerSkipReason(err error) string {
@@ -818,16 +818,14 @@ func providerSkipReason(err error) string {
 	if isProviderUnreachable(err) {
 		return providerSkipReasonProviderUnreachable
 	}
-	if isTimeoutLikeError(err) {
-		return providerSkipReasonTimeoutBeforeVisibleOutput
-	}
 	return providerSkipReasonGeneric
 }
 
 // isRetriable determines whether the error can be retried on the same model
 // by selecting another key. Timeouts are excluded from this path: invisible
-// timeouts advance to the next provider/model, while visible stream timeouts
-// are handled by the caller's same-key retry path. client.completeStreamWithRetry
+// timeouts advance to another model candidate; only connection-establishment
+// failures skip sibling models on that provider. Visible stream timeouts are
+// handled by the caller's same-key retry path. client.completeStreamWithRetry
 // may still treat some errors as key-retriable even when isRetriable is false
 // (currently 401/403).
 
@@ -844,9 +842,9 @@ func isRetriable(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	// Timeouts do not rotate keys through this generic retriable path. Higher-level
-	// retry routing skips the provider for pre-visible timeouts and retries the
-	// same key after visible stream interruptions.
+	// Timeouts do not rotate keys through this generic retriable path. Invisible
+	// timeouts advance to another model target; only connection-establishment
+	// failures suppress sibling targets on the provider.
 	if isTimeoutLikeError(err) {
 		return false
 	}
