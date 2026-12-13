@@ -129,17 +129,15 @@ providers:
     type: responses
     api_url: https://api.openai.com/v1/responses
     models:
-      gpt-5.6-sol:
+      gpt-6.3-astra:
         catalog: false
         limit:
           context: 1050000
+          input: 922000
           output: 128000
         reasoning:
           summary: auto
         variants:
-          none:
-            reasoning:
-              effort: none
           low:
             reasoning:
               effort: low
@@ -156,11 +154,11 @@ providers:
             reasoning:
               effort: max
         modalities:
-          input: [text, image, pdf]
+          input: [text, image, audio, pdf]
 
 model_pools:
   default:
-    - openai/gpt-5.6-sol@xhigh
+    - openai/gpt-6.3-astra@xhigh
 ```
 
 Pair this provider with an API key in `~/.config/chord/auth.yaml`:
@@ -172,23 +170,27 @@ openai:
 
 - Chord sends the system prompt as the first `input` item — a developer message whose id is derived from the session and the text, so retries and resumed sessions rebuild the same cached prefix — instead of a top-level `instructions` field. GPT-6.2 and later models do not prompt-cache the top-level field, so this keeps the system prompt out of every step's uncached input.
 - `gpt-5.6-terra` and `gpt-5.6-luna` are wired the same way; keep the `models` key and the `model_pools` ref on the same model ID.
-- This snippet targets the **official OpenAI API**, so it declares the full
-  `1050000` window with no `input`: Chord then derives the usable input budget
-  as `context` minus the planned output budget
-  (`1050000 − min(64000, 128000) = 986000`). A declared independent
-  `input` limit still takes priority. Above 272K is a pricing threshold here, not an input cap, so
-  do not add `input: 272000`.
+- This snippet targets the **official OpenAI API**. GPT-6.3 Astra has a
+  `1050000` context window, a separate `922000` input cap, and `128000` output
+  capacity. Chord uses the declared input cap instead of deriving a larger
+  budget from the context window. The 272K boundary is a pricing threshold,
+  not an input cap.
 - The catalog's GPT-5.6 / 6 / 6.1 Codex bindings use a `1050000` total window
   and `128000` output capacity, without a separate input cap. GPT-6.2 adds a
   `922000` input cap. Chord derives input budgets without a declared cap in the
   same way (see [OpenAI Codex preset](#openai-codex-preset) below).
-- Supported API reasoning efforts are `none`, `low`, `medium`, `high`, `xhigh`, and `max`; select a configured variant with a ref such as `openai/gpt-5.6-sol@xhigh`.
-- When reasoning is active, Responses defaults `reasoning.summary` to `auto`; set it to `none` to opt out explicitly. Chord does not currently expose GPT-5.6 `reasoning.mode: pro`.
+- GPT-6.3 Astra supports API reasoning efforts `low`, `medium`, `high`,
+  `xhigh`, and `max`; select a configured variant with a ref such as
+  `openai/gpt-6.3-astra@xhigh`.
+- When reasoning is active, Responses defaults `reasoning.summary` to `auto`;
+  set it to `none` to opt out explicitly.
 - `preset: codex` providers can also use `max` when the selected model/backend supports it. Whether a given effort level is accepted is model/provider-specific.
 
-Limits and reasoning values were checked against the current Codex model
-catalog and OpenAI's [GPT-5.6 model guidance](https://developers.openai.com/api/docs/guides/latest-model). Actual relay allocations may be smaller and should
-follow the gateway's published model catalog.
+GPT-6.3 Astra's limits and reasoning efforts were checked against its
+[OpenAI API model documentation](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+The Codex bindings below were checked against the current Codex model catalog.
+Actual relay allocations may be smaller and should follow the gateway's
+published model catalog.
 
 Read model limits in this order:
 

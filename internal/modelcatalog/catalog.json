@@ -1,8 +1,8 @@
 {
-  "version": "2026-12-04.1",
+  "version": "2026-12-12.1",
   "source": {
     "repository": "https://github.com/keakon/chord-models",
-    "revision": "v2026-12-04.1"
+    "revision": "v2026-12-12.1"
   },
   "endpoints": [
     {
@@ -3148,6 +3148,97 @@
           {
             "url": "https://developers.openai.com/api/docs/pricing",
             "checked": "2026-11-18"
+          }
+        ]
+      }
+    },
+    {
+      "id": "openai/gpt-6.3-astra",
+      "released": "2026-12-11",
+      "coding_sources": [
+        {
+          "url": "https://openai.com/index/introducing-gpt-6-3-astra/",
+          "checked": "2026-12-12"
+        }
+      ],
+      "connection": {
+        "request_url": "https://api.openai.com/v1/responses",
+        "wire_model_id": "gpt-6.3-astra",
+        "env_var": "OPENAI_API_KEY",
+        "sources": [
+          {
+            "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+            "checked": "2026-12-12"
+          },
+          {
+            "url": "https://developers.openai.com/api/docs/guides/file-inputs",
+            "checked": "2026-12-12"
+          }
+        ]
+      },
+      "context": 1050000,
+      "input": 922000,
+      "output": 128000,
+      "input_modalities": [
+        "text",
+        "image",
+        "audio",
+        "pdf"
+      ],
+      "reasoning_options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 8,
+        "output_per_million": 40,
+        "currency": "USD",
+        "checked": "2026-12-12",
+        "source": {
+          "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "checked": "2026-12-12"
+        },
+        "notes": "Standard USD API rates for uncached text/audio input and text output up to 272K input tokens. Cached input is $0.40/MTok; cache writes are $10/MTok (30-minute) and $20/MTok (12-hour). Above 272K, the entire request uses 2x input and cache rates and 1.5x output rates: $16 input, $0.80 cached input, $60 output, and $20/$40 cache writes (30-minute/12-hour). Batch costs 50% of Standard; Fast costs 2x; Ultrafast is not supported. Eligible background completion windows are 30% below Standard for 2 hours and 40% below for 8 hours. Regional processing and FedRAMP each add 10% for models released on or after March 5, 2026; for GPT-6.3 Astra the total premium is 10% when both apply. Audio understanding is billed at input token rates (20 input tokens per second, 1,200 per minute, including the 2x audio multiplier). These are not Codex subscription rates."
+      },
+      "sources": [
+        {
+          "url": "https://openai.com/news/",
+          "checked": "2026-12-12"
+        },
+        {
+          "url": "https://openai.com/index/introducing-gpt-6-3-astra/",
+          "checked": "2026-12-12"
+        },
+        {
+          "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "checked": "2026-12-12"
+        },
+        {
+          "url": "https://developers.openai.com/api/docs/pricing",
+          "checked": "2026-12-12"
+        },
+        {
+          "url": "https://developers.openai.com/api/docs/guides/file-inputs",
+          "checked": "2026-12-12"
+        }
+      ],
+      "config_profile": {
+        "compaction": {
+          "threshold": 0.25,
+          "reminder": 0.2,
+          "notes": "Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse."
+        },
+        "sources": [
+          {
+            "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+            "checked": "2026-12-12"
+          },
+          {
+            "url": "https://developers.openai.com/api/docs/pricing",
+            "checked": "2026-12-12"
           }
         ]
       }

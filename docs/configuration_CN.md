@@ -124,17 +124,15 @@ providers:
     type: responses
     api_url: https://api.openai.com/v1/responses
     models:
-      gpt-5.6-sol:
+      gpt-6.3-astra:
         catalog: false
         limit:
           context: 1050000
+          input: 922000
           output: 128000
         reasoning:
           summary: auto
         variants:
-          none:
-            reasoning:
-              effort: none
           low:
             reasoning:
               effort: low
@@ -151,11 +149,11 @@ providers:
             reasoning:
               effort: max
         modalities:
-          input: [text, image, pdf]
+          input: [text, image, audio, pdf]
 
 model_pools:
   default:
-    - openai/gpt-5.6-sol@xhigh
+    - openai/gpt-6.3-astra@xhigh
 ```
 
 还需要在 `~/.config/chord/auth.yaml` 中为这个 provider 配置 API key：
@@ -167,21 +165,21 @@ openai:
 
 - Chord 把系统提示作为 `input` 的首项发送 —— 一条 developer 消息，id 由会话与指令文本推导，重试和 resume 重建出同一段可缓存前缀 —— 不使用顶层 `instructions` 字段。GPT-6.2 及之后的模型不缓存顶层字段，这样系统提示不会在每一步都按未缓存输入重复计费。
 - `gpt-5.6-terra` 和 `gpt-5.6-luna` 的配法相同；`models` 的 key 与 `model_pools` 的 ref 要用同一个模型 ID。
-- 这份片段面向**官方 OpenAI API**，因此直接声明 `1050000` 全窗口且不写
-  `input`：Chord 按 `context` 减去实际请求输出预算推导可用输入预算
-  （此处为 `1050000 - min(64000, 128000) = 986000`）。独立声明的 `input`
-  上限仍然优先。这里超过 272K 是计价阈值，不是输入上限，因此**不要**
-  再补 `input: 272000`。
+- 这份片段面向**官方 OpenAI API**。GPT-6.3 Astra 的上下文窗口为
+  `1050000`，独立输入上限为 `922000`，最大输出为 `128000`。Chord
+  使用显式输入上限，不会按上下文窗口推导出更大的输入预算。272K 是
+  计价阈值，不是输入上限。
 - 目录中的 GPT-5.6 / 6 / 6.1 Codex 绑定使用 `1050000` 总窗口和 `128000` 最大输出，
   不另设独立输入上限；GPT-6.2 另有 `922000` 输入上限。未声明输入上限时，Chord 同样按输出预算推导可用输入
   （见下方 [OpenAI Codex preset](#openai-codex-preset)）。
-- API 支持的 reasoning effort 为 `none`、`low`、`medium`、`high`、`xhigh`、`max`；可用 `openai/gpt-5.6-sol@xhigh` 这样的 ref 选择已配置 variant。
-- Responses 在启用 reasoning 时默认使用 `reasoning.summary: auto`；如需明确关闭，请配置为 `none`。Chord 当前尚未暴露 GPT-5.6 的 `reasoning.mode: pro`。
+- GPT-6.3 Astra 支持的 API reasoning effort 为 `low`、`medium`、`high`、
+  `xhigh` 和 `max`；可用 `openai/gpt-6.3-astra@xhigh` 这样的 ref 选择已配置 variant。
+- Responses 在启用 reasoning 时默认使用 `reasoning.summary: auto`；如需明确关闭，请配置为 `none`。
 - `preset: codex` provider 也可以使用 `max`；是否接受该 effort 由具体模型 / 后端决定。
 
-模型限制和 reasoning 取值已根据当前 Codex 模型目录及 OpenAI 的
-[GPT-5.6 配置指南](https://developers.openai.com/api/docs/guides/latest-model)核对。
-中转的实际配额可能更小，应以上游公布的模型目录为准。
+GPT-6.3 Astra 的模型限制和 reasoning 档位已根据其
+[OpenAI API 模型文档](https://developers.openai.com/api/docs/models/gpt-6.3-astra)核对。
+下方 Codex 绑定则根据当前 Codex 模型目录核对。中转的实际配额可能更小，应以上游公布的模型目录为准。
 
 按这个顺序理解模型限制：
 
