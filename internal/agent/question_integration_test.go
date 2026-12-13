@@ -58,7 +58,11 @@ func testQuestionAsyncAnswer(t *testing.T, inFlight bool) {
 		if err := a.Shutdown(5 * time.Second); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
-		<-runDone
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Error("agent did not exit after shutdown")
+		}
 	}()
 	a.SendUserMessage("Do independent work and request one decision")
 	deadline := time.After(10 * time.Second)
@@ -126,12 +130,6 @@ func testQuestionAsyncAnswer(t *testing.T, inFlight bool) {
 		if len(options) != 2 || options[0] != "Yes" || options[1] != "No" {
 			t.Fatalf("park payload options = %#v, want the created options", question["options"])
 		}
-		if !a.parkForRequiredQuestions() {
-			t.Fatal("repeat park did not report the required question")
-		}
-		if repeated := hooks.snapshot(hook.OnWaitQuestion); len(repeated) != 1 {
-			t.Fatalf("on_wait_question envelopes after repeat park=%d, want 1", len(repeated))
-		}
 	}
 	receipt, err := a.ApplyQuestionOperation(ctx, QuestionOperation{Operation: QuestionOpAnswer, OperationID: "answer-1", QuestionID: id, Answers: []string{"no"}})
 	if err != nil || !receipt.Accepted {
@@ -160,9 +158,6 @@ func testQuestionAsyncAnswer(t *testing.T, inFlight bool) {
 		}
 	}
 	if !inFlight {
-		if a.parkForRequiredQuestions() {
-			t.Fatal("parked again without a required question")
-		}
 		if remaining := hooks.snapshot(hook.OnWaitQuestion); len(remaining) != 1 {
 			t.Fatalf("on_wait_question envelopes after the question was decided=%d, want 1", len(remaining))
 		}

@@ -437,6 +437,31 @@ func testQuestionTool() *tools.QuestionTool {
 	})
 }
 
+func TestQuestionParkFiresWaitHookOnlyOnEntry(t *testing.T) {
+	t.Parallel()
+	a := newQuestionTestAgent(t)
+	hooks := &synchronizedTaskHookRecorder{}
+	a.hookEngine = hooks
+	created := createTestQuestions(t, a, questionItems("Choice"), false)
+	answer := QuestionOperation{Operation: QuestionOpAnswer, QuestionID: created.Result.QuestionIDs[0], Answers: []string{"no"}}
+	if receipt := applyTestQuestion(t, a, answer, time.Now()); !receipt.Accepted {
+		t.Fatalf("answer rejected: %+v", receipt)
+	}
+	if a.parkForRequiredQuestions() || len(hooks.snapshot(hook.OnWaitQuestion)) != 0 {
+		t.Fatal("an answered question triggered a wait")
+	}
+
+	createTestQuestions(t, a, questionItems("Next choice"), false)
+	for i := range 2 {
+		if !a.parkForRequiredQuestions() {
+			t.Fatalf("park %d did not report the required question", i+1)
+		}
+		if got := len(hooks.snapshot(hook.OnWaitQuestion)); got != 1 {
+			t.Fatalf("on_wait_question envelopes after park %d = %d, want 1", i+1, got)
+		}
+	}
+}
+
 func TestQuestionWaitFiresWaitQuestionHook(t *testing.T) {
 	a := newQuestionTestAgent(t)
 	hooks := &recordingBackgroundHookManager{}
