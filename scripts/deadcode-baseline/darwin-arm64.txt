@@ -14,6 +14,8 @@ github.com/keakon/chord/internal/logtest.nopWriteCloser.Close
 # tools.ExecuteJobForTest / ResetJobRegistryForTest: test-helper; cross-package job control for tests.
 github.com/keakon/chord/internal/tools.ExecuteJobForTest
 github.com/keakon/chord/internal/tools.ResetJobRegistryForTest
+# test-helper: ResetJobRegistryForTest stops the outbox worker before swapping registries across packages.
+github.com/keakon/chord/internal/tools.JobRegistry.stopOutboxRetrier
 
 # testgit: test-support; shared immutable Git seeds for isolated integration tests.
 github.com/keakon/chord/internal/testgit.NewRepository
