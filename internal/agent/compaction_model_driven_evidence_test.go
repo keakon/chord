@@ -13,6 +13,10 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
+func (a *MainAgent) validateModelDrivenEvidenceRefs(field string, refs []string) error {
+	return a.validateModelDrivenEvidenceRefGroups([]modelDrivenEvidenceRefGroup{{field: field, refs: refs}})
+}
+
 func TestValidateModelDrivenCheckpointKindEvidenceRequirements(t *testing.T) {
 	// Committed checkpoints are authoritative and must anchor to evidence.
 	for _, args := range []tools.CompactContextArgs{

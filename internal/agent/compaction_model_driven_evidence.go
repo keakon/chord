@@ -177,7 +177,7 @@ func evidenceKindSupportsCompletion(kind evidenceKind) bool {
 	}
 }
 
-// validateModelDrivenEvidenceRefs rejects evidence references the runtime
+// validateModelDrivenEvidenceRefGroups rejects evidence references the runtime
 // cannot resolve. Resolution covers the runtime evidence tracker (fresh items
 // derived from live messages) plus the evidence IDs rendered by checkpoint
 // evidence packs that are still in the context: after an apply, a previous
@@ -187,10 +187,6 @@ func evidenceKindSupportsCompletion(kind evidenceKind) bool {
 // from — "evidence_refs" or "claim_evidence[<claim>]" — because the tool folds
 // claim_evidence values into the top-level list, so a rejection must say which
 // field the model has to edit rather than reporting the merged union.
-func (a *MainAgent) validateModelDrivenEvidenceRefs(field string, refs []string) error {
-	return a.validateModelDrivenEvidenceRefGroups([]modelDrivenEvidenceRefGroup{{field: field, refs: refs}})
-}
-
 func (a *MainAgent) validateModelDrivenEvidenceRefGroups(groups []modelDrivenEvidenceRefGroup) error {
 	hasRefs := false
 	for _, group := range groups {
