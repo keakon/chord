@@ -159,10 +159,7 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 		return 1, false, false
 	}
 	defer run.lock.Close()
-	// Keep TMPDIR and GOTMPDIR on the stable shared work root. Go's
-	// testing.TempDir reads GOTMPDIR, and changing it between runs invalidates
-	// cached test results even when TMPDIR stays constant.
-	work := run.work()
+	work := run.work
 	cache, err := buildcache.Open(cacheRoot)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)

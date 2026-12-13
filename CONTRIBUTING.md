@@ -226,7 +226,7 @@ A small disk fails with `no space left on device` while building.
 
 On Unix, managed build and test commands create a
 `chord-test-runs/run-<id>` directory for each command. The runner keeps that
-run's supervision receipts and locks there. It sets `TMPDIR`, `TMP`, `TEMP`,
+run's supervision receipts and locks there. It normally sets `TMPDIR`, `TMP`, `TEMP`,
 and `GOTMPDIR` to the stable shared work root `chord-test-runs/work`, so Go
 test-result caching can reuse unchanged packages. `make test-fast` selects the
 memory-backed test temp tree as the base; the other managed commands, including
@@ -234,8 +234,10 @@ memory-backed test temp tree as the base; the other managed commands, including
 `os.TempDir()` choose the base from the caller's environment (explicit
 `TMPDIR` when set, otherwise the platform default) and never invoke the RAM
 resolver. No command inspects physical media, so that base may itself be
-RAM-backed. The Go build cache stays separate. Concurrent runs share the work root while keeping their own
-run directories. The last run to exit removes the shared work root
+RAM-backed. The Go build cache stays separate.
+
+Concurrent runs normally share the work root while keeping their own run
+directories. The last run to exit removes the shared work root
 when no other run directory remains. A later run recreates it at the same
 path. If the runner is killed, its supervisor attempts to remove the run's
 records as soon as it proves the process group exited and both output streams
@@ -334,9 +336,13 @@ and its inherited output pipes close. This also
 covers test failures, panics, timeouts, and cancellation with Ctrl-C or
 SIGTERM. A separate supervisor continues teardown if the runner is killed.
 Missing evidence or open output pipes leave the run directory in place with
-a diagnostic; the next run skips the work-root sweep but is otherwise free
-to run. A failure to clean up the current command
-makes an otherwise successful command fail.
+a diagnostic. If the runner encounters an error reclaiming a previous run
+at startup, it leaves the shared work root alone and sets all four temporary
+directory variables to `chord-test-runs/run-<id>/work` for the new command.
+The runner can then remove the new command's files with its own run directory
+once cleanup is proven. A busy lock alone leaves concurrent runs on the
+shared path. A failure to clean up the current command makes an otherwise
+successful command fail.
 
 Tests must still use `t.TempDir()` and close resources through `t.Cleanup()`.
 Processes that detach into another session must have their own shutdown
@@ -492,10 +498,10 @@ discover newer releases. Run `make model-catalog-check` at any time, or set
 `make test-fast` does not pass `-count=1`: `go test` caches each package's
 result keyed by content, covering the sources of the package's dependency
 graph, the environment variables the test reads through `os.Getenv`, and the
-files it reads. Because the runner points `TMPDIR` at the same work root on
-every run, unchanged packages report `(cached)` and changed packages are
-invalidated and re-run automatically; on an unchanged tree, `internal/agent`
-drops from ~67s to ~3s.
+files it reads. With a stable `TMPDIR`, unchanged packages report `(cached)`
+and Go reruns changed packages automatically. On an unchanged tree,
+`internal/agent` drops from ~67s to ~3s. When a cleanup error forces a
+per-run work directory, tests that read the temporary path can miss the cache.
 
 To force every selected package to run again, use `make test`, which keeps
 `-count=1`, or `make test-fast GO_TESTFLAGS=-count=1`. A flaky test

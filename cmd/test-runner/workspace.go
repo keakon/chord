@@ -31,11 +31,8 @@ type testRun struct {
 	dir  string
 	id   string
 	lock *os.File
+	work string
 }
-
-// work stays stable for Go's test result cache even when its contents are
-// reclaimed between runs.
-func (r *testRun) work() string { return filepath.Join(filepath.Dir(r.dir), workDirectory) }
 
 func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 	root, err := filepath.Abs(filepath.Join(base, runsDirectory))
@@ -53,7 +50,8 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 		return nil, err
 	}
 	defer registry.Close()
-	if _, _, err := reclaimIdleWork(root, diagnostics); err != nil {
+	result, err := reclaimIdleWork(root, diagnostics)
+	if err != nil {
 		return nil, err
 	}
 	id, err := externalsupervisor.NewRunID()
@@ -69,8 +67,14 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	run := &testRun{dir: dir, id: id, lock: lock}
-	if err := os.Mkdir(run.work(), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	// A failed reap can pin shared scratch indefinitely. Keep new scratch
+	// under this run's cleanup proof until the shared root can be swept.
+	parent := root
+	if result.reapFailed {
+		parent = dir
+	}
+	run := &testRun{dir: dir, id: id, lock: lock, work: filepath.Join(parent, workDirectory)}
+	if err := os.Mkdir(run.work, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		_ = lock.Close()
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("create test work directory: %w", err)
@@ -98,12 +102,12 @@ func reclaimExistingWork(base string, stdout, diagnostics io.Writer) error {
 		return err
 	}
 	defer registry.Close()
-	reaped, retained, err := reclaimIdleWork(root, diagnostics)
+	result, err := reclaimIdleWork(root, diagnostics)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "test-runner: reclaimed %d completed run(s) under %s\n", reaped, root)
-	if retained {
+	fmt.Fprintf(stdout, "test-runner: reclaimed %d completed run(s) under %s\n", result.reaped, root)
+	if result.retained {
 		fmt.Fprintln(stdout, "test-runner: shared test work retained because some runs are active or could not be reclaimed")
 	} else {
 		fmt.Fprintln(stdout, "test-runner: shared test work is clear")
@@ -111,13 +115,10 @@ func reclaimExistingWork(base string, stdout, diagnostics io.Writer) error {
 	return nil
 }
 
-func reclaimIdleWork(root string, diagnostics io.Writer) (reaped int, retained bool, err error) {
-	reaped, err = reapRuns(root, diagnostics)
-	if err != nil {
-		return reaped, false, err
-	}
-	retained, err = sweepWorkRoot(root)
-	return reaped, retained, err
+type reclamation struct {
+	reaped     int
+	retained   bool
+	reapFailed bool
 }
 
 // sweepWorkRoot reclaims the shared work root when no run directory survives:
@@ -141,12 +142,12 @@ func sweepWorkRoot(root string) (retained bool, err error) {
 	return false, nil
 }
 
-func reapRuns(root string, diagnostics io.Writer) (int, error) {
+func reclaimIdleWork(root string, diagnostics io.Writer) (reclamation, error) {
+	var result reclamation
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return 0, fmt.Errorf("read test runs: %w", err)
+		return result, fmt.Errorf("read test runs: %w", err)
 	}
-	reaped := 0
 	for _, entry := range entries {
 		id := strings.TrimPrefix(entry.Name(), "run-")
 		if !strings.HasPrefix(entry.Name(), "run-") || !externalsupervisor.ValidRunID(id) {
@@ -154,12 +155,14 @@ func reapRuns(root string, diagnostics io.Writer) (int, error) {
 		}
 		run := testRun{dir: filepath.Join(root, entry.Name()), id: id}
 		if removed, err := run.reap(); err != nil {
+			result.reapFailed = true
 			fmt.Fprintf(diagnostics, retainedRunDiagnostic, run.dir, err)
 		} else if removed {
-			reaped++
+			result.reaped++
 		}
 	}
-	return reaped, nil
+	result.retained, err = sweepWorkRoot(root)
+	return result, err
 }
 
 // reap requires the workspace registry lock. An unlocked run alone does not

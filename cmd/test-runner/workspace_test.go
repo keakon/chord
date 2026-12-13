@@ -101,10 +101,10 @@ func TestWorkRootStableAcrossRunsAndShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.lock.Close()
-	if first.work() != second.work() {
-		t.Fatalf("work root changed between concurrent runs: %s vs %s", first.work(), second.work())
+	if first.work != second.work {
+		t.Fatalf("work root changed between concurrent runs: %s vs %s", first.work, second.work)
 	}
-	payload := filepath.Join(first.work(), "payload")
+	payload := filepath.Join(first.work, "payload")
 	if err := os.WriteFile(payload, []byte("sample"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestWorkRootStableAcrossRunsAndShared(t *testing.T) {
 	if err := second.remove(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(second.work()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(second.work); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("work root not reclaimed after last run: %v", err)
 	}
 }
@@ -227,7 +227,7 @@ func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
 	if _, err := os.Stat(complete.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("completed run was not reclaimed: %v", err)
 	}
-	for _, path := range []string{filepath.Join(active.dir, "scratch"), filepath.Join(unknown.dir, "scratch"), active.work(), unrelated} {
+	for _, path := range []string{filepath.Join(active.dir, "scratch"), filepath.Join(unknown.dir, "scratch"), active.work, unrelated} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("reclamation touched %s: %v", path, err)
 		}
@@ -244,7 +244,7 @@ func TestSweepSkippedWhileUnprovenRunRemains(t *testing.T) {
 	if err := stale.lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	leftover := filepath.Join(stale.work(), "leftover")
+	leftover := filepath.Join(stale.work, "leftover")
 	if err := os.MkdirAll(leftover, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -253,14 +253,20 @@ func TestSweepSkippedWhileUnprovenRunRemains(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.lock.Close()
-	if next.work() != stale.work() {
-		t.Fatalf("work root changed while a run remained: %s vs %s", stale.work(), next.work())
+	if next.work != filepath.Join(next.dir, workDirectory) {
+		t.Fatalf("new work %s is not isolated under %s", next.work, next.dir)
+	}
+	if err := os.WriteFile(filepath.Join(next.work, "payload"), []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(leftover); err != nil {
 		t.Fatalf("sweep ran while an unproven run remained: %v", err)
 	}
 	if err := next.remove(); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(next.work); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private work survived cleanup: %v", err)
 	}
 	if _, err := os.Stat(leftover); err != nil {
 		t.Fatalf("exit swept work while an unproven run remained: %v", err)

@@ -195,9 +195,9 @@ func TestManagedEnvironmentKeepsTestFastTempStable(t *testing.T) {
 	defer second.lock.Close()
 	cache := filepath.Join(base, "cache")
 	for _, key := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
-		want := first.work()
+		want := first.work
 		for _, run := range []*testRun{first, second} {
-			env := testEnvironment(run.work(), cache)
+			env := testEnvironment(run.work, cache)
 			var got string
 			for _, entry := range env {
 				if value, ok := strings.CutPrefix(entry, key+"="); ok {
@@ -1298,6 +1298,9 @@ func TestMissingReceiptRunRetainedAcrossCommandResults(t *testing.T) {
 			assertRetainedPreviousRun(t, output.String(), stale.dir, "read process cleanup receipt")
 			if _, err := os.Stat(stale.dir); err != nil {
 				t.Fatalf("missing-receipt run removed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(stale.work, "payload")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("new command left its payload in the retained workspace: %v", err)
 			}
 			// The current command kept its own cleanup rules: only the stale
 			// run directory and the shared work root remain beside the
