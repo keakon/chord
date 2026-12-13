@@ -355,10 +355,9 @@ func IsAllAttemptedCandidatesContextLengthExceeded(err error) bool {
 }
 
 // IsUpstreamStreamFailure reports whether err is a provider SSE error event
-// that explicitly identifies an upstream/gateway-side stream interruption (such as
-// "Upstream response stream was interrupted"). Surface it as an upstream-side
-// outage; retrying the same key or probing replay compatibility cannot fix it,
-// retry later or switch models instead.
+// whose structured error fields identify an upstream/gateway-side interruption.
+// Skip same-round key rotation and replay-compatibility probes, then retry
+// on a later round so the upstream has time to recover.
 
 func IsUpstreamStreamFailure(err error) bool {
 	apiErr, ok := errors.AsType[*APIError](err)
@@ -452,7 +451,7 @@ func isAmbiguousReplayRecoveryCandidate(err error, provider *ProviderConfig, rep
 	if apiErr.StatusCode == 400 && hasResponsesClientContractSignal(apiErr) {
 		return false
 	}
-	if hasServerRequestShapeRejection(apiErr) || hasTransientProviderCapacitySignal(apiErr) {
+	if isRequestOrParamError(apiErr) || hasStructuredTransientProviderCapacitySignal(apiErr) {
 		return false
 	}
 	if hasUpstreamFailureSignal(apiErr) {
@@ -461,69 +460,34 @@ func isAmbiguousReplayRecoveryCandidate(err error, provider *ProviderConfig, rep
 	if isReasoningReplayRejection(apiErr) || classifyContextLengthExceeded(apiErr) {
 		return false
 	}
-	// A terminal structural 400 (invalid assistant message, invalid tool
-	// schema, thinking-mode flags) describes a defect of the request itself,
-	// which a degraded replay cannot repair. That holds on every transport, so
-	// it is decided before the stream-event branch: an error delivered inside
-	// the stream carries no status code but the same verdict.
-	if hasTerminalStructural400Signal(apiErr) {
-		return false
-	}
 	if apiErr.isStreamEvent() {
 		return true
 	}
 	trusted := provider != nil && providerTrustsHTTP400(provider)
 	if trusted {
-		// Official gateways are the source of truth for a structured 400:
-		// the failure is explained by the provider's own code/type/param or
-		// terminal message fields, so a replay probe would only add a wasted
-		// attempt.
+		// Official gateways are the source of truth for structured 400 fields,
+		// so a replay probe would only add a wasted attempt.
 		return false
 	}
-	// Compatible relays generate their own 400 wrappers, so an explicit
-	// request/param wrapper (code/type/param, missing or unsupported
-	// parameter) does not prove the request shape is wrong: it often masks an
-	// upstream trajectory-replay rejection — for example an encrypted
-	// reasoning item that cannot be replayed outside the degraded context
-	// that produced it. Allow the request-local probe then so a
-	// poisoned reasoning/trajectory item still recovers instead of failing
-	// the whole turn. Terminal structural 400s were already ruled out above.
+	// A bare relay 400 may mask an upstream replay rejection.
 	return apiErr.StatusCode == 400 && provider != nil
 }
 
-// hasUpstreamFailureSignal reports whether a provider SSE error event
-// explicitly identifies an upstream/gateway-side failure (as opposed to a
-// request-shape or per-key problem). These are deterministic: the upstream
-// already exhausted its own retries before emitting the event, so same-key
-// retries or replay-compat probes keep failing identically. Only SSE
-// stream events (Origin APIErrorOriginSSEEvent) are matched — WebSocket
-// events keep their own classification (Codex status-less WS errors stay
-// retryable), and HTTP statuses (which may also mention "upstream") keep
-// their ordinary status-driven classification, so a parameter-scoped
-// message such as "HTTP 400 - upstream failed" is never an upstream
-// outage.
+// hasUpstreamFailureSignal reports whether a provider SSE error event has a
+// structured code or type identifying an upstream failure.
 
 func hasUpstreamFailureSignal(apiErr *APIError) bool {
 	if apiErr == nil || apiErr.Origin != APIErrorOriginSSEEvent {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(apiErr.Code)) {
-	case "upstream_connection_error", "upstream_failed", "upstream_error":
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(apiErr.Message)) {
-	case "upstream", "upstream failed", "upstream error", "upstream connection error",
-		"upstream stream was interrupted", "upstream response stream was interrupted":
-		return true
-	}
-	return false
+	return apiErrorSignalEquals(apiErr, "upstream_connection_error", "upstream_failed", "upstream_error")
 }
 
-func hasTransientProviderCapacitySignal(apiErr *APIError) bool {
+func hasStructuredTransientProviderCapacitySignal(apiErr *APIError) bool {
 	if apiErr == nil {
 		return false
 	}
-	if apiErrorSignalContains(apiErr,
+	return apiErrorSignalContains(apiErr,
 		"overloaded",
 		"temporarily_unavailable",
 		"server_busy",
@@ -532,20 +496,6 @@ func hasTransientProviderCapacitySignal(apiErr *APIError) bool {
 		"too_many_requests",
 		"rate_limit",
 		"resource_exhausted",
-	) {
-		return true
-	}
-	return apiErrMessageContainsAny(apiErr,
-		"overloaded",
-		"try again later",
-		"temporarily unavailable",
-		"server busy",
-		"service unavailable",
-		"concurrency limit",
-		"too many concurrent requests",
-		"too many requests",
-		"rate limit",
-		"resource exhausted",
 	)
 }
 
@@ -741,7 +691,7 @@ func isInterruptedStreamError(err error) bool {
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		// Only in-band stream error events describe an interruption; HTTP
 		// status failures and explicit request defects are not resumable.
-		return apiErr.isStreamEvent() && !hasServerRequestShapeRejection(apiErr)
+		return apiErr.isStreamEvent() && !isRequestOrParamError(apiErr)
 	}
 	if _, ok := errors.AsType[*ChunkTimeoutError](err); ok {
 		return true
@@ -870,23 +820,6 @@ func isRetriable(err error) bool {
 		return false
 	}
 
-	// HTTP server failures normally describe a transient upstream condition
-	// even when a compatible gateway reuses an invalid_request_error type or
-	// code in the response body. A specific structured request-shape signal
-	// takes precedence over generic capacity wording: rotating credentials
-	// cannot repair the request.
-	if apiErr.StatusCode >= 500 && apiErr.StatusCode < 600 {
-		if hasServerRequestShapeRejection(apiErr) || hasStrongRequestShapeTextSignal(apiErr) {
-			return false
-		}
-		if apiErrorSignalContains(apiErr, "invalid_request") &&
-			!hasTransientProviderCapacitySignal(apiErr) &&
-			!apiErrMessageContainsAny(apiErr, "try again later", "temporarily", "capacity", "overload", "busy") {
-			return false
-		}
-		return true
-	}
-
 	// 401/403 are always per-key; try next key regardless of message (e.g. "plan not supported").
 	switch apiErr.StatusCode {
 	case 401:
@@ -912,42 +845,27 @@ func isRetriable(err error) bool {
 	switch apiErr.StatusCode {
 	case 402, 429, 529:
 		return true // Payment/quota exhausted / Rate limited / Overloaded → retry (respect Retry-After)
+	case 404, 405, 410, 413, 414, 415:
+		return false // Target or request cannot be repaired by trying another key.
 	default:
-		return false // 4xx etc. are not retriable
+		return true // Unclassified provider responses remain retryable.
 	}
-}
-
-// isConcurrentRequestLimit429 reports whether err is a 429 caused by provider-
-// side request concurrency limits rather than an explicit quota/reset window.
-// These errors are transient capacity gates and should continue round retries
-// beyond the ordinary default-attempt cap.
-func isConcurrentRequestLimit429(err error) bool {
-	apiErr, ok := errors.AsType[*APIError](err)
-	if !ok || apiErr == nil || apiErr.StatusCode != 429 {
-		return false
-	}
-	return apiErrMessageContainsAny(apiErr, "too many concurrent requests", "concurrent requests for this model") ||
-		apiErrMessageContains(apiErr, "concurrent", "requests", "model")
 }
 
 // isRequestOrParamError reports request/parameter failures that are not useful
 // to retry with another key. For non-official/compatible APIs, HTTP 400 is not
-// trusted as a request-shape signal by itself because many gateways collapse
-// upstream overload/rate-limit/provider failures into 400. Therefore a 400 only
-// classifies here when there is an explicit request/parameter signal in the
-// structured code/type fields or in a small set of strong free-text markers.
-// Official APIs keep their stricter "400 is terminal" behavior in the caller's
-// provider-aware checks. For non-400 statuses, only explicit structured
-// request/parameter code/type signals classify; request-shaped free text alone
-// stays retriable.
+// trusted as a request-shape signal by itself because compatible gateways can
+// use it for provider failures. A 400 only classifies here when structured
+// code/type/param fields identify a request defect. Official APIs keep their
+// stricter "400 is terminal" behavior in the caller's provider-aware checks.
 func isRequestOrParamError(apiErr *APIError) bool {
 	if apiErr == nil {
 		return false
 	}
-	if apiErr.StatusCode == 400 {
+	if apiErr.StatusCode == 400 || apiErr.StatusCode == 422 {
 		return hasExplicitRequestOrParamSignal(apiErr)
 	}
-	return apiErrorSignalContains(apiErr, "invalid_request") || hasStructuredRequestShapeSignal(apiErr)
+	return hasStructuredRequestShapeSignal(apiErr)
 }
 
 func isStructuredHTTPRequestError(apiErr *APIError) bool {
@@ -957,38 +875,33 @@ func isStructuredHTTPRequestError(apiErr *APIError) bool {
 	if apiErr.StatusCode != 0 && (apiErr.StatusCode < 200 || apiErr.StatusCode >= 300) {
 		return false
 	}
-	if hasTransientProviderCapacitySignal(apiErr) ||
-		apiErrMessageContainsAny(apiErr, "try again later", "temporarily", "capacity", "overload", "busy") {
-		return false
-	}
 	return isRequestOrParamError(apiErr)
 }
 
 func hasStructuredRequestShapeSignal(apiErr *APIError) bool {
-	return apiErrorSignalContains(apiErr,
+	// Upstream stream failures can name a field for context. Prefer the
+	// reported error code or type when present.
+	if apiErr.StatusCode == 0 && apiErr.isStreamEvent() && strings.TrimSpace(apiErr.Param) != "" &&
+		len(apiErrorStructuredSignals(apiErr)) == 0 {
+		return true
+	}
+	if apiErrorSignalEquals(apiErr,
 		"invalid_parameter",
 		"invalid_argument",
+		"unknown_parameter",
+		"invalid_value",
 		"missing_required_parameter",
+		"unsupported_parameter",
 		invalidResponsesRequestCode,
-	)
+	) {
+		return true
+	}
+	return (apiErr.StatusCode == 0 || apiErr.StatusCode >= 200 && apiErr.StatusCode < 300) &&
+		apiErrorSignalEquals(apiErr, "invalid_request", "invalid_request_error")
 }
 
 func hasServerRequestShapeRejection(apiErr *APIError) bool {
-	return apiErr.StatusCode >= 500 && apiErr.StatusCode < 600 && hasStructuredRequestShapeSignal(apiErr)
-}
-
-func hasStrongRequestShapeTextSignal(apiErr *APIError) bool {
-	return apiErrMessageContainsAny(apiErr,
-		"missing required parameter",
-		"unsupported parameter",
-		"unknown field",
-		"invalid parameter",
-		"invalid argument",
-		// Strict Gemini backends reject malformed tool declarations before generation.
-		"property is not defined",
-		"only allowed for object type",
-		"schema didn't specify the schema type field",
-	)
+	return apiErr.StatusCode >= 500 && apiErr.StatusCode < 600 && isRequestOrParamError(apiErr)
 }
 
 func hasExplicitRequestOrParamSignal(apiErr *APIError) bool {
@@ -1000,42 +913,17 @@ func hasExplicitRequestOrParamSignal(apiErr *APIError) bool {
 		isCodexWSChainStateMismatch(apiErr) {
 		return false
 	}
-	if apiErrorSignalContains(apiErr, "invalid_request") ||
+	if apiErrorSignalEquals(apiErr, "invalid_request") ||
+		((apiErr.StatusCode == 400 || apiErr.StatusCode == 422) && apiErrorSignalEquals(apiErr, "invalid_request_error")) ||
 		hasStructuredRequestShapeSignal(apiErr) ||
-		apiErrMessageContainsAny(apiErr, invalidCodexRequestMessage) ||
-		hasStrongRequestShapeTextSignal(apiErr) {
+		((apiErr.StatusCode == 400 || apiErr.StatusCode == 422) && strings.TrimSpace(apiErr.Param) != "") {
 		return true
 	}
 	return false
 }
 
 func hasTerminalNonRetriable400Signal(apiErr *APIError) bool {
-	if hasExplicitRequestOrParamSignal(apiErr) {
-		return true
-	}
-	return hasTerminalStructural400Signal(apiErr)
-}
-
-// hasTerminalStructural400Signal reports a 400 that describes a defect of the
-// request itself that a degraded replay cannot repair: an invalid assistant
-// message or tool schema, or a thinking-mode flag requirement. Unlike the
-// explicit request/param wrapper (which a relay generates itself), these
-// describe the transcript or conversion, so they stay terminal even on
-// compatible relays — replaying without reasoning items cannot fix a
-// genuinely malformed request.
-func hasTerminalStructural400Signal(apiErr *APIError) bool {
-	if apiErr == nil {
-		return false
-	}
-	return apiErrMessageContainsAny(apiErr,
-		"invalid assistant message",
-		"invalid tool schema",
-		"reasoning_content",
-		"reasoning_text",
-		"content[].thinking",
-		"must be set to true",
-		"must be set to false",
-	)
+	return hasExplicitRequestOrParamSignal(apiErr)
 }
 
 // isTerminalModelPoolFailureForProvider reports errors that should stop after
@@ -1050,7 +938,7 @@ func hasTerminalStructural400Signal(apiErr *APIError) bool {
 // failures to 400. A 5xx needs an explicit request-shape code or type to
 // stop the pool; generic gateway wrappers can still describe transient failures.
 //
-// 404/405/410/414/415 exhaust the affected target regardless of provider:
+// 404/405/410/413/414/415 exhaust the affected target regardless of provider:
 // they are endpoint failures, not a reason to stop retrying other targets. 422
 // follows the 400 discipline (official/trusted or explicit terminal signal):
 // request-shape validation is deterministic, but aggregating gateways have
@@ -1062,6 +950,9 @@ func isTerminalModelPoolFailureForProvider(provider *ProviderConfig, err error) 
 	if _, ok := errors.AsType[*ReplayEvidenceEchoError](err); ok {
 		return true
 	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
 	if IsContextLengthExceeded(err) {
 		return true
 	}
@@ -1069,15 +960,14 @@ func isTerminalModelPoolFailureForProvider(provider *ProviderConfig, err error) 
 	if !ok || apiErr == nil {
 		return false
 	}
-	if isStructuredHTTPRequestError(apiErr) {
-		return true
-	}
 	switch apiErr.StatusCode {
-	case 404, 405, 410, 414, 415:
+	case 401, 402, 403, 429:
+		return false
+	case 404, 405, 410, 413, 414, 415:
 		return true
 	case 400, 422:
 		return providerTrustsHTTP400(provider) || hasTerminalNonRetriable400Signal(apiErr)
 	default:
-		return hasServerRequestShapeRejection(apiErr)
+		return isRequestOrParamError(apiErr)
 	}
 }

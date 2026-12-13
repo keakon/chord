@@ -202,9 +202,7 @@ func TestProduceCompactionDraftRefsCoverUnfilteredPrefix(t *testing.T) {
 	}, []string{"test-key"})
 	provider := &countingCompactionProvider{response: &message.Response{Content: validCompactionSummaryForTest("history-1.md")}}
 	client := llm.NewClient(providerCfg, provider, "compact-model", 2048, "")
-	a.SetModelSwitchFactory(func(providerModel string, _ []string, _ string) (*llm.Client, string, int, error) {
-		return client, "compact-model", 16384, nil
-	})
+	a.llmClient = client
 
 	questionFact := json.RawMessage(`{"transaction_id":"txn-local"}`)
 	a.ctxMgr.RestoreMessages([]message.Message{

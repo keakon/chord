@@ -22,11 +22,6 @@ import (
 // Users can override this cap via max_output_tokens in config.
 const DefaultOutputTokenMax = 64000
 
-// DefaultStreamRetryRounds is retained for explicit bounded retry calls in
-// tests/internal helpers. The public streaming path now defaults to infinite
-// round retries, with generated round backoff still capped at 1 minute.
-const DefaultStreamRetryRounds = 3
-
 // FallbackModel describes an entry in the ordered model pool used by the
 // client. Requests start from the current sticky cursor and only advance to the
 // next entry when the current entry fails.
@@ -51,7 +46,7 @@ type Client struct {
 	modelID                string
 	maxTokens              int
 	outputTokenMax         int // global output token cap (Layer 1); 0 means use DefaultOutputTokenMax
-	streamRetryRounds      int // hard cap on public CompleteStream retry rounds; 0 means retry until success/cancel
+	streamRetryRounds      int // explicit hard cap for callers that manage bounded retry policy; 0 means unlimited
 	terminalAPIStatusCodes map[int]struct{}
 	tuning                 RequestTuning
 	nextTuning             *RequestTuning
@@ -762,9 +757,9 @@ func (c *Client) SetOutputTokenMax(n int) {
 	c.outputTokenMax = n
 }
 
-// SetStreamRetryRounds sets a hard cap on public CompleteStream retry rounds.
-// Values <= 0 keep the default behavior of retrying full rounds until success,
-// cancellation, or a non-retriable terminal failure.
+// SetStreamRetryRounds applies an explicit full-round cap for callers that
+// manage bounded diagnostic or higher-level retry policies. Zero leaves the
+// client's retry loop unlimited.
 func (c *Client) SetStreamRetryRounds(n int) {
 	if n < 0 {
 		n = 0

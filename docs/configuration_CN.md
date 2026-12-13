@@ -15,7 +15,7 @@
 
 - **首次配置**：先看[快速开始](./quickstart_CN.md)，还没选定渠道时先看[按工作选模型](./model-choice_CN.md)，再用 [`chord config add`](./cli_CN.md#chord-config-add) 添加模型。
 - **凭据与 OAuth**：直接查看 [`auth.yaml`](#authyaml) 或 [OAuth 登录](#oauth-登录)。
-- **路由与稳定性**：查看[模型池](#模型池)、[服务商超时](#provider-超时)和[流式重试上限](#流式重试上限)。
+- **路由与稳定性**：查看[模型池](#模型池)、[服务商超时](#provider-超时)和[LLM 重试](#llm-重试)。
 - **长会话**：查看[上下文管理](./context-management_CN.md)。
 - **准确字段名**：查看[配置字段速查表](#配置字段速查表)。
 
@@ -932,7 +932,7 @@ providers:
     retry_delay_ms: 500
 ```
 
-- `retry_backoff: exponential` 是默认策略，从 `retry_delay_ms`（默认 `1000`）开始逐轮翻倍，最多等待 60 秒；
+- `retry_backoff: exponential` 是默认策略，从 `retry_delay_ms`（默认 `1000`）开始逐轮翻倍，最多等待 60 秒。两项都省略时，Chord 在每轮退避时长的 50% 到 100% 之间随机选取等待时间，避免请求集中重发；
 - `retry_backoff: fixed` 每轮固定等待 `retry_delay_ms`；
 - `retry_backoff: none` 关闭 Chord 生成的轮间退避。普通 429 不给失败 key 设置定时冷却，包括携带 `Retry-After` 的响应；key 只会标为 recovering，让健康 key 和 fallback target 保持优先；默认轮次没有上限，服务器有响应的失败在 `none` 下零间隔连续重试。从未到达服务器的请求（DNS 解析、连接建立、TLS 验证）不受该设置约束，按内置梯子节奏探测：等待从 1s 起每连续失败翻倍，梯子自身封顶 20s；最终等待取梯子与所配置退避中较大者，`exponential` 下会超过 20s、直到该模式的 60s 上限；
 - `retry_delay_ms` 可取 `0` 到 `60000`；`0` / 省略表示 1000ms。策略拼错、负数或超过上限会作为配置问题报告并回落到默认值，不阻止启动。
@@ -1032,28 +1032,19 @@ Responses provider 默认保持稳定的 Responses 请求形态，HTTP 和 WebSo
 max_output_tokens: 64000
 ```
 
-## 流式重试上限
+## LLM 重试
 
-`stream_retry_rounds` 用来给公开 LLM 流式请求的「整轮重试」设置硬上限。
-每一轮里仍会按正常顺序遍历当前模型池和 provider key；这个设置限制的是 Chord 最多做多少轮完整重试。
+服务暂时不可用或 provider 返回未分类错误时，Chord 会退避重试。如果本地配置有误、请求构造失败，或服务端明确拒绝了请求参数，Chord 会在本次请求中跳过这条路由。模型池中的其他模型仍可接手，遇到临时故障的模型也能继续重试。
 
-这里的「一轮」指的是整个公开重试回合，而不是单次 provider/model 尝试。比如 `stream_retry_rounds: 2` 表示最多允许两次完整的路由遍历；一旦达到上限，即使是 all-keys-cooling、并发 429，或非官方兼容网关返回的可重试 HTTP 400 这类通常会等待后继续的错误，也会直接停止。
+要让任务在服务恢复后自动继续，请省略 `stream_retry_rounds` 或设为 `0`。正整数限制遍历模型池的总轮数，首次遍历也算一轮。每轮可以尝试多个模型和 key。
 
 Provider HTTP 400 的处理是有意保守的：
 
 - `preset: codex`，以及显式设置了 `trust_http_400: true` 的 provider，会把 400 视为终态 invalid-request 错误；其他 provider（包括 `openai`、`anthropic`、`gemini` preset）默认 `trust_http_400: false`；
 - 非官方兼容网关有时会把并发限制、上游容量不足等临时状态映射成 400。这类非请求形态的 400 会冷却当前 key、轮换到下一个 key，并在所有 key 都冷却时等待后继续；
-- 请求参数/模型不兼容类 400 仍会停止，避免无限重试，例如结构化 `code`/`type` 为 `invalid_request_error`、`invalid_request` 或 `missing_required_parameter`，或仅消息文本包含 `missing required parameter`、`Store must be set to false` 或 `Stream must be set to true`。
+- `code`、`type` 或 `param` 字段明确指出请求格式错误时，仍会终止对应路由。
 
-HTTP 5xx 的 `code` 或 `type` 如果明确指出请求格式有误（例如 `missing_required_parameter`），Chord 不会为该模型换 key。本轮仍可尝试其他可用模型；如果都未成功，则返回请求错误，不再开始下一轮。网关返回的通用 `invalid_request_error` 不触发这条规则。
-
-- `0` 保持默认行为：一直重试，直到成功、被取消，或遇到终态失败；
-- 正整数表示最多重试这么多轮，即使是 cooling / 并发 429 这类通常会继续等待的错误，也会在达到上限后停止；
-- 这个选项更适合自动化或 headless 场景：用可预测时延换取更明确的退出边界。
-
-```yaml
-stream_retry_rounds: 3
-```
+即使返回 HTTP 5xx，只要错误码明确指出参数有误（如 `invalid_argument` 或 `missing_required_parameter`），Chord 就不会为该路由换 key 或在后续轮次重试。网关只返回通用的 `invalid_request_error` 时，Chord 仍会重试。
 
 ## 本地 TUI 选项
 

@@ -51,6 +51,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- Chord now retries unclassified provider errors and upstream stream failures with backoff by default. Tasks can resume after an outage without user intervention.
 - Memory promotion drafts include applicability, regression risks, proposed checks, and attributed supporting information to help you review them. The drafts explicitly distinguish reported outcomes from independent verification.
 - Pasted images keep numbered references such as `[image1]` in the text sent to vision models. The transcript pairs each reference with its preview, so you can tell which image a passage refers to when you reopen a conversation.
 - `chord doctor models` uses the target's configured timeouts instead of stopping every probe after 30 seconds. Pass `--timeout 30s` to keep that limit for each target, including retries.
@@ -104,7 +105,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Full Responses requests preserve the completion status returned for function calls when resending conversation history, including after a session resume.
 - A truncated Responses reply whose final event omits a completed tool call's arguments can still continue over WebSocket without resending the conversation. Chord keeps the arguments from the completed call.
 - HTTP 5xx responses that carry gateway error bodies such as `invalid_request_error` now remain eligible for fallback-model retries and honor `Retry-After`, instead of being mistaken for client request errors.
-- An HTTP 5xx with a specific request error such as `missing_required_parameter` no longer starts another retry round after all available models fail.
+- Chord stops retrying a route when configuration or request parameters are invalid, even if the provider reports the parameter error as HTTP 5xx. Other models can still recover from temporary outages.
 - Timed-out or otherwise unverified file writes no longer show diagnostics cached from an earlier write; partial results still include diagnostics from servers that verified the write.
 - After switching or falling back to a different model, the sidebar keeps the previous context size marked as estimated, but pressure notices and automatic compaction wait for usage reported by the new model instead of applying the old reading to its budget.
 
@@ -123,7 +124,6 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Gemini tool declarations now conform to the Schema proto subset: unsupported JSON Schema keywords are dropped, `required` entries are limited to properties on the same node, `enum` values are stringified and `type` arrays are normalized to a single type, and `oneOf` alternatives are lowered to `anyOf`. Strict Gemini backends rejected the entire request when a tool carried a required-only `anyOf` branch (including the `question` tool); such schema-validation 400s now stop the request instead of rotating through every API key.
 - Gemini continuation tokens arriving under case-variant JSON keys are now redacted from debug dumps; they previously survived the dump redaction.
 - `compat.forced_tool_choice.suppress_in_thinking` now also applies to Gemini models: while the model can think, a forced tool choice is downgraded to the default calling mode; with thinking disabled by a zero budget the choice is still sent. The knob previously affected only OpenAI-compatible and Responses models.
-- Gateways that reject a forced tool choice — used by loop mode and subagent dispatch to require a tool call — with an invalid-argument 400 no longer fail every request: Chord retries the request once without the choice and, if that succeeds, keeps omitting the choice for that model until restart. Official backends that accept forced choices are unaffected.
 - TypeScript semantic diagnostics that arrive after the file-write wait are now delivered on a later model request, subject to the existing freshness and delivery window checks.
 - TUI Markdown now recognizes emphasis next to Chinese, Japanese and Korean text and punctuation, including `**说明：**正文`. Pure-ASCII contexts and literal delimiters in code keep their existing behavior.
 - Streaming responses and HTTP MCP now handle multiline SSE data, UTF-8 BOMs, CR-only line endings, and `event:` / `data:` fields without a space after the colon. Anthropic events accept `event:` after `data:`; Responses payloads with leading JSON whitespace retain their event type, preventing dropped events or tool arguments appearing as reply text.

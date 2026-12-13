@@ -63,13 +63,13 @@ func (p *scriptedProvider) CompleteStream(
 	defer p.mu.Unlock()
 	p.count++
 	if len(p.calls) == 0 {
-		return nil, &APIError{StatusCode: 400, Message: "invalid_request_error: unexpected provider call"}
+		return nil, markNonRetriable(fmt.Errorf("unexpected provider call: scripted responses exhausted"))
 	}
 	next := p.calls[0]
 	p.calls = p.calls[1:]
 	if next.expectTuning != nil {
 		if !reflect.DeepEqual(tuning, *next.expectTuning) {
-			return nil, &APIError{StatusCode: 400, Message: fmt.Sprintf("invalid_request_error: unexpected request tuning: got %#v want %#v", tuning, *next.expectTuning)}
+			return nil, markNonRetriable(fmt.Errorf("unexpected request tuning: got %#v want %#v", tuning, *next.expectTuning))
 		}
 	}
 	if cb != nil {

@@ -81,9 +81,13 @@ func TestCompleteStreamFailureAdvancesNextRequestToSiblingModel(t *testing.T) {
 	disableRetryDelayForTest(provider)
 	primary := &scriptedProvider{calls: []scriptedCall{{
 		err: &APIError{StatusCode: 503, Message: "temporary overload"},
+	}, {
+		err: &APIError{StatusCode: 404, Message: "model not found"},
 	}}}
 	fallback := &scriptedProvider{calls: []scriptedCall{{
 		err: &APIError{StatusCode: 503, Message: "temporary overload"},
+	}, {
+		err: &APIError{StatusCode: 404, Message: "model not found"},
 	}}}
 
 	client := NewClient(provider, primary, "gpt-6.3-astra", 4096, "")

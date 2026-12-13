@@ -236,7 +236,7 @@ func TestDrainPendingKeyReportsEmitsInvalidationOverlayOnce(t *testing.T) {
 	p.mu.Lock()
 	p.keyStates[0].OAuthInfo = &OAuthKeyInfo{AccountID: "acc-1", Email: "user@example.com", Expires: time.Now().Add(time.Hour).UnixMilli()}
 	p.mu.Unlock()
-	err401 := error(&APIError{StatusCode: 401, Message: "Your account has been disabled."})
+	err401 := error(&APIError{StatusCode: 401, Code: "account_deactivated"})
 	if res := markKeyCooldown(context.Background(), p, "oauth-key", "model-1", err401); !res.cooldownApplied || !res.deactivated {
 		t.Fatalf("markKeyCooldown(401) = %+v, want a permanent deactivation", res)
 	}
@@ -280,7 +280,7 @@ func TestDrainPendingKeyReportsSkipsOverlayAlreadyEmitted(t *testing.T) {
 	p.mu.Lock()
 	p.keyStates[0].OAuthInfo = &OAuthKeyInfo{AccountID: "acc-1", Email: "user@example.com", Expires: time.Now().Add(time.Hour).UnixMilli()}
 	p.mu.Unlock()
-	err401 := error(&APIError{StatusCode: 401, Message: "Your account has been disabled."})
+	err401 := error(&APIError{StatusCode: 401, Code: "account_deactivated"})
 	if res := markKeyCooldown(context.Background(), p, "oauth-key", "model-1", err401); !res.cooldownApplied {
 		t.Fatal("markKeyCooldown(401) cooldownApplied = false, want the key to enter cooldown")
 	}
@@ -322,7 +322,7 @@ func TestMarkKeyCooldownCauseDeltasEmittedMatchesTheRecordedFailure(t *testing.T
 	p.mu.Lock()
 	p.keyStates[0].OAuthInfo = &OAuthKeyInfo{AccountID: "acc-1", Email: "user@example.com", Expires: time.Now().Add(time.Hour).UnixMilli()}
 	p.mu.Unlock()
-	errOverlay := error(&APIError{StatusCode: 401, Message: "Your account has been disabled."})
+	errOverlay := error(&APIError{StatusCode: 401, Code: "account_deactivated"})
 	if res := markKeyCooldown(context.Background(), p, "oauth-key", "model-1", errOverlay); !res.cooldownApplied || !res.deactivated {
 		t.Fatalf("markKeyCooldown(401) = %+v, want a permanent deactivation", res)
 	}

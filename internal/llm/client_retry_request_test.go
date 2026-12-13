@@ -16,13 +16,93 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
+func TestLocalRequestFailureStopsBeforeKeyRotation(t *testing.T) {
+	for _, tc := range []struct {
+		protocol string
+		tuning   RequestTuning
+		want     string
+	}{
+		{config.ProviderTypeMessages, RequestTuning{Anthropic: AnthropicTuning{PromptCacheMode: "invalid"}}, "unsupported anthropic prompt_cache.mode"},
+		{config.ProviderTypeMessages, RequestTuning{}, "marshal request body"},
+		{config.ProviderTypeChatCompletions, RequestTuning{}, "marshal request body"},
+		{config.ProviderTypeResponses, RequestTuning{}, "marshal request body"},
+		{config.ProviderTypeGenerateContent, RequestTuning{}, "marshal request body"},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			cfg := NewProviderConfig("sample", config.ProviderConfig{
+				Type: tc.protocol, APIURL: "https://example.invalid/v1", RetryBackoff: config.RetryBackoffNone,
+				Models: map[string]config.ModelConfig{"test-model": {}},
+			}, []string{"key-a", "key-b"})
+			impl, err := NewProviderImpl(cfg, "direct")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := NewClient(cfg, impl, "test-model", 512, "")
+			defer client.Close()
+			client.SetNextRequestTuningOverride(tc.tuning)
+			var tools []message.ToolDefinition
+			if tc.tuning.Anthropic.PromptCacheMode == "" {
+				tools = []message.ToolDefinition{{Name: "sample_tool", InputSchema: map[string]any{"type": "object", "description": func() {}}}}
+			}
+			attempts, sends := 0, 0
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			ctx = WithRequestStarted(ctx, func() { sends++; cancel() })
+			_, err = client.CompleteStreamWithOptions(ctx, []message.Message{{Role: message.RoleUser, Content: "hello"}}, tools, nil, CompleteStreamOptions{
+				PrepareAttempt: func(ctx context.Context, _ RequestAttempt) (context.Context, error) {
+					attempts++
+					if attempts > 1 {
+						return nil, errors.New("unexpected retry")
+					}
+					return ctx, nil
+				},
+			})
+			if attempts != 1 || sends != 0 || err == nil || !strings.Contains(err.Error(), tc.want) || HostedFailureAllowsRetryRound(err) {
+				t.Fatalf("attempts=%d sends=%d error=%v, want one local failure containing %q and no hosted retry", attempts, sends, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParameterRejectionStopsTarget(t *testing.T) {
+	for _, rejection := range []*APIError{
+		{StatusCode: 500, Code: "invalid_parameter"},
+		{StatusCode: 502, Code: "invalid_argument"},
+		{Origin: APIErrorOriginSSEEvent, Code: "unsupported_parameter"},
+		{Origin: APIErrorOriginWebSocketEvent, Param: "temperature"},
+	} {
+		for _, visible := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/%s/%s/visible=%t", rejection.StatusCode, rejection.Code, rejection.Param, visible), func(t *testing.T) {
+				cfg := testProviderConfigWithKeys("sample", "test-model", []string{"key-a", "key-b"})
+				disableRetryDelayForTest(cfg)
+				call := scriptedCall{err: rejection}
+				if visible {
+					call.streams = []message.StreamDelta{{Type: message.StreamDeltaText, Text: "partial"}}
+				}
+				impl := &scriptedProvider{calls: []scriptedCall{call, {resp: &message.Response{Content: "unexpected"}}}}
+				client := NewClient(cfg, impl, "test-model", 512, "")
+				defer client.Close()
+				rollbacks := 0
+				_, err := client.CompleteStream(t.Context(), []message.Message{{Role: message.RoleUser, Content: "hello"}}, nil, func(d message.StreamDelta) {
+					if d.Type == message.StreamDeltaRollback {
+						rollbacks++
+					}
+				})
+				if !errors.Is(err, rejection) || impl.CallCount() != 1 || (rollbacks == 1) != visible || HostedFailureAllowsRetryRound(err) {
+					t.Fatalf("calls=%d rollbacks=%d error=%v, want terminal parameter rejection", impl.CallCount(), rollbacks, err)
+				}
+			})
+		}
+	}
+}
+
 func TestClient_400ErrorTriesFallbackModel(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("strict", "strict-model", []string{"key-a", "key-b"})
 	fallbackCfg := testProviderConfig("compatible", "compatible-model")
 
 	primaryImpl := &recordingProvider{}
 	primaryImpl.calls = []scriptedCall{
-		{err: &APIError{StatusCode: 400, Message: "The `reasoning_content` in the thinking mode must be passed back to the API."}},
+		{err: &APIError{StatusCode: 400, Code: "invalid_parameter", Type: "invalid_request_error"}},
 	}
 	fallbackImpl := &recordingProvider{}
 	fallbackImpl.calls = []scriptedCall{{resp: &message.Response{Content: "ok from fallback"}}}
@@ -105,10 +185,13 @@ func TestClientRequestTimeoutStatusAndFallbackModel(t *testing.T) {
 			}}
 			fallbackImpl := requestStartedFailureProvider{err: &APIError{StatusCode: statusCode}}
 			client := NewClient(primaryCfg, primaryImpl, "strict-model", 512, "")
+			defer client.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
 			status := &CallStatus{}
 			_, err := callCompleteStreamWithRetryForTest(
 				client,
-				context.Background(),
+				ctx,
 				primaryCfg,
 				primaryImpl,
 				"strict-model",
@@ -125,11 +208,11 @@ func TestClientRequestTimeoutStatusAndFallbackModel(t *testing.T) {
 					ModelID:        "compatible-model",
 					MaxTokens:      512,
 				}},
-				1,
+				-1,
 				status,
 			)
-			if err == nil {
-				t.Fatal("expected fallback timeout error")
+			if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != statusCode {
+				t.Fatalf("error = %v, want fallback HTTP %d", err, statusCode)
 			}
 			if !status.RequestTimedOut {
 				t.Fatal("RequestTimedOut = false, want true for HTTP timeout status")
@@ -362,7 +445,7 @@ func TestClientCompleteStreamDefaultRetriesOrdinaryErrorsUntilRecovery(t *testin
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
-	resp, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
 	if err != nil {
 		t.Fatalf("CompleteStream returned error: %v", err)
 	}
@@ -371,6 +454,190 @@ func TestClientCompleteStreamDefaultRetriesOrdinaryErrorsUntilRecovery(t *testin
 	}
 	if got := impl.CallCount(); got != 2 {
 		t.Fatalf("provider calls = %d, want 2 after retrying into the next round", got)
+	}
+}
+
+func TestClientCompleteStreamRetriesTransientCapacityErrorsByDefault(t *testing.T) {
+	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
+	disableRetryDelayForTest(cfg)
+	impl := &recordingProvider{calls: []scriptedCall{
+		{err: &APIError{Origin: APIErrorOriginSSEEvent, Code: "gateway_concurrency_limit", Message: "Concurrency limit exceeded for account, please retry later"}},
+		{err: &APIError{Origin: APIErrorOriginSSEEvent, Type: "upstream_error", Code: "upstream_error", Message: "Upstream service temporarily unavailable"}},
+		{err: &APIError{StatusCode: 503, Message: "Service temporarily unavailable"}},
+		{resp: &message.Response{Content: "recovered"}},
+	}}
+	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
+	}
+	if resp == nil || resp.Content != "recovered" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if got := impl.CallCount(); got != 4 {
+		t.Fatalf("provider calls = %d, want 4 after retrying temporary capacity errors", got)
+	}
+}
+
+func TestClientCompleteStreamRetriesGenericServerErrorsByDefault(t *testing.T) {
+	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
+	disableRetryDelayForTest(cfg)
+	impl := &recordingProvider{calls: []scriptedCall{
+		{err: &APIError{StatusCode: 500, Message: "Internal Server Error"}},
+		{err: &APIError{StatusCode: 500, Message: "Internal Server Error"}},
+		{resp: &message.Response{Content: "recovered"}},
+	}}
+	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
+	}
+	if resp == nil || resp.Content != "recovered" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if got := impl.CallCount(); got != 3 {
+		t.Fatalf("provider calls = %d, want 3 after retrying generic server errors", got)
+	}
+}
+
+func TestClientCompleteStreamRetriesTransientSiblingAfterTerminalSibling(t *testing.T) {
+	startCfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
+	fallbackCfg := testProviderConfigWithKeys("fallback-prov", "fallback-model", []string{"k2"})
+	disableRetryDelayForTest(startCfg)
+	disableRetryDelayForTest(fallbackCfg)
+	startImpl := &recordingProvider{calls: []scriptedCall{
+		{err: &APIError{StatusCode: 500, Message: "Internal Server Error"}},
+		{err: &APIError{StatusCode: 500, Message: "Internal Server Error"}},
+		{resp: &message.Response{Content: "recovered"}},
+	}}
+	fallbackImpl := &constantErrProvider{err: &APIError{StatusCode: 404, Message: "model not found"}}
+	c := NewClient(startCfg, startImpl, "primary-model", 4096, "sys")
+	defer c.Close()
+	c.SetFallbackModels([]FallbackModel{{ProviderConfig: fallbackCfg, ProviderImpl: fallbackImpl, ModelID: "fallback-model", MaxTokens: 4096}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hello"}}, nil, nil)
+	if err != nil || resp == nil || resp.Content != "recovered" {
+		t.Fatalf("response=%+v error=%v, want transient sibling recovery", resp, err)
+	}
+	if startImpl.CallCount() != 3 || fallbackImpl.calls != 1 {
+		t.Fatalf("calls=(%d,%d), want the transient route retried after the terminal sibling", startImpl.CallCount(), fallbackImpl.calls)
+	}
+}
+
+func TestClientCompleteStreamRetriesUpstreamStreamFailuresByDefault(t *testing.T) {
+	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
+	disableRetryDelayForTest(cfg)
+	upstreamFailure := &APIError{
+		Origin:  APIErrorOriginSSEEvent,
+		Type:    "upstream_error",
+		Code:    "upstream_error",
+		Message: "Upstream response stream was interrupted",
+	}
+	impl := &recordingProvider{calls: []scriptedCall{
+		{err: upstreamFailure},
+		{err: upstreamFailure},
+		{err: upstreamFailure},
+		{resp: &message.Response{Content: "recovered"}},
+	}}
+	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
+	}
+	if resp == nil || resp.Content != "recovered" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if got := impl.CallCount(); got != 4 {
+		t.Fatalf("provider calls = %d, want 4 after retrying upstream stream failures", got)
+	}
+}
+
+func TestClientCompleteStreamRetriesUnknownProviderErrorsByDefault(t *testing.T) {
+	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
+	disableRetryDelayForTest(cfg)
+	unknownErr := &APIError{
+		StatusCode: 418,
+		Type:       "vendor_specific_error",
+		Code:       "custom_state",
+		Message:    "provider-specific failure",
+	}
+	impl := &recordingProvider{calls: []scriptedCall{
+		{err: unknownErr},
+		{err: unknownErr},
+		{resp: &message.Response{Content: "recovered"}},
+	}}
+	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
+	}
+	if resp == nil || resp.Content != "recovered" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if got := impl.CallCount(); got != 3 {
+		t.Fatalf("provider calls = %d, want 3 after retrying an unclassified provider error", got)
+	}
+}
+
+func TestClientCompleteStreamRetriesUnknownProviderErrorsUntilCancelled(t *testing.T) {
+	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
+	disableRetryDelayForTest(cfg)
+	impl := &constantErrProvider{err: &APIError{
+		StatusCode: 418,
+		Type:       "vendor_specific_error",
+		Code:       "custom_state",
+		Message:    "provider-specific failure",
+	}}
+	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	retryRounds := 0
+
+	_, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, func(delta message.StreamDelta) {
+		if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying &&
+			strings.HasPrefix(delta.Status.Detail, "round ") {
+			retryRounds++
+			if retryRounds == 4 {
+				cancel()
+			}
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CompleteStream error = %v, want context cancellation", err)
+	}
+	if impl.calls != 4 {
+		t.Fatalf("provider calls = %d, want the initial attempt plus three retries before cancellation", impl.calls)
+	}
+}
+
+func TestClientCompleteStreamStopsWhenNoUsableKeysRemain(t *testing.T) {
+	cfg := testProviderConfig("primary-prov", "primary-model")
+	cfg.MarkInvalidated("test-key")
+	impl := &constantErrProvider{err: errors.New("provider should not be called")}
+	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	_, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
+	if _, ok := errors.AsType[*NoUsableKeysError](err); !ok {
+		t.Fatalf("CompleteStream error = %v, want no usable keys", err)
+	}
+	if impl.calls != 0 {
+		t.Fatalf("provider calls = %d, want no attempts without usable keys", impl.calls)
 	}
 }
 
@@ -538,7 +805,7 @@ func TestClientReadTimeoutTriesSiblingTargetsOnSameProvider(t *testing.T) {
 	}
 }
 
-func TestClientReadTimeoutWithoutFallbackDoesNotRotateKeyWithinRound(t *testing.T) {
+func TestClientReadTimeoutWithoutFallbackRetriesInLaterRound(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1", "k2"})
 	primaryImpl := &recordingProvider{}
 	primaryImpl.calls = []scriptedCall{
@@ -546,23 +813,21 @@ func TestClientReadTimeoutWithoutFallbackDoesNotRotateKeyWithinRound(t *testing.
 		{resp: &message.Response{Content: "second round ok"}},
 	}
 	c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
-	c.SetStreamRetryRounds(1)
 
-	resp, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
-	if err == nil {
-		t.Fatal("expected error")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
 	}
-	if resp != nil {
-		t.Fatalf("resp = %#v, want nil", resp)
+	if resp == nil || resp.Content != "second round ok" {
+		t.Fatalf("unexpected response: %#v", resp)
 	}
-	if !isTimeoutLikeError(err) {
-		t.Fatalf("err = %v, want timeout-like error", err)
+	if primaryImpl.CallCount() != 2 {
+		t.Fatalf("initial-entry CallCount=%d, want retry and recovery in a later round", primaryImpl.CallCount())
 	}
-	if primaryImpl.CallCount() != 1 {
-		t.Fatalf("initial-entry CallCount=%d, want 1 in a single round", primaryImpl.CallCount())
-	}
-	if len(primaryImpl.apiKeys) != 1 || primaryImpl.apiKeys[0] != "k1" {
-		t.Fatalf("initial-entry keys = %#v, want [k1]", primaryImpl.apiKeys)
+	if len(primaryImpl.apiKeys) != 2 || primaryImpl.apiKeys[0] != "k1" {
+		t.Fatalf("initial-entry keys = %#v, want two attempts starting with [k1]", primaryImpl.apiKeys)
 	}
 }
 
@@ -607,7 +872,7 @@ func TestClientEmptyStopResponseFallsBack(t *testing.T) {
 
 func TestClientCompleteStopsAfterAnthropicThinkingReplay400WithoutExtraRounds(t *testing.T) {
 	primaryCfg := testProviderConfig("primary-prov", "primary-model")
-	impl := &constantErrProvider{err: &APIError{StatusCode: 400, Message: "The `content[].thinking` in the thinking mode must be passed back to the API."}}
+	impl := &constantErrProvider{err: &APIError{StatusCode: 400, Code: "invalid_argument", Message: "The `content[].thinking` in the thinking mode must be passed back to the API."}}
 
 	c := NewClient(primaryCfg, impl, "primary-model", 4096, "sys")
 	_, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
@@ -624,7 +889,7 @@ func TestClientCompleteStopsAfterAnthropicThinkingReplay400WithoutExtraRounds(t 
 
 func TestClientCompleteStopsAfterPermanentRequestShape400WithoutExtraRounds(t *testing.T) {
 	primaryCfg := testProviderConfig("primary-prov", "primary-model")
-	impl := &constantErrProvider{err: &APIError{StatusCode: 400, Message: "Invalid assistant message: content or tool_calls must be set"}}
+	impl := &constantErrProvider{err: &APIError{StatusCode: 400, Code: "invalid_argument", Message: "Invalid assistant message: content or tool_calls must be set"}}
 
 	c := NewClient(primaryCfg, impl, "primary-model", 4096, "sys")
 	_, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
@@ -641,7 +906,7 @@ func TestClientCompleteStopsAfterPermanentRequestShape400WithoutExtraRounds(t *t
 
 func TestClientCompleteStopsAfterModelIncompatible400WithoutFallback(t *testing.T) {
 	primaryCfg := testProviderConfig("primary-prov", "primary-model")
-	impl := &constantErrProvider{err: &APIError{StatusCode: 400, Message: `{"detail":"Stream must be set to true"}`}}
+	impl := &constantErrProvider{err: &APIError{StatusCode: 400, Code: "invalid_parameter", Param: "stream", Message: `{"detail":"Stream must be set to true"}`}}
 
 	c := NewClient(primaryCfg, impl, "primary-model", 4096, "sys")
 	_, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
@@ -680,8 +945,9 @@ func TestClientCompleteRetriesCompatibleOverloaded400(t *testing.T) {
 func TestClientCompleteStreamStopsAfterModelIncompatible400WhenFallbackPoolExhausted(t *testing.T) {
 	primaryCfg := testProviderConfig("primary-prov", "primary-model")
 	fallbackCfg := testProviderConfig("fallback-prov", "fallback-model")
-	primaryImpl := &constantErrProvider{err: &APIError{StatusCode: 400, Message: `{"detail":"Stream must be set to true"}`}}
-	fallbackImpl := &constantErrProvider{err: &APIError{StatusCode: 400, Message: `{"detail":"Stream must be set to true"}`}}
+	terminal400 := &APIError{StatusCode: 400, Code: "invalid_parameter", Param: "stream", Message: `{"detail":"Stream must be set to true"}`}
+	primaryImpl := &constantErrProvider{err: terminal400}
+	fallbackImpl := &constantErrProvider{err: terminal400}
 
 	c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
 	c.SetFallbackModels([]FallbackModel{{
@@ -1103,6 +1369,12 @@ func TestClientCompleteStreamConnectLadderIgnoresNeverSentSibling(t *testing.T) 
 // that each target's ladder resets when that target reaches the server; a
 // sibling's connection failure does not preserve the first target's failures.
 func TestClientCompleteStreamConnectLadderResetsWhenSiblingReachesServer(t *testing.T) {
+	// Both targets must become eligible at the same instant for the rotated
+	// primary to win. Real time gives the sibling an earlier deadline.
+	synctest.Test(t, checkConnectLadderReset)
+}
+
+func checkConnectLadderReset(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
 	disableRetryDelayForTest(primaryCfg)
 	primaryImpl := &recordingProvider{}
@@ -1134,7 +1406,9 @@ func TestClientCompleteStreamConnectLadderResetsWhenSiblingReachesServer(t *test
 		deadline time.Time
 	}
 	var statuses []retryStatus
-	resp, err := client.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, func(delta message.StreamDelta) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	resp, err := client.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, func(delta message.StreamDelta) {
 		// Round-delay statuses carry the promised wait; the fallback target's
 		// own "fallback:" status is a target switch, not a pacing promise.
 		if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying && strings.HasPrefix(delta.Status.Detail, "round ") {
@@ -1164,7 +1438,7 @@ func TestClientCompleteStreamConnectLadderResetsWhenSiblingReachesServer(t *test
 	// Round two failed connect-phase, but the ladder had been restarted, so
 	// the promised wait is the first rung again.
 	wait := statuses[1].deadline.Sub(statuses[1].at)
-	if wait < 9*time.Millisecond || wait > 13*time.Millisecond {
+	if wait != 10*time.Millisecond {
 		t.Fatalf("retry after the server round promised %v, want the first rung (10ms)", wait)
 	}
 }

@@ -198,9 +198,9 @@ func TestCompleteStreamWithRetryReleasesEveryTargetBodyCache(t *testing.T) {
 	disableRetryDelayForTest(fallbackCfg)
 
 	primary := &cachingProvider{recordingProvider: &recordingProvider{}}
-	primary.calls = []scriptedCall{{err: &APIError{StatusCode: 400, Message: "invalid_request_error: bad shape"}}}
+	primary.calls = []scriptedCall{{err: &APIError{StatusCode: 400, Code: "invalid_parameter"}}}
 	fallback := &cachingProvider{recordingProvider: &recordingProvider{}}
-	fallback.calls = []scriptedCall{{err: &APIError{StatusCode: 400, Message: "invalid_request_error: bad shape"}}}
+	fallback.calls = []scriptedCall{{err: &APIError{StatusCode: 400, Code: "invalid_parameter"}}}
 	retainedBefore := BodyCacheRetainedBytes()
 
 	client := NewClient(primaryCfg, primary, "strict-model", 512, "sys")
@@ -223,7 +223,7 @@ func TestCompleteStreamWithRetryReleasesEveryTargetBodyCache(t *testing.T) {
 			ModelID:        "fallback-model",
 			MaxTokens:      512,
 		}},
-		1,
+		-1,
 		&CallStatus{},
 	)
 	if err == nil {

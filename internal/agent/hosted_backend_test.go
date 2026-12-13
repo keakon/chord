@@ -422,9 +422,7 @@ func TestHostedBackendDegradesToHintOnlyAfterRejection(t *testing.T) {
 			t.Errorf("attempt %d capacity = %+v, want one slot for first/model-1", index, got)
 		}
 		if index == 0 {
-			// A 400 invalid_request_error is also how endpoints report a
-			// rejected hosted declaration or tool_choice.
-			return nil, &llm.APIError{StatusCode: 400, Code: "invalid_request_error", Message: "tool_choice is not supported"}
+			return nil, &llm.APIError{StatusCode: 400, Type: "invalid_request_error", Code: "unsupported_tool_choice"}
 		}
 		return hostedWebSearchResponse(), nil
 	}}

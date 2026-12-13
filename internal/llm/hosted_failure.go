@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
 	"time"
 )
 
@@ -49,7 +48,7 @@ func (e *HostedTargetCoolingError) Error() string {
 }
 
 // ClassifyHostedFailure retains the original cause when key cooldown masks the
-// wire error. Only known transient classes are eligible for another round.
+// wire error. Unknown failures remain eligible for another retry round.
 func ClassifyHostedFailure(err error) HostedFailureKind {
 	if _, ok := errors.AsType[*HostedTargetCoolingError](err); ok {
 		return HostedFailureCooling
@@ -70,10 +69,10 @@ func ClassifyHostedFailure(err error) HostedFailureKind {
 		return HostedFailureNotObserved
 	}
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
-		if apiErrorSignalEquals(apiErr, "invalid_grant", "invalid_client") || apiErrMessageContainsAny(apiErr, "token endpoint http 400: invalid_grant", "token endpoint http 400: invalid_client") {
+		if apiErrorSignalEquals(apiErr, "invalid_grant", "invalid_client") {
 			return HostedFailureAuth
 		}
-		if apiErr.StatusCode == 402 || isGlobalQuotaExhausted(apiErr) || apiErrorSignalContains(apiErr, "insufficient_quota", "quota_exceeded", "usage_limit_reached", "quota_exhausted", "insufficient_balance", "credit_balance_too_low") || apiErrMessageContainsAny(apiErr, "insufficient balance", "insufficient credits", "quota exhausted") {
+		if apiErr.StatusCode == 402 || isGlobalQuotaExhausted(apiErr) || apiErrorSignalContains(apiErr, "insufficient_quota", "quota_exceeded", "usage_limit_reached", "quota_exhausted", "insufficient_balance", "credit_balance_too_low") {
 			return HostedFailureQuota
 		}
 		switch {
@@ -83,14 +82,11 @@ func ClassifyHostedFailure(err error) HostedFailureKind {
 			return HostedFailureAuth
 		case apiErr.StatusCode >= 500 && apiErr.StatusCode < 600:
 			return HostedFailureUnavailable
-		case apiErr.StatusCode == 424 && (apiErrorSignalContains(apiErr, "service_unavailable") || apiErrMessageContainsAny(apiErr, "service is currently unavailable", "service unavailable")):
+		case apiErr.StatusCode == 424 && apiErrorSignalContains(apiErr, "service_unavailable"):
 			return HostedFailureUnavailable
 		case (apiErr.StatusCode == 400 || apiErr.StatusCode == 422) && !apiErr.isStreamEvent():
-			detail := strings.ToLower(apiErr.Code + " " + apiErr.Message)
-			for _, signal := range []string{"tool_choice", "tool choice", "forced tool", "force tool", "hosted declaration", "unsupported tool", "tool type"} {
-				if strings.Contains(detail, signal) {
-					return HostedFailureDeclaration
-				}
+			if apiErrorSignalContains(apiErr, "tool_choice", "hosted_declaration", "unsupported_tool", "tool_type") {
+				return HostedFailureDeclaration
 			}
 		}
 		if apiErr.isStreamEvent() && hasUpstreamFailureSignal(apiErr) {
@@ -109,8 +105,11 @@ func HostedFailureAllowsRetryRound(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	if isTerminalModelPoolFailureForProvider(nil, err) {
+		return false
+	}
 	switch ClassifyHostedFailure(err) {
-	case HostedFailureRateLimited, HostedFailureUnavailable, HostedFailureTransport:
+	case HostedFailureRateLimited, HostedFailureUnavailable, HostedFailureTransport, HostedFailureExecution, HostedFailureCooling, HostedFailureRetryBudget:
 		return true
 	default:
 		return false

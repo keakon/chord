@@ -503,7 +503,7 @@ func TestGeminiCompleteStreamSuppressesForcedToolChoiceInThinking(t *testing.T) 
 	}
 }
 
-func TestGeminiCompleteStreamOmitsForcedToolChoiceAfterAdaptiveMemo(t *testing.T) {
+func TestGeminiCompleteStreamOmitsForcedToolChoiceWhenConfiguredAutoOnly(t *testing.T) {
 	var captured geminiRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -516,8 +516,12 @@ func TestGeminiCompleteStreamOmitsForcedToolChoiceAfterAdaptiveMemo(t *testing.T
 	}))
 	defer srv.Close()
 
-	provider := NewProviderConfig("gemini", config.ProviderConfig{Type: config.ProviderTypeGenerateContent, APIURL: srv.URL + "/v1beta/"}, []string{"test-key"})
-	provider.markForcedChoiceRefused("gemini-test")
+	provider := NewProviderConfig("gemini", config.ProviderConfig{
+		Type: config.ProviderTypeGenerateContent, APIURL: srv.URL + "/v1beta/",
+		Models: map[string]config.ModelConfig{"gemini-test": {
+			Compat: &config.ModelCompatConfig{ForcedToolChoice: &config.ForcedToolChoiceCompatConfig{AutoOnly: new(true)}},
+		}},
+	}, []string{"test-key"})
 	geminiProvider, err := NewGeminiProvider(provider, "")
 	if err != nil {
 		t.Fatalf("NewGeminiProvider: %v", err)
@@ -537,7 +541,7 @@ func TestGeminiCompleteStreamOmitsForcedToolChoiceAfterAdaptiveMemo(t *testing.T
 		t.Fatal("expected forced server error")
 	}
 	if captured.ToolConfig != nil {
-		t.Fatalf("toolConfig = %#v, want omitted after the adaptive refusal memo", captured.ToolConfig)
+		t.Fatalf("toolConfig = %#v, want omitted by explicit auto_only compatibility", captured.ToolConfig)
 	}
 }
 

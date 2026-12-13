@@ -47,7 +47,7 @@ func TestIsRetriable5xxWinsOverRequestErrorBody(t *testing.T) {
 	}
 }
 
-func TestStructuredHTTP2xxRequestClassificationPreservesCapacitySignals(t *testing.T) {
+func TestStructuredHTTP2xxRequestClassificationRequiresStructuredSignal(t *testing.T) {
 	t.Parallel()
 	requestError := &APIError{
 		Origin:  APIErrorOriginHTTPResponse,
@@ -62,7 +62,6 @@ func TestStructuredHTTP2xxRequestClassificationPreservesCapacitySignals(t *testi
 	for _, apiErr := range []*APIError{
 		{
 			Origin:  APIErrorOriginHTTPResponse,
-			Type:    "invalid_request_error",
 			Message: "Request body buffering capacity is exhausted; retry later",
 		},
 		{
@@ -83,11 +82,12 @@ func TestStructuredHTTP2xxRequestClassificationPreservesCapacitySignals(t *testi
 	}
 }
 
-func TestIsRetriable5xxRequestShapeErrorIsTerminal(t *testing.T) {
+func TestIsRetriable5xxRequestShapeRequiresStructuredCode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		err  *APIError
+		name      string
+		err       *APIError
+		wantRetry bool
 	}{
 		{
 			name: "structured missing parameter code",
@@ -98,30 +98,35 @@ func TestIsRetriable5xxRequestShapeErrorIsTerminal(t *testing.T) {
 			},
 		},
 		{
-			name: "missing parameter text beats generic capacity",
+			name: "message and generic type remain retryable",
 			err: &APIError{
 				StatusCode: 503,
 				Type:       "invalid_request_error",
 				Message:    "missing required parameter: capacity",
 			},
+			wantRetry: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if isRetriable(tc.err) {
-				t.Fatalf("request-shape 5xx should not rotate keys: %v", tc.err)
+			if got := isRetriable(tc.err); got != tc.wantRetry {
+				t.Fatalf("isRetriable(%v) = %v, want %v", tc.err, got, tc.wantRetry)
 			}
 		})
 	}
 }
 
-func TestIsRetriable4xxNotRetriableExceptAuth(t *testing.T) {
+func TestIsRetriableUnknownHTTPStatusesAndKnownTerminalStatuses(t *testing.T) {
 	t.Parallel()
-	if isRetriable(&APIError{StatusCode: 400, Message: "bad"}) {
-		t.Fatal("400 should not be retriable at the status-only classification layer")
+	for _, status := range []int{400, 418, 499} {
+		if !isRetriable(&APIError{StatusCode: status, Message: "provider-specific failure"}) {
+			t.Errorf("unclassified status %d should be retriable", status)
+		}
 	}
-	if isRetriable(&APIError{StatusCode: 413, Message: "too large"}) {
-		t.Fatal("413 should not be retriable")
+	for _, status := range []int{404, 405, 410, 413, 414, 415} {
+		if isRetriable(&APIError{StatusCode: status, Message: "target unavailable"}) {
+			t.Errorf("known terminal target status %d should not rotate keys", status)
+		}
 	}
 	if !isRetriable(&APIError{StatusCode: 401, Message: "auth"}) {
 		t.Fatal("401 should be retriable (next key)")
@@ -152,16 +157,11 @@ func TestGlobalQuota403IsFallbackEligible(t *testing.T) {
 	}
 }
 
-func TestIsConcurrentRequestLimit429(t *testing.T) {
+func TestGlobalQuota403RequiresStructuredCode(t *testing.T) {
 	t.Parallel()
-	if !isConcurrentRequestLimit429(&APIError{StatusCode: 429, Message: `{"error":"Too many concurrent requests for this model"}`}) {
-		t.Fatal("concurrent-request 429 should be recognized")
-	}
-	if isConcurrentRequestLimit429(&APIError{StatusCode: 429, Message: "daily quota exceeded"}) {
-		t.Fatal("quota-style 429 should not be treated as concurrent-request throttling")
-	}
-	if isConcurrentRequestLimit429(&APIError{StatusCode: 500, Message: "Too many concurrent requests for this model"}) {
-		t.Fatal("non-429 errors should not be treated as concurrent-request throttling")
+	err := &APIError{StatusCode: 403, Message: "global quota exhausted"}
+	if isGlobalQuotaExhausted(err) {
+		t.Fatal("message-only quota text must not classify an unknown provider error")
 	}
 }
 
@@ -215,23 +215,50 @@ func TestChunkTimeoutDoesNotSkipSiblingModelsOnProvider(t *testing.T) {
 	}
 }
 
-func TestShouldContinueRetryKeepsRetryingConcurrent429AfterDefaultCap(t *testing.T) {
+func TestShouldContinueRetryDefaultsProviderErrorsToRetry(t *testing.T) {
 	t.Parallel()
+	const attempts = 3
 	concurrentErr := &APIError{StatusCode: 429, Message: `{"error":"Too many concurrent requests for this model"}`}
-	if !shouldContinueRetryMode(DefaultStreamRetryRounds, DefaultStreamRetryRounds, concurrentErr, false) {
-		t.Fatal("concurrent-request 429 should continue retrying past the default cap")
-	}
 	quotaErr := &APIError{StatusCode: 429, Message: "daily quota exceeded"}
-	if shouldContinueRetryMode(DefaultStreamRetryRounds, DefaultStreamRetryRounds, quotaErr, false) {
-		t.Fatal("ordinary 429 should still stop at the default retry cap")
+	unknownErr := &APIError{StatusCode: 418, Type: "vendor_specific_error", Code: "custom_state", Message: "provider-specific response"}
+	requestText := &APIError{StatusCode: 400, Message: "missing required parameter: input"}
+	serverText := &APIError{StatusCode: 503, Type: "invalid_request_error", Message: "missing required parameter: input"}
+	for _, err := range []*APIError{concurrentErr, quotaErr, unknownErr, requestText, serverText} {
+		if !shouldContinueRetryMode(attempts, attempts, err, false) {
+			t.Errorf("provider error %v should continue without a hard cap", err)
+		}
 	}
 }
 
-func TestIsRetriableRequestShapeMessageNotRetriableEvenOn5xx(t *testing.T) {
+func TestShouldContinueRetryStopsForTerminalErrorsAndExplicitHardCap(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 500, Type: "invalid_request_error", Message: "bad field"}
-	if isRetriable(err) {
-		t.Fatal("request-shaped 5xx type should not be retriable")
+	const attempts = 3
+	requestShape := &APIError{StatusCode: 500, Code: "missing_required_parameter", Message: "bad field"}
+	if shouldContinueRetryMode(0, 0, requestShape, false) {
+		t.Fatal("request-shape failure should stop without a retry cap")
+	}
+	certificate := &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
+	if shouldContinueRetryMode(0, 0, certificate, false) {
+		t.Fatal("permanent TLS certificate verification failure should stop without a retry cap")
+	}
+	unknown := &APIError{StatusCode: 418, Message: "provider-specific response"}
+	if !shouldContinueRetryMode(attempts, attempts, unknown, false) {
+		t.Fatal("unclassified provider error should continue beyond the soft limit")
+	}
+	if shouldContinueRetryMode(attempts, attempts, unknown, true) {
+		t.Fatal("explicit hard retry cap should stop after the configured number of rounds")
+	}
+}
+
+func TestIsRetriable5xxDistinguishesParameterCodeFromGenericType(t *testing.T) {
+	t.Parallel()
+	generic := &APIError{StatusCode: 500, Type: "invalid_request_error", Message: "bad field"}
+	if !isRetriable(generic) || isTerminalModelPoolFailureForProvider(nil, generic) {
+		t.Fatal("generic request type on a server failure should remain retryable")
+	}
+	rejection := &APIError{StatusCode: 503, Code: "invalid_argument", Message: "The servers are overloaded; try again later"}
+	if isRetriable(rejection) || !isTerminalModelPoolFailureForProvider(nil, rejection) {
+		t.Fatal("explicit parameter code should take precedence over server error text")
 	}
 }
 
@@ -245,7 +272,7 @@ func TestIsRetriableRequestShapeMessageAloneDoesNotClassify(t *testing.T) {
 
 func TestShouldFallback400ModelIncompatible(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Message: `{"detail":"Store must be set to false"}`}
+	err := &APIError{StatusCode: 400, Code: "invalid_parameter", Param: "store", Message: "invalid value"}
 	if !shouldFallback(err) {
 		t.Fatal("model-incompatible 400 should be fallback-eligible")
 	}
@@ -256,7 +283,7 @@ func TestShouldFallback400ModelIncompatible(t *testing.T) {
 
 func TestShouldFallback400CodexRequiresStreaming(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Message: `{"detail":"Stream must be set to true"}`}
+	err := &APIError{StatusCode: 400, Code: invalidResponsesRequestCode, Message: "request rejected"}
 	if !shouldFallback(err) {
 		t.Fatal("codex stream-required 400 should be fallback-eligible")
 	}
@@ -270,7 +297,7 @@ func TestShouldFallback400CodexRequiresStreaming(t *testing.T) {
 
 func TestShouldFallback400RequestShapeError(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Code: "invalid_request_error", Message: "missing required parameter: input"}
+	err := &APIError{StatusCode: 400, Code: "missing_required_parameter", Param: "input", Message: "request rejected"}
 	if !shouldFallback(err) {
 		t.Fatal("request-shape 400 should be fallback-eligible for another model")
 	}
@@ -290,7 +317,7 @@ func TestRelayResponsesContract400StopsKeyRotation(t *testing.T) {
 	t.Parallel()
 	cases := []*APIError{
 		{StatusCode: 400, Code: invalidResponsesRequestCode, Message: "invalid codex request (request id: req-1)"},
-		{StatusCode: 400, Type: "new_api_error", Message: "invalid codex request (request id: req-1)"},
+		{StatusCode: 400, Type: "new_api_error", Message: `{"error":{"code":"invalid_responses_request"}}`},
 	}
 	for _, err := range cases {
 		if !hasExplicitRequestOrParamSignal(err) {
@@ -304,7 +331,7 @@ func TestRelayResponsesContract400StopsKeyRotation(t *testing.T) {
 
 func TestReasoningReplay400FallsBackToAnotherModel(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Message: "The `reasoning_content` in the thinking mode must be passed back to the API."}
+	err := &APIError{StatusCode: 400, Code: "invalid_argument", Message: "The `reasoning_content` in the thinking mode must be passed back to the API."}
 	if !shouldFallback(err) {
 		t.Fatal("reasoning replay 400 should be fallback-eligible for another model")
 	}
@@ -318,7 +345,7 @@ func TestReasoningReplay400FallsBackToAnotherModel(t *testing.T) {
 
 func TestResponsesReasoningTextReplay400FallsBackToAnotherModel(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Message: "The request is invalid: The `reasoning_text` in the thinking mode must be passed back to the API.. Please check the request body, required fields, and request format."}
+	err := &APIError{StatusCode: 400, Code: "invalid_argument", Message: "The request is invalid: The `reasoning_text` in the thinking mode must be passed back to the API.. Please check the request body, required fields, and request format."}
 	if !isReasoningReplayRejection(err) {
 		t.Fatal("responses reasoning_text 400 should be classified as a replay rejection")
 	}
@@ -335,7 +362,7 @@ func TestResponsesReasoningTextReplay400FallsBackToAnotherModel(t *testing.T) {
 
 func TestAnthropicThinkingReplay400FallsBackToAnotherModel(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Message: "The `content[].thinking` in the thinking mode must be passed back to the API."}
+	err := &APIError{StatusCode: 400, Code: "invalid_argument", Message: "The `content[].thinking` in the thinking mode must be passed back to the API."}
 	if !shouldFallback(err) {
 		t.Fatal("anthropic thinking replay 400 should be fallback-eligible for another model")
 	}
@@ -349,7 +376,7 @@ func TestAnthropicThinkingReplay400FallsBackToAnotherModel(t *testing.T) {
 
 func TestAssistantMessageShape400FallsBackToAnotherModel(t *testing.T) {
 	t.Parallel()
-	err := &APIError{StatusCode: 400, Message: "Invalid assistant message: content or tool_calls must be set"}
+	err := &APIError{StatusCode: 400, Code: "invalid_argument", Message: "Invalid assistant message: content or tool_calls must be set"}
 	if !shouldFallback(err) {
 		t.Fatal("assistant-message-shape 400 should be fallback-eligible for another model")
 	}
@@ -370,7 +397,7 @@ func TestTerminalModelPoolFailureForProviderKeepsCompatible400Retryable(t *testi
 	}
 }
 
-func TestAmbiguousReplayRecoveryCandidateRequiresUnclassifiedReplayExposure(t *testing.T) {
+func TestAmbiguousReplayRecoveryIgnoresUnstructuredCapacityText(t *testing.T) {
 	t.Parallel()
 	provider := NewProviderConfig("gateway", config.ProviderConfig{TrustHTTP400: new(false)}, nil)
 	report := modelcompat.NormalizeReport{ReplaySensitiveItems: 1}
@@ -380,8 +407,8 @@ func TestAmbiguousReplayRecoveryCandidateRequiresUnclassifiedReplayExposure(t *t
 		"Service temporarily unavailable",
 		"Rate limit exceeded",
 	} {
-		if isAmbiguousReplayRecoveryCandidate(&APIError{StatusCode: 400, Message: msg}, provider, report) {
-			t.Fatalf("transient capacity error %q must not enter an ambiguous replay probe", msg)
+		if !isAmbiguousReplayRecoveryCandidate(&APIError{StatusCode: 400, Message: msg}, provider, report) {
+			t.Fatalf("unstructured error text %q should not decide retry classification", msg)
 		}
 	}
 	for _, apiErr := range []*APIError{
@@ -411,7 +438,7 @@ func TestAmbiguousReplayRecoveryCandidateRequiresUnclassifiedReplayExposure(t *t
 	}
 }
 
-func TestAmbiguousReplayRecoveryCandidateProbesRelayWrappedParam400(t *testing.T) {
+func TestAmbiguousReplayRecoverySkipsRelayWrappedParam400(t *testing.T) {
 	t.Parallel()
 	report := modelcompat.NormalizeReport{ReplaySensitiveItems: 1}
 	relay := NewProviderConfig("gateway", config.ProviderConfig{TrustHTTP400: new(false)}, nil)
@@ -423,8 +450,8 @@ func TestAmbiguousReplayRecoveryCandidateProbesRelayWrappedParam400(t *testing.T
 		Param:      "input",
 		Message:    "bad response status code 400 (request id: req-0001)",
 	}
-	if !isAmbiguousReplayRecoveryCandidate(wrapped, relay, report) {
-		t.Fatal("relay-wrapped param 400 with replay-sensitive input must allow a request-scoped replay probe: the code/type/param fields are relay-generated and do not explain a replay failure")
+	if isAmbiguousReplayRecoveryCandidate(wrapped, relay, report) {
+		t.Fatal("a structured parameter rejection must skip the replay probe even on a relay")
 	}
 	if isAmbiguousReplayRecoveryCandidate(wrapped, official, report) {
 		t.Fatal("official provider's structured param 400 is explained by its own fields and must skip the probe")
@@ -434,7 +461,7 @@ func TestAmbiguousReplayRecoveryCandidateProbesRelayWrappedParam400(t *testing.T
 	}
 }
 
-func TestAmbiguousReplayRecoveryCandidateRelayStructural400StaysTerminal(t *testing.T) {
+func TestAmbiguousReplayRecoveryDoesNotTreatStructuralTextAsTerminal(t *testing.T) {
 	t.Parallel()
 	report := modelcompat.NormalizeReport{ReplaySensitiveItems: 1}
 	relay := NewProviderConfig("gateway", config.ProviderConfig{TrustHTTP400: new(false)}, nil)
@@ -444,11 +471,11 @@ func TestAmbiguousReplayRecoveryCandidateRelayStructural400StaysTerminal(t *test
 		"Invalid tool schema for function 'read'",
 		"The `reasoning_content` in the thinking mode must be set to true",
 	} {
-		if isAmbiguousReplayRecoveryCandidate(&APIError{StatusCode: 400, Message: msg}, relay, report) {
-			t.Fatalf("relay structural 400 %q describes the transcript/conversion itself and must not enter a replay probe", msg)
+		if !isAmbiguousReplayRecoveryCandidate(&APIError{StatusCode: 400, Message: msg}, relay, report) {
+			t.Fatalf("unstructured relay error text %q should not prevent retry recovery", msg)
 		}
 		if isAmbiguousReplayRecoveryCandidate(&APIError{StatusCode: 400, Message: msg}, official, report) {
-			t.Fatalf("official structural 400 %q must not enter a replay probe", msg)
+			t.Fatalf("trusted provider 400 %q should not enter a replay probe", msg)
 		}
 	}
 }
@@ -461,7 +488,6 @@ func TestUpstreamFailureSignalStreamEventIsDeterministic(t *testing.T) {
 		{Origin: APIErrorOriginSSEEvent, Code: "upstream_connection_error", Message: "Upstream response stream was interrupted"},
 		{Origin: APIErrorOriginSSEEvent, Code: "upstream_failed", Message: "stream failed"},
 		{Origin: APIErrorOriginSSEEvent, Code: "upstream_error"},
-		{Origin: APIErrorOriginSSEEvent, Message: "upstream response stream was interrupted"},
 	} {
 		if isRetriable(apiErr) {
 			t.Fatalf("upstream stream event %#v must not be key-retriable", apiErr)
@@ -475,6 +501,16 @@ func TestUpstreamFailureSignalStreamEventIsDeterministic(t *testing.T) {
 		if isAmbiguousReplayRecoveryCandidate(apiErr, provider, report) {
 			t.Fatalf("upstream stream event %#v must not enter an ambiguous replay probe", apiErr)
 		}
+	}
+	messageOnly := &APIError{Origin: APIErrorOriginSSEEvent, Message: "upstream response stream was interrupted"}
+	if !isRetriable(messageOnly) {
+		t.Fatal("an unstructured upstream-like message should remain retryable on the same key")
+	}
+	if shouldFallback(messageOnly) {
+		t.Fatal("unstructured stream error text should not force fallback")
+	}
+	if isTerminalModelPoolFailureForProvider(nil, messageOnly) {
+		t.Fatal("unstructured stream error text should not stop retry rounds")
 	}
 	// Status-less non-upstream stream events keep the ordinary retryable path.
 
@@ -524,7 +560,7 @@ func TestTerminalModelPoolFailureForProviderOfficial400StillStops(t *testing.T) 
 	}
 }
 
-func TestIsAccountDeactivatedMessageFallback(t *testing.T) {
+func TestIsAccountDeactivatedRequiresStructuredSignal(t *testing.T) {
 	t.Parallel()
 	// Structured code/type signals.
 	for _, apiErr := range []*APIError{
@@ -535,14 +571,13 @@ func TestIsAccountDeactivatedMessageFallback(t *testing.T) {
 			t.Fatalf("expected deactivated for %#v", apiErr)
 		}
 	}
-	// Free-text fallback: gateways that omit a structured code/type must still
-	// be recognized so a permanently disabled account is not retried in a loop.
+	// Provider-specific text must not permanently disable a credential.
 	for _, msg := range []string{
 		"Your account has been deactivated.",
 		"This account has been disabled.",
 	} {
-		if !isAccountDeactivated(&APIError{StatusCode: 403, Message: msg}) {
-			t.Fatalf("expected deactivated for plaintext %q", msg)
+		if isAccountDeactivated(&APIError{StatusCode: 403, Message: msg}) {
+			t.Fatalf("unstructured text %q must not permanently disable a key", msg)
 		}
 	}
 	if isAccountDeactivated(&APIError{StatusCode: 500, Message: "internal error"}) {
@@ -558,9 +593,17 @@ func TestIsAccountDeactivatedMessageFallback(t *testing.T) {
 			t.Fatalf("unrelated %q should not classify as deactivated", msg)
 		}
 	}
+	for _, apiErr := range []*APIError{
+		{StatusCode: 403, Code: "feature_disabled"},
+		{StatusCode: 403, Type: "tool_disabled_error"},
+	} {
+		if isAccountDeactivated(apiErr) {
+			t.Fatalf("unrelated structured signal %#v should not permanently disable a key", apiErr)
+		}
+	}
 }
 
-func TestIsAccountInvalidatedMessageFallback(t *testing.T) {
+func TestIsAccountInvalidatedRequiresStructuredSignal(t *testing.T) {
 	t.Parallel()
 	for _, apiErr := range []*APIError{
 		{StatusCode: 401, Code: "account_invalidated"},
@@ -575,9 +618,12 @@ func TestIsAccountInvalidatedMessageFallback(t *testing.T) {
 		"This token has been revoked.",
 		"could not parse your authentication token",
 	} {
-		if !isAccountInvalidated(&APIError{StatusCode: 401, Message: msg}) {
-			t.Fatalf("expected invalidated for plaintext %q", msg)
+		if isAccountInvalidated(&APIError{StatusCode: 401, Message: msg}) {
+			t.Fatalf("unstructured text %q must not permanently invalidate a key", msg)
 		}
+	}
+	if isAccountInvalidated(&APIError{StatusCode: 401, Code: "session_invalidated"}) {
+		t.Fatal("unrelated invalidation code should not permanently invalidate an account")
 	}
 }
 
@@ -592,20 +638,30 @@ func TestIsRequestOrParamError400RequiresExplicitSignal(t *testing.T) {
 	if isRequestOrParamError(&APIError{StatusCode: 400, Message: "Our servers are currently overloaded. Please try again later."}) {
 		t.Fatal("overloaded 400 should stay non-param and retryable on compatible gateways")
 	}
-	// Explicit structured and strong text signals still classify.
+	// Structured code/type/param fields identify request defects.
 	if !isRequestOrParamError(&APIError{StatusCode: 400, Code: "invalid_request_error", Message: "bad field"}) {
 		t.Fatal("structured invalid_request 400 should classify as a param error")
 	}
-	if !isRequestOrParamError(&APIError{StatusCode: 400, Message: "missing required parameter: input"}) {
-		t.Fatal("explicit missing-parameter text should classify as a param error")
+	if !isRequestOrParamError(&APIError{StatusCode: 400, Type: "invalid_request_error", Message: "bad field"}) {
+		t.Fatal("structured invalid_request_error type should classify as a param error")
+	}
+	if !isRequestOrParamError(&APIError{StatusCode: 400, Param: "input", Message: "provider-specific rejection"}) {
+		t.Fatal("structured parameter field should classify as a param error")
+	}
+	if isRequestOrParamError(&APIError{StatusCode: 400, Message: "missing required parameter: input"}) {
+		t.Fatal("provider text alone should not classify as a param error")
 	}
 	// Non-400 request-shaped free text alone must not classify (stays retriable).
 	if isRequestOrParamError(&APIError{StatusCode: 500, Message: "invalid_request_error: bad field"}) {
 		t.Fatal("non-400 request-shaped free text should not classify")
 	}
-	// Non-400 with a structured request signal classifies.
-	if !isRequestOrParamError(&APIError{StatusCode: 500, Code: "invalid_request_error"}) {
-		t.Fatal("structured invalid_request signal should classify at any status")
+	// Generic request labels on server failures are not strong enough to stop
+	// retries; only the server's explicit request-shape codes do.
+	if isRequestOrParamError(&APIError{StatusCode: 500, Code: "invalid_request_error"}) {
+		t.Fatal("generic invalid_request_error should not stop server-error retries")
+	}
+	if !isRequestOrParamError(&APIError{StatusCode: 500, Code: "missing_required_parameter"}) {
+		t.Fatal("explicit server request-shape code should classify")
 	}
 }
 
@@ -639,15 +695,12 @@ func TestTerminalModelPoolFailureForProvider422Follows400Discipline(t *testing.T
 	if !isTerminalModelPoolFailureForProvider(official, bare) {
 		t.Fatal("official provider bare 422 should stop after model pool exhaustion")
 	}
-	if !isTerminalModelPoolFailureForProvider(compatible, &APIError{StatusCode: 422, Message: "missing required parameter: input"}) {
+	if !isTerminalModelPoolFailureForProvider(compatible, &APIError{StatusCode: 422, Code: "missing_required_parameter", Param: "input"}) {
 		t.Fatal("422 with an explicit request/param signal should stop after model pool exhaustion")
 	}
 }
 
-// Schema-validation 400s describe the tool declarations we built, not a key or
-// an upstream blip. Without these markers the compatible-gateway path rotated
-// through every key and cooled them all down before giving up.
-func TestGeminiSchemaValidation400IsTerminalRequestShapeError(t *testing.T) {
+func TestSchemaValidationTextAloneDoesNotStop400Retries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -659,15 +712,13 @@ func TestGeminiSchemaValidation400IsTerminalRequestShapeError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := &APIError{StatusCode: 400, Code: "400", Type: "upstream_error", Message: tc.message}
-			if !isRequestOrParamError(err) {
-				t.Fatalf("schema 400 should be a terminal request-shape error: %q", tc.message)
+			if isRequestOrParamError(err) || !isRetriable(err) {
+				t.Fatalf("unstructured schema text should not stop 400 retries: %q", tc.message)
 			}
 		})
 	}
-	// Keep the markers narrow: gateways also wrap transient provider failures
-	// as HTTP 400, and those must stay retryable.
-	if isRequestOrParamError(&APIError{StatusCode: 400, Type: "upstream_error", Message: "upstream temporarily unavailable"}) {
-		t.Fatal("generic upstream 400 should not become terminal")
+	if !isRequestOrParamError(&APIError{StatusCode: 400, Code: "invalid_argument", Message: "provider-specific rejection"}) {
+		t.Fatal("structured invalid_argument code should identify a request defect")
 	}
 }
 

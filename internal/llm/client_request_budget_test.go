@@ -185,6 +185,7 @@ func TestClientMixedFallbackErrorsDoNotReportAllAttemptedCandidatesContextLength
 		ContextLimit:   128000,
 		InputLimit:     128000,
 	}})
+	c.SetStreamRetryRounds(1)
 
 	_, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
 	if err == nil {

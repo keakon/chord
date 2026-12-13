@@ -17,7 +17,6 @@ type streamRoundAttemptSummary struct {
 	contextLengthExceededTargets int
 	lastContextLengthErr         error
 	retriableTargets             int
-	deferredTargets              int
 	retryWaitTargets             []roundRetryWaitTarget
 	lastRelayRejectionErr        error
 	lastRelayRejectionProvider   *ProviderConfig
@@ -48,9 +47,10 @@ func (s *streamRoundAttemptSummary) record(result streamTargetAttemptResult) (te
 		// treating request or relay defects from its siblings as pool-wide.
 		if isAllKeysCoolingError(result.lastErr) {
 			s.retriableTargets++
-			s.deferredTargets++
+			return false
 		}
-		return false
+		_, noUsableKeys := errors.AsType[*NoUsableKeysError](result.lastErr)
+		return noUsableKeys
 	}
 	s.attemptedTargets++
 	if IsContextLengthExceeded(result.lastErr) {
@@ -67,17 +67,11 @@ func (s *streamRoundAttemptSummary) record(result streamTargetAttemptResult) (te
 		s.retriableTargets++
 		return false
 	}
-	if requestDefect(result.lastErrProvider, result.lastErr) {
-		return true
-	}
 	if relayScopedRequestRejection(result.lastErrProvider, result.lastErr) {
 		s.lastRelayRejectionErr = result.lastErr
 		s.lastRelayRejectionProvider = result.lastErrProvider
-	} else {
-		// A terminal endpoint failure must not suppress a sibling's retry.
-		return true
 	}
-	return false
+	return true
 }
 
 func (s streamRoundAttemptSummary) nextRetryWaitPlan(retryCount int, fallbackDelay time.Duration, retryAt map[int]time.Time) roundRetryWaitPlan {
@@ -110,7 +104,11 @@ func (s streamRoundAttemptSummary) nextRetryWaitPlan(retryCount int, fallbackDel
 			consider(max(target.coolingWait.sleep-elapsed, connectWait), max(target.coolingWait.recovery-elapsed, connectWait), true, target.coolingCause)
 			continue
 		}
-		deadline := target.observed.Add(max(target.connectDelay, target.provider.GetRetryDelay(retryCount)))
+		delay := target.provider.GetRetryDelay(retryCount)
+		if !target.provider.retryPacingExplicit {
+			delay = equalJitter(delay)
+		}
+		deadline := target.observed.Add(max(target.connectDelay, delay))
 		retryAt[target.index] = deadline
 		wait := deadline.Sub(now)
 		consider(wait, wait, false, nil)
@@ -178,10 +176,7 @@ func (c *Client) completeStreamWithRetry(
 	var pendingRoundPlan roundRetryWaitPlan
 	retryAt := make(map[int]time.Time)
 	connectFailureCounts := make(map[int]int)
-	// withheldTerminalSince is set when a relay-scoped terminal rejection was
-	// withheld to give a retriable sibling time to recover, so the wait stays
-	// bounded by withheldTerminalFailureBudget across rounds.
-	var withheldTerminalSince time.Time
+	// A relay-scoped rejection stays withheld while a sibling remains retriable.
 	var withheldTerminalErr error
 	var withheldTerminalProvider *ProviderConfig
 	var requestDefectErr error
@@ -243,12 +238,6 @@ func (c *Client) completeStreamWithRetry(
 	if maxAttempts <= 0 {
 		maxAttempts = 0
 	}
-	// The default (uncapped) path lets cooling/429 retries run indefinitely, but
-	// a deterministic upstream stream interruption must not burn time forever.
-	// When the caller set no explicit cap, stop after upstreamStreamFailureRetryRounds
-	// retry rounds once the failure is an upstream stream interruption.
-	defaultUncapped := maxAttempts == 0 && !hardCap
-
 	lastInputTokens := c.getLastInputTokens()
 	outputCapSetting := c.getOutputTokenMax()
 	systemPrompt := c.getSystemPrompt()
@@ -259,12 +248,13 @@ func (c *Client) completeStreamWithRetry(
 	replayEchoRejectedTargets := make(map[replayEchoTarget]struct{})
 	exhaustedTargets := make(map[replayEchoTarget]struct{})
 
-	// Public CompleteStream defaults to unlimited full-round retries. Callers can
-	// pass a positive maxAttempts for the historical soft cap (cooling /
-	// concurrent-request 429 may continue past it), or a negative value to apply
-	// a hard cap that stops after that many rounds regardless of error class.
-	for round := 0; shouldContinueRetryMode(retryCount, maxAttempts, lastErr, hardCap) &&
-		!(defaultUncapped && lastErr != nil && IsUpstreamStreamFailure(lastErr) && round > upstreamStreamFailureRetryRounds); round++ {
+	// Public CompleteStream defaults to unlimited full-round retries. Explicit
+	// bounded callers pass a negative maxAttempts to request a hard cap; in the
+	// default mode, any retriable route keeps the pool alive even if a sibling
+	// returned a terminal error later in the same round.
+	retriableTargets := 0
+	for round := 0; shouldContinueRetryMode(retryCount, maxAttempts, lastErr, hardCap) ||
+		retriableTargets > 0 && (!hardCap || retryCount < maxAttempts); round++ {
 		// skippedProviders only applies within the current round. Provider-level
 		// connection failures should skip sibling targets on the same provider for
 		// this round, but the next round must probe again.
@@ -272,9 +262,6 @@ func (c *Client) completeStreamWithRetry(
 		oversizeSeen := newOversizeRegistry()
 		if err := abortIfCancelled(); err != nil {
 			return nil, err
-		}
-		if withheldTerminalErr != nil && time.Since(withheldTerminalSince) >= withheldTerminalFailureBudget {
-			return nil, withheldTerminalErr
 		}
 		// Publish the upcoming target before waiting: the preceding round's last
 		// failed target is no longer the model this request is preparing to use.
@@ -294,9 +281,6 @@ func (c *Client) completeStreamWithRetry(
 		if round > 0 {
 			waitingForCooling := pendingRoundPlan.cooling
 			delay := pendingRoundPlan.delay
-			if withheldTerminalErr != nil {
-				delay = min(delay, max(0, withheldTerminalFailureBudget-time.Since(withheldTerminalSince)))
-			}
 			if waitingForCooling {
 				recovery := pendingRoundPlan.recovery
 				log.Infof("waiting for API keys to cool before next LLM request round attempt=%v delay=%v recovery_in=%v error=%v", round+1, delay, recovery, lastErr)
@@ -335,9 +319,6 @@ func (c *Client) completeStreamWithRetry(
 			if err := abortIfCancelled(); err != nil {
 				return nil, err
 			}
-			if withheldTerminalErr != nil && time.Since(withheldTerminalSince) >= withheldTerminalFailureBudget {
-				return nil, withheldTerminalErr
-			}
 			if delay > 0 {
 				select {
 				case <-time.After(delay):
@@ -353,9 +334,6 @@ func (c *Client) completeStreamWithRetry(
 			}
 			if err := abortIfCancelled(); err != nil {
 				return nil, err
-			}
-			if withheldTerminalErr != nil && time.Since(withheldTerminalSince) >= withheldTerminalFailureBudget {
-				return nil, withheldTerminalErr
 			}
 		}
 		// roundHadRequestAttempt tracks whether this round reached the provider API
@@ -408,7 +386,6 @@ func (c *Client) completeStreamWithRetry(
 			if deadline, ok := retryAt[ti]; ok {
 				if time.Now().Before(deadline) {
 					roundAttemptSummary.retriableTargets++
-					roundAttemptSummary.deferredTargets++
 					continue
 				}
 				delete(retryAt, ti)
@@ -527,6 +504,7 @@ func (c *Client) completeStreamWithRetry(
 				}
 			}
 		} // end targets loop
+		retriableTargets = roundAttemptSummary.retriableTargets
 		allExhausted := len(targets) > 0
 		for _, target := range targets {
 			key := replayEchoTarget{provider: target.provider, modelID: target.modelID, variant: target.variant}
@@ -543,6 +521,12 @@ func (c *Client) completeStreamWithRetry(
 			}
 			if requestDefectErr != nil {
 				return nil, requestDefectErr
+			}
+			if roundAttemptSummary.lastRelayRejectionErr != nil {
+				return nil, roundAttemptSummary.lastRelayRejectionErr
+			}
+			if withheldTerminalErr != nil {
+				return nil, withheldTerminalErr
 			}
 			return nil, lastErr
 		}
@@ -568,35 +552,27 @@ func (c *Client) completeStreamWithRetry(
 			}
 			log.Warnf("model pool exhausted with no usable keys; retrying full pool provider=%v model=%v had_request_attempt=%v error=%v", startProvider.Name(), startModelID, roundHadRequestAttempt, lastErr)
 		}
-		if requestDefectErr != nil && roundAttemptSummary.deferredTargets == 0 {
+		if requestDefectErr != nil && retriableTargets == 0 {
 			log.Infof("request defect ended the retry walk after recoverable siblings were exhausted provider=%v error=%v", providerLogName(requestDefectProvider), requestDefectErr)
 			return nil, requestDefectErr
 		}
-		if IsContextLengthExceeded(lastErr) && roundAttemptSummary.deferredTargets == 0 {
+		if IsContextLengthExceeded(lastErr) && roundAttemptSummary.retriableTargets == 0 {
 			return nil, lastErr
 		}
 		if roundAttemptSummary.lastRelayRejectionErr != nil {
 			withheldTerminalErr = roundAttemptSummary.lastRelayRejectionErr
 			withheldTerminalProvider = roundAttemptSummary.lastRelayRejectionProvider
+		}
+		if withheldTerminalErr != nil {
 			if !terminalPoolFailureKeepsRetrying(withheldTerminalProvider, withheldTerminalErr, roundAttemptSummary.retriableTargets) {
 				return nil, withheldTerminalErr
 			}
-			if withheldTerminalSince.IsZero() {
-				withheldTerminalSince = time.Now()
-			}
+			log.Infof("relay rejection withheld while sibling remains retriable provider=%v error=%v", providerLogName(withheldTerminalProvider), withheldTerminalErr)
 		}
 		// Key selection can overwrite the endpoint error without providing
 		// another retry candidate. Preserve the error that exhausted the target.
 		if requestDefectErr == nil && lastTerminalTargetErr != nil && len(retryAt) == 0 && len(roundAttemptSummary.retryWaitTargets) == 0 {
 			return nil, lastTerminalTargetErr
-		}
-		// A transient-only later round must not erase an earlier relay rejection
-		// or restart its recovery budget.
-		if withheldTerminalErr != nil {
-			if time.Since(withheldTerminalSince) >= withheldTerminalFailureBudget {
-				return nil, withheldTerminalErr
-			}
-			log.Infof("relay rejection withheld while sibling recovery budget remains provider=%v error=%v budget_left=%v", providerLogName(withheldTerminalProvider), withheldTerminalErr, withheldTerminalFailureBudget-time.Since(withheldTerminalSince))
 		}
 		retryCount = nextRetryCount(retryCount, roundHadRequestAttempt, roundHadUsableReply, lastErr, hardCap)
 		pendingRoundPlan = roundAttemptSummary.nextRetryWaitPlan(retryCount, startProvider.GetRetryDelay(retryCount), retryAt)

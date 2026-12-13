@@ -15,7 +15,7 @@ You do not need to read this page from top to bottom:
 
 - **First setup:** start with [Quickstart](./quickstart.md), pick a channel in [Choosing models](./model-choice.md) if you have not already, then add a model with [`chord config add`](./cli.md#chord-config-add).
 - **Credentials and OAuth:** jump to [`auth.yaml`](#authyaml) or [OAuth](#oauth).
-- **Routing and reliability:** use [Model pools](#model-pools-selecting-providermodel), [Provider timeouts](#provider-timeouts), and [Stream retry cap](#stream-retry-cap).
+- **Routing and reliability:** use [Model pools](#model-pools-selecting-providermodel), [Provider timeouts](#provider-timeouts), and [LLM retries](#llm-retries).
 - **Long sessions:** use [Context management](./context-management.md).
 - **Exact field names:** use the [Configuration cheatsheet](#configuration-cheatsheet).
 
@@ -1190,6 +1190,8 @@ providers:
 
 - `retry_backoff: exponential` is the default. It starts at `retry_delay_ms`
   (default `1000`) and doubles each round, capped at 60 seconds.
+  If you omit both retry settings, Chord randomizes the wait between half
+  and all of that round's delay to spread out requests after an outage.
 - `retry_backoff: fixed` uses `retry_delay_ms` for every round.
 - `retry_backoff: none` disables generated round backoff for rounds where the
   server responded. An ordinary 429 marks the failed key as recovering
@@ -1348,45 +1350,31 @@ from the wire request.
 max_output_tokens: 64000
 ```
 
-## Stream retry cap
+## LLM retries
 
-Use `stream_retry_rounds` to put a hard ceiling on public LLM retry rounds.
-Each round can still walk the current model pool and each provider key in the
-normal order; this setting limits how many full rounds Chord makes before giving up.
+Chord retries temporary service failures and unclassified provider errors
+with backoff. If local configuration or request construction fails, or the
+provider explicitly rejects a parameter, Chord skips that route for the rest
+of the request. It can still try other models in the pool and retry those
+that encountered temporary failures.
 
-A "round" here means the whole public retry pass, not a single provider/model
-attempt. For example, `stream_retry_rounds: 2` allows at most two full passes
-through the active routing chain. Once the cap is reached, Chord stops even for
-retry classes that would normally wait and continue, such as all-keys-cooling,
-concurrent-request 429 responses, or retryable HTTP 400 responses from a
-non-official compatible gateway.
+Leave `stream_retry_rounds` unset or set it to `0` to keep retrying through
+outages. A positive value limits the number of full passes through the model
+pool, including the first pass. Each pass can try multiple models and keys.
 
 Provider HTTP 400 handling is intentionally conservative:
 
-- `preset: codex`, and any provider with `trust_http_400: true`, treat 400 as a terminal invalid-request error. Every other provider, including the `openai`, `anthropic`, and `gemini` presets, defaults to `trust_http_400: false`.
+- `preset: codex` and providers with `trust_http_400: true` treat 400 as a terminal invalid-request error. Other providers, including the `openai`, `anthropic`, and `gemini` presets, default to `trust_http_400: false`.
 - Non-official compatible gateways may return 400 for transient gateway states
   such as concurrency limits or upstream capacity. Those non request-shaped 400s
   can cool the current key, rotate to the next key, and continue after all keys
   are cooling.
-- Request/parameter/model-incompatible 400s still stop instead of retrying
-  forever, for example a structured `code`/`type` such as `invalid_request_error`,
-  `invalid_request`, or `missing_required_parameter`, or message-only inputs like
-  `missing required parameter`,
-  `Store must be set to false`, or `Stream must be set to true`.
+- Structured `code`, `type`, or `param` fields that identify a request-shape
+  error remain terminal for the affected route.
 
-For HTTP 5xx responses, a specific request-shape `code` or `type`, such as
-`missing_required_parameter`, stops key rotation for that model. Chord can try
-other available models in the current pass. If none succeeds, it returns the
-request error without starting another pass. A generic `invalid_request_error`
-from a gateway does not trigger this rule.
-
-- `0` keeps the default behavior: retry until success, cancellation, or a terminal failure.
-- Positive values stop after that many rounds, even for cooling / concurrent-request retry classes.
-- This is mainly useful for automation or headless environments that prefer bounded latency over maximum persistence.
-
-```yaml
-stream_retry_rounds: 3
-```
+Even with HTTP 5xx, a specific error such as `invalid_argument` or
+`missing_required_parameter` stops key rotation and further attempts on
+that route. A generic `invalid_request_error` alone still allows retries.
 
 ## Local TUI options
 

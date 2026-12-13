@@ -112,7 +112,7 @@ Press <kbd>Esc</kbd> to enter Normal mode, then press <kbd>q</kbd> twice within 
 - [Multi-agent workflows](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent delegates subtasks in parallel or in sequence. Subagents report back when done; press <kbd>Shift</kbd>+<kbd>Tab</kbd> to follow each one.
 - [Declarative workflows](./docs/configuration.md#declarative-workflows): enable workflows in global config, then run a saved plan with `/workflow`.
 - [Long sessions that fit](./docs/context-management.md): Chord trims bulky old tool output before each request. Near the limit, it compacts history and archives the original.
-- [Automatic model fallback](./docs/configuration.md#model-pools-selecting-providermodel): model pools combine several providers and models and move to the next one when a request fails.
+- [Automatic model fallback](./docs/configuration.md#model-pools-selecting-providermodel) lets another model take over when a request fails. Chord skips routes with configuration or parameter errors for the rest of the request.
 - [Model diagnostics](./docs/cli.md#chord-doctor-models): `chord doctor models` probes one representative model per configured provider and reports success, latency, and token usage when the endpoint reports it.
 - [Approve before it runs](./docs/permissions-and-safety.md): `allow` / `ask` / `deny` rules per tool and command decide which actions wait for confirmation.
 - [Import existing sessions](./docs/usage.md#importing-external-sessions): bring your Claude Code, Codex, or OpenCode history into Chord and continue working.

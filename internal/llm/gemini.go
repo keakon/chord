@@ -349,12 +349,11 @@ func (g *GeminiProvider) CompleteStream(
 		return bodyBytes, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, markNonRetriable(err)
 	}
 	if err := validateGeminiContinuationBody(bodyBytes, maxTokens, automaticGeminiContinuation(compat)); err != nil {
-		return nil, err
+		return nil, markNonRetriable(err)
 	}
-	recordToolChoiceRequest(ctx, bodyBytes)
 	if automaticGeminiContinuation(compat) {
 		return g.completeStreamWithContinuation(ctx, freezeGeminiRequest(g, model, apiKey, bodyBytes), cb)
 	}
@@ -379,7 +378,7 @@ func (g *GeminiProvider) CompleteStream(
 	}
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, markNonRetriable(fmt.Errorf("create request: %w", err))
 	}
 	req.Header.Set(headerContentType, headerValueApplicationJSON)
 	req.Header.Set("x-goog-api-key", apiKey)

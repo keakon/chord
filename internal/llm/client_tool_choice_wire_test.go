@@ -14,7 +14,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-func TestAdaptiveToolChoiceUsesFinalRequest(t *testing.T) {
+func TestForcedToolChoiceParameterRejectionSendsOnlyOnce(t *testing.T) {
 	for _, protocol := range []string{config.ProviderTypeChatCompletions, config.ProviderTypeResponses, config.ProviderTypeMessages, config.ProviderTypeGenerateContent} {
 		for _, mode := range []string{"required", "thinking", "no_tools", "auto", "none", "overridden"} {
 			t.Run(protocol+"/"+mode, func(t *testing.T) {
@@ -29,7 +29,7 @@ func TestAdaptiveToolChoiceUsesFinalRequest(t *testing.T) {
 					mu.Unlock()
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
-					io.WriteString(w, `{"error":{"code":400,"type":"invalid_request_error","message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}`)
+					io.WriteString(w, `{"error":{"code":"invalid_request_error","type":"invalid_request_error","message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}`)
 				}))
 				defer srv.Close()
 				compat := &config.ModelCompatConfig{ForcedToolChoice: &config.ForcedToolChoiceCompatConfig{SuppressInThinking: new(true)}}
@@ -91,24 +91,17 @@ func TestAdaptiveToolChoiceUsesFinalRequest(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected rejection")
 				}
-				want := 1
-				if mode == "required" {
-					want = 2
-				}
 				mu.Lock()
 				defer mu.Unlock()
-				if calls != want || provider.forcedChoiceRefused("test-model") {
-					t.Fatalf("calls=%d want=%d memo=%v bodies=%s", calls, want, provider.forcedChoiceRefused("test-model"), bodies)
-				}
-				if calls == 2 && string(bodies[0]) == string(bodies[1]) {
-					t.Fatal("probe reused the forced request body")
+				if calls != 1 {
+					t.Fatalf("calls=%d, want one request after parameter rejection: %s", calls, bodies)
 				}
 			})
 		}
 	}
 }
 
-func TestAdaptiveToolChoicePreservesClientToolSurface(t *testing.T) {
+func TestForcedToolChoiceParameterRejectionDoesNotStartNativeRequest(t *testing.T) {
 	var bodies []map[string]json.RawMessage
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,15 +111,9 @@ func TestAdaptiveToolChoicePreservesClientToolSurface(t *testing.T) {
 		}
 		mu.Lock()
 		bodies = append(bodies, body)
-		n := len(bodies)
 		mu.Unlock()
-		if n == 1 {
-			w.WriteHeader(http.StatusBadRequest)
-			io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"Request contains an invalid argument."}}`)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, "data: "+`{"type":"response.completed","response":{"id":"response-1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ready"}]}]}}`+"\n\n")
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"Request contains an invalid argument."}}`)
 	}))
 	defer srv.Close()
 	provider := NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeResponses, APIURL: srv.URL, Models: map[string]config.ModelConfig{"test-model": {
@@ -147,13 +134,13 @@ func TestAdaptiveToolChoicePreservesClientToolSurface(t *testing.T) {
 	}
 	resp, err := client.CompleteStreamWithOptions(t.Context(), []message.Message{{Role: message.RoleUser, Content: "Sample"}},
 		[]message.ToolDefinition{{Name: "sample_tool", InputSchema: map[string]any{"type": "object"}}}, nil, CompleteStreamOptions{NativeTools: policy})
-	if err != nil || resp == nil || resp.Content != "Ready" || begins != 0 || !provider.forcedChoiceRefused("test-model") {
+	if err == nil || resp != nil || begins != 0 {
 		t.Fatalf("resp=%+v err=%v native_requests=%d", resp, err, begins)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(bodies) != 2 || string(bodies[0]["tools"]) != string(bodies[1]["tools"]) {
-		t.Fatalf("probe changed tool surface: %#v", bodies)
+	if len(bodies) != 1 {
+		t.Fatalf("request bodies = %d, want one rejected request: %#v", len(bodies), bodies)
 	}
 	if impl.bodyReuse.valid {
 		t.Fatal("retry walk retained its request body cache")

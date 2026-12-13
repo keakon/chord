@@ -104,50 +104,48 @@ func TestClientCompleteStreamCompatible400RetriesAfterAllKeysCooling(t *testing.
 	}
 }
 
-func TestClientCompleteStreamConfiguredRetryRoundsHardCapsConcurrent429(t *testing.T) {
+func TestClientCompleteStreamRetriesConcurrent429AcrossRounds(t *testing.T) {
 	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
-	impl := &constantErrProvider{err: &APIError{StatusCode: 429, Message: `{"error":"Too many concurrent requests for this model"}`}}
+	disableRetryDelayForTest(cfg)
+	impl := &recordingProvider{calls: []scriptedCall{
+		{err: &APIError{StatusCode: 429, Message: `{"error":"Too many concurrent requests for this model"}`}},
+		{resp: &message.Response{Content: "recovered"}},
+	}}
 	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
-	c.SetStreamRetryRounds(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	resp, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
-	if err == nil {
-		t.Fatal("expected configured retry cap to stop concurrent-request 429 retries")
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
 	}
-	if resp != nil {
-		t.Fatalf("resp = %#v, want nil on capped retry failure", resp)
+	if resp == nil || resp.Content != "recovered" {
+		t.Fatalf("unexpected response: %#v", resp)
 	}
-	if got := impl.calls; got != 1 {
-		t.Fatalf("provider calls = %d, want 1 when stream_retry_rounds=1", got)
+	if got := impl.CallCount(); got != 2 {
+		t.Fatalf("provider calls = %d, want 2 when retrying transient concurrent-request 429", got)
 	}
 }
 
-func TestClientCompleteStreamConfiguredRetryRoundsHardCapsAllKeysCooling(t *testing.T) {
+func TestClientCompleteStreamRetriesAfterAllKeysCool(t *testing.T) {
 	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
 	cfg.MarkCooldown("k1", 50*time.Millisecond)
-	impl := &recordingProvider{}
-	impl.calls = []scriptedCall{
-		{resp: &message.Response{Content: "should not be reached"}},
-	}
+	impl := &recordingProvider{calls: []scriptedCall{
+		{resp: &message.Response{Content: "recovered after cooldown"}},
+	}}
 	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
-	c.SetStreamRetryRounds(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	resp, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
-	if err == nil {
-		t.Fatal("expected configured retry cap to stop all-keys-cooling retries")
+	if err != nil {
+		t.Fatalf("CompleteStream returned error: %v", err)
 	}
-	if _, ok := errors.AsType[*AllKeysCoolingError](err); !ok {
-		t.Fatalf("CompleteStream err = %v, want AllKeysCoolingError", err)
+	if resp == nil || resp.Content != "recovered after cooldown" {
+		t.Fatalf("unexpected response: %#v", resp)
 	}
-	if resp != nil {
-		t.Fatalf("resp = %#v, want nil on capped cooling failure", resp)
-	}
-	if got := impl.CallCount(); got != 0 {
-		t.Fatalf("provider calls = %d, want 0 while key is cooling and stream_retry_rounds=1", got)
+	if got := impl.CallCount(); got != 1 {
+		t.Fatalf("provider calls = %d, want 1 after the key cools down", got)
 	}
 }
 
@@ -310,12 +308,13 @@ func TestCompleteStream503RequestErrorBodyFallsBack(t *testing.T) {
 func TestCompleteStream503MissingRequiredParameterDoesNotRotateKeys(t *testing.T) {
 	defect := &APIError{StatusCode: 503, Code: "missing_required_parameter", Message: "missing required parameter: capacity"}
 	for _, tc := range []struct {
-		name     string
-		fallback scriptedCall
-		wantErr  error
+		name              string
+		fallback          scriptedCall
+		wantErr           error
+		wantFallbackCalls int
 	}{
-		{"fallback succeeds in the first round", scriptedCall{resp: &message.Response{Content: "fallback response"}}, nil},
-		{"fallback also fails", scriptedCall{err: &APIError{StatusCode: 503, Message: "temporary overload"}}, defect},
+		{"fallback succeeds in the first round", scriptedCall{resp: &message.Response{Content: "fallback response"}}, nil, 1},
+		{"fallback also fails", scriptedCall{err: &APIError{StatusCode: 503, Message: "temporary overload"}}, defect, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			primaryCfg := testProviderConfigWithKeys("primary", "model-primary", []string{"k1", "k2"})
@@ -335,14 +334,14 @@ func TestCompleteStream503MissingRequiredParameterDoesNotRotateKeys(t *testing.T
 			if !errors.Is(err, tc.wantErr) || (resp != nil) != (tc.fallback.resp != nil) || resp != nil && resp.Content != tc.fallback.resp.Content {
 				t.Errorf("response = %+v, error = %v; want %+v, %v", resp, err, tc.fallback.resp, tc.wantErr)
 			}
-			if primaryImpl.calls != 1 || fallbackImpl.CallCount() != 1 {
-				t.Errorf("calls = (%d, %d), want (1, 1): do not retry the defective target or the already-attempted sibling", primaryImpl.calls, fallbackImpl.CallCount())
+			if primaryImpl.calls != 1 || fallbackImpl.CallCount() != tc.wantFallbackCalls {
+				t.Errorf("calls = (%d, %d), want (1, %d)", primaryImpl.calls, fallbackImpl.CallCount(), tc.wantFallbackCalls)
 			}
 		})
 	}
 }
 
-func TestCompleteStream503ResponsesContractDoesNotStartAnotherRound(t *testing.T) {
+func TestCompleteStream503ResponsesContractOnlyRetriesTransientSibling(t *testing.T) {
 	cfg := testCompatibleResponsesProviderConfigWithKeys("gateway", "gpt-test", []string{"k1"})
 	disableRetryDelayForTest(cfg)
 	fallbackCfg := testCompatibleResponsesProviderConfigWithKeys("fallback", "gpt-test", []string{"k2"})
@@ -356,6 +355,8 @@ func TestCompleteStream503ResponsesContractDoesNotStartAnotherRound(t *testing.T
 	}}}
 	fallbackImpl := &constantErrProvider{err: &APIError{StatusCode: 503, Message: "temporary overload"}}
 	client := NewClient(cfg, impl, "gpt-test", 4096, "sys")
+	defer client.Close()
+	client.SetStreamRetryRounds(2)
 	client.SetFallbackModels([]FallbackModel{{
 		ProviderConfig: fallbackCfg,
 		ProviderImpl:   fallbackImpl,
@@ -373,21 +374,24 @@ func TestCompleteStream503ResponsesContractDoesNotStartAnotherRound(t *testing.T
 		CompleteStreamOptions{
 			BeforeRetryRound: func(context.Context, []message.Message) (*RequestSnapshot, error) {
 				retryRoundCalls++
-				return nil, errors.New("unexpected retry round")
+				if retryRoundCalls > 1 {
+					return nil, errors.New("unexpected retry round")
+				}
+				return nil, nil
 			},
 		},
 	)
 	if apiErr, ok := errors.AsType[*APIError](err); !ok || apiErr.StatusCode != 503 || apiErr.Code != invalidResponsesRequestCode {
 		t.Fatalf("CompleteStream error = %v, want the original 503 API error", err)
 	}
-	if retryRoundCalls != 0 {
-		t.Fatalf("retry-round callback calls = %d, want 0 for a Responses contract refusal", retryRoundCalls)
+	if retryRoundCalls != 1 {
+		t.Fatalf("retry-round callback calls = %d, want 1 for the transient sibling", retryRoundCalls)
 	}
 	if got := impl.CallCount(); got != 1 {
 		t.Fatalf("provider calls = %d, want 1 for a Responses contract refusal", got)
 	}
-	if got := fallbackImpl.calls; got != 1 {
-		t.Fatalf("fallback calls = %d, want 1 before returning the pool's contract refusal", got)
+	if got := fallbackImpl.calls; got != 2 {
+		t.Fatalf("fallback calls = %d, want 2 before returning the pool's contract refusal", got)
 	}
 }
 
@@ -885,8 +889,8 @@ func TestCompleteStreamDrainsBackgroundKeyFailureOnce(t *testing.T) {
 	}
 }
 
-func TestCompleteStreamTerminalFailureIsNotReplayedFromPendingQueue(t *testing.T) {
-	structural400 := &APIError{StatusCode: 400, Message: "invalid assistant message"}
+func TestCompleteStreamTerminalFailureIsNotQueuedAsRetryError(t *testing.T) {
+	structural400 := &APIError{StatusCode: 400, Code: "invalid_argument", Message: "invalid assistant message"}
 	drainRetryErrors := func(cfg *ProviderConfig) int {
 		n := 0
 		cfg.drainPendingKeyReports(func(delta message.StreamDelta) {
@@ -899,16 +903,18 @@ func TestCompleteStreamTerminalFailureIsNotReplayedFromPendingQueue(t *testing.T
 	run := func(cb StreamCallback) *ProviderConfig {
 		cfg := testProviderConfigWithKeys("gateway", "model-1", []string{"k1"})
 		c := NewClient(cfg, &constantErrProvider{err: structural400}, "model-1", 4096, "sys")
-		if _, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, cb); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, cb); err == nil {
 			t.Fatal("CompleteStream err = nil, want the terminal 400")
 		}
 		return cfg
 	}
 
-	// A background request has no callback, so its failure stays queued for
-	// the next request that can show it.
-	if got := drainRetryErrors(run(nil)); got != 1 {
-		t.Fatalf("background request: drained retry errors = %d, want 1", got)
+	// A terminal request error is returned directly and must not be duplicated
+	// as a pending key-retry report.
+	if got := drainRetryErrors(run(nil)); got != 0 {
+		t.Fatalf("background request: drained retry errors = %d, want 0", got)
 	}
 	// A request with a callback returns the failure as its own error; replaying
 	// it later would record the same failure twice.
@@ -949,10 +955,24 @@ func TestCompleteStreamRetryRoundEmitsDeadlineForScheduledWait(t *testing.T) {
 	if got := details[0]; got != "round 2" {
 		t.Fatalf("retrying detail = %q, want round 2", got)
 	}
-	// The default provider backoff is 1s with exponential growth, so the
-	// deadline is a real instant one second out, not a far-future placeholder.
-	if d := deadlines[0].Sub(start); d < 500*time.Millisecond || d > 2*time.Second {
-		t.Fatalf("retrying deadline = %v after start, want the 1s round delay", d)
+	if d := deadlines[0].Sub(start); d < 500*time.Millisecond || d > 1100*time.Millisecond {
+		t.Fatalf("retrying deadline = %v after start, want a jittered 1s round delay", d)
+	}
+}
+
+func TestRetryPlanJittersOnlyDefaultBackoff(t *testing.T) {
+	cfg := testProviderConfig("provider", "model-1")
+	now := time.Now()
+	summary := streamRoundAttemptSummary{retryWaitTargets: []roundRetryWaitTarget{{provider: cfg, observed: now}}}
+	deadlines := make(map[int]time.Time)
+	summary.nextRetryWaitPlan(10, 0, deadlines)
+	if d := deadlines[0].Sub(now); d < time.Minute/2 || d >= time.Minute {
+		t.Fatalf("default retry delay = %v, want [30s, 60s)", d)
+	}
+	cfg.retryPacingExplicit = true
+	summary.nextRetryWaitPlan(10, 0, deadlines)
+	if d := deadlines[0].Sub(now); d != time.Minute {
+		t.Fatalf("explicit retry delay = %v, want 60s", d)
 	}
 }
 

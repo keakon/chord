@@ -1525,7 +1525,8 @@ func newTestLLMClient() *llm.Client {
 			},
 		},
 	}, []string{"test-key"})
-	return llm.NewClient(providerCfg, stubProvider{}, "test-model", 1024, "")
+	// An unscripted provider cannot recover by retrying an empty response.
+	return llm.NewClient(providerCfg, stubProvider{err: &llm.APIError{StatusCode: 404}}, "test-model", 1024, "")
 }
 
 // newChatCompletionsTestClient builds a client on the openai-chat wire family.

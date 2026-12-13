@@ -529,7 +529,6 @@ func (r *ResponsesProvider) codexWSExecuteRequestLocked(
 	_ = conn.conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
 	stopWriteOnCancel := context.AfterFunc(streamCtx, func() { _ = conn.conn.Close() })
 	if collectDump {
-		recordToolChoiceRequest(ctx, payload)
 		log.Debugf("responses websocket request model=%v request_bytes=%v incremental=%v", model, len(payload), env.PreviousResponseID != "")
 	}
 	markRequestSent(ctx)

@@ -76,7 +76,6 @@ func (a *MainAgent) newThinkingTranslator(poolName string) (*thinkingtranslate.L
 	if err != nil {
 		return nil, err
 	}
-	client.SetStreamRetryRounds(1)
 	return &thinkingtranslate.LLMTranslator{NewClient: func() (*llm.Client, error) {
 		return client, nil
 	}}, nil

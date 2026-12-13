@@ -187,6 +187,7 @@ type anthropicErrorResponse struct {
 	Type  string `json:"type"`
 	Error struct {
 		Type    string `json:"type"`
+		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
 }
@@ -229,7 +230,7 @@ func (a *AnthropicProvider) CompleteStream(
 	deepSeek := deepSeekTarget(a.provider, model)
 	at, err := validateMessagesThinking(tuning, deepSeek)
 	if err != nil {
-		return nil, fmt.Errorf("validate anthropic tuning: %w", err)
+		return nil, markNonRetriable(fmt.Errorf("validate anthropic tuning: %w", err))
 	}
 
 	overrides := a.provider.RequestOverrides(model)
@@ -362,10 +363,9 @@ func (a *AnthropicProvider) CompleteStream(
 		bodyBytes, err = a.bodyReuse.body(bodyIdentity, buildBody)
 	}
 	if err != nil {
-		return nil, err
+		return nil, markNonRetriable(err)
 	}
 	var dumpRequestBody []byte
-	recordToolChoiceRequest(ctx, bodyBytes)
 	if dumpWriter != nil {
 		dumpRequestBody = append([]byte(nil), bodyBytes...)
 	}
@@ -384,7 +384,7 @@ func (a *AnthropicProvider) CompleteStream(
 	defer stopTimeoutObserver()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, a.provider.APIURL(), bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, markNonRetriable(fmt.Errorf("create request: %w", err))
 	}
 
 	req.Header.Set(headerContentType, headerValueApplicationJSON)
@@ -617,10 +617,12 @@ func parseHTTPErrorFromBytes(statusCode int, header http.Header, body []byte) *A
 		return apiErr
 	}
 	var errResp anthropicErrorResponse
-	if err := json.Unmarshal(body, &errResp); err == nil && errResp.Error.Message != "" {
+	if err := json.Unmarshal(body, &errResp); err == nil {
 		apiErr.Message = errResp.Error.Message
 		apiErr.Type = errResp.Error.Type
-	} else {
+		apiErr.Code = errResp.Error.Code
+	}
+	if apiErr.Message == "" {
 		// Fallback: use raw body (truncated).
 		msg := texttruncate.Runes(string(body), 200, "...")
 		apiErr.Message = msg

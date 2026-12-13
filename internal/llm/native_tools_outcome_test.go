@@ -26,7 +26,7 @@ func TestNativeRequestOutcomeEvidence(t *testing.T) {
 		{"Responses timeout contract refusal", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 400, Origin: APIErrorOriginHTTPResponse, Code: invalidResponsesRequestCode, Message: "request timed out"}, message.NativeRequestUnknown},
 		{"Responses server contract refusal", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 500, Origin: APIErrorOriginHTTPResponse, Code: invalidResponsesRequestCode}, message.NativeRequestUnknown},
 		{"Responses unknown-origin contract refusal", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 400, Code: invalidResponsesRequestCode}, message.NativeRequestUnknown},
-		{"Responses unstructured refusal", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 400, Origin: APIErrorOriginHTTPResponse, Message: invalidCodexRequestMessage}, message.NativeRequestUnknown},
+		{"Responses unstructured refusal", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 400, Origin: APIErrorOriginHTTPResponse, Message: "invalid codex request"}, message.NativeRequestUnknown},
 		{"Responses contract substring", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 400, Origin: APIErrorOriginHTTPResponse, Code: "upstream_invalid_responses_request"}, message.NativeRequestUnknown},
 		{"rate limit", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 429, Origin: APIErrorOriginHTTPResponse, Type: "rate_limit_error"}, message.NativeRequestRejected},
 		{"authentication", RequestDispatch{prepared: true, sent: true}, &APIError{StatusCode: 401, Origin: APIErrorOriginHTTPResponse, Code: "invalid_api_key"}, message.NativeRequestRejected},

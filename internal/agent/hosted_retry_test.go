@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -34,34 +33,26 @@ func TestHostedBackendTransientRetry(t *testing.T) {
 	}{
 		{"rate_limit", &llm.APIError{StatusCode: 429, Message: "Too many concurrent requests"}},
 		{"upstream", &llm.APIError{StatusCode: 503, Message: "service unavailable"}},
-		{"dependency_unavailable", &llm.APIError{StatusCode: 424, Message: "The requested service is currently unavailable"}},
+		{"dependency_unavailable", &llm.APIError{StatusCode: 424, Code: "service_unavailable"}},
+		{"unknown_provider_error", &llm.APIError{StatusCode: 418, Code: "vendor_specific_failure", Message: "Please try later"}},
 		{"transport", io.ErrUnexpectedEOF},
 	} {
-		for _, recover := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/recover_%t", tc.name, recover), func(t *testing.T) {
-				a := newTestMainAgent(t, t.TempDir())
-				impl := &hostedScriptProvider{respond: func(i int, _ context.Context) (*message.Response, error) {
-					if recover && i == 1 {
-						return hostedWebSearchResponse(), nil
-					}
-					return nil, tc.failure
-				}}
-				setHostedTestPool(a, hostedRetryTarget("sample", []string{"key-1"}, impl))
-				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-				defer cancel()
-				_, err := newTestHostedBackend(t, a, tools.ResolveHostedToolCatalog(nil)).Run(ctx, tools.NameWebSearch, map[string]any{"query": "sample query"})
-				wantCalls := hostedToolRetryRounds
-				if recover {
-					wantCalls = 2
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			impl := &hostedScriptProvider{respond: func(i int, _ context.Context) (*message.Response, error) {
+				if i == 3 {
+					return hostedWebSearchResponse(), nil
 				}
-				if impl.callCount() != wantCalls || (err == nil) != recover {
-					t.Fatalf("calls=%d error=%v, want calls=%d recover=%t", impl.callCount(), err, wantCalls, recover)
-				}
-				if !recover && strings.Contains(err.Error(), "compat.hosted_tools") {
-					t.Fatalf("transient error suggests changing declarations: %v", err)
-				}
-			})
-		}
+				return nil, tc.failure
+			}}
+			setHostedTestPool(a, hostedRetryTarget("sample", []string{"key-1"}, impl))
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := newTestHostedBackend(t, a, tools.ResolveHostedToolCatalog(nil)).Run(ctx, tools.NameWebSearch, map[string]any{"query": "sample query"})
+			if impl.callCount() != 4 || err != nil {
+				t.Fatalf("calls=%d error=%v, want success on fourth attempt", impl.callCount(), err)
+			}
+		})
 	}
 }
 
@@ -75,6 +66,20 @@ func TestHostedBackendQuotaDoesNotRetryRounds(t *testing.T) {
 	_, err := newTestHostedBackend(t, a, tools.ResolveHostedToolCatalog(nil)).Run(t.Context(), tools.NameWebSearch, map[string]any{"query": "sample query"})
 	if err != nil || first.callCount() != 2 || second.callCount() != 1 {
 		t.Fatalf("calls=%d/%d error=%v", first.callCount(), second.callCount(), err)
+	}
+}
+
+func TestHostedBackendTerminalFailureStopsRetryRounds(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	terminal := &llm.APIError{StatusCode: 404, Code: "model_not_found"}
+	impl := &hostedScriptProvider{respond: func(int, context.Context) (*message.Response, error) {
+		return nil, terminal
+	}}
+	setHostedTestPool(a, hostedRetryTarget("sample", []string{"key-1"}, impl))
+	_, err := newTestHostedBackend(t, a, tools.ResolveHostedToolCatalog(nil)).Run(t.Context(), tools.NameWebSearch, map[string]any{"query": "sample query"})
+	if err == nil || impl.callCount() != 1 {
+		t.Fatalf("calls=%d error=%v, want one terminal attempt", impl.callCount(), err)
 	}
 }
 

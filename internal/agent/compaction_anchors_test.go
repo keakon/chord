@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -324,7 +323,6 @@ func TestCompactionDraftEmbedsAndInheritsSessionAnchors(t *testing.T) {
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
 	a.globalConfig.Context.Compaction.Profile = config.CompactionProfileArchival
-	a.SetProviderModelRef("sample/compact-model")
 
 	providerCfg := llm.NewProviderConfig("sample", config.ProviderConfig{
 		Type: "stub",
@@ -336,9 +334,7 @@ func TestCompactionDraftEmbedsAndInheritsSessionAnchors(t *testing.T) {
 		response: &message.Response{Content: validCompactionSummaryForTest("history-1.md")},
 	}
 	client := llm.NewClient(providerCfg, provider, "compact-model", 2048, "")
-	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
-		return client, "compact-model", 16384, nil
-	})
+	a.swapLLMClientWithRef(client, "compact-model", 16384, "sample/compact-model")
 
 	snapshot := []message.Message{
 		{Role: message.RoleUser, Content: "port the config loader to the new schema"},
@@ -402,17 +398,6 @@ func TestCompactionDraftFoldsDerivedRequestConstraint(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	a.globalConfig.Context.Compaction.Profile = config.CompactionProfileArchival
-	a.SetProviderModelRef("sample/compact-model")
-	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
-		providerCfg := llm.NewProviderConfig("sample", config.ProviderConfig{
-			Type: "stub",
-			Models: map[string]config.ModelConfig{
-				"compact-model": {Limit: config.ModelLimit{Context: 16384, Output: 2048}},
-			},
-		}, []string{"test-key"})
-		client := llm.NewClient(providerCfg, &countingCompactionProvider{err: errors.New("sample summarize failure")}, "compact-model", 2048, "")
-		return client, "compact-model", 16384, nil
-	})
 
 	request := strings.Repeat("不要改动公开 API，必须保持现有行为。", 40)
 	snapshot := []message.Message{

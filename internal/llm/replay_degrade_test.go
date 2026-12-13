@@ -1054,7 +1054,7 @@ func TestCompleteStreamAmbiguousFailureRetriesUnchangedWithoutPersistingReplayLe
 		err  error
 	}{
 		{name: "compatible HTTP 400", err: &APIError{StatusCode: 400, Message: "请求未能完成,请检查模型、参数或客户端配置后重试。"}},
-		{name: "status-less Responses stream error", err: &APIError{Origin: APIErrorOriginSSEEvent, Type: "upstream_error", Code: "future_stream_failure", Message: "stream failed"}},
+		{name: "status-less Responses stream error", err: &APIError{Origin: APIErrorOriginSSEEvent, Type: "future_error", Code: "future_stream_failure", Message: "stream failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := NewProviderConfig("responses", config.ProviderConfig{
@@ -1112,7 +1112,7 @@ func TestCompleteStreamAmbiguousFailureProbeIsRequestScoped(t *testing.T) {
 		Models: map[string]config.ModelConfig{"gpt-5.6-sol": replayAllModel()},
 	}, []string{"key"})
 	streamErr := func() error {
-		return &APIError{Origin: APIErrorOriginSSEEvent, Type: "upstream_error", Code: "future_stream_failure", Message: "stream failed"}
+		return &APIError{Origin: APIErrorOriginSSEEvent, Type: "future_error", Code: "future_stream_failure", Message: "stream failed"}
 	}
 	impl := &replayRejectingProvider{scriptedErrs: []error{streamErr(), streamErr()}}
 	client := NewClient(cfg, impl, "gpt-5.6-sol", 4096, "sys")
@@ -1158,15 +1158,13 @@ func TestCompleteStreamAmbiguousFailureProbeIsRequestScoped(t *testing.T) {
 	}
 }
 
-func TestCompleteStreamProbesRelayWrappedParam400WithReplaySensitiveInput(t *testing.T) {
+func TestCompleteStreamSkipsRelayWrappedParam400ProbeWithReplaySensitiveInput(t *testing.T) {
 	cfg := NewProviderConfig("responses", config.ProviderConfig{
 		Type:   config.ProviderTypeResponses,
 		Models: map[string]config.ModelConfig{"gpt-5.6-sol": replayAllModel()},
 	}, []string{"key"})
-	wrapped400 := func() error {
-		return &APIError{StatusCode: 400, Type: "invalid_request_error", Code: "invalid_value", Param: "input", Message: "bad response status code 400 (request id: req-0001)"}
-	}
-	impl := &replayRejectingProvider{scriptedErrs: []error{wrapped400(), wrapped400()}}
+	rejection := &APIError{StatusCode: 400, Type: "invalid_request_error", Code: "invalid_value", Param: "input", Message: "bad response status code 400 (request id: req-0001)"}
+	impl := &replayRejectingProvider{scriptedErrs: []error{rejection}}
 	client := NewClient(cfg, impl, "gpt-5.6-sol", 4096, "sys")
 	messages := crossProviderReplayMessages()
 	messages[1].Provenance.ProviderID = cfg.Name()
@@ -1193,18 +1191,14 @@ func TestCompleteStreamProbesRelayWrappedParam400WithReplaySensitiveInput(t *tes
 		pendingRollback:  "",
 		prepareAttempt:   nil,
 	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v), want relay-wrapped replay probe recovery", result, err)
+	if !errors.Is(err, rejection) || result.resp != nil {
+		t.Fatalf("completeStreamTarget = (%+v, %v), want original parameter rejection", result, err)
 	}
 	impl.mu.Lock()
 	defer impl.mu.Unlock()
-	if len(impl.attempts) != 3 {
-		t.Fatalf("attempts = %d, want native, unchanged native retry, reasoning-stripped probe", len(impl.attempts))
+	if len(impl.attempts) != 1 {
+		t.Fatalf("attempts = %d, want one attempt without a replay probe", len(impl.attempts))
 	}
-	if !reflect.DeepEqual(impl.attempts[0], impl.attempts[1]) {
-		t.Fatal("second attempt should preserve the original request shape")
-	}
-	requireReasoningStrippedProbeShape(t, impl.attempts[2])
 	if got := client.replayCompatLevelFor(cfg.Name(), "gpt-5.6-sol", "", lastUserMessageIndex(messages)); got != modelcompat.ReplayCompatNative {
 		t.Fatalf("request-scoped probe persisted replay level = %d, want native", got)
 	}

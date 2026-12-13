@@ -363,8 +363,6 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			msgs:    sliceID(targetMessages),
 			msgsLen: len(targetMessages),
 		})
-		choiceRequest := &toolChoiceRequest{}
-		attemptCtx = context.WithValue(attemptCtx, toolChoiceRequestKey{}, choiceRequest)
 		attemptCtx = context.WithValue(attemptCtx, responseTimingKey{}, timing)
 		resp, err = completeWithNativeTools(
 			attemptCtx,
@@ -612,6 +610,11 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				continue
 			}
 		}
+		if visibleStarted && isTerminalModelPoolFailureForProvider(t.provider, err) {
+			emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
+			modelDone = true
+			break
+		}
 		if !visibleStarted {
 			fallbackEligible := shouldFallback(err)
 			cooldownResult, keyForRotationCooldown, giveUp, cooldownErr := c.handleKeyCooldown(ctx, t, apiKey, cb, err, result.lastErr, status, abortIfCancelled, false)
@@ -625,33 +628,10 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				if apiErrPtr.StatusCode == 401 || apiErrPtr.StatusCode == 403 {
 					retriable = true
 				}
+				if apiErrPtr.StatusCode == 422 && providerTrustsHTTP400(t.provider) {
+					retriable = false
+				}
 				if apiErrPtr.StatusCode == 400 {
-					// A forced tool choice is the one request feature whose refusal
-					// is hard to distinguish from other invalid-argument 400s on
-					// compatible gateways: probe once without it before giving up.
-					// Success marks the target so later requests stop sending the
-					// choice; ordinary failure keeps the original error while
-					// terminal/control results stop the retry walk.
-					if !apiErrPtr.isStreamEvent() && isRequestOrParamError(apiErrPtr) && choiceRequest.forced(t.provider, t.modelID, requestTuning) {
-						probe := a
-						probe.target.tuning = requestTuning
-						probe.pendingRollback = pendingRollback
-						probeResult, probeTokens, probeErr := c.probeWithoutForcedToolChoice(probe)
-						bodyCachePins = append(bodyCachePins, probeResult.bodyCachePins...)
-						pendingRollback = probeResult.pendingRollbackReason
-						probeResult.connectPhaseFailure = probeResult.connectPhaseFailure || result.connectPhaseFailure
-						probeResult.reachedServer = probeResult.reachedServer || result.reachedServer
-						if probeErr != nil {
-							// Only a plain request rejection belongs to this probe.
-							// Wrapped terminal/control errors must keep their identity.
-							rejection, plain := probeErr.(*APIError)
-							if !plain || rejection.isStreamEvent() || rejection.StatusCode != 400 || !isRequestOrParamError(rejection) {
-								return probeResult, probeTokens, probeErr
-							}
-						} else if probeResult.resp != nil || probeResult.continuationExhausted {
-							return probeResult, probeTokens, nil
-						}
-					}
 					// Check for protocol/model incompatibility errors first.
 					// These should trigger immediate fallback, not key rotation.
 					if hasTerminalNonRetriable400Signal(apiErrPtr) {

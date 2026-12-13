@@ -141,6 +141,12 @@ func TestAttemptModelRefClearedAfterExhaustedRound(t *testing.T) {
 	if _, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil); err == nil {
 		t.Fatal("CompleteStream err = nil, want the exhausted pool error")
 	}
+	if got := primaryImpl.CallCount(); got != 1 {
+		t.Fatalf("primary calls = %d, want one bounded round", got)
+	}
+	if got := fallbackImpl.CallCount(); got != 1 {
+		t.Fatalf("fallback calls = %d, want one bounded round", got)
+	}
 	if got, active := c.DisplayModelRef(); active {
 		t.Fatalf("DisplayModelRef after an exhausted round = %q, want no active request", got)
 	}
@@ -207,6 +213,8 @@ func TestDisplayModelRefUsesAdvancedCursorWithoutVariantBackfill(t *testing.T) {
 	impl := &scriptedProvider{calls: []scriptedCall{
 		{err: &APIError{StatusCode: 500, Message: "unavailable"}},
 		{err: &APIError{StatusCode: 500, Message: "unavailable"}},
+		{err: &APIError{StatusCode: 404, Message: "model not found"}},
+		{err: &APIError{StatusCode: 404, Message: "model not found"}},
 	}}
 	c := NewClient(provider, impl, "model", 4096, "sys")
 	c.SetModelPool([]FallbackModel{

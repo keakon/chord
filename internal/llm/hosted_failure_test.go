@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 )
 
 func TestClassifyHostedFailure(t *testing.T) {
@@ -19,18 +20,22 @@ func TestClassifyHostedFailure(t *testing.T) {
 		{"quota", &APIError{StatusCode: 429, Code: "insufficient_quota"}, HostedFailureQuota, false},
 		{"payment", &APIError{StatusCode: 402}, HostedFailureQuota, false},
 		{"upstream", &APIError{StatusCode: 503}, HostedFailureUnavailable, true},
-		{"dependency", &APIError{StatusCode: 424, Message: "service is currently unavailable"}, HostedFailureUnavailable, true},
-		{"other_dependency", &APIError{StatusCode: 424, Message: "required resource missing"}, HostedFailureExecution, false},
-		{"declaration", &APIError{StatusCode: 400, Message: "unsupported tool type"}, HostedFailureDeclaration, false},
-		{"event", &APIError{StatusCode: 400, Origin: APIErrorOriginSSEEvent, Message: "unsupported tool type"}, HostedFailureExecution, false},
+		{"structured_dependency", &APIError{StatusCode: 424, Code: "service_unavailable"}, HostedFailureUnavailable, true},
+		{"unclassified_dependency", &APIError{StatusCode: 424, Message: "required resource missing"}, HostedFailureExecution, true},
+		{"unclassified_declaration_text", &APIError{StatusCode: 400, Message: "unsupported tool type"}, HostedFailureExecution, true},
+		{"structured_declaration", &APIError{StatusCode: 400, Code: "unsupported_tool_type"}, HostedFailureDeclaration, false},
+		{"unclassified_event", &APIError{StatusCode: 400, Origin: APIErrorOriginSSEEvent, Message: "unsupported tool type"}, HostedFailureExecution, true},
 		{"local_rate", &HostedAdmissionError{}, HostedFailureRateLimited, true},
-		{"local_budget", &HostedAdmissionError{RetryBudget: true}, HostedFailureRetryBudget, false},
+		{"local_budget", &HostedAdmissionError{RetryBudget: true}, HostedFailureRetryBudget, true},
 		{"upstream_auth_code", &APIError{StatusCode: 400, Code: "invalid_grant"}, HostedFailureAuth, false},
-		{"upstream_auth_message", &APIError{StatusCode: 400, Message: "upstream: token endpoint HTTP 400: invalid_grant"}, HostedFailureAuth, false},
+		{"unstructured_auth_message", &APIError{StatusCode: 400, Message: "upstream: token endpoint HTTP 400: invalid_grant"}, HostedFailureExecution, true},
 		{"upstream_client", &APIError{StatusCode: 503, Code: "invalid_client"}, HostedFailureAuth, false},
 		{"auth", &APIError{StatusCode: 401}, HostedFailureAuth, false},
-		{"target_cooling", &HostedTargetCoolingError{Tool: "sample_tool"}, HostedFailureCooling, false},
-		{"probe_in_flight", &HostedTargetCoolingError{Tool: "sample_tool", ProbeInFlight: true}, HostedFailureCooling, false},
+		{"terminal_target", &APIError{StatusCode: 404}, HostedFailureExecution, false},
+		{"unknown_http_status", &APIError{StatusCode: 418}, HostedFailureExecution, true},
+		{"target_cooling", &HostedTargetCoolingError{Tool: "sample_tool"}, HostedFailureCooling, true},
+		{"probe_in_flight", &HostedTargetCoolingError{Tool: "sample_tool", ProbeInFlight: true}, HostedFailureCooling, true},
+		{"future_cooling_deadline", &HostedTargetCoolingError{Tool: "sample_tool", Until: time.Now().Add(time.Hour)}, HostedFailureCooling, true},
 		{"no_call", &HostedCallNotObservedError{Tool: "sample_tool"}, HostedFailureNotObserved, false},
 		{"network", &net.OpError{Op: "dial", Net: "tcp", Err: io.EOF}, HostedFailureTransport, true},
 		{"truncated", io.ErrUnexpectedEOF, HostedFailureTransport, true},

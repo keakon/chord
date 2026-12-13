@@ -1038,7 +1038,6 @@ func (a *MainAgent) newMemoryExtractionClient(rotation int) (*llm.Client, error)
 		if err != nil {
 			return nil, err
 		}
-		client.SetStreamRetryRounds(1)
 		return client, nil
 	}
 	a.llmMu.RLock()
@@ -1053,7 +1052,6 @@ func (a *MainAgent) newMemoryExtractionClient(rotation int) (*llm.Client, error)
 	}
 	client := newAuxClientFromPool(pool, selectedIdx+rotation, 0, a.ServiceTier())
 	a.bindAuxClientSession(client)
-	client.SetStreamRetryRounds(1)
 	return client, nil
 }
 

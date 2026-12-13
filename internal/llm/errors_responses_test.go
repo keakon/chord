@@ -17,7 +17,7 @@ func TestResponsesClientContract400SkipsReplayAndKeyRotation(t *testing.T) {
 		err  *APIError
 	}{
 		{"code", &APIError{StatusCode: 400, Code: invalidResponsesRequestCode, Message: "request rejected"}},
-		{"message", &APIError{StatusCode: 400, Type: "new_api_error", Message: invalidCodexRequestMessage}},
+		{"nested code", &APIError{StatusCode: 400, Type: "new_api_error", Message: `{"error":{"code":"invalid_responses_request"}}`}},
 	} {
 		for _, replay := range []bool{false, true} {
 			for _, fallback := range []bool{false, true} {
@@ -77,7 +77,7 @@ func TestResponsesClientContract400SkipsReplayAndKeyRotation(t *testing.T) {
 func TestResponsesClientContractErrorGuidance(t *testing.T) {
 	for _, e := range []*APIError{
 		{StatusCode: 400, Code: invalidResponsesRequestCode, Message: "request rejected"},
-		{StatusCode: 400, Message: invalidCodexRequestMessage},
+		{StatusCode: 400, Message: `{"error":{"code":"invalid_responses_request"}}`},
 	} {
 		for _, s := range []string{e.Message, "Responses endpoint", "request overrides", "prompt_cache_key", "client_metadata", "session headers"} {
 			if !strings.Contains(e.Error(), s) {
@@ -92,10 +92,10 @@ func TestResponsesClientContractErrorGuidance(t *testing.T) {
 	if isRetriable(&APIError{StatusCode: 500, Code: invalidResponsesRequestCode}) {
 		t.Fatal("structured request refusal should not rotate keys even with a server status")
 	}
-	if !isRetriable(&APIError{StatusCode: 500, Message: invalidCodexRequestMessage}) {
-		t.Fatal("server failure text alone must remain retryable")
+	if !isRetriable(&APIError{StatusCode: 500, Message: "invalid codex request"}) {
+		t.Fatal("server failure message alone must remain retryable")
 	}
-	if isRetriable(&APIError{StatusCode: 400, Message: invalidCodexRequestMessage}) {
-		t.Fatal("client error text identifies a Responses contract refusal")
+	if !isRetriable(&APIError{StatusCode: 400, Message: "invalid codex request"}) {
+		t.Fatal("unstructured client error text must remain retryable")
 	}
 }

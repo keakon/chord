@@ -14,7 +14,7 @@ func applyHostedToolHeaders(header http.Header, hosted *HostedToolRequest) error
 		return nil
 	}
 	if err := config.ValidateHostedToolHeaders(hosted.Headers); err != nil {
-		return fmt.Errorf("hosted tool headers: %w", err)
+		return markNonRetriable(fmt.Errorf("hosted tool headers: %w", err))
 	}
 	for name, value := range hosted.Headers {
 		header.Set(name, value)

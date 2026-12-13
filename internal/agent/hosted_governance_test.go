@@ -46,17 +46,22 @@ func TestHostedPoolRoundsAndTerminalTargets(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	var order []string
 	makeTarget := func(name string, terminal bool) llm.FallbackModel {
-		return hostedRetryTarget(name, []string{"key"}, &hostedScriptProvider{respond: func(int, context.Context) (*message.Response, error) {
+		return hostedRetryTarget(name, []string{"key"}, &hostedScriptProvider{respond: func(i int, _ context.Context) (*message.Response, error) {
 			order = append(order, name)
 			if terminal {
 				return &message.Response{Content: "Sample answer"}, nil
+			}
+			if i == 3 {
+				return hostedWebSearchResponse(), nil
 			}
 			return nil, &llm.APIError{StatusCode: 503}
 		}})
 	}
 	setHostedTestPool(a, makeTarget("first", false), makeTarget("terminal", true), makeTarget("second", false))
-	_, err := newTestHostedBackend(t, a, tools.ResolveHostedToolCatalog(nil)).Run(t.Context(), tools.NameWebSearch, map[string]any{"query": "sample"})
-	if err == nil || !reflect.DeepEqual(order, []string{"first", "terminal", "second", "first", "second", "first", "second"}) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := newTestHostedBackend(t, a, tools.ResolveHostedToolCatalog(nil)).Run(ctx, tools.NameWebSearch, map[string]any{"query": "sample"})
+	if err != nil || !reflect.DeepEqual(order, []string{"first", "terminal", "second", "first", "second", "first", "second", "first"}) {
 		t.Fatalf("order=%v err=%v", order, err)
 	}
 }
@@ -144,7 +149,7 @@ func TestHostedHealthRecoveryAndProbeOwnership(t *testing.T) {
 			_, err := b.Run(t.Context(), tools.NameWebSearch, map[string]any{"query": "sample"})
 			return err
 		}
-		for range 3 {
+		for range 2 {
 			if run() == nil {
 				t.Fatal("missing receipt accepted")
 			}
@@ -152,9 +157,12 @@ func TestHostedHealthRecoveryAndProbeOwnership(t *testing.T) {
 		if impl.callCount() != 2 {
 			t.Fatalf("cooldown calls=%d", impl.callCount())
 		}
-		time.Sleep(hostedNoCallCooldown)
+		start := time.Now()
 		if err := run(); err != nil {
 			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != hostedNoCallCooldown || impl.callCount() != 3 {
+			t.Fatalf("recovery took %v with %d calls, want one probe after %v", elapsed, impl.callCount(), hostedNoCallCooldown)
 		}
 		if err := run(); err != nil {
 			t.Fatal(err)

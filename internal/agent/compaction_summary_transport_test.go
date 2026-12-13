@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -121,11 +122,15 @@ func TestSummarizeCompactionHeadCodexUsesOrdinaryResponses(t *testing.T) {
 
 type compactionPoolTraceProvider struct {
 	countingCompactionProvider
-	order *[]string
+	order           *[]string
+	cancelAfterPool context.CancelFunc
 }
 
 func (p *compactionPoolTraceProvider) CompleteStream(ctx context.Context, key, model, prompt string, messages []message.Message, tools []message.ToolDefinition, maxTokens int, tuning llm.RequestTuning, cb llm.StreamCallback) (*message.Response, error) {
 	*p.order = append(*p.order, model+":"+key)
+	if p.cancelAfterPool != nil && len(*p.order) == 6 {
+		p.cancelAfterPool()
+	}
 	return p.countingCompactionProvider.CompleteStream(ctx, key, model, prompt, messages, tools, maxTokens, tuning, cb)
 }
 
@@ -174,14 +179,20 @@ func TestSummarizeCompactionHeadPreservesPoolCursorAndWalksWholePool(t *testing.
 			}
 			a := newTestMainAgent(t, t.TempDir())
 			a.llmClient = client
-			summary, modelRef, err := summarizeCompactionHeadForTest(a, []message.Message{{Role: message.RoleUser, Content: "Continue the current task."}}, "history-1.md")
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if allFail {
+				providers[0].cancelAfterPool = cancel
+			}
+			head := []message.Message{{Role: message.RoleUser, Content: "Continue the current task."}}
+			summary, modelRef, err := a.summarizeCompactionHead(ctx, head, "history-1.md", nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(), compactionAnchors{}, "")
 			// The priming call left model-0 pinned to key-2; compaction preserves
 			// both that key cursor and the main client's nonzero model cursor.
 			wantOrder := []string{"model-1:key-1", "model-1:key-2", "model-2:key-1", "model-2:key-2", "model-0:key-2"}
 			if allFail {
 				wantOrder = append(wantOrder, "model-0:key-1")
-				if err == nil || summary != "" {
-					t.Fatalf("whole-pool failure = %q / %v, want no summary and an error", summary, err)
+				if !errors.Is(err, context.Canceled) || summary != "" {
+					t.Fatalf("whole-pool failure = %q / %v, want no summary and cancellation", summary, err)
 				}
 			} else if err != nil || summary != response.Content || modelRef != "provider-0/model-0" {
 				t.Fatalf("wrapped fallback = %q / %q / %v", summary, modelRef, err)

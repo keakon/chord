@@ -34,7 +34,7 @@ func TestMarkKeyCooldown429CodexOAuthQuotaExhaustedUsesResetWindow(t *testing.T)
 		Primary:   &ratelimit.RateLimitWindow{UsedPct: 100, ResetsAt: resetPrimary},
 		Secondary: &ratelimit.RateLimitWindow{UsedPct: 100, ResetsAt: resetSecondary},
 	})
-	res := markKeyCooldown(ctx, p, "oauth-key", "test-model", &APIError{StatusCode: 429, Message: "quota exhausted"})
+	res := markKeyCooldown(ctx, p, "oauth-key", "test-model", &APIError{StatusCode: 429, Code: "usage_limit_reached", Message: "quota exhausted"})
 	if !res.cooldownApplied {
 		t.Fatal("expected cooldownApplied=true for quota exhaustion")
 	}
@@ -219,7 +219,7 @@ func TestMarkKeyCooldown401OAuthNoRefresherDeactivatesKey(t *testing.T) {
 	}
 }
 
-func TestMarkKeyCooldownOAuthMessageOnlyDeactivatesKey(t *testing.T) {
+func TestMarkKeyCooldownOAuthMessageDoesNotDeactivateKey(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{401, 403} {
 		t.Run(fmt.Sprintf("HTTP_%d", status), func(t *testing.T) {
@@ -236,12 +236,12 @@ func TestMarkKeyCooldownOAuthMessageOnlyDeactivatesKey(t *testing.T) {
 			if !result.cooldownApplied {
 				t.Fatal("expected cooldownApplied=true")
 			}
-			if result.deactivatedAccountID != "acc-1" || result.deactivatedEmail != "user@example.com" {
-				t.Fatalf("deactivated identity = %q/%q, want acc-1/user@example.com", result.deactivatedAccountID, result.deactivatedEmail)
+			if result.deactivated {
+				t.Fatal("message-only deactivation signal must not permanently disable the account")
 			}
 			_, total := p.AvailableKeyCount()
-			if total != 0 {
-				t.Fatalf("total = %d, want 0: deactivated OAuth key should be excluded", total)
+			if total != 1 {
+				t.Fatalf("total = %d, want 1: message-only signal must keep the OAuth key available", total)
 			}
 		})
 	}
@@ -286,7 +286,7 @@ func TestMarkKeyCooldown401OAuthInvalidatedSkipsRefreshAndDeactivatesKey(t *test
 	}
 }
 
-func TestMarkKeyCooldownOAuthMessageOnlyInvalidatedSkipsRefresh(t *testing.T) {
+func TestMarkKeyCooldownOAuthMessageOnlyInvalidatedStillRefreshes(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{401, 403} {
 		t.Run(fmt.Sprintf("HTTP_%d", status), func(t *testing.T) {
@@ -317,18 +317,18 @@ func TestMarkKeyCooldownOAuthMessageOnlyInvalidatedSkipsRefresh(t *testing.T) {
 			if !result.cooldownApplied {
 				t.Fatal("expected cooldownApplied=true")
 			}
-			if refreshHit {
-				t.Fatal("refresh endpoint was called for message-only invalidated account")
+			if !refreshHit {
+				t.Fatal("message-only invalidation signal should not suppress OAuth refresh")
 			}
-			if result.invalidatedAccountID != "acc-1" || result.invalidatedEmail != "user@example.com" {
-				t.Fatalf("invalidated identity = %q/%q, want acc-1/user@example.com", result.invalidatedAccountID, result.invalidatedEmail)
+			if result.invalidated {
+				t.Fatal("message-only invalidation signal must not permanently invalidate the account")
 			}
-			if auth["openai"][0].OAuth.Status != config.OAuthStatusInvalidated {
-				t.Fatalf("OAuth status = %q, want invalidated", auth["openai"][0].OAuth.Status)
+			if auth["openai"][0].OAuth.Status == config.OAuthStatusInvalidated {
+				t.Fatal("message-only invalidation signal must not persist invalidated status")
 			}
 			_, total := p.AvailableKeyCount()
-			if total != 0 {
-				t.Fatalf("total = %d, want 0: invalidated OAuth key should be excluded", total)
+			if total != 1 {
+				t.Fatalf("total = %d, want 1: message-only signal must keep the OAuth key available", total)
 			}
 		})
 	}
@@ -407,7 +407,7 @@ func TestMarkKeyCooldown401OAuthTokenInvalidatedCodeSkipsRefreshAndInvalidatesKe
 	}
 }
 
-func TestMarkKeyCooldown401OAuthMalformedAuthTokenDetailInvalidatesKey(t *testing.T) {
+func TestMarkKeyCooldown401OAuthMalformedAuthTokenDetailStillRefreshes(t *testing.T) {
 	ctx := context.Background()
 	refreshHit := false
 	refreshServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -435,11 +435,11 @@ func TestMarkKeyCooldown401OAuthMalformedAuthTokenDetailInvalidatesKey(t *testin
 	if !result.cooldownApplied {
 		t.Fatal("expected cooldownApplied=true")
 	}
-	if refreshHit {
-		t.Fatal("refresh endpoint was called for malformed authentication token")
+	if !refreshHit {
+		t.Fatal("unstructured malformed-token detail should not suppress OAuth refresh")
 	}
-	if auth["openai"][0].OAuth.Status != config.OAuthStatusInvalidated {
-		t.Fatalf("OAuth status = %q, want invalidated", auth["openai"][0].OAuth.Status)
+	if auth["openai"][0].OAuth.Status == config.OAuthStatusInvalidated {
+		t.Fatal("unstructured malformed-token detail must not persist invalidated status")
 	}
 }
 

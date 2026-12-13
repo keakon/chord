@@ -54,8 +54,7 @@ func isGlobalQuotaExhausted(apiErr *APIError) bool {
 	if apiErr == nil || apiErr.StatusCode != 403 {
 		return false
 	}
-	return apiErrorSignalContains(apiErr, "global_fixed_window_quota_exhausted") ||
-		apiErrMessageContainsAny(apiErr, "global quota exhausted", "全站额度已用完")
+	return apiErrorSignalContains(apiErr, "global_fixed_window_quota_exhausted")
 }
 
 // maskedKey returns a short masked key label for UI output.
@@ -103,14 +102,7 @@ func confirmedCodexUsageLimitError(apiErr *APIError) bool {
 	if apiErr == nil {
 		return false
 	}
-	if apiErrorSignalContains(apiErr, "usage_limit", "quota") {
-		return true
-	}
-	// Some upstream gateways report usage limits as free text without a
-	// structured code/type. Treat message-only quota/usage-limit text as a
-	// confirmed Codex usage-limit signal so WS→HTTP fallback stops and the
-	// Codex reset-window cooldown still applies.
-	return apiErrMessageContainsAny(apiErr, "usage limit", "quota")
+	return apiErrorSignalContains(apiErr, "usage_limit", "quota")
 }
 
 // confirmedCodexQuotaExhausted reports whether a 429 or explicit Codex usage-limit error
@@ -168,26 +160,13 @@ type markKeyCooldownResult struct {
 // isAccountDeactivated reports whether the API error indicates a permanently
 // deactivated account (as opposed to a temporary auth failure or proxy error).
 func isAccountDeactivated(apiErr *APIError) bool {
-	if apiErrorSignalContains(apiErr, "deactivated", "disabled") {
-		return true
-	}
-	// Some gateways report a deactivated account as free text without a
-	// structured code/type. Keep the message fallback so a permanently
-	// disabled account is not retried in a loop, but require the full
-	// "account ... disabled" phrasing rather than a bare "disabled" so an
-	// unrelated message (e.g. a disabled feature/tool) does not permanently
-	// remove an otherwise-healthy key.
-	return apiErrMessageContainsAny(apiErr, "deactivated_workspace", "deactivated", "account has been disabled")
+	return apiErrorSignalEquals(apiErr, "account_deactivated", "deactivated_workspace")
 }
 
 // isAccountInvalidated reports whether the API error indicates an invalidated
 // account that typically requires re-auth (as opposed to a banned/deactivated account).
 func isAccountInvalidated(apiErr *APIError) bool {
-	if apiErrorSignalContains(apiErr, "invalidated") || apiErrorSignalEquals(apiErr, "token_revoked") {
-		return true
-	}
-	// Fall back to free-text signals for gateways that omit code/type.
-	return apiErrMessageContainsAny(apiErr, "invalidated", "revoked", "could not parse your authentication token")
+	return apiErrorSignalEquals(apiErr, "account_invalidated", "token_invalidated", "token_revoked")
 }
 
 // RetryAfterForProvider returns the Retry-After hint bounded by the provider's

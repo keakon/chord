@@ -17,6 +17,16 @@ import (
 	toolpkg "github.com/keakon/chord/internal/tools"
 )
 
+func TestAnthropicHTTPErrorPreservesStructuredRequestSignals(t *testing.T) {
+	apiErr := parseHTTPErrorFromBytes(http.StatusBadRequest, nil, []byte(`{"error":{"type":"invalid_request_error","code":"invalid_parameter","message":"Unsupported search option"}}`))
+	if apiErr.Type != "invalid_request_error" || apiErr.Code != "invalid_parameter" {
+		t.Fatalf("parsed structured fields = type %q, code %q", apiErr.Type, apiErr.Code)
+	}
+	if !isRequestOrParamError(apiErr) || isRetriable(apiErr) {
+		t.Fatalf("structured request error classification: request=%v retriable=%v", isRequestOrParamError(apiErr), isRetriable(apiErr))
+	}
+}
+
 func TestAnthropicBetaHeaderDefaultAndThinking(t *testing.T) {
 	got := anthropicBetaHeader(AnthropicTuning{ThinkingType: "enabled", ThinkingBudget: 1024}, 200000, false)
 	want := "claude-code-20250219,interleaved-thinking-2025-05-14"

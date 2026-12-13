@@ -562,11 +562,16 @@ func TestCompleteStreamApplies429PacingAfterVisibleOutput(t *testing.T) {
 		},
 	}}
 	c := NewClient(cfg, impl, "test-model", 4096, "sys")
-	c.SetStreamRetryRounds(1)
 
-	_, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, func(message.StreamDelta) {})
-	if err == nil {
-		t.Fatal("CompleteStream() error = nil, want capped 429 failure")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, func(delta message.StreamDelta) {
+		if delta.Type == message.StreamDeltaStatus && delta.Status != nil && !delta.Status.Deadline.IsZero() {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CompleteStream() error = %v, want cancellation after the cooling status", err)
 	}
 	cfg.mu.Lock()
 	end := cfg.keyStates[0].CooldownEnd
@@ -593,11 +598,16 @@ func TestCompleteStreamExplicitRetryPacingOverridesRetryAfterAfterVisibleOutput(
 		},
 	}}
 	c := NewClient(cfg, impl, "test-model", 4096, "sys")
-	c.SetStreamRetryRounds(1)
 
-	_, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, func(message.StreamDelta) {})
-	if err == nil {
-		t.Fatal("CompleteStream() error = nil, want capped 429 failure")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := c.CompleteStream(ctx, []message.Message{{Role: "user", Content: "hi"}}, nil, func(delta message.StreamDelta) {
+		if delta.Type == message.StreamDeltaStatus && delta.Status != nil && !delta.Status.Deadline.IsZero() {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CompleteStream() error = %v, want cancellation after the cooling status", err)
 	}
 	cfg.mu.Lock()
 	end := cfg.keyStates[0].CooldownEnd

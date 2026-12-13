@@ -36,9 +36,7 @@ func TestProduceCompactionDraftCapturesSummaryKeyFileRevision(t *testing.T) {
 	}, []string{"test-key"})
 	provider := &countingCompactionProvider{response: &message.Response{Content: validCompactionSummaryForTest("history-1.md")}}
 	client := llm.NewClient(providerCfg, provider, "compact-model", 2048, "")
-	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
-		return client, "compact-model", 16384, nil
-	})
+	a.llmClient = client
 	snapshot := []message.Message{
 		{Role: message.RoleUser, Content: "inspect current task"},
 		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "read-1", Name: tools.NameRead, Args: json.RawMessage(`{"path":"src/current_task.go"}`)}}},

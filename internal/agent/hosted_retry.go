@@ -17,16 +17,23 @@ import (
 func (b *hostedBackend) runPool(ctx context.Context, caller *hostedCaller, spec tools.HostedToolSpec, plan hostedRoutePlan, args map[string]any) (*message.HostedObservation, error) {
 	targets := b.preferredTargets(plan, spec.Name)
 	failures := make([]hostedTargetFailure, len(targets))
+	if len(targets) == 0 {
+		return nil, newHostedAllTargetsFailedError(spec.Name, failures)
+	}
 	readyAt := make([]time.Time, len(targets))
 	attempted := make([]bool, len(targets))
-	rounds := 1
-	if spec.RetrySafe {
-		rounds = hostedToolRetryRounds
-	}
-	for round := 0; round < rounds; round++ {
+	for round := 0; ; round++ {
+		if round > 0 && !spec.RetrySafe {
+			break
+		}
 		pending := make([]bool, len(targets))
+		hasPending := false
 		for i := range targets {
 			pending[i] = round == 0 || llm.HostedFailureAllowsRetryRound(failures[i].cause)
+			hasPending = hasPending || pending[i]
+		}
+		if !hasPending {
+			return nil, newHostedAllTargetsFailedError(spec.Name, failures)
 		}
 		for {
 			if err := ctx.Err(); err != nil {
@@ -49,6 +56,7 @@ func (b *hostedBackend) runPool(ctx context.Context, caller *hostedCaller, spec 
 				generation, probeErr := b.acquireHostedProbe(key)
 				if probeErr != nil {
 					failures[i] = hostedTargetFailure{target: hostedTargetRef(target), cause: probeErr}
+					readyAt[i] = hostedRetryAt(target.ProviderConfig, probeErr, round+1)
 					continue
 				}
 				before := caller.requests
@@ -92,6 +100,9 @@ func (b *hostedBackend) runPool(ctx context.Context, caller *hostedCaller, spec 
 func hostedRetryAt(provider *llm.ProviderConfig, err error, round int) time.Time {
 	if admission, ok := errors.AsType[*llm.HostedAdmissionError](err); ok {
 		return admission.RetryAt
+	}
+	if cooling, ok := errors.AsType[*llm.HostedTargetCoolingError](err); ok && time.Until(cooling.Until) > 0 {
+		return cooling.Until
 	}
 	delay := provider.GetRetryDelay(round)
 	// Jitter applies only to generated backoff, never to the server's deadline.

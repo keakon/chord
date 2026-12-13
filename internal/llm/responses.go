@@ -668,7 +668,7 @@ func (r *ResponsesProvider) CompleteStream(
 		bodyBytes, builtAny, err = r.bodyReuse.bodyWithExtra(bodyIdentity, buildResponsesRequest)
 	}
 	if err != nil {
-		return nil, err
+		return nil, markNonRetriable(err)
 	}
 	reqBody := builtAny.(responsesRequest)
 
@@ -715,11 +715,10 @@ func (r *ResponsesProvider) CompleteStream(
 		restartResponseTiming(ctx)
 		bodyBytes, err = jsonx.Marshal(reqBody)
 		if err != nil {
-			return nil, fmt.Errorf("marshal request body: %w", err)
+			return nil, markNonRetriable(fmt.Errorf("marshal request body: %w", err))
 		}
 	}
 
-	recordToolChoiceRequest(ctx, bodyBytes)
 	var dumpRequestBody []byte
 	if dumpWriter != nil {
 		dumpRequestBody = append([]byte(nil), bodyBytes...)
@@ -807,7 +806,7 @@ func shouldStopCodexWSHTTPFallback(err error) bool {
 	if !ok || apiErr == nil {
 		return false
 	}
-	if hasServerRequestShapeRejection(apiErr) {
+	if isRequestOrParamError(apiErr) {
 		return true
 	}
 
@@ -891,7 +890,7 @@ func (r *ResponsesProvider) sendAndParse(
 	defer stopTimeoutObserver()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, 0, fmt.Errorf("create request: %w", err)
+		return nil, 0, markNonRetriable(fmt.Errorf("create request: %w", err))
 	}
 
 	req.Header.Set(headerContentType, headerValueApplicationJSON)

@@ -197,7 +197,7 @@ func (g *GeminiProvider) streamGeminiHop(ctx context.Context, frozen geminiFroze
 	defer cancel()
 	req, err := http.NewRequestWithContext(hopCtx, http.MethodPost, frozen.url, bytes.NewReader(body))
 	if err != nil {
-		result.Err = fmt.Errorf("create Gemini request: %w", err)
+		result.Err = markNonRetriable(fmt.Errorf("create Gemini request: %w", err))
 		return
 	}
 	req.Header = frozen.headers.Clone()

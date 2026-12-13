@@ -74,15 +74,16 @@ func TestHostedAdmissionRollingWindowAndRetryBudget(t *testing.T) {
 		if err := run(true); err != nil {
 			t.Fatal(err)
 		}
-		if e, ok := errors.AsType[*llm.HostedAdmissionError](run(true)); !ok || !e.RetryBudget {
+		if e, ok := errors.AsType[*llm.HostedAdmissionError](run(true)); !ok || !e.RetryBudget || !llm.HostedFailureAllowsRetryRound(e) {
 			t.Fatalf("retry error = %v", e)
 		}
 		if err := run(false); err != nil {
 			t.Fatal(err)
 		}
-		// Exhausted retry budget is terminal even when the request window is full.
-		if e, ok := errors.AsType[*llm.HostedAdmissionError](run(true)); !ok || !e.RetryBudget {
-			t.Fatalf("retry must not wait for the request window: %v", e)
+		// Retry-budget exhaustion yields a retry deadline; the hosted retry loop
+		// waits for its window before trying again.
+		if e, ok := errors.AsType[*llm.HostedAdmissionError](run(true)); !ok || !e.RetryBudget || !llm.HostedFailureAllowsRetryRound(e) {
+			t.Fatalf("retry must wait for its budget window: %v", e)
 		}
 		if e, ok := errors.AsType[*llm.HostedAdmissionError](run(false)); !ok || e.RetryBudget || time.Until(e.RetryAt) != 50*time.Second {
 			t.Fatalf("rate error = %+v", e)

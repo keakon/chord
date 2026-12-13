@@ -181,9 +181,7 @@ func TestProduceCompactionDraftCarriesRuntimeRecoveryState(t *testing.T) {
 	}, []string{"test-key"})
 	provider := &countingCompactionProvider{response: &message.Response{Content: validCompactionSummaryForTest("history-1.md")}}
 	client := llm.NewClient(providerCfg, provider, "compact-model", 2048, "")
-	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
-		return client, "compact-model", 16384, nil
-	})
+	a.llmClient = client
 
 	snapshot := []message.Message{
 		{Role: message.RoleUser, Content: "u1"},
@@ -202,11 +200,9 @@ func TestProduceCompactionDraftCarriesRuntimeRecoveryState(t *testing.T) {
 		t.Fatalf("draft = %+v, want one summary message", draft)
 	}
 	body := draft.NewMessages[0].Content
-	if !strings.Contains(body, "- Latest user request: u3") {
-		t.Fatalf("checkpoint missing the runtime-resolved request:\n%s", body)
-	}
-	if strings.Contains(body, "- continue current task") {
-		t.Fatalf("the summarizer's own request body must be replaced:\n%s", body)
+	request, ok := checkpointfmt.Section(body, checkpointfmt.CurrentUserRequestHeading)
+	if !ok || request != "- Latest user request: u3" {
+		t.Fatalf("the summarizer's own request body must be replaced, got %q", request)
 	}
 	if !strings.Contains(body, runtimeRecoveryStateHeading) || !strings.Contains(body, "Bash (call-unsettled)") {
 		t.Fatalf("checkpoint missing the unsettled tool state:\n%s", body)

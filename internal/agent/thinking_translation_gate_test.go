@@ -18,8 +18,15 @@ func TestThinkingTranslationSessionSwitchRebindsGate(t *testing.T) {
 			ModelPools:          map[string][]string{"translation": {"sample/test-model"}},
 		},
 	}
+	providerCfg := llm.NewProviderConfig("sample", config.ProviderConfig{
+		Type: "stub",
+		Models: map[string]config.ModelConfig{
+			"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
+		},
+	}, []string{"test-key"})
+	client := llm.NewClient(providerCfg, auxModelPoolStubProvider{}, "test-model", 1024, "")
 	a.modelSwitchFactory = func(_ string, _ []string, _ string) (*llm.Client, string, int, error) {
-		return newAuxModelPoolTestClient("sample", "test-model"), "sample/test-model", 0, nil
+		return client, "sample/test-model", 0, nil
 	}
 	oldService := a.thinkingTranslationService()
 	if oldService == nil {

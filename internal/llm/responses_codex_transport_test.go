@@ -295,7 +295,7 @@ func TestMarkKeyCooldownCodexWSMessageOnlyUsageLimitUsesResetWindow(t *testing.T
 		Primary:   &ratelimit.RateLimitWindow{UsedPct: 100, ResetsAt: resetPrimary},
 		Secondary: &ratelimit.RateLimitWindow{UsedPct: 100, ResetsAt: resetSecondary},
 	})
-	res := markKeyCooldown(ctx, p, "oauth-key", "test-model", &APIError{StatusCode: http.StatusInternalServerError, Message: "You've hit your usage limit"})
+	res := markKeyCooldown(ctx, p, "oauth-key", "test-model", &APIError{StatusCode: http.StatusInternalServerError, Code: "usage_limit_exceeded"})
 	if !res.cooldownApplied {
 		t.Fatal("expected cooldownApplied=true for message-only Codex usage limit")
 	}
@@ -323,7 +323,7 @@ func TestMarkKeyCooldownCodexWSMessageOnlyQuotaUsesResetWindow(t *testing.T) {
 		Primary:   &ratelimit.RateLimitWindow{UsedPct: 100, ResetsAt: resetPrimary},
 		Secondary: &ratelimit.RateLimitWindow{UsedPct: 100, ResetsAt: resetSecondary},
 	})
-	res := markKeyCooldown(ctx, p, "oauth-key", "test-model", &APIError{StatusCode: http.StatusInternalServerError, Message: "You have exceeded your current quota"})
+	res := markKeyCooldown(ctx, p, "oauth-key", "test-model", &APIError{StatusCode: http.StatusInternalServerError, Code: "usage_limit_exceeded"})
 	if !res.cooldownApplied {
 		t.Fatal("expected cooldownApplied=true for message-only Codex quota exhaustion")
 	}

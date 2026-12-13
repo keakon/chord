@@ -298,6 +298,9 @@ func TestCallLLMMixedFallbackErrorsDoNotStartOversizeCompaction(t *testing.T) {
 		ContextLimit:   400000,
 		InputLimit:     272000,
 	}})
+	// This fixture provides one scripted response per target; retries are not
+	// part of the mixed-fallback assertion.
+	client.SetStreamRetryRounds(1)
 	a.swapLLMClientWithRef(client, "primary-model", 400000, "primary-prov/primary-model")
 
 	_, err := a.callLLMForRequest(context.Background(), llmRequestInput{Messages: []message.Message{{Role: "user", Content: "hi"}}}, 0)

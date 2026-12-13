@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -195,9 +196,7 @@ func TestProduceCompactionDraftCarriesTheActiveJobSnapshot(t *testing.T) {
 	}, []string{"test-key"})
 	provider := &countingCompactionProvider{response: &message.Response{Content: validCompactionSummaryForTest("history-1.md")}}
 	client := llm.NewClient(providerCfg, provider, "compact-model", 2048, "")
-	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
-		return client, "compact-model", 16384, nil
-	})
+	a.llmClient = client
 
 	restoreJobs := tools.ResetJobRegistryForTest()
 	t.Cleanup(restoreJobs)
@@ -214,9 +213,14 @@ func TestProduceCompactionDraftCarriesTheActiveJobSnapshot(t *testing.T) {
 		{Role: "user", Content: "u3"},
 		{Role: "assistant", Content: "a3"},
 	}
-	draft, err := a.produceCompactionDraftAsync(t.Context(), a.testCompactionInput(snapshot, false, 1, compactionTarget{sessionEpoch: a.sessionEpoch}, len(snapshot), compactionProfileArchival, "", nil, a.captureCompactionArchiveMeta()))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	draft, err := a.produceCompactionDraftAsync(ctx, a.testCompactionInput(snapshot, false, 1, compactionTarget{sessionEpoch: a.sessionEpoch}, len(snapshot), compactionProfileArchival, "", nil, a.captureCompactionArchiveMeta()))
 	if err != nil {
-		t.Fatalf("produceCompactionDraftAsync: %v", err)
+		t.Fatalf("produceCompactionDraftAsync: %v (provider calls=%d)", err, provider.calls)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("provider calls = %d, want one successful compaction request", provider.calls)
 	}
 	if draft.Skip || len(draft.NewMessages) == 0 {
 		t.Fatalf("draft = %+v, want one summary message", draft)

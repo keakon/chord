@@ -665,10 +665,9 @@ func (o *OpenAIProvider) CompleteStream(
 		return applyRequestBodyOverridesWithStreamMode(bodyBytes, overrides, streaming, true, !streaming)
 	})
 	if err != nil {
-		return nil, err
+		return nil, markNonRetriable(err)
 	}
 	var dumpRequestBody []byte
-	recordToolChoiceRequest(ctx, bodyBytes)
 	if dumpWriter != nil {
 		dumpRequestBody = append([]byte(nil), bodyBytes...)
 	}
@@ -687,7 +686,7 @@ func (o *OpenAIProvider) CompleteStream(
 	defer stopTimeoutObserver()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, markNonRetriable(fmt.Errorf("create request: %w", err))
 	}
 
 	req.Header.Set(headerContentType, headerValueApplicationJSON)

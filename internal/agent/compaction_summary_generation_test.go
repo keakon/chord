@@ -1,10 +1,13 @@
 package agent
 
 import (
-	"fmt"
+	"context"
+	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/llm"
@@ -71,14 +74,19 @@ func TestSummarizeCompactionHeadDoesNotRepairTransportError(t *testing.T) {
 	a.SetProviderModelRef("sample/compact-model")
 
 	providerCfg := llm.NewProviderConfig("sample", config.ProviderConfig{
-		Type: "stub",
+		Type:         "stub",
+		RetryBackoff: config.RetryBackoffNone,
 		Models: map[string]config.ModelConfig{
 			"compact-model": {
 				Limit: config.ModelLimit{Context: 16384, Output: 2048},
 			},
 		},
 	}, []string{"test-key"})
-	provider := &countingCompactionProvider{err: fmt.Errorf("network unavailable")}
+	want := validCompactionSummaryForTest("history-1.md")
+	provider := &blockingStreamProvider{calls: []scriptedStreamCall{
+		{err: io.ErrUnexpectedEOF},
+		{resp: &message.Response{Content: want}},
+	}}
 	client := llm.NewClient(providerCfg, provider, "compact-model", 2048, "")
 	a.llmClient = client
 
@@ -86,12 +94,15 @@ func TestSummarizeCompactionHeadDoesNotRepairTransportError(t *testing.T) {
 		{Role: "user", Content: "Please continue working on the current task."},
 		{Role: "assistant", Content: "I will inspect the current implementation and summarize next steps."},
 	}
-	_, _, err := summarizeCompactionHeadForTest(a, head, "history-1.md")
-	if err == nil {
-		t.Fatal("expected transport error")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	summary, _, err := a.summarizeCompactionHead(ctx, head, "history-1.md", nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(), compactionAnchors{}, "")
+	if err != nil || summary != want {
+		t.Fatalf("summary = %q, error = %v, want recovery after transport failure", summary, err)
 	}
-	if provider.calls != 1 {
-		t.Fatalf("provider Complete calls = %d, want 1", provider.calls)
+	requests, _ := provider.snapshot()
+	if len(requests) != 2 || !reflect.DeepEqual(requests[0], requests[1]) {
+		t.Fatalf("got %d requests, want two identical summary requests without a repair prompt", len(requests))
 	}
 }
 

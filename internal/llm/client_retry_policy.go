@@ -37,13 +37,6 @@ func isAllKeysCoolingError(err error) bool {
 	return ok
 }
 
-// upstreamStreamFailureRetryRounds bounds how many full retry rounds a
-// provider-stream upstream failure (upstream_connection_error / "upstream
-// stream was interrupted") is retried when the caller did not configure an
-// explicit retry cap: brief upstream blips self-heal, but the failure is
-// deterministic, so retrying forever would only burn time.
-const upstreamStreamFailureRetryRounds = 2
-
 // preservedInterruptionCooldownBase seeds the cooldown applied to the
 // credential that just streamed a preserved partial before the interruption is
 // escalated for continuation. ProviderConfig.MarkTransportCooldown grows the
@@ -64,24 +57,6 @@ var (
 	preservedInterruptionCooldownBase = time.Second
 	preservedInterruptionCooldownMax  = 8 * time.Second
 )
-
-func shouldContinueRetryMode(retryCount, maxAttempts int, lastErr error, hardCap bool) bool {
-	if maxAttempts <= 0 {
-		return true
-	}
-	if retryCount < maxAttempts {
-		return true
-	}
-	if hardCap {
-		return false
-	}
-	return isAllKeysCoolingError(lastErr) || isConcurrentRequestLimit429(lastErr)
-}
-
-// withheldTerminalFailureBudget bounds additional rounds and backoff after a
-// relay rejection. It does not interrupt provider I/O already in progress.
-// Tests can shorten the window without waiting for production cooldowns.
-var withheldTerminalFailureBudget = 2 * maxCoolingWait
 
 // terminalPoolFailureKeepsRetrying permits another round for relay rejections
 // only when a sibling remains retriable.
@@ -109,8 +84,7 @@ func relayScopedRequestRejection(provider *ProviderConfig, err error) bool {
 	}
 	// An explicit code can accompany a structural defect, so check both.
 	return hasExplicitRequestOrParamSignal(apiErr) &&
-		!hasResponsesClientContractSignal(apiErr) &&
-		!hasTerminalStructural400Signal(apiErr)
+		!hasResponsesClientContractSignal(apiErr)
 }
 
 // requestDefect identifies failures to return after an unsuccessful full round.
@@ -219,6 +193,10 @@ func connectFailureRetryDelay(consecutiveTargetFailures int) time.Duration {
 	if !connectFailureRetryJitter {
 		return d
 	}
+	return equalJitter(d)
+}
+
+func equalJitter(d time.Duration) time.Duration {
 	half := d / 2
 	if half <= 0 {
 		return d
@@ -234,6 +212,13 @@ func nextRetryCount(current int, roundHadRequestAttempt, roundHadUsableReply boo
 		return current
 	}
 	return current + 1
+}
+
+func shouldContinueRetryMode(retryCount, maxAttempts int, lastErr error, hardCap bool) bool {
+	if hardCap && maxAttempts > 0 && retryCount >= maxAttempts {
+		return false
+	}
+	return !isTerminalModelPoolFailureForProvider(nil, lastErr)
 }
 
 // hasVisibleContent reports whether content contains any user-visible

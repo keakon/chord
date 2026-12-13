@@ -1407,7 +1407,6 @@ func (a *MainAgent) newCompactionClient(_ string) (*llm.Client, int, error) {
 			return nil, 0, fmt.Errorf("no model pool available for context compaction")
 		}
 	}
-	client.SetStreamRetryRounds(1)
 	entry := client.PrimaryModelEntry()
 	if entry.ContextLimit <= 0 {
 		if ref := strings.TrimSpace(client.PrimaryModelRef()); ref != "" {

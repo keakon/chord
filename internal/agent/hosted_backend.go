@@ -27,8 +27,6 @@ const (
 	hostedToolSystemPrompt = "You are a tool-use assistant. Run the requested tool and reply with a short factual summary of its output."
 	// hostedToolMaxOutputTokens bounds one sub-request's summary text.
 	hostedToolMaxOutputTokens = 4096
-	// hostedToolRetryRounds bounds transient recovery across the whole capable pool.
-	hostedToolRetryRounds = 3
 )
 
 const (
@@ -701,8 +699,13 @@ func hostedToolChoiceRejection(err error) bool {
 	if apiErr.StatusCode != 400 && apiErr.StatusCode != 422 {
 		return false
 	}
-	detail := strings.ToLower(apiErr.Code + " " + apiErr.Message)
-	return strings.Contains(detail, "tool_choice") || strings.Contains(detail, "tool choice") || strings.Contains(detail, "forced tool") || strings.Contains(detail, "force tool")
+	structured := strings.ToLower(strings.TrimSpace(apiErr.Code + " " + apiErr.Type))
+	for _, signal := range []string{"tool_choice", "hosted_declaration", "unsupported_tool", "tool_type"} {
+		if strings.Contains(structured, signal) {
+			return true
+		}
+	}
+	return false
 }
 
 func newHostedUnavailableError(tool, reason string) error {
