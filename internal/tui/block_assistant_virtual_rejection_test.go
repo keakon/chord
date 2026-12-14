@@ -9,7 +9,7 @@ import (
 
 func TestAssistantVirtualRejectionCachedAndInvalidated(t *testing.T) {
 	ApplyTheme(uitheme.Default())
-	content := virtualAssistantTestContent(220) + "**bold**\n"
+	content := virtualAssistantTestContent(220) + "*italic*\n"
 	block := &Block{Type: BlockAssistant, Content: content}
 	v := NewViewport(100, 24)
 	v.AppendBlock(block)
@@ -59,7 +59,7 @@ func TestAssistantVirtualRejectionCachedAndInvalidated(t *testing.T) {
 func BenchmarkViewportRejectedAssistantWarmRender(b *testing.B) {
 	ApplyTheme(uitheme.Default())
 	v := NewViewport(100, 24)
-	v.AppendBlock(&Block{Type: BlockAssistant, Content: strings.Repeat("Ordinary paragraph with enough words to exercise the viewport render path.\n\n", 230) + "**bold**\n"})
+	v.AppendBlock(&Block{Type: BlockAssistant, Content: strings.Repeat("Ordinary paragraph with enough words to exercise the viewport render path.\n\n", 230) + "*italic*\n"})
 	v.Render("", nil, -1, 0, "")
 	b.ReportAllocs()
 	b.ResetTimer()

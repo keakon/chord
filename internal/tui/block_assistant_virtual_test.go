@@ -78,6 +78,29 @@ func TestAssistantVirtualLayoutMatchesFullRender(t *testing.T) {
 	}
 }
 
+func TestAssistantVirtualStrongEmphasisMatchesFullRender(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	content := strings.ReplaceAll(virtualAssistantTestContent(220), "ordinary prose", "**ordinary prose** with `**literal**` and **more words**")
+	content = strings.ReplaceAll(content, "ordinary words", "**ordinary words**")
+	for _, width := range []int{20, 40, 100} {
+		virtual := &Block{Type: BlockAssistant, Content: content}
+		full := (&Block{Type: BlockAssistant, Content: content}).renderAssistant(width)
+		count := virtual.LineCount(width)
+		if count != len(full) {
+			t.Fatalf("width %d: virtual line count = %d, full = %d", width, count, len(full))
+		}
+		if virtual.virtualAssistant == nil || !virtual.virtualAssistant.valid {
+			t.Fatalf("width %d: expected a virtual layout", width)
+		}
+		if got := virtual.RenderRange(width, "", 0, count); !slices.Equal(got, full) {
+			t.Fatalf("width %d: strong-emphasis virtual render differs from full render", width)
+		}
+		if !virtual.virtualAssistant.valid {
+			t.Fatalf("width %d: rendering strong emphasis invalidated the layout", width)
+		}
+	}
+}
+
 func TestAssistantVirtualHeadingBoundariesMatchFullRender(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	content := strings.Repeat("## A section heading with enough ordinary words to exercise wrapping at narrow widths\n\n", 120)
@@ -132,9 +155,9 @@ func TestViewportVirtualAssistantScrollMatchesFullLines(t *testing.T) {
 func TestAssistantVirtualLayoutFallsBackForComplexMarkdown(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	for name, content := range map[string]string{
-		"inline markup": strings.Repeat("A **bold** paragraph that keeps ordinary markdown markup and enough text to cross the virtual minimum size.\n\n", 90),
-		"table":         strings.Repeat("| key | value |\n|---|---|\n| a | b |\n\n", 90),
-		"quote":         strings.Repeat("> a quoted paragraph that is long enough to cross the virtual minimum size when repeated.\n\n", 90),
+		"unsupported inline markup": strings.Repeat("A **bold** and *italic* paragraph with enough text to cross the virtual minimum size.\n\n", 90),
+		"table":                     strings.Repeat("| key | value |\n|---|---|\n| a | b |\n\n", 90),
+		"quote":                     strings.Repeat("> a quoted paragraph that is long enough to cross the virtual minimum size when repeated.\n\n", 90),
 	} {
 		t.Run(name, func(t *testing.T) {
 			block := &Block{Type: BlockAssistant, Content: content}

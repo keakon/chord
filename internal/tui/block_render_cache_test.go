@@ -79,7 +79,7 @@ func TestPackedRenderCacheInvalidatesContentAndFocus(t *testing.T) {
 func TestPackedRenderCacheSelectionSearchThemeAndSpill(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	t.Cleanup(func() { ApplyTheme(uitheme.Default()) })
-	block := &Block{ID: 3, Type: BlockAssistant, Content: strings.Repeat("A paragraph with **emphasis** and ordinary words.\n\n", 500) + "Unique target.\n"}
+	block := &Block{ID: 3, Type: BlockAssistant, Content: strings.Repeat("A paragraph with **emphasis**, [a link](https://example.invalid) and ordinary words.\n\n", 500) + "Unique target.\n"}
 	want := block.Render(100, "")
 	_ = block.LineCount(100)
 	if block.packedRender == nil {
@@ -139,7 +139,7 @@ func TestPackedRenderCacheSelectionSearchThemeAndSpill(t *testing.T) {
 
 func TestPackedRenderHotBytesMemoSurvivesRepeatedRanges(t *testing.T) {
 	ApplyTheme(uitheme.Default())
-	block := &Block{ID: 5, Type: BlockAssistant, Content: strings.Repeat("A paragraph with **emphasis** and ordinary words.\n\n", 500) + strings.Repeat("Short.\n\n", 100)}
+	block := &Block{ID: 5, Type: BlockAssistant, Content: strings.Repeat("A paragraph with **emphasis**, [a link](https://example.invalid) and ordinary words.\n\n", 500) + strings.Repeat("Short.\n\n", 100)}
 	if block.LineCount(100) == 0 || block.packedRender == nil {
 		t.Fatal("expected packed rows")
 	}

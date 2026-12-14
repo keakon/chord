@@ -3,6 +3,7 @@ package tui
 import (
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/keakon/lipgloss/v2"
@@ -279,32 +280,51 @@ func assistantVirtualSegmentText(raw string) (heading bool, text string, ok bool
 	return heading, text, ok
 }
 
-// Single-backtick code spans have no visible prefix or suffix in the card
-// style. Measure their literal text, but render the original Markdown.
+// Code and simple strong-emphasis markers do not change visible text width.
+// Measure the literal text, but render the original Markdown.
 func assistantVirtualInlineText(text string) (string, bool) {
-	const markup = "*_[]<>\\|~&"
-	prefix, rest, found := strings.Cut(text, "`")
-	if !found {
-		return text, !strings.ContainsAny(text, markup)
+	const markup = "`*_[]<>\\|~&"
+	start := strings.IndexAny(text, markup)
+	if start < 0 {
+		return text, true
 	}
 	var out strings.Builder
 	out.Grow(len(text))
-	for found {
-		code, tail, closed := strings.Cut(rest, "`")
-		if strings.ContainsAny(prefix, markup) || !closed || code == "" ||
-			strings.HasPrefix(tail, "`") || strings.ContainsAny(code, "&\\") ||
-			strings.HasPrefix(code, " ") || strings.HasSuffix(code, " ") {
+	for start >= 0 {
+		out.WriteString(text[:start])
+		text = text[start:]
+		switch {
+		case strings.HasPrefix(text, "**"):
+			bold, tail, closed := strings.Cut(text[2:], "**")
+			if !closed || strings.HasPrefix(tail, "*") || strings.ContainsAny(bold, markup) ||
+				!assistantVirtualStrongTextBoundary(bold) {
+				return "", false
+			}
+			out.WriteString(bold)
+			text = tail
+		case text[0] == '`':
+			code, tail, closed := strings.Cut(text[1:], "`")
+			if !closed || code == "" ||
+				strings.HasPrefix(tail, "`") || strings.ContainsAny(code, "&\\") ||
+				strings.HasPrefix(code, " ") || strings.HasSuffix(code, " ") {
+				return "", false
+			}
+			out.WriteString(code)
+			text = tail
+		default:
 			return "", false
 		}
-		out.WriteString(prefix)
-		out.WriteString(code)
-		prefix, rest, found = strings.Cut(tail, "`")
+		start = strings.IndexAny(text, markup)
 	}
-	if strings.ContainsAny(prefix, markup) {
-		return "", false
-	}
-	out.WriteString(prefix)
+	out.WriteString(text)
 	return out.String(), true
+}
+
+func assistantVirtualStrongTextBoundary(text string) bool {
+	first, _ := utf8.DecodeRuneInString(text)
+	last, _ := utf8.DecodeLastRuneInString(text)
+	return (unicode.IsLetter(first) || unicode.IsNumber(first)) &&
+		(unicode.IsLetter(last) || unicode.IsNumber(last))
 }
 
 func assistantVirtualOrderedListPrefix(text string) bool {
