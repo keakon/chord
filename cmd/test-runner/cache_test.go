@@ -87,6 +87,61 @@ func TestCacheOwnerGoneRequiresAgeForMissingReceipt(t *testing.T) {
 	}
 }
 
+func TestCacheOwnerReapableNeedsProvenGoneGroup(t *testing.T) {
+	cmd := exec.Command("sh", "-c", ":")
+	externalsupervisor.ConfigureProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid, pgid, token, err := externalsupervisor.ProcessIdentity(cmd)
+	if err != nil {
+		cmd.Wait()
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	base := t.TempDir()
+	id := fmt.Sprintf("%032x", time.Now().UnixNano())
+	dir := filepath.Join(base, runsDirectory, "run-"+id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	age := reapObservationWindow + time.Hour
+
+	// No receipt: an explicit reap still refuses, unlike the auto 72h fallback.
+	if cacheOwnerReapable(base, id, age) {
+		t.Fatal("a run without a start receipt must not be reaped")
+	}
+
+	receipt := externalsupervisor.Receipt{
+		Version:        2,
+		RunID:          id,
+		ProcessStarted: true,
+		PID:            pid,
+		PGID:           pgid,
+		StartToken:     token,
+		Reason:         externalsupervisor.ReasonRunning,
+	}
+	data, err := jsonx.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !cacheOwnerReapable(base, id, age) {
+		t.Fatal("a gone process group with a start receipt must be reaped")
+	}
+	if cacheOwnerReapable(base, id, reapObservationWindow/2) {
+		t.Fatal("a fresh record must survive the observation window")
+	}
+}
+
 func TestReclaimableOwnerRequiresRunDirectory(t *testing.T) {
 	base := t.TempDir()
 	id := fmt.Sprintf("%032x", time.Now().UnixNano())
@@ -353,5 +408,31 @@ func TestExplicitCacheTrimPreservesCacheWithRegisteredUser(t *testing.T) {
 	}
 	if _, err := os.Stat(entry); err != nil {
 		t.Fatalf("explicit trim deleted active cache entry: %v", err)
+	}
+}
+
+func TestExplicitCacheReapPreservesCacheWithUnprovenUser(t *testing.T) {
+	base := t.TempDir()
+	cacheRoot := filepath.Join(base, "cache")
+	cache, err := buildcache.Open(cacheRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 32)
+	if err := cache.Begin(id); err != nil {
+		t.Fatal(err)
+	}
+	defer cache.End(id)
+	entry := largeCacheEntry(t, base)
+
+	var output bytes.Buffer
+	if code := runCacheCommandAt(cacheReapCommand, cacheRoot, base, &output, &output); code != 0 {
+		t.Fatalf("cache reap exit = %d: %s", code, output.String())
+	}
+	if !strings.Contains(output.String(), "without proof of a gone owner") {
+		t.Fatalf("missing safe-skip diagnostic: %s", output.String())
+	}
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatalf("cache reap deleted active cache entry: %v", err)
 	}
 }

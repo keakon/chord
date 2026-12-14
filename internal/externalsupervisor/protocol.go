@@ -58,6 +58,10 @@ const (
 	ReasonHostGone      = "host_gone"
 	ReasonSignal        = "signal"
 	ReasonLaunchFailed  = "launch_failed"
+	// ReasonRunning is written at handshake, before teardown. It carries the
+	// bound process identity so a supervisor killed mid-run still leaves
+	// probeable evidence instead of no receipt at all.
+	ReasonRunning = "running"
 )
 
 // Message is one JSON object on the lifecycle channel. The envelope is flat:

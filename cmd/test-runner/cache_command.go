@@ -20,11 +20,16 @@ import (
 const (
 	cacheStatusCommand = "--cache-status"
 	cacheTrimCommand   = "--cache-trim"
+	cacheReapCommand   = "--cache-reap"
 	cacheVolumeLow     = "Cache volume is still low on space after cleanup."
 
 	runStateReclaimable  = "reclaimable"
 	runStateNotFound     = "run directory not found"
 	orphanProofRetention = 72 * time.Hour
+	// reapObservationWindow keeps an explicit reap conservative: even with a
+	// start receipt proving the group is gone, a short grace covers a process
+	// that is winding down and any late-arriving output witness.
+	reapObservationWindow = 10 * time.Minute
 )
 
 func runCacheCommand(command string, args []string, stdout, stderr io.Writer) int {
@@ -59,8 +64,11 @@ func runCacheCommandAt(command, cacheRoot, runBase string, stdout, stderr io.Wri
 		return reportCacheStatus(cache, runBase, stdout, stderr)
 	case cacheTrimCommand:
 		return reportCacheTrim(cache, runBase, stdout, stderr)
+	case cacheReapCommand:
+		return reportCacheReap(cache, runBase, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "usage: test-runner %s|%s [test-temp-root]\n", cacheStatusCommand, cacheTrimCommand)
+		fmt.Fprintf(stderr, "usage: test-runner %s|%s|%s [test-temp-root]\n",
+			cacheStatusCommand, cacheTrimCommand, cacheReapCommand)
 		return 2
 	}
 }
@@ -130,6 +138,94 @@ func reportCacheTrim(cache *buildcache.Cache, runBase string, stdout, stderr io.
 		return 1
 	}
 	return 0
+}
+
+// reportCacheReap reclaims usage records whose owner is provably gone. It is
+// stricter than automatic trim: a run directory must exist, its active lock
+// must be free, and a start receipt with a bound process group must prove that
+// group has ended. A normal cleanup receipt with ready evidence still wins.
+// Automatic trim keeps its 72h fallback and is deliberately unchanged.
+func reportCacheReap(cache *buildcache.Cache, runBase string, stdout, stderr io.Writer) int {
+	result, err := cache.TrimWithOwnerProbe(reapableOwner(runBase))
+	if result.RegistryBusy {
+		fmt.Fprintln(stdout, "Cache reap deferred: its usage registry is busy.")
+		return 0
+	}
+	if result.Users > 0 {
+		fmt.Fprintf(stdout, "Cache reap retained %d usage record(s) without proof of a gone owner.\n", result.Users)
+	}
+	if result.Reaped > 0 {
+		fmt.Fprintf(stdout, "Removed %d proven-orphan usage record(s).\n", result.Reaped)
+	}
+	if result.Scanned && result.Removed > 0 {
+		fmt.Fprintf(stdout, "Removed %.2f GiB of cache entries (%d entries).\n",
+			float64(result.Before-result.After)/(1<<30), result.Removed)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "test-runner: reap build cache:", err)
+		return 1
+	}
+	return 0
+}
+
+// reapableOwner is the explicit-reap probe. Unlike the automatic path it does
+// not rely on age alone: the bound process identity in a start receipt must
+// prove the process group ended, and a short observation window must have
+// elapsed. This keeps the output-EOF guarantee of ready() authoritative while
+// allowing a supervisor killed mid-run to be reclaimed with real evidence.
+func reapableOwner(base string) func(string, time.Duration) bool {
+	return func(id string, age time.Duration) bool {
+		return cacheOwnerReapable(base, id, age)
+	}
+}
+
+func cacheOwnerReapable(base, id string, age time.Duration) bool {
+	if !externalsupervisor.ValidRunID(id) {
+		return false
+	}
+	if age <= reapObservationWindow {
+		return false
+	}
+	for _, candidate := range candidateRunBases(base) {
+		root, err := filepath.Abs(filepath.Join(candidate, runsDirectory))
+		if err != nil {
+			return false
+		}
+		if err := privateDirectory(root); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			continue
+		}
+		dir := filepath.Join(root, "run-"+id)
+		if err := privateDirectory(dir); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			continue
+		}
+		lock, err := openLock(filepath.Join(dir, activeLock), syscall.O_RDONLY, syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false
+		}
+		if err != nil {
+			return false
+		}
+		lock.Close()
+		// Complete cleanup evidence is still authoritative and needs no probe.
+		if err := (&testRun{dir: dir, id: id}).ready(); err == nil {
+			return true
+		}
+		receipt, err := externalsupervisor.LoadReceipt(dir, id)
+		// A final receipt without ready evidence can mean a descendant
+		// outside the group still holds an output pipe.
+		if err != nil || receipt.Reason != externalsupervisor.ReasonRunning || !receipt.FinishedAt.IsZero() {
+			return false
+		}
+		proven, err := externalsupervisor.ProveGroupGone(receipt)
+		return err == nil && proven
+	}
+	return false
 }
 
 // reclaimableOwner requires a known run directory before reclaiming a current-boot

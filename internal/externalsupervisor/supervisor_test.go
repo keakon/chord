@@ -339,6 +339,57 @@ func TestStartUsesRequestedRunID(t *testing.T) {
 	}
 }
 
+func TestStartReceiptExistsBeforeTeardown(t *testing.T) {
+	receiptDir := filepath.Join(t.TempDir(), "receipts")
+	runID, err := NewRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup, err := Start(Config{
+		Child: ChildSpec{
+			Command: writeManagedFixture(t, "sleep 5\n"),
+			Env:     managedFixtureEnv(),
+			Dir:     t.TempDir(),
+		},
+		RunID:            runID,
+		ReceiptDir:       receiptDir,
+		KillGrace:        time.Second,
+		HandshakeTimeout: 20 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("start supervisor: %v", err)
+	}
+	receipt, err := LoadReceipt(receiptDir, runID)
+	if err != nil {
+		t.Fatalf("start receipt must exist before teardown: %v", err)
+	}
+	if receipt.Reason != ReasonRunning || !receipt.ProcessStarted {
+		t.Fatalf("start receipt = %+v, want a running process", receipt)
+	}
+	if receipt.PID <= 0 || receipt.PGID <= 0 || receipt.StartToken == "" {
+		t.Fatalf("start receipt lacks a probeable identity: %+v", receipt)
+	}
+	if receipt.Cleanup.Proven {
+		t.Fatal("start receipt must not claim proven cleanup")
+	}
+	if err := PruneReceipts(receiptDir, time.Now().Add(-24*time.Hour)); err != nil {
+		t.Error(err)
+	}
+	if _, err := LoadReceipt(receiptDir, runID); err != nil {
+		t.Errorf("pruned a running process's receipt: %v", err)
+	}
+	if err := sup.Stop(3 * time.Second); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	final, err := LoadReceipt(receiptDir, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !final.Cleanup.Proven {
+		t.Fatalf("final receipt did not replace the start receipt: %+v", final)
+	}
+}
+
 func TestPruneReceiptsKeepsRecentAndUnreadableFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()

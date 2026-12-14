@@ -1058,6 +1058,20 @@ func TestEscapedWriterRetainsDirectory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, readyFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("escaped writer produced cleanup proof: %v", err)
 	}
+	old := time.Now().Add(-reapObservationWindow - time.Minute)
+	if err := os.Chtimes(record, old, old); err != nil {
+		t.Fatal(err)
+	}
+	entry := largeCacheEntry(t, base)
+	output.Reset()
+	if code := runCacheCommandAt(cacheReapCommand, filepath.Join(base, "cache"), base, &output, &output); code != 0 {
+		t.Fatalf("cache reap exit = %d: %s", code, output.String())
+	}
+	for _, path := range []string{record, entry} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("cache reap removed state used by an escaped writer: %v: %s", err, output.String())
+		}
+	}
 	// Even after acquiring its lock, another run must preserve this unknown.
 	next := runnerCommand(t, base, os.Args[0], "child-fixture", "success")
 	if output, err := next.CombinedOutput(); err != nil {

@@ -202,6 +202,26 @@ type supervisedRun struct {
 // handshake binds the run to Chord: until it answers, the worker must not be
 // treated as runnable.
 func (r *supervisedRun) handshake() error {
+	// Persist the bound identity before acknowledging the run. Until now a
+	// receipt existed only after teardown, so a supervisor killed mid-run left
+	// a cache usage record with no way to prove whether an owner ever lived.
+	// This start receipt carries the same PID/PGID/StartToken as the final one;
+	// the final receipt overwrites it on normal teardown. It never sets
+	// Cleanup.Proven, so it cannot substitute for output-EOF evidence and does
+	// not shorten the aged-record fallback.
+	writeReceipt(r.request.ReceiptDir, Receipt{
+		Version:        receiptVersion,
+		RunID:          r.request.RunID,
+		Command:        r.request.Command,
+		Args:           slices.Clone(r.request.Args),
+		Dir:            r.request.Dir,
+		ProcessStarted: true,
+		PID:            r.pid,
+		PGID:           r.pgid,
+		StartToken:     r.startToken,
+		StartedAt:      r.startedAt,
+		Reason:         ReasonRunning,
+	})
 	return writeLifecycleMessage(r.out, Message{Type: TypeStarted, RunID: r.request.RunID, PID: r.pid, PGID: r.pgid, StartToken: r.startToken}, time.Now().Add(r.killGrace))
 }
 

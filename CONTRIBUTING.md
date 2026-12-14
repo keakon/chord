@@ -341,7 +341,8 @@ Records with a missing or unreadable boot identifier remain protected regardless
 of their age.
 Current-boot records also remain protected when their run directory cannot be
 found, regardless of age: the run may use another temporary root. Set
-`CHORD_TEST_TMPDIR` to that root when inspecting or trimming its cache records.
+`CHORD_TEST_TMPDIR` to that root when inspecting, trimming, or reaping its cache
+records.
 Run `bash scripts/run_tests.sh --cache-status` to inspect logical cache size,
 record boot state and age, and associated run cleanup evidence. The size is
 approximate while registered or unverified users may still be writing. This
@@ -350,6 +351,13 @@ read-only command does not probe or create the test temporary directory.
 policy; it does not remove current or unverified usage records or evict cache
 entries while any such record remains. An exited runner alone does not prove
 its descendants have stopped.
+Run `bash scripts/run_tests.sh --cache-reap` after a supervisor stops unexpectedly.
+For the current boot, the command only considers records older than ten minutes
+whose run directory exists and whose `active.lock` is free. If only a start
+receipt survives, the command checks that its process group has exited. A final
+receipt also requires proof that the output pipes closed. The command removes
+records from previous boots regardless of age and trims the cache only when no
+usage records remain.
 Do not point unrelated commands at this managed cache: they would bypass the
 usage registry. The wrapper overrides `GOCACHE` and disables `GOCACHEPROG` for
 its command tree. Existing default-cache data is left untouched.

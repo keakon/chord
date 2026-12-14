@@ -48,7 +48,7 @@ func runMain(args []string, executable string) (code int) {
 		}
 		return 0
 	}
-	if len(args) > 0 && (args[0] == cacheStatusCommand || args[0] == cacheTrimCommand) {
+	if len(args) > 0 && (args[0] == cacheStatusCommand || args[0] == cacheTrimCommand || args[0] == cacheReapCommand) {
 		return runCacheCommand(args[0], args[1:], os.Stdout, os.Stderr)
 	}
 	defaultTemp := len(args) > 0 && args[0] == "--default-temp"

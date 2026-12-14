@@ -6,7 +6,7 @@ cache_command=""
 maintenance_command=""
 reclaim_base=""
 case "${1:-}" in
-	--cache-status | --cache-trim)
+	--cache-status | --cache-trim | --cache-reap)
 		cache_command="$1"
 		shift
 		;;

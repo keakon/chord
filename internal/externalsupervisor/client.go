@@ -660,7 +660,7 @@ func PruneReceipts(dir string, cutoff time.Time) error {
 			continue
 		}
 		var receipt Receipt
-		if json.Unmarshal(data, &receipt) != nil || !receipt.FinishedAt.Before(cutoff) {
+		if json.Unmarshal(data, &receipt) != nil || receipt.FinishedAt.IsZero() || !receipt.FinishedAt.Before(cutoff) {
 			continue
 		}
 		_ = os.Remove(path)
