@@ -42,7 +42,8 @@ type ResponsesProvider struct {
 	bodyReuse requestBodyReuse
 	// codexWSCompleteFn is a test seam for the Codex WebSocket path. Production
 	// uses completeStreamCodexWebSocket directly.
-	codexWSCompleteFn func(context.Context, string, string, string, *responsesRequest, []responsesInputItem, StreamCallback, time.Time, codexWSCompleteOptions) (*message.Response, bool, error)
+	codexWSCompleteFn       func(context.Context, string, string, string, *responsesRequest, []responsesInputItem, StreamCallback, time.Time, codexWSCompleteOptions) (*message.Response, bool, error)
+	responsesSteerConnectFn func(context.Context, string, string, string, *ResponsesSteerSession) error
 
 	codexWSMu             sync.Mutex
 	codexWSConn           *codexWSConnection
@@ -169,15 +170,17 @@ func (r responsesRequest) MarshalJSON() ([]byte, error) {
 // responsesInputItem represents an item in the Responses API input array.
 // The API expects "arguments" to be a string (JSON-serialized object), not an object.
 type responsesInputItem struct {
-	Raw       json.RawMessage `json:"-"`
-	Type      string          `json:"type"` // "message", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "reasoning", "additional_tools"
-	ID        string          `json:"id,omitempty"`
-	Role      string          `json:"role,omitempty"`
-	Content   any             `json:"content,omitzero"`
-	Name      string          `json:"name,omitempty"`
-	CallID    string          `json:"call_id,omitempty"`
-	Output    any             `json:"output,omitzero"`
-	Arguments string          `json:"arguments,omitempty"` // JSON object as string per API spec
+	Raw               json.RawMessage `json:"-"`
+	Type              string          `json:"type"` // "message", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "reasoning", "additional_tools"
+	ID                string          `json:"id,omitempty"`
+	Role              string          `json:"role,omitempty"`
+	Content           any             `json:"content,omitzero"`
+	Name              string          `json:"name,omitempty"`
+	CallID            string          `json:"call_id,omitempty"`
+	ApprovalRequestID string          `json:"approval_request_id,omitempty"`
+	Execution         string          `json:"execution,omitempty"`
+	Output            any             `json:"output,omitzero"`
+	Arguments         string          `json:"arguments,omitempty"` // JSON object as string per API spec
 	// Input carries the freeform text of a custom_tool_call input item.
 	Input  string          `json:"input,omitempty"`
 	Status string          `json:"status,omitempty"` // tool call replay status
@@ -432,7 +435,8 @@ func (r *ResponsesProvider) CompleteStream(
 	wire := deriveResponsesWireIdentity(localSessionKey, tuning.WindowNumber, tuning.SubAgentSession)
 	sessionKey := wire.sessionID
 	streaming := r.provider.IsStreaming(model) || tuning.HostedTool != nil || tuning.nativeTool != nil
-	wsEligible := streaming && r.provider.EffectiveResponsesWebsocket(useOpenAIOAuth) && requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
+	wsEligible := streaming && (r.provider.EffectiveResponsesWebsocket(useOpenAIOAuth) || tuning.ResponsesSteer != nil) &&
+		requestOverridesEmpty(overrides) && tuning.HostedTool == nil && tuning.nativeTool == nil
 	rc := r.provider.ResponsesCompat(model)
 
 	// buildResponsesRequest converts the history and marshals the body. It is
@@ -471,7 +475,15 @@ func (r *ResponsesProvider) CompleteStream(
 		// them. apply_patch history replays in the shape matching
 		// this request's tool declarations (freeform custom_tool_call or JSON
 		// function_call), so the model sees the same wire form it is asked to emit.
-		replayMessages, err := projectNativeImageReplay(ctx, messages)
+		wireMessages := messages
+		var err error
+		if tuning.ResponsesSteer != nil && tuning.ResponsesSteerContinuation {
+			wireMessages, err = responsesSteerMessagesAfterParent(messages, tuning.ResponsesSteer.ContinuationParentID())
+			if err != nil {
+				return nil, nil, &ResponsesSteerOutcomeUnknownError{Cause: err}
+			}
+		}
+		replayMessages, err := projectNativeImageReplay(ctx, wireMessages)
 		if err != nil {
 			return nil, nil, &NativeToolError{Cause: err}
 		}
@@ -528,10 +540,10 @@ func (r *ResponsesProvider) CompleteStream(
 			if reasoning := responsesReasoningProbeFields(effectiveReasoningEffort, effectiveReasoningSummary); len(reasoning) > 0 {
 				reasoningProbe["reasoning"] = reasoning
 			}
-			var err error
-			reasoningActive, err = effectiveRequestReasoningActive(reasoningProbe, overrides)
-			if err != nil {
-				return nil, nil, err
+			var reasoningErr error
+			reasoningActive, reasoningErr = effectiveRequestReasoningActive(reasoningProbe, overrides)
+			if reasoningErr != nil {
+				return nil, nil, reasoningErr
 			}
 		}
 
@@ -554,6 +566,21 @@ func (r *ResponsesProvider) CompleteStream(
 		// prefix stays byte-identical.
 		if systemPrompt != "" {
 			fullInput = append([]responsesInputItem{responsesDeveloperInstructionsItem(sessionKey, systemPrompt)}, fullInput...)
+		}
+		if tuning.ResponsesSteer != nil && tuning.ResponsesSteerContinuation {
+			parentID := tuning.ResponsesSteer.ContinuationParentID()
+			required, requiredErr := responsesSteerRequiredInputFromParent(messages, parentID, fullInput)
+			if requiredErr != nil {
+				return nil, nil, &ResponsesSteerOutcomeUnknownError{Cause: fmt.Errorf("responses steer continuation for parent %q: %w", parentID, requiredErr)}
+			}
+			pendingRequired := tuning.ResponsesSteer.RequiredInput()
+			if len(pendingRequired) > 0 && !equalResponsesSteerRequiredInputSet(pendingRequired, required) {
+				return nil, nil, &ResponsesSteerOutcomeUnknownError{Cause: fmt.Errorf("responses steer pending input does not match finalized calls for parent %q", parentID)}
+			}
+			fullInput, err = filterResponsesSteerContinuationInput(fullInput, required)
+			if err != nil {
+				return nil, nil, &ResponsesSteerOutcomeUnknownError{Cause: fmt.Errorf("responses steer continuation for parent %q: %w", parentID, err)}
+			}
 		}
 
 		reqBody := responsesRequest{
@@ -587,7 +614,7 @@ func (r *ResponsesProvider) CompleteStream(
 			if compatBool(sendToolChoice, true) {
 				reqBody.ToolChoice = "auto"
 			}
-			if ot.ToolChoice != "" && !autoOnlyChoice && !(ot.ToolChoice == "required" && reasoningActive && forcedToolChoiceSuppressed) {
+			if ot.ToolChoice != "" && !autoOnlyChoice && (ot.ToolChoice != "required" || !reasoningActive || !forcedToolChoiceSuppressed) {
 				reqBody.ToolChoice = ot.ToolChoice
 			}
 		}
@@ -652,14 +679,31 @@ func (r *ResponsesProvider) CompleteStream(
 		return bodyBytes, responsesRequest{ClientMetadata: reqBody.ClientMetadata}, nil
 	}
 
+	steerSession := tuning.ResponsesSteer
+	sendSteerContinuation := tuning.ResponsesSteerContinuation
+	if steerSession != nil && tuning.ResponsesSteerContinuation {
+		parentID := steerSession.ContinuationParentID()
+		if parentID == "" {
+			return nil, fmt.Errorf("responses steer continuation has no completed parent response")
+		}
+		// The finalized parent and its durable local inputs determine whether a
+		// continuation is needed. A provider pending event may arrive late or
+		// be omitted when the response itself already exposes all required calls.
+		if steerSession.HasSuccessorFor(parentID) {
+			sendSteerContinuation = false
+		} else {
+			sendSteerContinuation = true
+		}
+	}
+
 	var bodyBytes []byte
 	var builtAny any
 	var err error
 	bodyIdentity := requestBodyIdentityFor(systemPrompt, messages, tools, maxTokens, wire.cacheKey())
 	bodyIdentity.model = model
 	bodyIdentity.serviceTier = ot.ServiceTier
-	bodyCached := !wsEligible && tuning.HostedTool == nil && tuning.nativeTool == nil
-	if wsEligible || tuning.HostedTool != nil || tuning.nativeTool != nil {
+	bodyCached := !wsEligible && tuning.HostedTool == nil && tuning.nativeTool == nil && tuning.ResponsesSteer == nil
+	if wsEligible || tuning.HostedTool != nil || tuning.nativeTool != nil || tuning.ResponsesSteer != nil {
 		// Hosted sub-requests bypass the body-reuse cache: the cache identity
 		// deliberately ignores request tuning, and a hosted body differs from a
 		// plain body built from the same (system, messages, tools, maxTokens).
@@ -671,10 +715,78 @@ func (r *ResponsesProvider) CompleteStream(
 		return nil, markNonRetriable(err)
 	}
 	reqBody := builtAny.(responsesRequest)
+	if tuning.ResponsesSteer != nil {
+		reqBody.PreviousResponseID = ""
+	}
 
 	turnState := ResponsesTurnStateFromContext(ctx)
 	turnStateIdentity := responsesTurnStateIdentity(r.provider, apiKey)
 	start := time.Now()
+	if steerSession != nil {
+		if !streaming || useOpenAIOAuth || apiKey == "" || tuning.SubAgentSession || tuning.HostedTool != nil || tuning.nativeTool != nil || !requestOverridesEmpty(overrides) {
+			return nil, fmt.Errorf("responses steer requires a local streaming API-key Responses request without hosted or native tools or request overrides")
+		}
+		credentialID := responsesSteerCredentialID(apiKey)
+		if !r.provider.steerAllowed(url, reqBody.Model, credentialID) {
+			return nil, fmt.Errorf("responses steering is not verified for this target")
+		}
+		if bindErr := steerSession.bindTarget(url, model, credentialID); bindErr != nil {
+			return nil, bindErr
+		}
+		if !steerSession.hasConnection() {
+			connectErr := r.connectResponsesSteer(ctx, url, apiKey, model, steerSession)
+			if connectErr != nil {
+				return nil, connectErr
+			}
+		}
+	}
+	if steerSession != nil {
+		if tuning.ResponsesSteerContinuation {
+			if sendSteerContinuation {
+				parentID := steerSession.ContinuationParentID()
+				if parentID == "" {
+					return nil, fmt.Errorf("responses steer continuation has no completed parent response")
+				}
+				reqBody.PreviousResponseID = parentID
+				if !steerSession.HasSuccessorFor(parentID) {
+					createPayload, marshalErr := marshalResponsesSteerCreate(&reqBody)
+					if marshalErr != nil {
+						return nil, marshalErr
+					}
+					if sendErr := steerSession.sendContinuation(parentID, createPayload); sendErr != nil {
+						return nil, sendErr
+					}
+				}
+			}
+		} else if !steerSession.createStartedAlready() {
+			createPayload, marshalErr := marshalResponsesSteerCreate(&reqBody)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+			if sendErr := steerSession.sendCreate(createPayload); sendErr != nil {
+				return nil, sendErr
+			}
+		}
+		r.lastTransportUsed.Store("websocket")
+		resp, _, parseErr := parseResponsesSSEWithOutputItemsAndTurnState(
+			steerSession.streamReader(ctx),
+			traceCB,
+			nil,
+			turnState,
+			turnStateIdentity,
+			freeform,
+			false,
+			responsesVisibleReasoningText(r.provider, model),
+		)
+		if parseErr != nil && steerSession.WriteAttempted() {
+			parseErr = &ResponsesSteerOutcomeUnknownError{Cause: parseErr}
+		}
+		if parseErr == nil && resp != nil {
+			steerSession.responseDelivered(resp.ProviderResponseID)
+		}
+		persistLLMTrace(traceWriter, traceCollector, 0, "websocket", start, resp, parseErr)
+		return resp, parseErr
+	}
 	var wsSizeErr error
 	if wsEligible {
 		wsComplete := r.codexWSCompleteFn
@@ -924,8 +1036,8 @@ func (r *ResponsesProvider) sendAndParse(
 	if !streaming {
 		req.Header.Set(headerAccept, headerValueApplicationJSON)
 	}
-	if err := applyHostedToolHeaders(req.Header, hosted); err != nil {
-		return nil, 0, err
+	if hostedHeaderErr := applyHostedToolHeaders(req.Header, hosted); hostedHeaderErr != nil {
+		return nil, 0, hostedHeaderErr
 	}
 
 	var requestHeaders http.Header
@@ -941,8 +1053,8 @@ func (r *ResponsesProvider) sendAndParse(
 	if cb != nil {
 		cb(message.StreamDelta{Type: message.StreamDeltaStatus, Status: &message.StatusDelta{Type: message.StatusDeltaConnecting}})
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, 0, fmt.Errorf("responses request aborted: %w", err)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, 0, fmt.Errorf("responses request aborted: %w", ctxErr)
 	}
 	headerTimeout := providerResponseHeaderTimeout(r.provider)
 	if !streaming {

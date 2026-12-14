@@ -118,9 +118,13 @@ func applyResponsesCompletionPayload(resp *message.Response, payload responsesCo
 		}
 	}
 	if payload.IncompleteDetails != nil && payload.IncompleteDetails.Reason != "" {
-		resp.StopReason = "length"
-		if truncated != nil {
-			*truncated = true
+		if payload.IncompleteDetails.Reason == responsesIncompleteReasonSteered {
+			resp.StopReason = responsesStopReasonSteered
+		} else {
+			resp.StopReason = "length"
+			if truncated != nil {
+				*truncated = true
+			}
 		}
 		return
 	}

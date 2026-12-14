@@ -158,6 +158,7 @@ func (a *MainAgent) startCompactionAsyncWithContinuation(snapshot []message.Mess
 		profile = compactionProfileContinuation
 	}
 	headSplit := compactionHeadSplitForProfile(a.ctxMgr, profile, snapshot, a.ctxMgr.GetMaxTokens())
+	headSplit = responsesSteerCompactionHeadSplit(snapshot, headSplit)
 	// Read the original request on the event loop: captureOriginalFirstUserHint
 	// consults the usage ledger and the pre-rewrite session log, and must not
 	// race the apply step that replaces both.
@@ -638,7 +639,7 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr erro
 			removeCompactionTransactionManifest(d.TransactionSessionDir, d.TransactionID)
 		}()
 	}
-	headSplit := d.HeadSplit
+	headSplit := responsesSteerCompactionHeadSplit(a.ctxMgr.Snapshot(), d.HeadSplit)
 	// One snapshot serves every pre-replace read below: the apply runs on the
 	// event loop, the only ctxmgr appender, and nothing between here and
 	// ReplacePrefixAtomic mutates the history except reconcileAfterFlush —

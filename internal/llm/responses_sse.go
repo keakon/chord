@@ -23,6 +23,11 @@ import (
 	"github.com/keakon/chord/internal/sse"
 )
 
+const (
+	responsesIncompleteReasonSteered = "steered"
+	responsesStopReasonSteered       = "steered"
+)
+
 // Event-specific types for Responses API streaming events.
 // Official schema (platform.openai.com) uses output_index, content_index; index kept for backward compat.
 type responseOutputItemAdded struct {
@@ -758,11 +763,17 @@ func processResponsesEventPayload(state responsesEventState, eventType string, e
 	case "response.created", "response.in_progress", "response.queued":
 		var ev struct {
 			Response struct {
+				ID    string `json:"id"`
 				Model string `json:"model"`
 			} `json:"response"`
 		}
-		if err := jsonv2.Unmarshal(eventData, &ev); err == nil && ev.Response.Model != "" {
-			state.resp.ReportedModel = ev.Response.Model
+		if err := jsonv2.Unmarshal(eventData, &ev); err == nil {
+			if ev.Response.ID != "" {
+				state.resp.ProviderResponseID = ev.Response.ID
+			}
+			if ev.Response.Model != "" {
+				state.resp.ReportedModel = ev.Response.Model
+			}
 		}
 		return nil, nil, false, nil
 
@@ -1315,8 +1326,12 @@ func processResponsesEventPayload(state responsesEventState, eventType string, e
 		if state.captureHosted {
 			recordResponsesHostedOutputItems(state.resp, state.hostedCalls, eventData)
 		}
-		state.resp.StopReason = "length"
-		*state.truncated = true
+		if respObj.IncompleteDetails != nil && respObj.IncompleteDetails.Reason == responsesIncompleteReasonSteered {
+			state.resp.StopReason = responsesStopReasonSteered
+		} else {
+			state.resp.StopReason = "length"
+			*state.truncated = true
+		}
 		discardUnfinishedResponsesToolCalls(state.toolCalls, state.resp, *state.truncated)
 		flushContent()
 		// Same terminal reconciliation as response.completed: the incomplete

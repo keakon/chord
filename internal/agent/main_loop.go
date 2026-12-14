@@ -183,6 +183,10 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.retryQuestionCommit(evt.Payload.(*questionCommit))
 	case EventUserMessage:
 		a.handleUserMessage(evt)
+	case eventResponsesSteerResult:
+		a.handleResponsesSteerResult(evt.Payload.(responsesSteerResult))
+	case eventResponsesSteerState:
+		a.handleResponsesSteerLifecycle(evt.Payload.(responsesSteerLifecycleResult))
 	case EventAppendContext:
 		a.handleAppendContext(evt)
 	case EventLLMResponse:

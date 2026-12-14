@@ -27,7 +27,6 @@ import (
 )
 
 const (
-	codexResponsesWebsocketsBeta = "responses_websockets=2026-02-06"
 	codexWSMaxMessageBytesHeader = "X-Codex-Websocket-Max-Message-Bytes"
 	codexWSConnectionLimitCode   = "websocket_connection_limit_reached"
 	codexWSMissingResponseCode   = "previous_response_not_found"
@@ -285,7 +284,7 @@ func applyCodexWebSocketHeaders(h http.Header, provider *ProviderConfig, model, 
 		scheme = provider.AuthScheme()
 	}
 	applyProviderAuthHeader(h, scheme, apiKey)
-	h.Set(headerOpenAIBeta, codexResponsesWebsocketsBeta)
+	h.Set(headerOpenAIBeta, responsesWebsocketsBeta)
 	setProviderLLMUserAgent(h, provider, model)
 	h.Set(headerOriginator, codexOriginator(provider, model))
 	applyCodexSessionIdentity(h, sessionID)

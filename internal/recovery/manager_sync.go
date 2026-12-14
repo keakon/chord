@@ -75,6 +75,11 @@ func (r *RecoveryManager) syncOpenWritersLocked() error {
 			errs = append(errs, fmt.Errorf("sync tool journal: %w", err))
 		}
 	}
+	if r.responsesSteerJournalHandle != nil {
+		if err := r.responsesSteerJournalHandle.Sync(); err != nil {
+			errs = append(errs, fmt.Errorf("sync Responses steer journal: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -97,7 +102,7 @@ func (r *RecoveryManager) syncSessionTreeLocked(ctx context.Context) (sessionSyn
 			return err
 		}
 		if walkErr != nil {
-			if path == r.sessionDir && os.IsNotExist(walkErr) && len(r.handles) == 0 && r.journalHandle == nil {
+			if path == r.sessionDir && os.IsNotExist(walkErr) && len(r.handles) == 0 && r.journalHandle == nil && r.responsesSteerJournalHandle == nil {
 				return nil
 			}
 			return walkErr
@@ -174,6 +179,12 @@ func (r *RecoveryManager) Close() error {
 			errs = append(errs, fmt.Errorf("close tool journal: %w", err))
 		}
 		r.journalHandle = nil
+	}
+	if r.responsesSteerJournalHandle != nil {
+		if err := r.responsesSteerJournalHandle.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close Responses steer journal: %w", err))
+		}
+		r.responsesSteerJournalHandle = nil
 	}
 	for id, h := range r.handles {
 		if err := h.file.Close(); err != nil {

@@ -60,18 +60,19 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 		}
 	}
 	assistantMsg := message.Message{
-		NativeTools:      payload.NativeTools,
-		Role:             "assistant",
-		FileLinkBaseDir:  a.effectiveToolBaseDir(),
-		Content:          payload.Content,
-		ThinkingBlocks:   thinkingBlocks,
-		ResponsesOutput:  responsesOutput,
-		GeminiParts:      geminiParts,
-		ReasoningContent: reasoningContent,
-		ToolCalls:        sanitizedToolCalls,
-		StopReason:       payload.StopReason,
-		RequestBatch:     payload.RequestBatch,
-		Provenance:       mainAssistantProvenance(a),
+		NativeTools:                 payload.NativeTools,
+		Role:                        "assistant",
+		FileLinkBaseDir:             a.effectiveToolBaseDir(),
+		Content:                     payload.Content,
+		ThinkingBlocks:              thinkingBlocks,
+		ResponsesOutput:             responsesOutput,
+		ResponsesProviderResponseID: payload.ResponsesProviderResponseID,
+		GeminiParts:                 geminiParts,
+		ReasoningContent:            reasoningContent,
+		ToolCalls:                   sanitizedToolCalls,
+		StopReason:                  payload.StopReason,
+		RequestBatch:                payload.RequestBatch,
+		Provenance:                  mainAssistantProvenance(a),
 		// Usage is retained on the in-memory message for external-session export;
 		// session restore reads usage.jsonl as the sole analytics source.
 		Usage: payload.Usage,
@@ -161,6 +162,23 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 		if a.parkForRequiredQuestions() {
 			return
 		}
+		turnID := a.turn.ID
+		if a.turn.ResponsesSteer != nil {
+			if err := a.waitPersistBarrier(persistBarrier, persistPending); err != nil {
+				a.handleAgentError(Event{Type: EventAgentError, TurnID: a.turn.ID, Payload: fmt.Errorf("persist Responses response before steer continuation: %w", err)})
+				return
+			}
+			if err := a.markResponsesSteerParentDurable(payload.ResponsesProviderResponseID); err != nil {
+				a.handleAgentError(Event{Type: EventAgentError, TurnID: a.turn.ID, Payload: err})
+				return
+			}
+			if a.turn.ResponsesSteer.HasPendingSteer() {
+				a.turn.responsesSteerContinuation.Store(false)
+				turnCtx := a.turn.Ctx
+				a.beginMainLLMAfterPreparation(turnCtx, turnID, "")
+				return
+			}
+		}
 		a.finishTerminalResponse(assistantMsg, payload, isTruncated)
 		return
 	}
@@ -179,6 +197,9 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 		a.turn.BarrierFailureRounds = 0
 		a.markPersistenceRecoveredAfterBarrier()
 		a.consumeQuestionResults(payload.QuestionResults)
+	}
+	if a.turn.ResponsesSteer != nil {
+		a.turn.responsesSteerToolResponseID = payload.ResponsesProviderResponseID
 	}
 
 	a.turn.Efficiency.Dispatch(validCalls, wasLengthRecovery)

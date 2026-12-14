@@ -64,6 +64,23 @@ func TestApplyResponsesCompletionPayload(t *testing.T) {
 		}
 	})
 
+	t.Run("steered_incomplete_is_not_length", func(t *testing.T) {
+		var resp message.Response
+		truncated := false
+		applyResponsesCompletionPayload(&resp, responsesCompletedPayload{
+			ID: "resp-steered",
+			IncompleteDetails: &struct {
+				Reason string `json:"reason"`
+			}{Reason: responsesIncompleteReasonSteered},
+		}, &truncated)
+		if resp.StopReason != responsesStopReasonSteered {
+			t.Fatalf("StopReason = %q, want %q", resp.StopReason, responsesStopReasonSteered)
+		}
+		if truncated {
+			t.Fatal("steered response must not be marked truncated")
+		}
+	})
+
 	t.Run("no_tool_calls_defaults_to_stop", func(t *testing.T) {
 		var resp message.Response
 		truncated := false
@@ -72,6 +89,17 @@ func TestApplyResponsesCompletionPayload(t *testing.T) {
 			t.Fatalf("StopReason = %q, want stop", resp.StopReason)
 		}
 	})
+}
+
+func TestParseResponsesSSE_SteeredIncompleteReason(t *testing.T) {
+	stream := bytes.NewBufferString("data: " + `{"type":"response.incomplete","response":{"id":"resp-steered","status":"incomplete","incomplete_details":{"reason":"steered"},"output":[]}}` + "\n\n")
+	resp, _, err := parseResponsesSSEWithOutputItemsAndTurnState(stream, nil, nil, nil, "", false, false, false)
+	if err != nil {
+		t.Fatalf("parseResponsesSSEWithOutputItemsAndTurnState: %v", err)
+	}
+	if resp.ProviderResponseID != "resp-steered" || resp.StopReason != responsesStopReasonSteered {
+		t.Fatalf("response = id %q stop %q; want id resp-steered stop %q", resp.ProviderResponseID, resp.StopReason, responsesStopReasonSteered)
+	}
 }
 
 func TestRecoverResponsesToolCallsFromOutput(t *testing.T) {

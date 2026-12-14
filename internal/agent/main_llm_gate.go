@@ -792,19 +792,20 @@ func (a *MainAgent) spawnMainLLMResponseGoroutine(turnCtx context.Context, turnI
 			a.emitToTUI(StreamTextCommitEvent{Text: resp.Content, TurnID: turnID, RequestSeq: requestSeq})
 		}
 		payload := &LLMResponsePayload{
-			streamRequestSeq:          requestSeq,
-			NativeTools:               resp.NativeTools,
-			QuestionResults:           questionObservation.results,
-			Content:                   resp.Content,
-			ThinkingBlocks:            resp.ThinkingBlocks,
-			ResponsesOutput:           resp.ResponsesOutput,
-			GeminiParts:               resp.GeminiParts,
-			ToolCalls:                 resp.ToolCalls,
-			StopReason:                resp.StopReason,
-			ThinkingToolcallMarkerHit: resp.ThinkingToolcallMarkerHit,
-			ReasoningContent:          resp.ReasoningContent,
-			Usage:                     resp.Usage,
-			RequestBatch:              resp.RequestBatch,
+			streamRequestSeq:            requestSeq,
+			NativeTools:                 resp.NativeTools,
+			QuestionResults:             questionObservation.results,
+			Content:                     resp.Content,
+			ThinkingBlocks:              resp.ThinkingBlocks,
+			ResponsesOutput:             resp.ResponsesOutput,
+			ResponsesProviderResponseID: resp.ProviderResponseID,
+			GeminiParts:                 resp.GeminiParts,
+			ToolCalls:                   resp.ToolCalls,
+			StopReason:                  resp.StopReason,
+			ThinkingToolcallMarkerHit:   resp.ThinkingToolcallMarkerHit,
+			ReasoningContent:            resp.ReasoningContent,
+			Usage:                       resp.Usage,
+			RequestBatch:                resp.RequestBatch,
 		}
 		now := time.Now()
 		a.recordToolTraceLLMResponseEventSent(payload, now)

@@ -358,6 +358,11 @@ func (c *Client) completeStreamWithRetry(
 	beforeRetryRound func(context.Context, []message.Message) (*RequestSnapshot, error),
 	prepareAttempt func(context.Context, RequestAttempt) (context.Context, error),
 ) (resp *message.Response, err error) {
+	if startTuning.ResponsesSteer != nil {
+		fallbackEnabled = false
+		fallbackModels = nil
+		maxAttempts = -1
+	}
 	var lastErr error
 	var lastTerminalTargetErr error
 	var pendingRoundPlan roundRetryWaitPlan
@@ -705,6 +710,9 @@ func (c *Client) completeStreamWithRetry(
 				if executiongate.IsPaused(targetErr) {
 					return targetResult.resp, targetErr
 				}
+				if _, unknown := errors.AsType[*ResponsesSteerOutcomeUnknownError](targetErr); unknown {
+					return targetResult.resp, targetErr
+				}
 				if unknown, ok := errors.AsType[*HostedOutcomeUnknownError](targetErr); ok {
 					return unknown.Response, targetErr
 				}
@@ -715,6 +723,14 @@ func (c *Client) completeStreamWithRetry(
 				}
 				if targetResult.hadRequestAttempt && targetResult.lastErr != nil {
 					targetState.consecutiveFailures++
+				}
+				if t.tuning.ResponsesSteer != nil {
+					if targetResult.lastErr != nil {
+						return nil, targetResult.lastErr
+					}
+					if targetResult.resp != nil {
+						return targetResult.resp, nil
+					}
 				}
 				var connectDelay time.Duration
 				if targetResult.reachedServer {

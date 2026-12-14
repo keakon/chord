@@ -900,10 +900,19 @@ func (a *MainAgent) handleToolResult(evt Event) {
 		}
 		a.turn.CompletedToolCalls = nil
 		a.turn.ChangedFiles = nil
+		responsesSteerParentDurable := false
 		if a.pendingModelDriven != nil {
+			if a.turn.ResponsesSteer != nil {
+				if err := a.markResponsesSteerParentDurable(a.turn.responsesSteerToolResponseID); err != nil {
+					a.handleAgentError(Event{Type: EventAgentError, TurnID: a.turn.ID, Payload: err})
+					return
+				}
+				a.turn.responsesSteerContinuation.Store(true)
+				responsesSteerParentDurable = true
+			}
 			// Tool-batch barrier for a model-driven checkpoint. The accepted
-			// tool result is already durable; the barrier only controls the
-			// subsequent checkpoint lifecycle.
+			// tool result and its applied steer input are durable before the
+			// checkpoint captures its immutable transcript snapshot.
 			if a.maybeStartModelDrivenBarrier() {
 				return
 			}
@@ -1013,6 +1022,13 @@ func (a *MainAgent) handleToolResult(evt Event) {
 			return
 		}
 
+		if a.turn.ResponsesSteer != nil && !responsesSteerParentDurable {
+			if err := a.markResponsesSteerParentDurable(a.turn.responsesSteerToolResponseID); err != nil {
+				a.handleAgentError(Event{Type: EventAgentError, TurnID: a.turn.ID, Payload: err})
+				return
+			}
+			a.turn.responsesSteerContinuation.Store(true)
+		}
 		log.Debugf("all tool calls complete, calling LLM again turn_id=%v", a.turn.ID)
 		a.mergePendingInputsForTurnContinuation()
 		turnID := a.turn.ID

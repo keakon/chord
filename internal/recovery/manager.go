@@ -227,13 +227,21 @@ type RecoveryManager struct {
 	// uses its own mutex and file handle instead of sharing r.mu with message
 	// writes; the two paths must not serialize against each other. journalMu also
 	// guards the parsed journal snapshot so readers and appends see one order.
-	journalMu              sync.Mutex
-	journalHandle          *os.File
-	journalClosed          bool
-	journalDirSyncPending  bool
-	syncJournalDir         func() error
-	toolActivityCache      toolActivityCacheEntry
-	toolActivityVersionSeq uint64
+	journalMu                              sync.Mutex
+	journalHandle                          *os.File
+	journalClosed                          bool
+	journalDirSyncPending                  bool
+	syncJournalDir                         func() error
+	toolActivityCache                      toolActivityCacheEntry
+	toolActivityVersionSeq                 uint64
+	responsesSteerJournalHandle            *os.File
+	responsesSteerJournalDirSyncPending    bool
+	responsesSteerJournalLastSeq           uint64
+	responsesSteerJournalBytes             int64
+	responsesSteerJournalReservedBytes     int64
+	responsesSteerJournalTurnUsage         map[uint64]responsesSteerJournalUsage
+	responsesSteerJournalLatestByOperation map[string]ResponsesSteerJournalRecord
+	responsesSteerJournalLoaded            bool
 }
 
 // NewRecoveryManager creates a new RecoveryManager rooted at sessionDir.

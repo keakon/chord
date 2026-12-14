@@ -599,6 +599,11 @@ func (a *MainAgent) interruptCurrentTurnForReplacement() {
 		turn.activeToolBatchCancel = nil
 	}
 	turn.Cancel()
+	if turn.ResponsesSteer != nil {
+		if err := turn.ResponsesSteer.Close(); err != nil {
+			log.Warnf("failed to close replaced Responses steer connection turn_id=%v error=%v", turn.ID, err)
+		}
+	}
 }
 
 // newTurn cancels any in-flight work and creates a fresh Turn.
@@ -717,13 +722,20 @@ func (a *MainAgent) setIdleAndDrainPending() {
 	}
 	a.clearPendingThinkingReplay()
 	turnID := uint64(0)
+	var responsesSteerSession *llm.ResponsesSteerSession
 	a.turnMu.Lock()
 	if a.turn != nil {
 		turnID = a.turn.ID
+		responsesSteerSession = a.turn.ResponsesSteer
 	}
 	a.turn = nil
 	a.pendingModelDriven = nil
 	a.turnMu.Unlock()
+	if responsesSteerSession != nil {
+		if err := responsesSteerSession.Close(); err != nil {
+			log.Warnf("failed to close Responses steer connection turn_id=%v error=%v", turnID, err)
+		}
+	}
 	a.rememberIdleTurn(turnID)
 	a.clearReductionCache(false)
 	a.clearStageCompletionCandidate()

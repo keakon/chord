@@ -215,20 +215,7 @@ func (a *MainAgent) startNextDeliveryOperation() {
 	a.outputWg.Go(func() {
 		var err error
 		if op.syncTranscript {
-			barrier := make(chan struct{})
-			if pump == nil || !pump.enqueue(persistEntry{barrier: barrier}, stop) {
-				err = errPersistenceQueueUnavailable
-			} else {
-				select {
-				case <-barrier:
-					err = pump.strictError(owner.manager)
-				case <-stop:
-					err = errPersistenceStopping
-				}
-			}
-			if err == nil {
-				err = owner.manager.SyncMessages(identity.MainAgentID)
-			}
+			err = pump.syncMainTranscript(owner.manager, stop)
 		}
 		var committed *recovery.InputDeliveryState
 		if err == nil {
@@ -236,6 +223,22 @@ func (a *MainAgent) startNextDeliveryOperation() {
 		}
 		a.sendEvent(Event{Type: eventInputDeliveryCommitted, Payload: deliveryCommit{owner: owner, op: op, state: committed, err: err}})
 	})
+}
+
+func (p *persistencePump) syncMainTranscript(manager *recovery.RecoveryManager, stop <-chan struct{}) error {
+	barrier := make(chan struct{})
+	if p == nil || !p.enqueue(persistEntry{barrier: barrier}, stop) {
+		return errPersistenceQueueUnavailable
+	}
+	select {
+	case <-barrier:
+		if err := p.strictError(manager); err != nil {
+			return err
+		}
+		return manager.SyncMessages(identity.MainAgentID)
+	case <-stop:
+		return errPersistenceStopping
+	}
 }
 
 func (a *MainAgent) handleDeliveryCommitted(commit deliveryCommit) {

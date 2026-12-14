@@ -129,6 +129,20 @@ func TestShutdownBoundsSessionEndHookGrace(t *testing.T) {
 	}
 }
 
+func TestShutdownClosesResponsesSteerSession(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.newTurn("")
+	session := llm.NewResponsesSteerSession(context.Background())
+	a.turn.ResponsesSteer = session
+
+	if err := a.Shutdown(2 * time.Second); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if _, err := session.WaitForActiveResponse(context.Background()); err == nil {
+		t.Fatal("Responses steer session remained open after shutdown")
+	}
+}
+
 func TestShutdownUsesSharedBudgetAcrossStages(t *testing.T) {
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)

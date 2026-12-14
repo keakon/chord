@@ -38,9 +38,16 @@ type Turn struct {
 	// Responses/Codex transport. It is created when a turn starts, shared by
 	// every LLM request in that turn (main, compaction, replay), and dropped
 	// when the turn ends so a new user turn starts with clean state.
-	LLMResponsesState *llm.ResponsesTurnState
-	Ctx               context.Context
-	Cancel            context.CancelFunc
+	LLMResponsesState            *llm.ResponsesTurnState
+	ResponsesSteer               *llm.ResponsesSteerSession
+	responsesSteerContinuation   atomic.Bool
+	pendingAppliedResponsesSteer []pendingAppliedResponsesSteer
+	responsesSteerReadyParents   map[string]struct{}
+	responsesSteerToolResponseID string
+	responsesSteerQueue          []llm.ResponsesSteerSubmission
+	responsesSteerSending        bool
+	Ctx                          context.Context
+	Cancel                       context.CancelFunc
 	// originAcceptedOrder is the arrival order of the raw main-agent user
 	// message that started this turn, or 0 when something else started it
 	// (slash commands, queued mailbox deliveries, restores). The event-loop

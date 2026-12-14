@@ -48,6 +48,58 @@ func (a *MainAgent) handleUserMessage(evt Event) {
 		return
 	}
 
+	hasNonTextParts := false
+	for _, part := range parts {
+		if part.Type != message.ContentPartText {
+			hasNonTextParts = true
+			break
+		}
+	}
+	if a.handleResponsesSteerControlCommand(content, requestID, hasNonTextParts) {
+		return
+	}
+	steerPrompt, steerCommand := parseResponsesSteerCommand(content)
+	steerTurn := false
+	if steerCommand {
+		if steerPrompt == "" || hasNonTextParts {
+			a.emitInputResult(requestID, InputRejected, "usage: /steer <text>; steer accepts text only", 0)
+			a.emitToTUI(ToastEvent{Message: "Use /steer <text> with text only", Level: "warn"})
+			return
+		}
+		if a.turn != nil {
+			if a.turn.ResponsesSteer == nil {
+				a.emitInputResult(requestID, InputRejected, "steering was not selected before this response started", a.turn.ID)
+				a.emitToTUI(ToastEvent{Message: "Steering must be selected with /steer <task> before the turn starts", Level: "warn"})
+				return
+			}
+			a.startResponsesSteerSubmission(a.turn, steerPrompt, requestID)
+			return
+		}
+		if a.sessionExecutionPaused() || a.delivery.inflight != nil || len(a.delivery.pending) > 0 || a.pendingUserDrainSuspended {
+			a.emitInputResult(requestID, InputRejected, "steer mode requires an unpaused session with no queued input", 0)
+			a.emitToTUI(ToastEvent{Message: "Cannot start a steer turn while input is queued or the session is paused", Level: "warn"})
+			return
+		}
+		if a.currentRecoveryOwnership() == nil {
+			a.emitInputResult(requestID, InputRejected, "steering requires durable session recovery", 0)
+			a.emitToTUI(ToastEvent{Message: "Cannot start a steer turn without durable session recovery", Level: "warn"})
+			return
+		}
+		a.llmMu.RLock()
+		llmClient := a.llmClient
+		a.llmMu.RUnlock()
+		if llmClient == nil || !llmClient.ResponsesSteerEnabled() {
+			const reason = "Responses steering is not verified for this endpoint, model, project and credential"
+			a.emitInputResult(requestID, InputRejected, reason, 0)
+			a.emitToTUI(ToastEvent{Message: reason, Level: "warn"})
+			return
+		}
+		a.emitToTUI(ToastEvent{Message: "Steering selected. Once a write starts, this turn will not retry automatically.", Level: "info"})
+		content = steerPrompt
+		parts = nil
+		steerTurn = true
+	}
+
 	log.Debugf("handling user message content_len=%v", len(content))
 	if a.sessionExecutionPaused() && a.pause.restored && !IsTUILocalOnlySlashCommand(content) && !IsIdleOnlySlashCommand(content) {
 		a.handleDeliveryOperation(&deliveryOperation{inputID: inputID, acceptedOrder: acceptedOrder, submit: &SubmitInput{OperationID: makeRequestID(), RequestID: requestID, Target: a.InputDeliveryTarget(), DeliveryPolicy: recovery.InputDeliveryNextRequest, Content: content, Parts: parts}})
@@ -167,6 +219,9 @@ func (a *MainAgent) handleUserMessage(evt Event) {
 	a.tryRecoverPersistenceBeforeTurn()
 	a.stageNextSubAgentMailboxBatch()
 	a.newTurn(a.newDeliveryWork(recovery.DeliveryWorkUser))
+	if steerTurn {
+		a.turn.ResponsesSteer = a.newResponsesSteerSession(a.turn)
+	}
 	a.turn.originAcceptedOrder = acceptedOrder
 	turnID := a.turn.ID
 	turnCtx := a.turn.Ctx

@@ -311,7 +311,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// are malformed, discard the entire response and retry the LLM call.
 	// This prevents the context from growing with useless malformed entries
 	// that cause further truncation on the next round.
-	if !paused && len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
+	if a.turn.ResponsesSteer == nil && !paused && len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
 		a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, a.turn.InLengthRecovery)
 		if payload.Content != "" {
 			a.emitToTUI(StreamTextCommitEvent{TurnID: evt.TurnID, RequestSeq: payload.streamRequestSeq})
@@ -412,7 +412,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// content for the idle path below to display, so without this branch the
 	// turn ends silently and the user is left with a thinking card and no reply.
 	// Recovery is bounded by the same counter as the malformed path.
-	if !paused && isTruncated && len(validCalls) == 0 && strings.TrimSpace(payload.Content) == "" {
+	if a.turn.ResponsesSteer == nil && !paused && isTruncated && len(validCalls) == 0 && strings.TrimSpace(payload.Content) == "" {
 		a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, a.turn.InLengthRecovery)
 		outputTokens := 0
 		if payload.Usage != nil {
@@ -465,7 +465,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 
 	compatCfg := a.thinkingToolcallCompat()
 	compatEnabled := compatCfg != nil && compatCfg.EnabledValue()
-	driftDetected := compatEnabled &&
+	driftDetected := a.turn.ResponsesSteer == nil && compatEnabled &&
 		payload.ThinkingToolcallMarkerHit &&
 		len(validCalls) == 0 &&
 		payload.StopReason == "stop"

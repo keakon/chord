@@ -24,7 +24,7 @@ func (a *MainAgent) handleLocalOnlySlashCommands(content string, parts []message
 }
 
 // IsTUILocalOnlySlashCommand reports whether content is a local-only slash
-// command (/export, /models, /tier, /rename, /role, /compact, /yolo, /mcp) that must run on the main agent's event
+// command (/export, /models, /tier, /rename, /role, /compact, /yolo, /mcp, /steer) that must run on the main agent's event
 // loop and must never be routed to a focused SubAgent. Predicate only —
 // execution lives in executeLocalOnlySlashCommand, which the event-loop
 // goroutine calls. The TUI also consults it to route the command without
@@ -43,6 +43,8 @@ func IsTUILocalOnlySlashCommand(content string) bool {
 	case c == "/tier" || strings.HasPrefix(c, "/tier "):
 		return true
 	case c == "/rename" || strings.HasPrefix(c, "/rename "):
+		return true
+	case c == "/steer" || strings.HasPrefix(c, "/steer "):
 		return true
 	case c == "/compact" || strings.HasPrefix(c, "/compact "):
 		return true

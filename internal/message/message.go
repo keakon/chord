@@ -376,28 +376,30 @@ type Message struct {
 	SkillDiscovery             *SkillDiscoveryRecord     `json:"skill_discovery,omitzero"`
 	CompactionSkillActivation  *SkillActivationCarry     `json:"compaction_skill_activation,omitzero"`
 	CompactionTaskEvidence     *TaskEvidence             `json:"compaction_task_evidence,omitzero"`
-	// InputID and InputRequestID are local recovery/control-plane metadata;
-	// neither field is sent to providers or included in independent exports.
-	InputRequestID   string                `json:"input_request_id,omitempty"`
-	InputID          string                `json:"input_id,omitempty"`
-	NativeTools      *NativeToolHistory    `json:"native_tools,omitzero"`
-	JobOutputReceipt *JobOutputReceipt     `json:"job_output_receipt,omitzero"`
-	Question         json.RawMessage       `json:"question,omitzero"`
-	Role             Role                  `json:"role"` // "user", "assistant", "tool"
-	Content          string                `json:"content"`
-	Parts            []ContentPart         `json:"parts,omitempty"`             // multi-part content (text + images); when set, supersedes Content
-	ThinkingBlocks   []ThinkingBlock       `json:"thinking_blocks,omitempty"`   // assistant only; must be replayed verbatim
-	ResponsesOutput  []ResponsesOutputItem `json:"responses_output,omitempty"`  // assistant only; ordered native Responses API output items
-	GeminiParts      []GeminiReplayPart    `json:"gemini_parts,omitempty"`      // assistant only; ordered native Gemini parts with positional signatures
-	ReasoningContent string                `json:"reasoning_content,omitempty"` // assistant only; OpenAI-compatible reasoning/thinking text for chain replay
-	ToolCalls        []ToolCall            `json:"tool_calls,omitempty"`        // non-nil for assistant tool_use
-	ToolCallID       string                `json:"tool_call_id,omitempty"`      // non-empty for tool results
-	RequestBatch     uint64                `json:"request_batch,omitzero"`      // main-model request sequence that produced this assistant message
-	ToolDiff         string                `json:"tool_diff,omitempty"`         // unified diff for Write/Edit tool results
-	ToolDiffAdded    int                   `json:"tool_diff_added,omitzero"`    // total added lines for Write/Edit; computed before diff truncation
-	ToolDiffRemoved  int                   `json:"tool_diff_removed,omitzero"`  // total removed lines for Write/Edit; computed before diff truncation
-	ToolDurationMs   int64                 `json:"tool_duration_ms,omitzero"`   // final tool elapsed time in milliseconds for restored footer display
-	ToolStatus       string                `json:"tool_status,omitempty"`       // terminal tool status: success|error|cancelled
+	// Input and Responses IDs are local recovery/control-plane metadata;
+	// they are not sent to providers or included in independent exports.
+	InputRequestID              string                `json:"input_request_id,omitempty"`
+	InputID                     string                `json:"input_id,omitempty"`
+	ResponsesSteerOperationID   string                `json:"responses_steer_operation_id,omitempty"`
+	ResponsesProviderResponseID string                `json:"responses_provider_response_id,omitempty"`
+	NativeTools                 *NativeToolHistory    `json:"native_tools,omitzero"`
+	JobOutputReceipt            *JobOutputReceipt     `json:"job_output_receipt,omitzero"`
+	Question                    json.RawMessage       `json:"question,omitzero"`
+	Role                        Role                  `json:"role"` // "user", "assistant", "tool"
+	Content                     string                `json:"content"`
+	Parts                       []ContentPart         `json:"parts,omitempty"`             // multi-part content (text + images); when set, supersedes Content
+	ThinkingBlocks              []ThinkingBlock       `json:"thinking_blocks,omitempty"`   // assistant only; must be replayed verbatim
+	ResponsesOutput             []ResponsesOutputItem `json:"responses_output,omitempty"`  // assistant only; ordered native Responses API output items
+	GeminiParts                 []GeminiReplayPart    `json:"gemini_parts,omitempty"`      // assistant only; ordered native Gemini parts with positional signatures
+	ReasoningContent            string                `json:"reasoning_content,omitempty"` // assistant only; OpenAI-compatible reasoning/thinking text for chain replay
+	ToolCalls                   []ToolCall            `json:"tool_calls,omitempty"`        // non-nil for assistant tool_use
+	ToolCallID                  string                `json:"tool_call_id,omitempty"`      // non-empty for tool results
+	RequestBatch                uint64                `json:"request_batch,omitzero"`      // main-model request sequence that produced this assistant message
+	ToolDiff                    string                `json:"tool_diff,omitempty"`         // unified diff for Write/Edit tool results
+	ToolDiffAdded               int                   `json:"tool_diff_added,omitzero"`    // total added lines for Write/Edit; computed before diff truncation
+	ToolDiffRemoved             int                   `json:"tool_diff_removed,omitzero"`  // total removed lines for Write/Edit; computed before diff truncation
+	ToolDurationMs              int64                 `json:"tool_duration_ms,omitzero"`   // final tool elapsed time in milliseconds for restored footer display
+	ToolStatus                  string                `json:"tool_status,omitempty"`       // terminal tool status: success|error|cancelled
 	// ToolPayload is the tool's raw output before diagnostic notes were
 	// appended, and ToolNotes are those notes. Content stays the model-visible
 	// combination of both, so the UI can read the payload cleanly instead of

@@ -30,17 +30,20 @@ import (
 )
 
 type sessionRestoreResult struct {
-	SessionPath  string
-	MessageCount int
-	TodoCount    int
-	AgentCount   int
+	SessionPath              string
+	MessageCount             int
+	TodoCount                int
+	AgentCount               int
+	SteerOutcomeUnknownCount int
 }
 
 type loadedSessionState struct {
-	Takeover      *recovery.TakeoverCheckpointIdentity
-	InputDelivery *recovery.InputDeliveryState
-	Pause         *recovery.SessionPauseCheckpoint
-	SessionPath   string
+	Takeover                 *recovery.TakeoverCheckpointIdentity
+	InputDelivery            *recovery.InputDeliveryState
+	Pause                    *recovery.SessionPauseCheckpoint
+	SessionPath              string
+	ResponsesSteerOperations []recovery.ResponsesSteerJournalRecord
+	SteerOutcomeUnknownCount int
 	// UsageLastEventID is the last aggregate usage event the restore evidence
 	// scan observed; the runtime ledger primes its summary freshness with it
 	// so the first append does not re-scan usage.jsonl. It is only meaningful
@@ -312,6 +315,9 @@ func (r sessionRestoreResult) infoMessage() string {
 	if r.AgentCount > 0 {
 		msg += fmt.Sprintf(", %d agents restored", r.AgentCount)
 	}
+	if r.SteerOutcomeUnknownCount > 0 {
+		msg += fmt.Sprintf(", %d steer operation(s) have unknown outcomes and were not replayed", r.SteerOutcomeUnknownCount)
+	}
 	return msg
 }
 
@@ -562,16 +568,26 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 		return nil, err
 	}
 	_ = tools.EnsureJobIDCounterAtLeast(a.parentCtx, sessionPath, structuredJobIDSequenceFloor(msgs))
+	steerRecords, err := tmpRecovery.LoadResponsesSteerJournal()
+	if err != nil {
+		return nil, fmt.Errorf("load Responses steer journal: %w", err)
+	}
+	steerRecords, msgs, steerUnknownCount, err := reconcileResponsesSteerJournal(tmpRecovery, steerRecords, msgs)
+	if err != nil {
+		return nil, fmt.Errorf("reconcile Responses steer journal: %w", err)
+	}
 
 	summaryStarted := time.Now()
 	summary := buildSessionSummaryForDir(sessionPath, false)
 	summaryDuration := time.Since(summaryStarted)
 
 	loaded := &loadedSessionState{
-		InputDelivery: queue,
-		SessionPath:   sessionPath,
-		Messages:      append([]message.Message(nil), msgs...),
-		Summary:       summary,
+		InputDelivery:            queue,
+		SessionPath:              sessionPath,
+		ResponsesSteerOperations: steerRecords,
+		SteerOutcomeUnknownCount: steerUnknownCount,
+		Messages:                 append([]message.Message(nil), msgs...),
+		Summary:                  summary,
 	}
 	if meta, metaErr := recovery.LoadSessionMeta(sessionPath); metaErr != nil {
 		log.Warnf("failed to load session metadata session=%v error=%v", sessionPath, metaErr)
@@ -1110,10 +1126,11 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	agentCount := a.restoreLoadedSubAgents(loaded.SubAgentStates)
 	a.restoreMissingSubAgentCancellationNotices()
 	return sessionRestoreResult{
-		SessionPath:  loaded.SessionPath,
-		MessageCount: len(restoredMessages),
-		TodoCount:    restoredTodoCount,
-		AgentCount:   agentCount,
+		SessionPath:              loaded.SessionPath,
+		MessageCount:             len(restoredMessages),
+		TodoCount:                restoredTodoCount,
+		AgentCount:               agentCount,
+		SteerOutcomeUnknownCount: loaded.SteerOutcomeUnknownCount,
 	}
 }
 
@@ -1577,7 +1594,7 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 			continue
 		}
 		var msg SubAgentMailboxMessage
-		if err := json.Unmarshal(trimmed, &msg); err != nil {
+		if decodeErr := json.Unmarshal(trimmed, &msg); decodeErr != nil {
 			last := true
 			for _, later := range lines[i+1:] {
 				if len(bytes.TrimSpace(later)) > 0 {
@@ -1592,13 +1609,13 @@ func loadSubAgentMailboxMessages(sessionPath string) ([]SubAgentMailboxMessage, 
 				// otherwise consumed prefix rows would be replayed and the
 				// sequence watermark would restart below the corrupt row, so a
 				// later append could reuse a prefix id and stay hidden forever.
-				corruptionErr = &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: err}
+				corruptionErr = &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: decodeErr}
 				break
 			}
 			// A torn final record is recoverable only when every prefix row is
 			// valid. Truncate and sync before any later append can join the tail.
 			if truncErr := truncateSubAgentMailboxLog(sessionPath, lastValidEnd); truncErr != nil {
-				return out, &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: errors.Join(err, truncErr)}
+				return out, &MailboxLogCorruptionError{Path: path, Offset: lineStart, Err: errors.Join(decodeErr, truncErr)}
 			}
 			log.Warnf("repaired torn SubAgent mailbox tail session=%v offset=%v invalid_bytes=%v", sessionPath, lastValidEnd, len(trimmed))
 			break

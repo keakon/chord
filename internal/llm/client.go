@@ -1182,6 +1182,9 @@ func (c *Client) CompleteStreamWithOptions(
 	start := pool[startIdx]
 	orderedFallbacks := rotatePoolAfterStart(pool, startIdx)
 	requestTuning := tuningForPoolTarget(start)
+	if steerTuning, ok := responsesSteerTuningFromContext(ctx); ok {
+		requestTuning = mergeRequestTuning(requestTuning, steerTuning)
+	}
 	if override, ok := c.consumeRequestTuningOverrideLocked(); ok {
 		requestTuning = mergeRequestTuning(requestTuning, override)
 	}

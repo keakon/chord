@@ -218,6 +218,7 @@ var slashCommands = []slashCommand{
 	{Cmd: agent.MemoryCommand, Desc: "view and manage project memory"},
 	{Cmd: agent.MemoryOrganizeCommand, Desc: "organize all active memories (uses model)"},
 	{Cmd: "/stats", Desc: "usage statistics"},
+	{Cmd: "/steer", Desc: "start or guide a response; inspect or abandon an unknown operation"},
 	{Cmd: contextCommand, Desc: "context composition, reduction and cache"},
 	{Cmd: statusCommand, Desc: "runtime overview"},
 	{Cmd: takeoverCommand, Desc: "take over an active local session"},

@@ -125,11 +125,13 @@ type HostedToolRequest struct {
 // RequestTuning bundles all provider-specific tuning parameters for a single
 // LLM request. Each provider reads only its own sub-struct.
 type RequestTuning struct {
-	nativeTool            *nativeToolRequest
-	Anthropic             AnthropicTuning
-	OpenAI                OpenAITuning
-	Gemini                GeminiTuning
-	SupportedServiceTiers map[config.ServiceTier]bool
+	nativeTool                 *nativeToolRequest
+	Anthropic                  AnthropicTuning
+	OpenAI                     OpenAITuning
+	Gemini                     GeminiTuning
+	ResponsesSteer             *ResponsesSteerSession
+	ResponsesSteerContinuation bool
+	SupportedServiceTiers      map[config.ServiceTier]bool
 	// HostedTool asks the target to declare a provider-side (hosted) tool and
 	// run it server-side. Transient: it is set per sub-request through the
 	// next-request tuning override and is not part of any persisted state.
@@ -306,20 +308,22 @@ type ProviderConfig struct {
 	supportedServiceTiers      []config.ServiceTier         // provider-level default non-standard service tiers
 	preset                     string                       // trimmed config preset (e.g. "codex")
 	responsesWebsocket         *bool                        // provider-level Responses WebSocket preference; nil = preset default
-	responseHeaderTimeout      time.Duration                // provider HTTP response-header timeout; 0 means built-in default
-	streamIdleTimeout          time.Duration                // provider-level stream idle timeout; 0 means parser defaults
-	streamTotalTimeout         time.Duration                // provider-level wall-clock cap for one stream; 0 means no cap
-	websocketHandshakeTimeout  time.Duration                // provider-level Responses WebSocket handshake timeout; 0 means default
-	keyRotation                string                       // "on_failure" (default) | "per_request"
-	keyOrder                   string                       // "sequential" (default, non-Codex) | "random" | "smart" (Codex)
-	retryBackoff               string                       // "exponential" (default) | "fixed" | "none"
-	retryPacingExplicit        bool                         // retry_backoff or retry_delay_ms was explicitly configured
-	retryDelay                 time.Duration                // normalized base/fixed round delay, capped at maxProviderRetryDelay
-	retryDelayBase             time.Duration                // test hook; <0 disables retry backoff
-	stickyIdx                  int                          // index of the currently pinned key (on_failure rotation)
-	oauthRefresher             *OAuthRefresher              // nil if no OAuth support
-	lastSelectedKey            string                       // last key returned by SelectKeyWithContext (for inline snapshot selection)
-	lastSelectedSlot           int                          // last credential slot returned by SelectKeyWithContext (for switch detection)
+	steerBinding               *config.ResponsesSteerBinding
+	steerEvidence              []responsesSteerEvidence
+	responseHeaderTimeout      time.Duration   // provider HTTP response-header timeout; 0 means built-in default
+	streamIdleTimeout          time.Duration   // provider-level stream idle timeout; 0 means parser defaults
+	streamTotalTimeout         time.Duration   // provider-level wall-clock cap for one stream; 0 means no cap
+	websocketHandshakeTimeout  time.Duration   // provider-level Responses WebSocket handshake timeout; 0 means default
+	keyRotation                string          // "on_failure" (default) | "per_request"
+	keyOrder                   string          // "sequential" (default, non-Codex) | "random" | "smart" (Codex)
+	retryBackoff               string          // "exponential" (default) | "fixed" | "none"
+	retryPacingExplicit        bool            // retry_backoff or retry_delay_ms was explicitly configured
+	retryDelay                 time.Duration   // normalized base/fixed round delay, capped at maxProviderRetryDelay
+	retryDelayBase             time.Duration   // test hook; <0 disables retry backoff
+	stickyIdx                  int             // index of the currently pinned key (on_failure rotation)
+	oauthRefresher             *OAuthRefresher // nil if no OAuth support
+	lastSelectedKey            string          // last key returned by SelectKeyWithContext (for inline snapshot selection)
+	lastSelectedSlot           int             // last credential slot returned by SelectKeyWithContext (for switch detection)
 	polledRateLimitByCredIdx   map[int]*ratelimit.KeyRateLimitSnapshot
 	polledRateLimitAttemptedAt map[int]time.Time
 	polledRateLimitSucceededAt map[int]time.Time
@@ -448,6 +452,7 @@ func NewProviderConfig(name string, cfg config.ProviderConfig, keys []string) *P
 		supportedServiceTiers:        append([]config.ServiceTier(nil), cfg.SupportedServiceTiers...),
 		preset:                       strings.TrimSpace(cfg.Preset),
 		responsesWebsocket:           cfg.ResponsesWebsocket,
+		steerBinding:                 cfg.ResponsesSteer,
 		responseHeaderTimeout:        durationFromPositiveSecondsClamped(int64(cfg.ResponseHeaderTimeout), 0),
 		streamIdleTimeout:            durationFromPositiveSecondsClamped(int64(cfg.StreamIdleTimeout), 0),
 		streamTotalTimeout:           durationFromPositiveSecondsClamped(int64(cfg.StreamTotalTimeout), 0),

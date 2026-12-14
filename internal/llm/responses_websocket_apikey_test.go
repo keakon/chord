@@ -297,7 +297,7 @@ func TestResponsesProvider_APIKeyWebsocketEndpointOutcomes(t *testing.T) {
 				return
 			}
 			got := <-probes
-			if got.handshake.Get("Authorization") != "Bearer relay-key" || got.handshake.Get(headerOpenAIBeta) != codexResponsesWebsocketsBeta {
+			if got.handshake.Get("Authorization") != "Bearer relay-key" || got.handshake.Get(headerOpenAIBeta) != responsesWebsocketsBeta {
 				t.Fatalf("handshake Authorization/OpenAI-Beta = %q/%q", got.handshake.Get("Authorization"), got.handshake.Get(headerOpenAIBeta))
 			}
 			var body map[string]any

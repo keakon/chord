@@ -910,7 +910,11 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 			pathScope:          a.effectivePathScope(),
 		})
 	}
-	resp, err := llmClient.CompleteStreamWithOptions(llm.WithResponsesTurnState(requestCtx, a.currentTurnResponsesState()), messages, toolDefs, callback, requestOptions)
+	llmCtx := llm.WithResponsesTurnState(requestCtx, a.currentTurnResponsesState())
+	if turn != nil && turn.ResponsesSteer != nil {
+		llmCtx = llm.WithResponsesSteerSession(llmCtx, turn.ResponsesSteer, turn.responsesSteerContinuation.Load())
+	}
+	resp, err := llmClient.CompleteStreamWithOptions(llmCtx, messages, toolDefs, callback, requestOptions)
 	if err == nil {
 		if observation, ok := ctx.Value(questionRequestContextKey{}).(*questionRequestObservation); ok {
 			for _, id := range questionResultsInMessages(messages) {
@@ -958,7 +962,8 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 		// or finishes between the two reads.
 		compactionRunning := a.IsCompactionRunning()
 		autoCompactEnabled := a.ctxMgr.IsAutoCompactEnabled()
-		recoveryRequired := llm.IsContextLengthRecoveryRequired(err)
+		recoveryRequired := (turn == nil || turn.ResponsesSteer == nil || !turn.ResponsesSteer.WriteAttempted()) &&
+			llm.IsContextLengthRecoveryRequired(err)
 		resumesPendingCompaction := recoveryRequired && (compactionRunning || autoCompactEnabled)
 		if !resumesPendingCompaction {
 			a.syncRunningModelRefToCursorHead(llmClient)

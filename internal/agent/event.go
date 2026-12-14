@@ -14,19 +14,21 @@ import (
 
 // Internal event types used by the MainAgent event loop.
 const (
-	EventNativeReceipt       = "native_receipt"
-	EventUserMessage         = "user_message"
-	EventAppendContext       = "append_context" // append user message to ctx without calling LLM (e.g. !shell output)
-	EventLLMResponse         = "llm_response"
-	EventToolResult          = "tool_result"
-	EventTurnCancelled       = "turn_cancelled"
-	EventTurnCancelRequested = "turn_cancel_requested" // cancel accepted while no turn existed yet (payload: *turnCancelRequestPayload)
-	EventAgentError          = "agent_error"
-	EventExecutePlan         = "execute_plan" // Internal: execute a plan file after user selects target agent (payload: *executePlanPayload)
-	EventSessionControl      = "session_control"
-	EventModelPoolSwitch     = "model_pool_switch"
-	EventMCPControl          = "mcp_control"
-	EventMCPControlDone      = "mcp_control_done"
+	EventNativeReceipt        = "native_receipt"
+	EventUserMessage          = "user_message"
+	eventResponsesSteerResult = "responses_steer_result"
+	eventResponsesSteerState  = "responses_steer_state"
+	EventAppendContext        = "append_context" // append user message to ctx without calling LLM (e.g. !shell output)
+	EventLLMResponse          = "llm_response"
+	EventToolResult           = "tool_result"
+	EventTurnCancelled        = "turn_cancelled"
+	EventTurnCancelRequested  = "turn_cancel_requested" // cancel accepted while no turn existed yet (payload: *turnCancelRequestPayload)
+	EventAgentError           = "agent_error"
+	EventExecutePlan          = "execute_plan" // Internal: execute a plan file after user selects target agent (payload: *executePlanPayload)
+	EventSessionControl       = "session_control"
+	EventModelPoolSwitch      = "model_pool_switch"
+	EventMCPControl           = "mcp_control"
+	EventMCPControlDone       = "mcp_control_done"
 
 	// Multi-agent orchestration event types.
 	EventAgentDone               = "agent_done" // SubAgent completed its task
@@ -75,19 +77,20 @@ type Event struct {
 
 // LLMResponsePayload wraps an LLM response for the internal event bus.
 type LLMResponsePayload struct {
-	streamRequestSeq          uint64
-	NativeTools               *message.NativeToolHistory
-	QuestionResults           []string
-	Content                   string
-	ThinkingBlocks            []message.ThinkingBlock
-	ResponsesOutput           []message.ResponsesOutputItem
-	GeminiParts               []message.GeminiReplayPart
-	ToolCalls                 []message.ToolCall
-	StopReason                string
-	ThinkingToolcallMarkerHit bool
-	ReasoningContent          string              // full reasoning text when marker hit
-	Usage                     *message.TokenUsage // token usage for this round; nil when the provider did not return usage
-	RequestBatch              uint64              // actual main-model request sequence assigned before dispatch
+	streamRequestSeq            uint64
+	NativeTools                 *message.NativeToolHistory
+	QuestionResults             []string
+	Content                     string
+	ThinkingBlocks              []message.ThinkingBlock
+	ResponsesOutput             []message.ResponsesOutputItem
+	ResponsesProviderResponseID string
+	GeminiParts                 []message.GeminiReplayPart
+	ToolCalls                   []message.ToolCall
+	StopReason                  string
+	ThinkingToolcallMarkerHit   bool
+	ReasoningContent            string              // full reasoning text when marker hit
+	Usage                       *message.TokenUsage // token usage for this round; nil when the provider did not return usage
+	RequestBatch                uint64              // actual main-model request sequence assigned before dispatch
 }
 
 // ToolResultPayload wraps a tool execution result for the internal event bus.

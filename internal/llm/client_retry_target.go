@@ -454,6 +454,17 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			result.resp = resp
 			return result, lastInputTokens, err
 		}
+		if requestTuning.ResponsesSteer != nil {
+			if err != nil {
+				result.resp = resp
+				return result, lastInputTokens, err
+			}
+			if resp != nil && resp.StopReason == "interrupted" {
+				return result, lastInputTokens, &ResponsesSteerOutcomeUnknownError{
+					Cause: fmt.Errorf("responses WebSocket response ended before a terminal event"),
+				}
+			}
+		}
 		if _, redirected := errors.AsType[*RequestRedirectError](err); redirected {
 			return result, lastInputTokens, err
 		}
@@ -507,6 +518,9 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			if resp != nil && resp.NativeTools == nil && modelcompat.IsReplayEvidenceEcho(resp.Content, targetMessages) {
 				timing.discard()
 				echoErr := &ReplayEvidenceEchoError{}
+				if requestTuning.ResponsesSteer != nil {
+					return result, lastInputTokens, echoErr
+				}
 				if tracker.EmitRollback(echoErr.Error()) {
 					pendingRollback = ""
 				}

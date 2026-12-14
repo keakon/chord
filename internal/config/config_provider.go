@@ -53,6 +53,11 @@ const (
 	CompactionProfileArchival     = "archival"
 )
 
+type ResponsesSteerBinding struct {
+	Project       string `json:"project" yaml:"project"`
+	CredentialRef string `json:"credential_ref" yaml:"credential_ref"`
+}
+
 // ProviderConfig specifies an LLM provider and its available models.
 type ProviderConfig struct {
 	Type                      string                 `json:"type" yaml:"type"`                               // "chat-completions" | "messages" | "responses"
@@ -62,6 +67,7 @@ type ProviderConfig struct {
 	Preset                    string                 `json:"preset,omitempty" yaml:"preset,omitempty"`       // e.g. "codex" for official ChatGPT/Codex OAuth
 	Store                     *bool                  `json:"store,omitzero" yaml:"store,omitempty"`
 	ResponsesWebsocket        *bool                  `json:"responses_websocket,omitzero" yaml:"responses_websocket,omitempty"`
+	ResponsesSteer            *ResponsesSteerBinding `json:"responses_steer,omitzero" yaml:"responses_steer,omitempty"`
 	Stream                    *bool                  `json:"stream,omitzero" yaml:"stream,omitempty"`
 	ResponseHeaderTimeout     int                    `json:"response_header_timeout,omitzero" yaml:"response_header_timeout,omitempty"`         // timeout from starting an HTTP request until response headers arrive, including request-body upload (seconds; 0 = built-in default)
 	NonStreamTimeout          *int                   `json:"non_stream_timeout,omitzero" yaml:"non_stream_timeout,omitempty"`                   // per-attempt total timeout for non-streaming requests (seconds; 0 = built-in default)

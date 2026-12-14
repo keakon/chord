@@ -32,6 +32,7 @@ func (a *MainAgent) startModelDrivenCompactionAsync(bundle modelDrivenBarrierSna
 	a.fireBeforeCompressHook(bundle.snapshot, false)
 	profile := compactionProfileArchival
 	headSplit := compactionHeadSplitForProfile(a.ctxMgr, profile, bundle.snapshot, bundle.maxTokens)
+	headSplit = responsesSteerCompactionHeadSplit(bundle.snapshot, headSplit)
 
 	ctx, cancel := context.WithTimeout(a.parentCtx, compactionDraftTimeout)
 	ctx = llm.WithResponsesTurnState(ctx, bundle.responsesState)

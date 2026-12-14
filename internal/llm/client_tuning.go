@@ -335,5 +335,9 @@ func mergeRequestTuning(base, tuning RequestTuning) RequestTuning {
 		hosted.Messages = slices.Clone(hosted.Messages)
 		base.HostedTool = &hosted
 	}
+	if tuning.ResponsesSteer != nil {
+		base.ResponsesSteer = tuning.ResponsesSteer
+	}
+	base.ResponsesSteerContinuation = base.ResponsesSteerContinuation || tuning.ResponsesSteerContinuation
 	return base
 }

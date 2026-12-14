@@ -73,7 +73,7 @@ func (a *MainAgent) Shutdown(timeout time.Duration) error {
 	// releases any output-channel backpressure, while cancelling parentCtx
 	// makes nextEvent return as soon as the current handler completes.
 	a.cancel()
-	a.cancelActiveWork()
+	responsesSteerCloseDone := a.cancelActiveWork()
 	a.waitForSubAgents(remaining)
 
 	// Defer SubAgent MCP cleanup across every subsequent shutdown return. The
@@ -90,6 +90,9 @@ func (a *MainAgent) Shutdown(timeout time.Duration) error {
 			a.mcpControlWg.Wait()
 			a.compactionWg.Wait()
 			a.hooksWg.Wait()
+			if responsesSteerCloseDone != nil {
+				<-responsesSteerCloseDone
+			}
 			close(done)
 		}()
 		select {
@@ -283,7 +286,8 @@ func (a *MainAgent) checkpointDegradedSubAgents() []string {
 // SubAgent, and stops orphaned background shell jobs. It is the first phase of [MainAgent.Shutdown] and runs synchronously so tool
 // executions and LLM calls observe cancellation before snapshot/persist work
 // begins.
-func (a *MainAgent) cancelActiveWork() {
+func (a *MainAgent) cancelActiveWork() <-chan struct{} {
+	var closeResponsesSteer func() error
 	a.turnMu.Lock()
 	if a.turn != nil {
 		// Close admissions before cancelling: a call that has not started must not
@@ -291,8 +295,21 @@ func (a *MainAgent) cancelActiveWork() {
 		// calls classified as outcome_unknown on restore.
 		a.turn.closeToolAdmissions()
 		a.turn.Cancel()
+		if session := a.turn.ResponsesSteer; session != nil {
+			closeResponsesSteer = session.Close
+		}
 	}
 	a.turnMu.Unlock()
+	var responsesSteerCloseDone chan struct{}
+	if closeResponsesSteer != nil {
+		responsesSteerCloseDone = make(chan struct{})
+		go func() {
+			defer close(responsesSteerCloseDone)
+			if err := closeResponsesSteer(); err != nil {
+				log.Warnf("failed to close Responses steer connection during shutdown error=%v", err)
+			}
+		}()
+	}
 	a.llmMu.RLock()
 	mainClient := a.llmClient
 	a.llmMu.RUnlock()
@@ -317,6 +334,7 @@ func (a *MainAgent) cancelActiveWork() {
 	if stoppedBackground := tools.StopAllJobsForShutdown(); stoppedBackground > 0 {
 		log.Infof("terminated background objects for shutdown count=%v instance=%v", stoppedBackground, a.instanceID)
 	}
+	return responsesSteerCloseDone
 }
 
 // closeSubAgentMCPServers tears down SubAgent-exclusive MCP managers. Sentinel

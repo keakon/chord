@@ -35,12 +35,14 @@ func (a *MainAgent) handleAgentError(evt Event) {
 			log.Debugf("discarding stale error event_turn=%v current_turn=%v", evt.TurnID, a.currentTurnID())
 			return
 		}
+		_, steerOutcomeUnknown := errors.AsType[*llm.ResponsesSteerOutcomeUnknownError](err)
+		steerSubmitted := steerOutcomeUnknown || (a.turn != nil && a.turn.ResponsesSteer != nil && a.turn.ResponsesSteer.WriteAttempted())
 		// Settle the request before the routing-invalidation restart:
 		// applyPendingModelPoolSwitchesAtRequestBoundary is a no-op while a main
 		// request is still marked in flight, and this is exactly the boundary a
 		// pool switch that invalidated the routing must be applied at.
 		a.mainLLMRequestInFlight.Store(false)
-		if !llm.IsNativeToolError(err) && llm.IsRoutingInvalidated(err) {
+		if !steerSubmitted && !llm.IsNativeToolError(err) && llm.IsRoutingInvalidated(err) {
 			log.Infof("routing invalidated during active turn; restarting request turn_id=%v instance=%v", evt.TurnID, a.instanceID)
 			a.applyPendingModelPoolSwitchesAtRequestBoundary()
 			// The restart can land on a different model or backend, and a
@@ -52,6 +54,10 @@ func (a *MainAgent) handleAgentError(evt Event) {
 			}
 		}
 
+		if steerSubmitted {
+			// Preserve known output, but never resume a request whose write may have reached the service.
+			a.savePartialAssistantMsgForTurn(a.turn)
+		}
 		// A stream interruption that carried already-streamed assistant text is
 		// resumable: the partial reply is saved to history (never discarded),
 		// followed by a durable continuation message for pools that need one,
@@ -67,7 +73,7 @@ func (a *MainAgent) handleAgentError(evt Event) {
 		// this falls through to ordinary error handling below — which then
 		// discards nothing, since the partial text has already been drained
 		// and saved.
-		if a.turn != nil && !llm.IsNativeToolError(err) && llm.IsPreservableStreamInterruption(err) {
+		if a.turn != nil && !steerSubmitted && !llm.IsNativeToolError(err) && llm.IsPreservableStreamInterruption(err) {
 			if a.resumeAfterPreservedStreamInterruption(evt.TurnID, err) {
 				return
 			}
@@ -86,7 +92,7 @@ func (a *MainAgent) handleAgentError(evt Event) {
 		a.emitToTUI(ErrorEvent{Err: err})
 		if a.turn != nil {
 			outcome := recovery.DeliveryWorkFailed
-			if llm.IsNativeToolError(err) {
+			if steerOutcomeUnknown || llm.IsNativeToolError(err) {
 				outcome = recovery.DeliveryWorkUnknown
 			}
 			a.settleDeliveryWork(a.turn.DeliveryWorkID, outcome)
