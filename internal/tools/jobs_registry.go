@@ -1219,6 +1219,10 @@ func (j *job) isKilled() bool {
 func (j *job) statusText() string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.statusTextLocked()
+}
+
+func (j *job) statusTextLocked() string {
 	switch j.status {
 	case jobStatusCompleted:
 		// The detail is the exit fact plus whether descendants were still

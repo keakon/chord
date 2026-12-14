@@ -328,15 +328,17 @@ func TestJobOutputWaitExitTimesOutWithNoticeWhileJobKeepsRunning(t *testing.T) {
 	for _, want := range []string{
 		"[status: running]",
 		"[notice] wait: exit timed out after",
-		"still running",
 		"no output 0s",
-		"Waiting again only repeats this check",
-		"if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and a session switch or agent stop can suppress it",
-		"end the turn with a one-line note that the result is pending",
+		"Stop waiting.",
+		"No completion notification.",
+		"Do other work or end the turn if none remains.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("wait:exit timeout result missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Count(out, "timed out") != 1 || strings.Contains(out, "owner") || strings.Contains(out, "session switch") {
+		t.Fatalf("unexpected guidance for a timeout without notifications:\n%s", out)
 	}
 	// New fact lines must stay `[notice] `-prefixed meta lines; otherwise the
 	// folded-card summary would count them as fresh output.
@@ -356,7 +358,8 @@ func TestJobOutputConsecutiveExitTimeoutsEscalate(t *testing.T) {
 	t.Cleanup(func() { jobOutputWaitMs = restoreWait })
 	jobOutputWaitMs = 30
 
-	id, err := ExecuteJobForTest(jobTestCtx(), "sleep 5", "repeated timeouts", nil)
+	ctx := WithEventSender(jobTestCtx(), &recordingEventSender{ch: make(chan any, 1)})
+	id, err := ExecuteJobForTest(ctx, "sleep 5", "repeated timeouts", nil)
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
 	}
@@ -364,13 +367,22 @@ func TestJobOutputConsecutiveExitTimeoutsEscalate(t *testing.T) {
 	if strings.Contains(first, "consecutive timeouts") {
 		t.Fatalf("first timeout must not escalate:\n%s", first)
 	}
-	second := runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
-	if !strings.Contains(second, "2 consecutive timeouts; stop waiting") {
-		t.Fatalf("second timeout must escalate:\n%s", second)
-	}
-	third := runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
-	if !strings.Contains(third, "3 consecutive timeouts; stop waiting") {
-		t.Fatalf("third timeout must keep escalating:\n%s", third)
+	for _, count := range []string{"2", "3", "4"} {
+		out := runJobOutput(t, map[string]any{"job_id": id, "wait": jobWaitExit})
+		for _, want := range []string{
+			"[notice] wait: exit timed out after",
+			count + " consecutive timeouts. Stop waiting.",
+			"Do other work or end the turn if none remains.",
+			"Completion notification enabled.",
+			"[status: running]",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("timeout %s missing %q:\n%s", count, want, out)
+			}
+		}
+		if strings.Count(out, "wait:") != 1 || strings.Contains(out, "owner") || strings.Contains(out, "session switch") {
+			t.Fatalf("repeated timeout contains unrelated guidance:\n%s", out)
+		}
 	}
 }
 

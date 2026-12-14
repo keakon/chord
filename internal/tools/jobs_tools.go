@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -60,12 +59,10 @@ func (JobOutputTool) ConcurrencyPolicy(args json.RawMessage) ConcurrencyPolicy {
 }
 
 func (JobOutputTool) Description() string {
-	return "Read output from a background job started by shell (including a command that exceeded the foreground budget).\n" +
-		"Returns the output produced since the previous read (or since the job started), then a final `[status: ...]` line.\n" +
-		fmt.Sprintf("`wait` selects whether the call blocks: `none` (default) returns whatever is available now, `output` waits until the job writes more output, and `exit` waits until it reaches a terminal state. Every wait is capped at %ds by the runtime; an `exit` wait that expires or is cancelled reports that fact in a `[notice]` while the job keeps running and the status line remains `[status: running]`.\n", jobOutputWaitSeconds()) +
-		"Use `wait: none` only for a needed snapshot, not to poll.\n" +
-		jobOutputWaitGuidance + "\n" +
-		"Repeated non-blocking reads that find no new output are flagged as polling and then rejected."
+	return "Read a background shell job's output since your last read, followed by `[status: ...]`.\n" +
+		"`wait` defaults to `none` (snapshot). Do not poll. Repeated empty non-blocking reads trigger a warning, then rejection.\n" +
+		fmt.Sprintf("Wait up to %ds for new output (`output`) or completion (`exit`) only if the next step needs it within that time. A timeout leaves the job running. Renew `output` only if each chunk advances the next step.\n", jobOutputWaitSeconds()) +
+		"Completion notifications wake the idle owner and deliver the result on its next request. A session switch or agent stop can suppress them."
 }
 
 func (JobOutputTool) Parameters() map[string]any {
@@ -143,13 +140,18 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		noNewBytes = false
 	}
 	streak := j.noteReadOutcome(reader, noNewBytes)
+	// The notice and status line must agree even if the job finishes mid-read.
+	j.mu.Lock()
+	state, status := j.stateLocked(), j.statusTextLocked()
+	j.mu.Unlock()
+	active := state.Active()
 	if streak >= jobOutputPollRefuseStreak {
 		// Returning this as a tool error (not a successful result) makes the
 		// refusal visible as an error terminal state instead of a card that
 		// looks like an ordinary successful read.
-		return "", errors.New(jobOutputPollRefusal(j, streak))
+		return "", fmt.Errorf("Tool call rejected automatically: job %s. %s\n[status: %s]", state.ID, jobOutputPollNotice(streak, active), status)
 	}
-	if j.isFinished() && reader == strings.TrimSpace(j.AgentID) {
+	if !active && reader == strings.TrimSpace(state.AgentID) {
 		// The owner has seen the terminal result, so its completion
 		// notification would be a duplicate. Claim it through the same one-shot
 		// state machine the event uses; if the event claimed it first the
@@ -161,15 +163,14 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		// receives — leaving it waiting on a job it was promised a wake for.
 		globalJobRegistry.claimReported(j.ID)
 	}
-	exitTimeouts := j.noteExitWaitOutcome(reader, waitOutcome == jobWaitTimeout, producedOutput || j.isFinished())
-	note := jobWaitNotice(j, waitOutcome, exitTimeouts, time.Since(waitStartedAt))
+	exitTimeouts := j.noteExitWaitOutcome(reader, waitOutcome == jobWaitTimeout, producedOutput || !active)
+	var note string
 	if streak >= jobOutputPollWarnStreak {
-		note = jobOutputPollNotice(streak)
+		note = "[notice] " + jobOutputPollNotice(streak, active)
+	} else if active {
+		note = jobOutputPendingNotice(state, reader, waitOutcome, exitTimeouts, time.Since(waitStartedAt))
 	}
-	if note == "" && !j.isFinished() {
-		note = jobOutputPendingNotice(j, reader)
-	}
-	return renderJobOutput(j, chunk, dropped, note), nil
+	return renderJobOutput(j.LogFile, chunk, dropped, note, status), nil
 }
 
 type jobWaitOutcome uint8
@@ -218,32 +219,31 @@ func waitForOutput(ctx context.Context, j *job, signal <-chan struct{}) {
 	}
 }
 
-func jobWaitNotice(j *job, outcome jobWaitOutcome, exitTimeouts int, waited time.Duration) string {
-	if j == nil || (outcome != jobWaitTimeout && outcome != jobWaitCancelled) || j.isFinished() {
-		return ""
-	}
-	state := j.state()
-	quiet := jobQuietPhrase(state, time.Now())
-	if outcome == jobWaitCancelled {
-		return fmt.Sprintf("[notice] wait: exit was cancelled by the caller after %s; job %s is still running; %s. %s", formatWaitDuration(waited), j.ID, quiet, jobOutputWaitGuidance)
-	}
-	lead := "Waiting again only repeats this check."
-	if exitTimeouts >= 2 {
-		lead = fmt.Sprintf("%d consecutive timeouts; stop waiting.", exitTimeouts)
-	}
-	return fmt.Sprintf("[notice] wait: exit timed out after %s; job %s is still running; %s. %s %s", formatWaitDuration(waited), j.ID, quiet, lead, jobOutputWaitGuidance)
-}
+const jobOutputContinueAction = "Do other work or end the turn if none remains."
 
-const jobOutputPendingStopPolling = "STOP polling. Do not call `job_output` again unless the next action requires new output or the terminal result."
-
-func jobOutputPendingNotice(j *job, reader string) string {
-	if reader == strings.TrimSpace(j.AgentID) {
-		if j.state().NotifiesOnFinish {
-			return "[notice] job is still running; " + jobOutputPendingStopPolling + " A completion notification is enabled; if the job is not stopped before it finishes, it will arrive at your next request and wake an idle agent, but notification is not guaranteed across session switches; continue independent work or end the turn if none remains."
+func jobOutputPendingNotice(state JobState, reader string, outcome jobWaitOutcome, exitTimeouts int, waited time.Duration) string {
+	lead := "Stop polling."
+	switch outcome {
+	case jobWaitTimeout:
+		lead = fmt.Sprintf("wait: exit timed out after %s (%s).", formatWaitDuration(waited), jobQuietPhrase(state, time.Now()))
+		if exitTimeouts >= 2 {
+			lead += fmt.Sprintf(" %d consecutive timeouts.", exitTimeouts)
 		}
-		return "[notice] job is still running; " + jobOutputPendingStopPolling + " A completion notification is not currently enabled for this job."
+		lead += " Stop waiting."
+	case jobWaitCancelled:
+		lead = fmt.Sprintf("wait: exit was cancelled by the caller after %s (%s).", formatWaitDuration(waited), jobQuietPhrase(state, time.Now()))
 	}
-	return "[notice] job is still running; " + jobOutputPendingStopPolling + " Reading another agent's job does not subscribe you to its completion notification; coordinate with its owner."
+	owner := reader == strings.TrimSpace(state.AgentID)
+	notification := "No completion notification."
+	switch {
+	case owner && state.NotifiesOnFinish:
+		notification = "Completion notification enabled."
+	case state.NotifiesOnFinish:
+		notification = "Only the owner gets notified. Coordinate with them."
+	case !owner:
+		notification += " Coordinate with the owner."
+	}
+	return "[notice] " + lead + " " + jobOutputContinueAction + " " + notification
 }
 
 func formatWaitDuration(d time.Duration) string {
@@ -265,24 +265,17 @@ const (
 	jobOutputPollRefuseStreak = 3
 )
 
-// Shared so the description and anti-polling replies cannot give conflicting wait advice.
-const jobOutputWaitGuidance = "Use `wait: output` when the next step needs an output chunk expected within the wait cap; the job may keep running. " +
-	"Use `wait: exit` when the next step needs a terminal result expected within the cap. " +
-	"Renew `wait: output` only while new chunks advance the next step; progress logs alone do not justify renewals when only the final result matters. " +
-	"For your own jobs, if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and a session switch or agent stop can suppress it. Do other work instead of waiting again; if nothing is left, end the turn with a one-line note that the result is pending. " +
-	"Reading another agent's job does not subscribe you to its completion notification; coordinate with its owner instead."
-
-func jobOutputPollNotice(streak int) string {
-	return fmt.Sprintf("[notice] no new output across %d consecutive non-blocking reads; stop polling. %s", streak, jobOutputWaitGuidance)
-}
-
-func jobOutputPollRefusal(j *job, streak int) string {
-	return fmt.Sprintf("Tool call rejected automatically: job %s produced no new output across %d consecutive non-blocking job_output reads. Stop polling. %s\n[status: %s]", j.ID, streak, jobOutputWaitGuidance, j.statusText())
+func jobOutputPollNotice(streak int, active bool) string {
+	msg := fmt.Sprintf("No new output across %d consecutive non-blocking reads. Stop polling.", streak)
+	if active {
+		msg += " " + jobOutputContinueAction
+	}
+	return msg
 }
 
 // renderJobOutput formats one model-facing read: the cleaned chunk, the
 // dropped-bytes notice, an optional anti-polling note, then the status line.
-func renderJobOutput(j *job, chunk string, dropped int64, note string) string {
+func renderJobOutput(logFile, chunk string, dropped int64, note, status string) string {
 	chunk = cleanJobOutputText(chunk)
 	var sb strings.Builder
 	if chunk != "" {
@@ -292,8 +285,8 @@ func renderJobOutput(j *job, chunk string, dropped int64, note string) string {
 		}
 	}
 	if dropped > 0 {
-		if j.LogFile != "" {
-			fmt.Fprintf(&sb, "(skipped %d bytes of earlier output; recent log: %s)\n", dropped, j.LogFile)
+		if logFile != "" {
+			fmt.Fprintf(&sb, "(skipped %d bytes of earlier output; recent log: %s)\n", dropped, logFile)
 		} else {
 			fmt.Fprintf(&sb, "(skipped %d bytes of earlier output)\n", dropped)
 		}
@@ -302,7 +295,7 @@ func renderJobOutput(j *job, chunk string, dropped int64, note string) string {
 		sb.WriteString(note)
 		sb.WriteString("\n")
 	}
-	fmt.Fprintf(&sb, "[status: %s]", j.statusText())
+	fmt.Fprintf(&sb, "[status: %s]", status)
 	return sb.String()
 }
 

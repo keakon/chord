@@ -52,6 +52,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- `job_output` now shows shorter timeout and polling notices. You can see the job status and what to do next without scrolling through the wait options.
 - Chord now retries unclassified provider errors and upstream stream failures with backoff by default. Tasks can resume after an outage without user intervention.
 - Memory promotion drafts include applicability, regression risks, proposed checks, and attributed supporting information to help you review them. The drafts explicitly distinguish reported outcomes from independent verification.
 - Before a SubAgent receives its first usage report, the sidebar shows `Context: 0` alongside the current byte and message counts. If the model budget is known, the gauge starts at `0%`.

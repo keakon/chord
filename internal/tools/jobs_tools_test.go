@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,24 +25,21 @@ func runJobOutput(t *testing.T, args map[string]any) string {
 
 func requireJobOutputStopPolling(t *testing.T, out string) {
 	t.Helper()
-	for _, want := range []string{
-		"STOP polling",
-		"Do not call `job_output` again unless the next action requires new output or the terminal result",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("job_output = %q, want %q", out, want)
-		}
+	if !strings.Contains(strings.ToLower(out), "stop polling") {
+		t.Fatalf("job_output = %q, want a stop-polling instruction", out)
 	}
 }
 
 func TestJobOutputDescriptionOwnsWaitBehavior(t *testing.T) {
 	desc := (JobOutputTool{}).Description()
 	for _, want := range []string{
-		"`wait` selects whether the call blocks",
-		"Every wait is capped at",
-		"an `exit` wait that expires or is cancelled reports that fact in a `[notice]` while the job keeps running",
-		"Use `wait: none` only for a needed snapshot, not to poll.",
-		"Repeated non-blocking reads that find no new output are flagged as polling and then rejected.",
+		"`wait` defaults to `none` (snapshot)",
+		"Wait up to " + strconv.Itoa(jobOutputWaitSeconds()) + "s for new output (`output`) or completion (`exit`)",
+		"only if the next step needs it within that time",
+		"timeout leaves the job running",
+		"Renew `output` only if each chunk advances the next step",
+		"Do not poll.",
+		"Repeated empty non-blocking reads trigger a warning, then rejection",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("job_output description missing wait behavior %q: %q", want, desc)
@@ -361,11 +359,11 @@ func TestJobOutputEscalatesRepeatedNonBlockingEmptyReads(t *testing.T) {
 	}
 
 	first := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	if !strings.Contains(first, "STOP polling") || strings.Contains(first, "consecutive non-blocking reads") {
+	if !strings.Contains(first, "Stop polling.") || strings.Contains(first, "No new output across") {
 		t.Fatalf("first empty read = %q, want the pending notice without the polling-streak warning", first)
 	}
 	second := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	if !strings.Contains(second, "[notice]") {
+	if !strings.Contains(second, "[notice] No new output across 2 consecutive non-blocking reads.") {
 		t.Fatalf("second empty read = %q, want the polling notice", second)
 	}
 	third, err := (JobOutputTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": id, "wait": "none"}))
@@ -375,11 +373,42 @@ func TestJobOutputEscalatesRepeatedNonBlockingEmptyReads(t *testing.T) {
 	if !strings.Contains(err.Error(), "rejected automatically") {
 		t.Fatalf("third empty read error = %q, want a refusal", err)
 	}
+	for _, msg := range []string{second, err.Error()} {
+		requireJobOutputStopPolling(t, msg)
+		if !strings.Contains(msg, "Do other work or end the turn if none remains.") || !strings.Contains(msg, "[status: running]") {
+			t.Fatalf("missing next action or job status: %q", msg)
+		}
+		if strings.Contains(msg, "wait:") || strings.Contains(msg, "session switch") || strings.Contains(msg, "owner") {
+			t.Fatalf("unexpected wait or notification guidance: %q", msg)
+		}
+	}
 
 	// A blocking wait is a renewal, not polling: it clears the streak.
 	after := runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
 	if strings.Contains(after, "rejected automatically") {
 		t.Fatalf("wait:exit after refusals = %q, want a normal read", after)
+	}
+}
+
+func TestJobOutputPollingFinishedJobDoesNotSuggestWaiting(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	j := &job{
+		ID: "job-finished", AgentID: jobTestOwner, status: jobStatusCompleted,
+		finished: true, detail: "exit code 0", output: newTailWriter(maxOutputBytes),
+	}
+	globalJobRegistry.jobs[j.ID] = j
+	args := map[string]any{"job_id": j.ID, "wait": jobWaitExit}
+	_ = runJobOutput(t, args)
+	warning := runJobOutput(t, args)
+	_, err := (JobOutputTool{}).Execute(jobTestCtx(), mustMarshal(t, args))
+	if err == nil {
+		t.Fatal("expected a refusal on the third empty read")
+	}
+	for _, msg := range []string{warning, err.Error()} {
+		requireJobOutputStopPolling(t, msg)
+		if !strings.Contains(msg, "[status: completed (exit code 0)]") || strings.Contains(msg, "pending") || strings.Contains(msg, "end the turn") {
+			t.Errorf("polling a finished job must report completion without pending advice: %q", msg)
+		}
 	}
 }
 
@@ -419,12 +448,8 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 	}
 	requireJobOutputStopPolling(t, ownerOut)
 	for _, want := range []string{
-		"job is still running",
-		"completion notification is enabled",
-		"will arrive at your next request",
-		"not guaranteed across session switches",
-		"wake an idle agent",
-		"continue independent work or end the turn if none remains",
+		"Do other work or end the turn if none remains.",
+		"Completion notification enabled.",
 	} {
 		if !strings.Contains(ownerOut, want) {
 			t.Fatalf("owner job_output = %q, want %q", ownerOut, want)
@@ -438,14 +463,14 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 	}
 	requireJobOutputStopPolling(t, otherOwnerOut)
 	for _, want := range []string{
-		"does not subscribe you to its completion notification",
-		"coordinate with its owner",
+		"Only the owner gets notified.",
+		"Coordinate with them.",
 	} {
 		if !strings.Contains(otherOwnerOut, want) {
 			t.Fatalf("non-owner job_output = %q, want %q", otherOwnerOut, want)
 		}
 	}
-	if strings.Contains(otherOwnerOut, "wake an idle agent") || strings.Contains(otherOwnerOut, "durable message") {
+	if strings.Contains(otherOwnerOut, "session switch") || strings.Contains(otherOwnerOut, "Completion notification enabled") {
 		t.Fatalf("non-owner job_output = %q, must not promise an owner notification", otherOwnerOut)
 	}
 }
@@ -469,7 +494,7 @@ func TestJobKillKeepsDetachedNotificationPromise(t *testing.T) {
 	}
 	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
 	requireJobOutputStopPolling(t, out)
-	if !strings.Contains(out, "completion notification is enabled") {
+	if !strings.Contains(out, "Completion notification enabled.") {
 		t.Fatalf("job_output = %q, want the enabled-notification guidance for a stopped detached job", out)
 	}
 
@@ -495,73 +520,29 @@ func TestJobOutputPendingNoticeDoesNotPromiseWithoutEventSender(t *testing.T) {
 
 	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
 	requireJobOutputStopPolling(t, out)
-	if strings.Contains(out, "completion notification is enabled") || strings.Contains(out, "wake an idle agent") {
+	if strings.Contains(out, "Completion notification enabled") || strings.Contains(out, "wake an idle agent") {
 		t.Fatalf("job_output promised a completion notification without an event sender: %q", out)
 	}
-	if !strings.Contains(out, "completion notification is not currently enabled") {
+	if !strings.Contains(out, "No completion notification.") {
 		t.Fatalf("job_output = %q, want notification-disabled guidance", out)
 	}
-}
 
-func TestJobOutputDescriptionDistinguishesWaitPurposes(t *testing.T) {
-	desc := JobOutputTool{}.Description()
-	for _, want := range []string{
-		"Use `wait: none` only for a needed snapshot, not to poll",
-		"`wait: output` when the next step needs an output chunk expected within the wait cap; the job may keep running",
-		"`wait: exit` when the next step needs a terminal result expected within the cap",
-		"Renew `wait: output` only while new chunks advance the next step",
-		"progress logs alone do not justify renewals when only the final result matters",
-	} {
-		if !strings.Contains(desc, want) {
-			t.Fatalf("description missing %q in %q", want, desc)
-		}
+	mainCtx := WithJobAccess(WithAgentID(context.Background(), "main-agent"), JobAccess{MainAgentID: "main-agent"})
+	other, err := (JobOutputTool{}).Execute(mainCtx, mustMarshal(t, map[string]any{"job_id": j.ID}))
+	if err != nil || !strings.Contains(other, "No completion notification. Coordinate with the owner.") {
+		t.Fatalf("non-owner read without notifications = %q, %v", other, err)
 	}
 }
 
 func TestJobOutputDescriptionLimitsCompletionNotificationsToOwner(t *testing.T) {
 	desc := JobOutputTool{}.Description()
 	for _, want := range []string{
-		"For your own jobs, if completion notifications remain enabled until the job finishes, the notification arrives at your next request and wakes an idle agent; it is not guaranteed across session switches, and a session switch or agent stop can suppress it",
-		"Reading another agent's job does not subscribe you to its completion notification",
-		"coordinate with its owner instead",
+		"wake the idle owner",
+		"deliver the result on its next request",
+		"session switch or agent stop can suppress",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("description missing %q in %q", want, desc)
-		}
-	}
-}
-
-// A completion queued before a session switch is dropped by the session guard,
-// so the guidance must not promise delivery that survives a switch.
-func TestJobOutputNotificationGuidanceDoesNotPromiseCrossSessionDelivery(t *testing.T) {
-	pending := jobOutputPendingNotice(&job{
-		ID: "job-guidance", AgentID: jobTestOwner, status: jobStatusRunning,
-		detached: true, eventSender: &recordingEventSender{ch: make(chan any, 1)},
-		output: newTailWriter(maxOutputBytes), done: make(chan struct{}),
-	}, jobTestOwner)
-	for name, msg := range map[string]string{
-		"description":    (JobOutputTool{}).Description(),
-		"pending notice": pending,
-	} {
-		if !strings.Contains(msg, "not guaranteed across session switches") {
-			t.Fatalf("%s = %q, want the cross-session caveat", name, msg)
-		}
-		for _, forbidden := range []string{"durable message", "durable delivery", "durably"} {
-			if strings.Contains(msg, forbidden) {
-				t.Fatalf("%s = %q, must not claim %q", name, msg, forbidden)
-			}
-		}
-	}
-}
-
-func TestJobOutputPollMessagesShareWaitGuidance(t *testing.T) {
-	for _, msg := range []string{
-		JobOutputTool{}.Description(),
-		jobOutputPollNotice(jobOutputPollWarnStreak),
-		jobOutputPollRefusal(&job{ID: "job-1", status: jobStatusRunning}, jobOutputPollRefuseStreak),
-	} {
-		if !strings.Contains(msg, jobOutputWaitGuidance) {
-			t.Fatalf("message %q must carry the shared wait guidance %q", msg, jobOutputWaitGuidance)
 		}
 	}
 }
