@@ -10,6 +10,8 @@ import (
 	"sync"
 
 	"github.com/keakon/golog/log"
+
+	"github.com/keakon/chord/internal/pathutil"
 )
 
 // ConflictError is returned when a file write conflicts with another agent's
@@ -48,7 +50,11 @@ type WriteLease struct {
 // readDiskHash computes the SHA-256 hash of the file at path.
 // Returns "" if the file does not exist or cannot be read.
 func readDiskHash(path string) string {
-	f, err := os.Open(path)
+	info, err := os.Stat(path)
+	var f *os.File
+	if err == nil {
+		f, err = pathutil.OpenRegular(path, info)
+	}
 	if err != nil {
 		if !os.IsNotExist(err) {
 			log.Warnf("filelock: failed to open file for hashing path=%v err=%v", path, err)

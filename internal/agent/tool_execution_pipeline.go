@@ -1518,7 +1518,7 @@ func requireObservedDestructiveWrite(track *filelock.FileTracker, agentID, toolN
 			return false, false, nil // vanished since locking; treat as a fresh write
 		}
 		if !info.Mode().IsRegular() {
-			return false, false, fmt.Errorf("refusing to %s file %s because its current state cannot be verified: %w", action, path, lock.preVerifyErr)
+			return false, false, fmt.Errorf("refusing to %s %s: not a regular file: %w", action, path, lock.preVerifyErr)
 		}
 		// Regular file that cannot be read: proceed and remind instead of
 		// refusing. The backup attempt inside the caller fails the same way,

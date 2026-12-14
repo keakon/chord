@@ -8,12 +8,17 @@ import (
 	"strings"
 
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/textfile"
 	"github.com/keakon/chord/internal/tools"
 )
 
 func computeFileHash(path string) string {
-	f, err := os.Open(path)
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	f, err := pathutil.OpenRegular(path, info)
 	if err != nil {
 		return ""
 	}

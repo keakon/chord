@@ -95,6 +95,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- On Unix, `write` now rejects named pipes (FIFOs) immediately, even when a reader is connected. It leaves the pipe untouched.
 - Answers you give to questions and standing authorizations in your messages (such as "you're authorized" or "no need to ask") now survive context compaction. Checkpoints keep each answered question as a user decision in the session anchors, and a later answer to the same question replaces the earlier one; system defaults and unanswered, cancelled or superseded questions are not recorded. Limits the agent set for itself, such as running a step only once or waiting for a resource threshold, are now labeled as carried agent decisions that yield to your instructions, so the agent no longer asks again for permission you already granted or keeps a limit you relaxed.
 - When the compaction summary model is unavailable, the fallback checkpoint no longer turns the latest tool output or SubAgent notice into the current objective and next step. It now follows the latest user request, including a request carried over from the previous checkpoint, and truncated checkpoints apply the same request and todo handling.
 - Session exports and compaction archives no longer label SubAgent messages, background job results, context notices, or checkpoints as `User:` messages. They appear as `Runtime notice (<kind>):` blocks, so the model and readers no longer mistake them for user requests.

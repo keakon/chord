@@ -208,6 +208,9 @@ func readDecodedTextFile(path string, returnRaw bool) (Decoded, []byte, [32]byte
 	if err != nil {
 		return Decoded{}, nil, [32]byte{}, err
 	}
+	if !info.Mode().IsRegular() {
+		return Decoded{}, nil, [32]byte{}, fmt.Errorf("path is not a regular file: %s", path)
+	}
 	if entry, ok := getPathCache(path); ok {
 		if entry.Size == info.Size() && entry.ModTime == info.ModTime().UnixNano() {
 			if dec, ok := loadDecodedFromHash(entry.Hash); ok {
@@ -216,7 +219,7 @@ func readDecodedTextFile(path string, returnRaw bool) (Decoded, []byte, [32]byte
 				} else if !returnRaw {
 					return dec, nil, entry.Hash, nil
 				} else {
-					data, rerr := os.ReadFile(path)
+					data, rerr := pathutil.ReadRegularFile(path, info)
 					if rerr != nil {
 						return Decoded{}, nil, [32]byte{}, rerr
 					}
@@ -234,7 +237,7 @@ func readDecodedTextFile(path string, returnRaw bool) (Decoded, []byte, [32]byte
 			}
 		}
 	}
-	data, err := os.ReadFile(path)
+	data, err := pathutil.ReadRegularFile(path, info)
 	if err != nil {
 		return Decoded{}, nil, [32]byte{}, err
 	}

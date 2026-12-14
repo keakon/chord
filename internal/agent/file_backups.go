@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/privatefs"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -362,7 +363,7 @@ func backupNotes(toolName string, drift driftReport, outcome fileBackupOutcome) 
 
 // readPreWriteBytes loads the current bytes of a file about to be mutated.
 //
-// Only regular files are read. os.ReadFile follows symlinks, so a symlinked
+// Only regular files are read. Following a symlinked
 // path would copy its target — possibly outside the project — into the session
 // backup directory, and write refuses to follow symlinks anyway, so that copy
 // would be orphaned by a call that never mutates anything. A non-regular path
@@ -378,7 +379,7 @@ func readPreWriteBytes(path string) ([]byte, bool, error) {
 	if !info.Mode().IsRegular() {
 		return nil, false, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := pathutil.ReadRegularFile(path, info)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil

@@ -2,10 +2,42 @@ package pathutil
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// OpenRegular opens the regular file identified by a prior Stat or Lstat.
+// Check the descriptor before reading, even if opening a replacement succeeds.
+func OpenRegular(path string, info os.FileInfo) (*os.File, error) {
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("target is not a regular file: %s", path)
+	}
+	f, err := os.OpenFile(path, canonicalReadFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, fmt.Errorf("file changed during open: %s", path)
+	}
+	return f, nil
+}
+
+func ReadRegularFile(path string, info os.FileInfo) ([]byte, error) {
+	f, err := OpenRegular(path, info)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
 
 // OpenCanonicalRegular opens a canonical absolute path without accepting new
 // symlinks. Each directory handle pins the next lookup; identity checks reject

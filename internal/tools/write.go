@@ -87,7 +87,7 @@ func writeFileNoFollowExactMode(path string, data []byte, mode os.FileMode) erro
 }
 
 func writeFileNoFollowMode(path string, data []byte, mode os.FileMode, exact bool) error {
-	f, err := openFileNoFollow(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+	f, err := openRegularForOverwrite(path, mode.Perm())
 	if err != nil {
 		return err
 	}

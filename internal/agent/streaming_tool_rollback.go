@@ -19,6 +19,7 @@ import (
 	"github.com/keakon/chord/internal/filelock"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -174,11 +175,11 @@ func speculativeWritePrestateUnreadable(args json.RawMessage, baseDir string) bo
 	if !ok {
 		return false
 	}
-	info, err := os.Lstat(path)
-	if err != nil || (!info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	f, err := os.Open(path)
+	f, err := pathutil.OpenRegular(path, info)
 	if err != nil {
 		return true
 	}
@@ -312,14 +313,18 @@ func captureSpeculativeFileSnapshot(path string, tolerateUnreadable bool) (specu
 	if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 		return snap, fmt.Errorf("capture speculative pre-state for %s: unsupported file type", path)
 	}
+	readInfo := info
 	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(path)
+		snap.SymlinkTarget, err = os.Readlink(path)
 		if err != nil {
 			return snap, fmt.Errorf("capture speculative symlink target for %s: %w", path, err)
 		}
-		snap.SymlinkTarget = target
+		readInfo, err = os.Stat(path)
 	}
-	data, err := os.ReadFile(path)
+	var data []byte
+	if err == nil {
+		data, err = pathutil.ReadRegularFile(path, readInfo)
+	}
 	if err != nil {
 		if !tolerateUnreadable {
 			return snap, fmt.Errorf("capture speculative pre-state for %s: %w", path, err)
