@@ -72,13 +72,15 @@ Chord 使用 Go 标准的 `http.ProxyFromEnvironment` 解析出站 HTTP 代理�
 
 只想给某个工具单独设代理（如只让 `web_fetch` 走 SOCKS5），见 [配置与认证：WebFetch](./configuration_CN.md#webfetch)。
 
-显式配置的代理优先于环境变量。每个请求目标（provider / `web_fetch` / 图像生成）的解析顺序：
+Chord 按以下顺序为每个请求目标（provider / `web_fetch` / 图像生成）选择代理配置。
 
 1. 目标自身的 `proxy` 字段（写 `""` 表示强制直连）；
 2. 否则继承全局 `proxy`；
 3. 都未配置时，才应用上表的标准环境变量。
 
-在没有任何配置时，Chord 遵循 Go/CLI 生态惯例使用这些环境变量。若要完全无视它们（白名单模式——只有显式写了 `proxy` 的目标才走代理），把全局代理设为 `direct`：
+`web_fetch` 配置了 SOCKS5 时，仍可能通过它连接环境变量指定的代理。两者同时配置时，请核对 [WebFetch 网络出口](./permissions-and-safety_CN.md#webfetch-网络出口)。
+
+把全局代理设为 `direct` 后，继承全局配置的目标会忽略代理环境变量。
 
 ```yaml
 proxy: direct  # 忽略 HTTP_PROXY / HTTPS_PROXY / NO_PROXY

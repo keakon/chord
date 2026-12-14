@@ -125,8 +125,8 @@ chord
 - [使用指南](./docs/usage_CN.md)：日常操作、恢复和接管会话、长任务和并行工作
 - [模型配置](./docs/model-configs_CN.md) · [配置示例](./docs/examples/index_CN.md)：接入模型或自定义网关，包括 [Responses WebSocket 传输](./docs/configuration_CN.md#responses-websocket-传输)
 - [模型诊断](./docs/cli_CN.md#chord-doctor-models)：测试模型连接，对照配置的模型名和服务端返回的模型名
-- [权限与安全](./docs/permissions-and-safety_CN.md)：决定哪些操作需要确认，审查项目配置改动
-- [扩展与定制](./docs/customization_CN.md)：配置多 Agent、[加载与重载技能](./docs/customization_CN.md#自己加载-skill)、设置[代码诊断和 Python 环境发现](./docs/customization_CN.md#lsp)及接入外部工具
+- [权限与安全](./docs/permissions-and-safety_CN.md)：决定哪些操作需要确认，审查项目配置改动，核验[共享部署中的 WebFetch 网络出口](./docs/permissions-and-safety_CN.md#webfetch-网络出口)
+- [扩展与定制](./docs/customization_CN.md)：配置多 Agent、[加载改过的技能](./docs/customization_CN.md#自己加载-skill)、设置[代码诊断和 Python 环境发现](./docs/customization_CN.md#lsp)及接入外部工具
 - [Hooks](./docs/hooks_CN.md)：在委派任务启动、结算等 Chord 事件发生时执行命令
 - [Headless 集成](./docs/headless_CN.md)：通过 `chord headless` 从其他入口操控
 - [ACP Agent 模式](./docs/acp_CN.md)：通过 `chord acp` 让 ACP 客户端（如 Zed）直接调用 Chord

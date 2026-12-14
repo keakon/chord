@@ -1115,6 +1115,8 @@ web_fetch:
 - `proxy: ""`（空字符串）： 显式直连（不走代理）
 - `proxy: "http://..."`、`"https://..."`、`"socks5://..."`：使用指定代理
 
+使用 SOCKS5 时，WebFetch 仍会读取代理环境变量。共享部署请核对[哪一层代理负责最终目标以及如何验收网络出口](./permissions-and-safety_CN.md#webfetch-网络出口)。
+
 `web_fetch` 保持轻量级静态 HTTP 读取，不运行本地浏览器。对 JS-heavy 页面，若返回的 HTML 只有应用空壳而非可读正文，结果会标记为 `Content-Quality: suspect-shell`。
 
 ## WebSearch

@@ -121,8 +121,8 @@ Shell rules only constrain the submitted command string: they do not sandbox the
 
 ### WebFetch target matching
 
-`web_fetch` rule patterns use network-aware host matching. A pattern has the
-shape `host[:port]`:
+`web_fetch` rules match the host and destination port in the request URL using
+`host[:port]`. The proxy's address and port do not enter this check.
 
 - **host**: a domain (`example.com`), a domain wildcard (`*.internal`, `*`), a literal IP (`127.0.0.1`, `::1`), or a CIDR range (`10.0.0.0/8`, `169.254.0.0/16`, `fd00::/8`). Bracket IPv6 addresses and IPv6 CIDRs when specifying a port, for example `[fd00::/8]:443`.
 - **port**: omit it (or use `*`) for any; use a single port (`8080`) or a range (`8000-9000`). When the requested URL omits its port, the port defaults from the URL scheme (http→80, https→443).
@@ -136,7 +136,7 @@ web_fetch:
   "127.0.0.0/8": deny
   "169.254.0.0/16": deny      # cloud metadata endpoint
   "192.168.0.0/16": deny
-  "*:8000-9000": ask         # any host on these ports needs confirmation
+  "*:8000-9000": ask         # applies to any host on these ports
   "*.internal": deny         # internal domains
 ```
 
@@ -147,6 +147,61 @@ IP/CIDR rules block redirect URLs that name a matching literal IP. The resolved
 connection IP is not checked, so a hostname that resolves to an internal address
 can still pass its hostname rule. Treat these rules as intent-level gating, not a
 network sandbox.
+
+When permission rules are active, Chord checks the initial URL against the
+role's rules. If the decision is still `ask` after
+[YOLO](#special-permission-semantics) applies, [`confirm_ask_policy`](./configuration.md#unattended-permission-handling)
+determines what happens. With `wait` (the default), Chord requests approval.
+With `deny`, Chord rejects the request immediately without prompting.
+
+Chord checks each HTTP redirect before following it. Only an effective `allow`
+lets the fetch continue. A missing match, `deny`, or remaining `ask` stops
+the fetch without prompting, even with `confirm_ask_policy: wait`.
+
+### WebFetch network egress
+
+`chord headless` provides no network isolation. Choose the scope based on
+where tools run. These recommendations require configuration by the operator.
+
+| Execution environment | Recommended access | Who maintains the policy and what it requires |
+| --- | --- | --- |
+| Local, single user | Required sites, local development services and authorized internal documentation | The user manages role permissions in a trusted workspace and relies on the host's network policy. |
+| Remote, single user | Sites needed for the remote task and explicitly approved internal services | The user manages role permissions. The host administrator controls remote egress. For direct connections, `localhost` refers to the remote execution environment. |
+| Shared | Only services and ports approved for each tenant | The platform operator isolates tenants and denies other destinations by default at the execution environment and proxy. Tool permissions alone cannot isolate network traffic. |
+
+#### Who resolves names and enforces connection limits
+
+When [configuring WebFetch proxies](./configuration.md#webfetch), check the
+route each URL takes. The same responsibilities apply to the first request
+and each redirect. A change in scheme, host or port can change proxy selection.
+
+| Route | Name resolution and enforcement |
+| --- | --- |
+| Direct | The execution environment resolves the destination name and enforces network policy on the actual IP and port. |
+| Environment proxy | Go selects `HTTP_PROXY` or `HTTPS_PROXY` for the current URL. Direct rules apply when no proxy is selected, `NO_PROXY` matches, or the host is `localhost` or a loopback IP. Otherwise the proxy controls the destination. |
+| Explicit HTTP or HTTPS proxy | The execution environment restricts access to the proxy. The proxy side resolves and restricts destinations for forwarded requests and HTTPS `CONNECT` tunnels. |
+| Explicit SOCKS5 proxy | The execution environment restricts access to SOCKS5. The SOCKS5 proxy resolves the name it receives and restricts the next hop. If the environment also selects a proxy, SOCKS5 connects to that proxy, which controls the final destination. |
+
+Chord still checks URLs when it reuses a connection or tunnel. Reuse may skip
+DNS lookup and connection setup. When tightening policy, check when existing
+connections expire. Terminate affected connections if access must end immediately.
+
+#### Deployment checklist
+
+Use controlled test services in the actual execution environment. Verify URL
+permissions and network egress separately. A failed request or timeout alone
+does not identify which layer denied access.
+
+- [ ] Record the role, YOLO state and effective `confirm_ask_policy`. Note the approved destinations and ports, proxy settings and policy owner. Check the environment variables the Chord process actually receives.
+- [ ] Confirm an allowed URL returns the expected content. Check that a denied initial URL and a denied redirect each leave the target service with no request. Confirm an allowed redirect completes.
+- [ ] For every enabled route, test egress with URLs the role allows. Check the execution environment or proxy logs for both allowed and denied traffic. Cover IPv4, IPv6, name resolution, port restrictions and direct routes selected by `NO_PROXY` where applicable.
+- [ ] Compare new and reused connections. Verify that existing connections and proxy tunnels expire as intended after a policy change.
+- [ ] Verify network policy separately where shell subprocesses and MCP servers run. `web_fetch` rules do not govern their traffic.
+
+If you cannot verify the final destination, tell users “WebFetch checks URL
+permissions only. Network isolation in this environment is unverified.”
+If a shared deployment requires isolation, keep affected network tools disabled
+until egress checks pass.
 
 ### Special permission semantics
 
@@ -217,7 +272,7 @@ Common rewrites:
 Recommendations:
 
 - Keep file deletion, bulk rewrites, network downloads, and database operations as `ask` or `deny` by default
-- Use `web_fetch` patterns to gate local/private services or sensitive endpoints: by host/port (`web_fetch: { "localhost:8000": ask }`) or by address range (`web_fetch: { "169.254.0.0/16": deny, "*:8000-9000": ask }`)
+- Use `web_fetch: { "localhost:8000": ask }` to apply the `ask` rule to that host and port. To restrict actual connection addresses, check [WebFetch network egress](#webfetch-network-egress).
 - Set `allow` only for a small set of predictable development commands
 - Do not treat permission matching as a security sandbox
 

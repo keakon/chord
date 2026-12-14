@@ -553,6 +553,7 @@ The headless protocol on this page is the lower-level contract, suitable for int
 - Let the outer gateway manage process lifecycle.
 - Let the outer system decide which events to show to end users.
 - Enforce working-directory, permission, audit, and tenant-isolation controls in the outer layer.
+- Enforce network policy where tools run and at any outbound proxy. Use the [WebFetch deployment checklist](./permissions-and-safety.md#deployment-checklist) to verify egress separately from URL permissions.
 
 ## Not a replacement for
 

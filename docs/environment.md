@@ -72,13 +72,15 @@ Chord uses Go's standard proxy resolution (`http.ProxyFromEnvironment`) for outb
 
 For per-tool proxy override (e.g. routing only `web_fetch` through a SOCKS5), see [Configuration & Auth: WebFetch](./configuration.md#webfetch).
 
-Configured proxies take precedence over environment variables. Resolution order per request target (provider / `web_fetch` / image generation):
+Chord selects a proxy setting for each provider, `web_fetch` or image generation request in this order.
 
 1. The target's own `proxy` field, when set (`""` = force direct);
 2. otherwise the global `proxy` setting;
 3. otherwise the standard environment variables above.
 
-While nothing is configured, Chord follows the standard Go/CLI convention and honors these environment variables. To ignore them entirely (allowlist mode — only targets with an explicit `proxy` value use one), set the global proxy to `direct`:
+For `web_fetch`, a configured SOCKS5 proxy can also carry the connection to an environment proxy. Check [WebFetch network egress](./permissions-and-safety.md#webfetch-network-egress) if both are set.
+
+Set the global proxy to `direct` to ignore proxy environment variables for targets that inherit the global setting.
 
 ```yaml
 proxy: direct  # ignore HTTP_PROXY / HTTPS_PROXY / NO_PROXY

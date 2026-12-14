@@ -1494,6 +1494,8 @@ web_fetch:
 - `proxy: ""` (empty string): explicitly disables proxy ("direct" mode)
 - `proxy: "http://..."`, `"https://..."`, `"socks5://..."`: uses specified proxy
 
+With SOCKS5, WebFetch also consults the proxy environment variables. For shared deployments, check [which proxy handles the destination and how to verify egress](./permissions-and-safety.md#webfetch-network-egress).
+
 `web_fetch` intentionally remains a lightweight static HTTP reader. It does not run a local browser; JS-heavy pages may be marked as `Content-Quality: suspect-shell` when the returned HTML looks like an application shell rather than readable content.
 
 ## WebSearch
