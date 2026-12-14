@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -391,96 +393,206 @@ func TestOpenAIOAuthCallbackAddressHelpers(t *testing.T) {
 	}
 }
 
-func TestStartOpenAICallbackServerHandlesCallbackOutcomes(t *testing.T) {
-	tests := []struct {
-		name       string
-		query      url.Values
-		wantStatus int
-		wantCode   string
-		wantErr    string
-		wantBody   string
-	}{
-		{
-			name:       "success",
-			query:      url.Values{"state": {"state-123"}, "code": {"code-123"}},
-			wantStatus: http.StatusOK,
-			wantCode:   "code-123",
-			wantBody:   "Login successful",
-		},
-		{
-			name:       "oauth error uses description",
-			query:      url.Values{"error": {"access_denied"}, "error_description": {"denied by user"}},
-			wantStatus: http.StatusBadRequest,
-			wantErr:    "OAuth login failed: denied by user",
-			wantBody:   "denied by user",
-		},
-		{
-			name:       "state mismatch",
-			query:      url.Values{"state": {"wrong"}, "code": {"code-123"}},
-			wantStatus: http.StatusBadRequest,
-			wantErr:    "OAuth state verification failed",
-			wantBody:   "invalid state",
-		},
-		{
-			name:       "missing code",
-			query:      url.Values{"state": {"state-123"}},
-			wantStatus: http.StatusBadRequest,
-			wantErr:    "OAuth callback missing code",
-			wantBody:   "missing code",
-		},
+func newTestOpenAICallback(t *testing.T) (*openAICallbackServer, net.Listener) {
+	t.Helper()
+	listener, err := net.Listen("tcp", openAIOAuthCallbackListenAddr(0))
+	if err != nil {
+		t.Fatal(err)
 	}
+	callback, err := startOpenAICallbackServer("state-123", listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = callback.server.Close() })
+	return callback, listener
+}
 
-	for _, tt := range tests {
+func checkOpenAICallback(t *testing.T, callback *openAICallbackServer, query string, status int, wantBody string) {
+	t.Helper()
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(callback.redirectURI + "?" + query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != status || !strings.Contains(string(body), wantBody) {
+		t.Fatalf("callback %q: got %d %q, want %d containing %q", query, resp.StatusCode, body, status, wantBody)
+	}
+	if status == http.StatusBadRequest && strings.TrimSpace(string(body)) != wantBody {
+		t.Fatalf("unexpected error body %q", body)
+	}
+}
+
+func TestStartOpenAICallbackServerHandlesCallbackOutcomes(t *testing.T) {
+	const invalid = "Invalid authorization response."
+	callback, _ := newTestOpenAICallback(t)
+	for _, query := range []string{
+		"code=sample",
+		"error=access_denied&error_description=sample",
+		"state=&code=sample",
+		"state=other&error=access_denied&error_description=sample",
+		"state=other&code=sample",
+		"state=state-123&state=other&code=sample",
+		"state=state-123&state=state-123&error=access_denied",
+		"state=state-123&state=%zz&code=sample",
+		"state=state-123&error=access_denied&error_description=%zz",
+		"state=state-123",
+		"state=state-123&code=",
+		"state=state-123&error=+",
+		"state=state-123&code=sample&code=other",
+		"state=state-123&error=access_denied&error=other",
+		"state=state-123&code=sample&error=access_denied",
+		"state=state-123&code=sample&error=",
+		"state=state-123&code=&error=access_denied",
+	} {
+		checkOpenAICallback(t, callback, query, http.StatusBadRequest, invalid)
+		select {
+		case got := <-callback.result:
+			t.Fatalf("invalid query %q ended login: %+v", query, got)
+		default:
+		}
+	}
+	checkOpenAICallback(t, callback, "state=state-123&code=code-123", http.StatusOK, "Login successful")
+	select {
+	case got := <-callback.result:
+		if got.code != "code-123" || got.err != nil {
+			t.Fatalf("callback result = %+v", got)
+		}
+	default:
+		t.Fatal("missing valid callback result")
+	}
+	checkOpenAICallback(t, callback, "state=state-123&code=other", http.StatusBadRequest, invalid)
+	checkOpenAICallback(t, callback, "state=state-123&error=access_denied", http.StatusBadRequest, invalid)
+	select {
+	case got := <-callback.result:
+		t.Fatalf("second callback result: %+v", got)
+	default:
+	}
+}
+
+func TestOpenAICallbackConcurrentResults(t *testing.T) {
+	callback, _ := newTestOpenAICallback(t)
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for _, query := range []string{"code=sample", "error=access_denied"} {
+		req := httptest.NewRequest(http.MethodGet, callback.redirectURI+"?state=state-123&"+query, nil)
+		go func() {
+			w := httptest.NewRecorder()
+			callback.server.Handler.ServeHTTP(w, req)
+			responses <- w
+		}()
+	}
+	var accepted, rejected int
+	for range 2 {
+		select {
+		case w := <-responses:
+			switch {
+			case w.Code == http.StatusOK || strings.Contains(w.Body.String(), "access denied"):
+				accepted++
+			case w.Code == http.StatusBadRequest && w.Body.String() == "Invalid authorization response.\n":
+				rejected++
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("callback did not return")
+		}
+	}
+	if accepted != 1 || rejected != 1 || len(callback.result) != 1 {
+		t.Fatalf("accepted %d, rejected %d, results %d", accepted, rejected, len(callback.result))
+	}
+}
+
+func TestOpenAICallbackWait(t *testing.T) {
+	t.Run("success after unrelated request", func(t *testing.T) {
+		callback, listener := newTestOpenAICallback(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan openAICallbackResult, 1)
+		go func() {
+			code, err := callback.wait(ctx, io.Discard, nil, "", nil, nil)
+			done <- openAICallbackResult{code: code, err: err}
+		}()
+		checkOpenAICallback(t, callback, "state=other&error=access_denied", http.StatusBadRequest, "Invalid authorization response.")
+		checkOpenAICallback(t, callback, "state=state-123&code=sample", http.StatusOK, "Login successful")
+		select {
+		case got := <-done:
+			if got.code != "sample" || got.err != nil {
+				t.Fatalf("wait returned %+v", got)
+			}
+		case <-ctx.Done():
+			t.Fatal("callback wait did not finish")
+		}
+		if err := listener.Close(); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("expected listener to be closed, got %v", err)
+		}
+	})
+	for _, tt := range []struct {
+		name    string
+		query   string
+		wantErr string
+	}{
+		{"denied", "error=access_denied&error_description=sample", "OAuth login failed: access denied"},
+		{"provider error", "error=server_error&error_description=sample", "OAuth login failed"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			codeCh := make(chan string, 1)
-			errCh := make(chan error, 2)
-			server, redirectURI, err := startOpenAICallbackServer("state-123", 0, codeCh, errCh)
-			if err != nil {
-				t.Fatalf("startOpenAICallbackServer: %v", err)
-			}
-			defer server.Shutdown(context.Background())
-
-			resp, err := http.Get(redirectURI + "?" + tt.query.Encode())
-			if err != nil {
-				t.Fatalf("GET callback: %v", err)
-			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			if err != nil {
-				t.Fatalf("read callback body: %v", err)
-			}
-			if resp.StatusCode != tt.wantStatus {
-				t.Fatalf("status = %d, want %d, body %q", resp.StatusCode, tt.wantStatus, body)
-			}
-			if !strings.Contains(string(body), tt.wantBody) {
-				t.Fatalf("body = %q, want substring %q", body, tt.wantBody)
-			}
-
-			select {
-			case got := <-codeCh:
-				if got != tt.wantCode {
-					t.Fatalf("callback code = %q, want %q", got, tt.wantCode)
-				}
-			default:
-				if tt.wantCode != "" {
-					t.Fatalf("callback code missing, want %q", tt.wantCode)
-				}
-			}
-			select {
-			case gotErr := <-errCh:
-				if tt.wantErr == "" {
-					t.Fatalf("unexpected callback error: %v", gotErr)
-				}
-				if !strings.Contains(gotErr.Error(), tt.wantErr) {
-					t.Fatalf("callback error = %v, want substring %q", gotErr, tt.wantErr)
-				}
-			default:
-				if tt.wantErr != "" {
-					t.Fatalf("callback error missing, want %q", tt.wantErr)
-				}
+			callback, _ := newTestOpenAICallback(t)
+			checkOpenAICallback(t, callback, "state=state-123&"+tt.query, http.StatusBadRequest, tt.wantErr)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			code, err := callback.wait(ctx, io.Discard, nil, "", nil, nil)
+			if code != "" || err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("wait returned %q, %v", code, err)
 			}
 		})
 	}
+	t.Run("listener error", func(t *testing.T) {
+		callback, listener := newTestOpenAICallback(t)
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		code, err := callback.wait(ctx, io.Discard, nil, "", nil, nil)
+		if code != "" || !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("wait returned %q, %v", code, err)
+		}
+	})
+	for _, name := range []string{"context", "Ctrl+C"} {
+		t.Run(name, func(t *testing.T) {
+			callback, listener := newTestOpenAICallback(t)
+			checkOpenAICallback(t, callback, "state=other", http.StatusBadRequest, "Invalid authorization response.")
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var prompt *authBrowserPrompt
+			closed := false
+			if name == "context" {
+				cancel()
+			} else {
+				actions := make(chan authBrowserPromptAction, 1)
+				actions <- authBrowserPromptActionCancel
+				prompt = &authBrowserPrompt{actions: actions, close: func() { closed = true }}
+			}
+			code, err := callback.wait(ctx, io.Discard, prompt, "", nil, nil)
+			if code != "" || !errors.Is(err, context.Canceled) || (prompt != nil && !closed) {
+				t.Fatalf("wait returned %q, %v, prompt closed = %v", code, err, closed)
+			}
+			if err := listener.Close(); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("expected listener to be closed, got %v", err)
+			}
+		})
+	}
+	t.Run("timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			callback := &openAICallbackServer{server: &http.Server{}}
+			start := time.Now()
+			code, err := callback.wait(t.Context(), io.Discard, nil, "", nil, nil)
+			if code != "" || err == nil || !strings.Contains(err.Error(), "timed out waiting for OAuth callback") || time.Since(start) != openAIOAuthTimeout {
+				t.Fatalf("wait returned %q, %v after %s", code, err, time.Since(start))
+			}
+		})
+	})
 }
 
 func TestBuildOpenAIAuthorizeURL(t *testing.T) {

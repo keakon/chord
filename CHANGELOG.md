@@ -114,6 +114,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Sub-agent mailbox messages now omit a repeated summary at the start of the payload, keeping the handoff artifact path visible even with long summaries. The TUI shows the same message body as the model without adding `From` and `Kind` rows.
 - Submitting an answer to a nonblocking question now closes the dialog as soon as the agent queues it. The decision reaches the next model request after it is durably recorded, and persistence failures remain visible.
 - In long sessions, pressing `gg` to return to the first message now loads its image previews without a click.
+- Unrelated or malformed browser callbacks no longer interrupt Codex OAuth sign-in. Chord accepts only the first valid response for the current sign-in.
 - Model-pool retries now try sibling models on the same provider after a model times out before visible output. Each retry round starts with the next retryable candidate instead of returning to the pool head.
 - `on_wait_question` hooks run again when an agent starts waiting for answers to its questions. The hook data lists each pending question's `question_id`, `header`, `question`, option labels, and `multiple`.
 - In Normal mode, pressing the configured quit key twice in succession now exits; pressing a different key still cancels the pending confirmation.

@@ -526,95 +526,32 @@ func runAuthLoginBrowserWithIO(
 		return fmt.Errorf("generate OAuth state: %w", err)
 	}
 
-	codeCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	server, redirectURI, err := startOpenAICallbackServer(state, openAIOAuthCallbackDefaultPort, codeCh, errCh)
+	listenAddr := openAIOAuthCallbackListenAddr(openAIOAuthCallbackDefaultPort)
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("start OAuth callback server on %s: %w", listenAddr, err)
+	}
+	callback, err := startOpenAICallbackServer(state, listener)
 	if err != nil {
 		return err
 	}
-	authURL := buildOpenAIAuthorizeURL(pkce, state, redirectURI)
-	defer func() {
-		// Server shutdown is cleanup for the local callback listener. Keep it bounded
-		// even when the login context was cancelled by the user.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
-
+	authURL := buildOpenAIAuthorizeURL(pkce, state, callback.redirectURI)
 	fmt.Fprintf(out, "OpenAI OAuth URL:\n%s\n\n", authURL)
 
 	prompt, err := startAuthBrowserPrompt(in)
 	if err != nil {
 		fmt.Fprintf(out, "Interactive browser shortcuts unavailable; continue manually: %v\n", err)
 	}
-	var promptActions <-chan authBrowserPromptAction
-	if prompt != nil {
-		defer prompt.close()
-		promptActions = prompt.actions
-		fmt.Fprint(out, "Press Enter to open the URL in your default browser.\r\n")
-		fmt.Fprint(out, "Press y or Space to copy the URL to the clipboard.\r\n")
-		fmt.Fprint(out, "Or open the URL manually in another browser or an incognito window.\r\n")
-		fmt.Fprint(out, "Press Ctrl+C to cancel.\r\n\r\n")
-	}
-	fmt.Fprintf(out, "Waiting for browser callback at %s ...\n", redirectURI)
-
-	var code string
-	timer := time.NewTimer(openAIOAuthTimeout)
-	defer timer.Stop()
-	for {
-		select {
-		case code = <-codeCh:
-			if prompt != nil {
-				prompt.close()
-			}
-			goto exchange
-		case err := <-errCh:
-			if prompt != nil {
-				prompt.close()
-			}
-			return err
-		case <-parentCtx.Done():
-			if prompt != nil {
-				prompt.close()
-			}
-			return parentCtx.Err()
-		case <-timer.C:
-			if prompt != nil {
-				prompt.close()
-			}
-			return fmt.Errorf("timed out waiting for OAuth callback (%s)", openAIOAuthTimeout)
-		case action, ok := <-promptActions:
-			if !ok {
-				prompt = nil
-				promptActions = nil
-				continue
-			}
-			switch action {
-			case authBrowserPromptActionOpen:
-				if err := openFn(authURL); err != nil {
-					fmt.Fprintf(out, "Could not open the browser automatically. Open the URL above manually: %v\r\n", err)
-					continue
-				}
-				fmt.Fprint(out, "Opened the URL in your default browser.\r\n")
-			case authBrowserPromptActionCopy:
-				if err := copyFn(authURL); err != nil {
-					fmt.Fprintf(out, "Could not copy the URL to the clipboard. Copy it manually: %v\r\n", err)
-					continue
-				}
-				fmt.Fprint(out, "Copied the URL to the clipboard.\r\n")
-			case authBrowserPromptActionCancel:
-				prompt.close()
-				return context.Canceled
-			}
-		}
+	code, err := callback.wait(parentCtx, out, prompt, authURL, openFn, copyFn)
+	if err != nil {
+		return err
 	}
 
-exchange:
 	client, err := buildOpenAILoginHTTPClient(providerCfg, globalProxy)
 	if err != nil {
 		return err
 	}
-	tokens, err := exchangeOpenAICodeForTokens(parentCtx, client, code, pkce.Verifier, redirectURI)
+	tokens, err := exchangeOpenAICodeForTokens(parentCtx, client, code, pkce.Verifier, callback.redirectURI)
 	if err != nil {
 		return err
 	}
@@ -1003,72 +940,134 @@ func buildOpenAIAuthorizeURL(pkce *openAIPKCECodes, state string, redirectURI st
 	return config.OpenAIOAuthAuthorizeURL + "?" + params.Encode()
 }
 
-func startOpenAICallbackServer(
-	expectedState string,
-	preferredPort int,
-	codeCh chan<- string,
-	errCh chan<- error,
-) (*http.Server, string, error) {
-	mux := http.NewServeMux()
-	listenAddr := openAIOAuthCallbackListenAddr(preferredPort)
-	server := &http.Server{Addr: listenAddr, Handler: mux}
-	mux.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
-		if oauthErr := r.URL.Query().Get("error"); oauthErr != "" {
-			errDescription := r.URL.Query().Get("error_description")
-			if errDescription == "" {
-				errDescription = oauthErr
-			}
-			select {
-			case errCh <- fmt.Errorf("OAuth login failed: %s", errDescription):
-			default:
-			}
-			http.Error(w, errDescription, http.StatusBadRequest)
+type openAICallbackResult struct {
+	code string
+	err  error
+}
+
+type openAICallbackServer struct {
+	server      *http.Server
+	redirectURI string
+	result      <-chan openAICallbackResult
+}
+
+func startOpenAICallbackServer(expectedState string, listener net.Listener) (*openAICallbackServer, error) {
+	actualPort, err := openAIOAuthListenerPort(listener.Addr())
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	result := make(chan openAICallbackResult, 1)
+	var once sync.Once
+	finish := func(r openAICallbackResult) bool {
+		accepted := false
+		once.Do(func() {
+			accepted = true
+			result <- r
+		})
+		return accepted
+	}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		response, ok := parseOpenAICallback(r, expectedState)
+		if !ok || !finish(response) {
+			http.Error(w, "Invalid authorization response.", http.StatusBadRequest)
 			return
 		}
-		if !constantTimeStringEqual(r.URL.Query().Get("state"), expectedState) {
-			select {
-			case errCh <- fmt.Errorf("OAuth state verification failed"):
-			default:
-			}
-			http.Error(w, "invalid state", http.StatusBadRequest)
+		if response.err != nil {
+			http.Error(w, response.err.Error(), http.StatusBadRequest)
 			return
-		}
-		code := r.URL.Query().Get("code")
-		if code == "" {
-			select {
-			case errCh <- fmt.Errorf("OAuth callback missing code"):
-			default:
-			}
-			http.Error(w, "missing code", http.StatusBadRequest)
-			return
-		}
-		select {
-		case codeCh <- code:
-		default:
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<!doctype html><html><body><h1>Login successful</h1><p>You can close this page and return to chord.</p></body></html>`))
 	})
-
-	listener, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return nil, "", fmt.Errorf("start OAuth callback server on %s: %w", listenAddr, err)
-	}
-	actualPort, err := openAIOAuthListenerPort(listener.Addr())
-	if err != nil {
-		_ = listener.Close()
-		return nil, "", err
-	}
-	redirectURI := openAIOAuthCallbackRedirectURI(actualPort)
 	go func() {
 		if serveErr := server.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
-			select {
-			case errCh <- fmt.Errorf("OAuth callback server error: %w", serveErr):
-			default:
-			}
+			finish(openAICallbackResult{err: fmt.Errorf("OAuth callback server error: %w", serveErr)})
 		}
 	}()
-	return server, redirectURI, nil
+	return &openAICallbackServer{server: server, redirectURI: openAIOAuthCallbackRedirectURI(actualPort), result: result}, nil
+}
+
+func parseOpenAICallback(r *http.Request, expectedState string) (openAICallbackResult, bool) {
+	if r.Method != http.MethodGet || r.URL.Path != "/auth/callback" {
+		return openAICallbackResult{}, false
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["state"]) != 1 || !constantTimeStringEqual(q.Get("state"), expectedState) {
+		return openAICallbackResult{}, false
+	}
+	codes, failures := q["code"], q["error"]
+	switch {
+	case len(codes) == 1 && len(failures) == 0 && strings.TrimSpace(codes[0]) != "":
+		return openAICallbackResult{code: codes[0]}, true
+	case len(failures) == 1 && len(codes) == 0 && strings.TrimSpace(failures[0]) != "":
+		if failures[0] == "access_denied" {
+			return openAICallbackResult{err: errors.New("OAuth login failed: access denied")}, true
+		}
+		return openAICallbackResult{err: errors.New("OAuth login failed")}, true
+	default:
+		return openAICallbackResult{}, false
+	}
+}
+
+func (c *openAICallbackServer) wait(ctx context.Context, out io.Writer, prompt *authBrowserPrompt, authURL string, openFn, copyFn func(string) error) (string, error) {
+	defer func() {
+		// Let the browser finish reading the response even if login was cancelled.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := c.server.Shutdown(shutdownCtx); err != nil {
+			_ = c.server.Close()
+		}
+	}()
+	var promptActions <-chan authBrowserPromptAction
+	if prompt != nil {
+		defer prompt.close()
+		promptActions = prompt.actions
+		fmt.Fprint(out, "Press Enter to open the URL in your default browser.\r\n")
+		fmt.Fprint(out, "Press y or Space to copy the URL to the clipboard.\r\n")
+		fmt.Fprint(out, "Or open the URL manually in another browser or an incognito window.\r\n")
+		fmt.Fprint(out, "Press Ctrl+C to cancel.\r\n\r\n")
+	}
+	fmt.Fprintf(out, "Waiting for browser callback at %s ...\n", c.redirectURI)
+
+	timer := time.NewTimer(openAIOAuthTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case result := <-c.result:
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return result.code, result.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return "", fmt.Errorf("timed out waiting for OAuth callback (%s)", openAIOAuthTimeout)
+		case action, ok := <-promptActions:
+			if !ok {
+				promptActions = nil
+				continue
+			}
+			switch action {
+			case authBrowserPromptActionOpen:
+				if err := openFn(authURL); err != nil {
+					fmt.Fprintf(out, "Could not open the browser automatically. Open the URL above manually: %v\r\n", err)
+					continue
+				}
+				fmt.Fprint(out, "Opened the URL in your default browser.\r\n")
+			case authBrowserPromptActionCopy:
+				if err := copyFn(authURL); err != nil {
+					fmt.Fprintf(out, "Could not copy the URL to the clipboard. Copy it manually: %v\r\n", err)
+					continue
+				}
+				fmt.Fprint(out, "Copied the URL to the clipboard.\r\n")
+			case authBrowserPromptActionCancel:
+				return "", context.Canceled
+			}
+		}
+	}
 }
 
 func openAIOAuthCallbackListenAddr(port int) string {

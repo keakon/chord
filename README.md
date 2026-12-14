@@ -92,7 +92,7 @@ cd my-project
 chord
 ```
 
-On the first run, a setup wizard asks for your model API URL, model name, and API key, or lets you sign in with Codex OAuth. See [supported accounts and APIs](./docs/model-choice.md#supported-accounts-and-apis) to check whether your keys or accounts work.
+On the first run, a setup wizard asks for your model API URL, model name, and API key, or lets you [sign in with Codex OAuth](./docs/cli.md#chord-auth-provider). See [supported accounts and APIs](./docs/model-choice.md#supported-accounts-and-apis) to check whether your keys or accounts work.
 
 ### 3. Send your first task
 

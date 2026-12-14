@@ -122,6 +122,8 @@ chord --worktree feat-auth --continue
 
 Sign in after the base configuration is in place. This command is for `preset: codex` OAuth providers and stores credentials under `~/.config/chord/auth.yaml`. Chord also keeps machine-managed shared OAuth runtime state in `~/.config/chord/auth.state.json` so quota/reset caching does not constantly rewrite `auth.yaml`. Without a provider name, Chord auto-selects the only configured codex provider, or prompts you to choose when multiple are configured. The first-run wizard can complete this same Codex OAuth sign-in flow during setup; `chord auth codex` remains the direct command when you want to sign in again later.
 
+If the browser shows `Invalid authorization response.` and the terminal is still waiting, open the URL from the current sign-in attempt. Chord waits up to five minutes for a valid response. Denying access in the browser or pressing Ctrl+C in the terminal ends the attempt.
+
 During normal model requests, OAuth responses such as HTTP 401/403 `token_invalidated`, revoked tokens, expired refresh tokens, or deactivated accounts are treated as permanent credential failures. Chord marks the matching OAuth runtime-state entry as expired, deactivated, or invalidated (using account/user metadata first, then refresh-token hash fallback), removes that credential from the selectable key pool, and refreshes the TUI `Keys` count. Retry entries in the error panel include the OAuth email/account and a masked `key=...` label that shows a short prefix and suffix of the credential for human-friendly identification. Use `chord auth` to sign the account in again, or `chord auth state clean` to remove unusable entries.
 
 ### Flags

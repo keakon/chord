@@ -92,7 +92,7 @@ cd my-project
 chord
 ```
 
-首次运行会进入向导：填写模型 API 地址、模型名称和 API key，或通过 Codex OAuth 登录。已有账号或 API 是否支持，见[账号与 API 支持](./docs/model-choice_CN.md#账号与-api-支持)。
+首次运行会进入向导，你可以填写模型 API 地址、模型名称和 API key，或[通过 Codex OAuth 登录](./docs/cli_CN.md#chord-auth-provider)。已有账号或 API 是否支持，见[账号与 API 支持](./docs/model-choice_CN.md#账号与-api-支持)。
 
 ### 3. 发送第一个任务
 
