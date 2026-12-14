@@ -31,7 +31,7 @@ Chord 原生主／子 Agent 通过 API key 或 Codex OAuth（`chord auth codex`�
 适合定位文件和调用方、固定规则的重命名、配置调整，以及按已确定接口补测试。
 
 1. GPT-6 Luna：结构化提取、机械执行和已确定计划的调度。
-2. DeepSeek V4.1 Flash 1017：仓库探索、重复读取和明确规格的代码工作。
+2. DeepSeek V4.1 Flash 1214：仓库探索、重复读取和明确规格的代码工作。
 3. Gemini 3.8 Flash：包含 PDF、图表或截图的资料任务优先考虑它。
 
 协调者使用这一档时，目标、依赖和验收应已确定。需要重新拆解需求、选择行为或解决设计分歧时，转交更强模型。根因分析和安全敏感判断不按机械任务处理。
@@ -96,7 +96,7 @@ Chord 自带 `builder` 和 `planner`。下面的角色来自可选的[团队方�
 
 同时有 API／Codex 接入和 Claude Code 使用资格时，让 Chord 原生主 Agent 负责协调，将实现或独立审查委派给 Claude Code。Sonnet 或 Opus 按任务档位选择，以 CLI 账号实际可用的模型为准。外部子 Agent 的模型和推理强度在 `backend.launch_args` 中用 `--model`、`--effort` 设置，不经过 Chord 模型池或回退机制。只有 Claude Code 使用资格，仍不能运行 Chord 主 Agent。
 
-按任务将探索模型替换为 DeepSeek V4.1 Flash 1017 或 Gemini 3.8 Flash。只使用其他渠道时，也按同样职责筛选，先让候选模型完成本项目的代表性任务，再决定是否承担协调或终审。
+按任务将探索模型替换为 DeepSeek V4.1 Flash 1214 或 Gemini 3.8 Flash。只使用其他渠道时，也按同样职责筛选，先让候选模型完成本项目的代表性任务，再决定是否承担协调或终审。
 
 模型池中的多个条目提供请求失败时的回退，不会按难度自动选模，也不会因为答案错误而自动升级。需要换档时，明确选择对应角色或模型池。不要把三个候选全部放入一个池，就把它当作任务路由器。
 
@@ -112,7 +112,7 @@ Chord 自带 `builder` 和 `planner`。下面的角色来自可选的[团队方�
 
 ## 资料与适用范围
 
-型号与接入能力以 [OpenAI 模型文档](https://developers.openai.com/api/docs/models)、[Anthropic 模型文档](https://platform.claude.com/docs/en/models/overview)、[Gemini 3.8 Flash 模型卡](https://deepmind.google/models/model-cards/gemini-3-8-flash/)和 [DeepSeek V4.1 Flash 1017 模型卡](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)为准。[Artificial Analysis](https://artificialanalysis.ai/models)可用于比较通用能力、速度和成本，其分数不直接代表 Chord 的协调成功率。
+型号与接入能力以 [OpenAI 模型文档](https://developers.openai.com/api/docs/models)、[Anthropic 模型文档](https://platform.claude.com/docs/en/models/overview)、[Gemini 3.8 Flash 模型卡](https://deepmind.google/models/model-cards/gemini-3-8-flash/)和 [DeepSeek V4.1 Flash 1214 模型卡](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)为准。[Artificial Analysis](https://artificialanalysis.ai/models)可用于比较通用能力、速度和成本，其分数不直接代表 Chord 的协调成功率。
 
 2026 年的公开经验支持按职责分配模型，但没有给出适用于所有任务的协调者门槛：
 
