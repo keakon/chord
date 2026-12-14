@@ -267,6 +267,29 @@ It can reclaim proven orphan work from managed build and test runs under the
 given root, including `build-fast`, `test-fast`, and `race-fast`; runs without
 cleanup proof remain untouched.
 
+Scratch written directly under the test temp directory by other producers
+(gopls, test binaries, or a shell that exported `TMPDIR`) is not runner-owned
+and is never touched by `--reclaim-work`. To inspect and optionally clear that
+kind of leftover, use the companion sweep:
+
+```bash
+bash scripts/sweep_test_tmpdir.sh                         # dry run
+bash scripts/sweep_test_tmpdir.sh --apply                 # remove selected entries
+bash scripts/sweep_test_tmpdir.sh --days 3 --apply /absolute/test-temp-root
+bash scripts/sweep_test_tmpdir.sh --patterns-file /path/to/globs --apply
+```
+
+Without a root it uses the directory selected by
+`scripts/test_tmpdir.sh --existing`; an explicit root must be absolute. The
+default selection is at least one day old and limited to a built-in set of
+known scratch patterns; `--patterns-file` replaces that set with one shell glob
+per line. Protected system and runner directories (`chord-test-runs`,
+`.fseventsd`, `.Trashes`), entries still open by a process, and logs whose gopls
+pid is alive are skipped. Each run prints the selection counts and a manifest
+path. Dry-run never deletes; `--apply` removes in small verified batches and
+stops on the first failure. Deleting scratch frees filesystem space, but the
+volume's backing memory is released only when the disk is ejected.
+
 The runner executable is built for the host and cached under
 `GOCACHE/chord-test-runner` before the test workspace is created.
 Each build ID has its own executable path, so concurrent worktrees keep using
@@ -353,11 +376,13 @@ do not use this supervisor; interruption can skip their test cleanup.
 
 The shared RAM disk stays mounted between runs. Automatic reclamation frees
 space used by managed work while leaving the shared disk mounted. Files outside
-the runner's managed directories are left alone; remove them only after
-confirming that their users have exited. To release the macOS disk's backing
-memory as well, stop all users of the disk and run
-`scripts/test_tmpdir.sh --destroy`; the next `make test-fast` creates it again. The ownership check verifies which disk the helper created,
-not whether other processes still need it.
+the runner's managed directories are left alone; remove only expired scratch
+with the sweep above after confirming its users have exited. Do not eject or
+destroy the shared volume just to reclaim space: other agents may still be
+using it. `scripts/test_tmpdir.sh --destroy` is reserved for a disk this helper
+created and only after every user has stopped; the ownership check verifies
+which disk the helper created, not whether other processes still need it. The
+next `make test-fast` creates the disk again.
 
 To create one yourself:
 
@@ -406,9 +431,10 @@ Run `scripts/test_tmpdir_ownership.sh` after changing the helper's ownership beh
 
 Keep `TMPDIR`, `TMP`, `TEMP`, and `GOTMPDIR` scoped to test commands. Exporting them for the
 shell that launches Chord also puts Chord's own temporary files and its
-subprocesses' files on the test disk. Managed targets set these variables for
-the command only; of the Makefile shortcuts, only `make test-fast` selects the
-memory-backed test tree.
+subprocesses' files on the test disk; `chord doctor config` warns when one of
+these variables is inherited and points at the test RAM disk. Managed targets
+set these variables for the command only; of the Makefile shortcuts, only
+`make test-fast` selects the memory-backed test tree.
 
 Any other test entry point can reuse the directory by prefixing the variable, for example:
 

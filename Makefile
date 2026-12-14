@@ -124,7 +124,7 @@ docs-examples-check:
 resource-scripts-check:
 	bash -n scripts/test_go_testflags.sh
 	bash scripts/test_go_testflags.sh
-	bash -n scripts/test_tmpdir.sh scripts/test_tmpdir_ownership.sh scripts/run_tests.sh scripts/test_run_tests_reclaim.sh
+	bash -n scripts/test_tmpdir.sh scripts/test_tmpdir_ownership.sh scripts/run_tests.sh scripts/test_run_tests_reclaim.sh scripts/sweep_test_tmpdir.sh scripts/test_sweep_test_tmpdir.sh
 	bash -n scripts/check_model_catalog_update.sh
 	bash -n scripts/test_model_catalog_check.sh
 	bash -n scripts/check_deadcode.sh scripts/test_check_deadcode.sh
@@ -132,6 +132,7 @@ resource-scripts-check:
 	bash -n scripts/install.sh scripts/test_install.sh
 	bash scripts/test_tmpdir_ownership.sh
 	bash scripts/test_run_tests_reclaim.sh
+	bash scripts/test_sweep_test_tmpdir.sh
 	bash scripts/test_model_catalog_check.sh
 	bash scripts/test_check_deadcode.sh
 	bash scripts/test_check_ci_race.sh

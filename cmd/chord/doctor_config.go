@@ -74,7 +74,9 @@ func newDoctorConfigCmd() *cobra.Command {
 		Long: `Check the global and project config.yaml files for unrecognized keys,
 wrongly typed values, malformed YAML, and invalid setting values, plus
 model pool references that do not resolve against the configured
-providers.
+providers. It also warns when an inherited TMPDIR, TMP, TEMP, or GOTMPDIR
+points at the memory-backed test scratch, because long-lived processes then
+share that filesystem with test runs.
 
 The running application ignores invalid optional values and reports them at
 startup. Structural errors block the action using the affected model or pool.
@@ -182,6 +184,9 @@ func runDoctorConfig(cmdCtx context.Context, opts doctorConfigOptions) error {
 		}
 	}
 	report.Warnings = append(report.Warnings, config.ResolvedAdvisories(rc)...)
+	if warning := doctorTempDirWarning(); warning != "" {
+		report.Warnings = append(report.Warnings, warning)
+	}
 
 	origin := modelcatalog.OriginInfo()
 	report.Catalog = doctorConfigCatalogReport{
