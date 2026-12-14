@@ -27,13 +27,13 @@ func normalizeMessagesForSummary(messages []message.Message) []message.Message {
 		pdfCount := 0
 		for _, part := range normalized[i].Parts {
 			switch part.Type {
-			case "text":
+			case message.ContentPartText:
 				if strings.TrimSpace(part.Text) != "" {
 					textParts = append(textParts, part.Text)
 				}
-			case "image":
+			case message.ContentPartImage:
 				imageCount++
-			case "pdf":
+			case message.ContentPartPDF:
 				pdfCount++
 			}
 		}
