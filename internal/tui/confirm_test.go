@@ -870,25 +870,28 @@ func TestHandleConfirmDoneForceDenyIgnoresDenyShortcut(t *testing.T) {
 	}
 }
 
-func TestCtrlCUsesConfirmEscapeSemantics(t *testing.T) {
-	t.Run("forced denial enters reason input", func(t *testing.T) {
+func TestCtrlCQuitsWithoutChangingConfirmState(t *testing.T) {
+	t.Run("forced denial", func(t *testing.T) {
 		m := NewModelWithSize(nil, 100, 30)
 		m.mode = ModeConfirm
 		m.confirm.request = &ConfirmRequest{ToolName: tools.NameDone, ArgsJSON: `{}`, ForceDenyReason: true}
 
 		_ = m.handleCtrlC()
 
-		if !m.confirm.denyingWithReason {
-			t.Fatal("Ctrl+C should enter the required denial-reason input")
+		if m.confirm.denyingWithReason || m.mode != ModeConfirm || m.confirm.request == nil {
+			t.Fatal("first Ctrl+C changed the forced-denial dialog")
 		}
 		select {
 		case result := <-m.confirmResultCh:
-			t.Fatalf("Ctrl+C bypassed the required denial reason: %#v", result)
+			t.Fatalf("Ctrl+C resolved the confirmation: %#v", result)
 		default:
+		}
+		if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(m.handleCtrlC())); !ok || !m.quitting {
+			t.Fatal("second Ctrl+C did not quit from forced-denial dialog")
 		}
 	})
 
-	t.Run("argument editing returns to confirmation", func(t *testing.T) {
+	t.Run("argument editing", func(t *testing.T) {
 		m := NewModelWithSize(nil, 100, 30)
 		m.mode = ModeConfirm
 		m.confirm.request = &ConfirmRequest{ToolName: "shell", ArgsJSON: `{}`}
@@ -897,16 +900,16 @@ func TestCtrlCUsesConfirmEscapeSemantics(t *testing.T) {
 
 		_ = m.handleCtrlC()
 
-		if m.confirm.editing {
-			t.Fatal("Ctrl+C should leave argument editing like Escape")
-		}
-		if m.mode != ModeConfirm || m.confirm.request == nil {
-			t.Fatal("Ctrl+C should return to the confirmation instead of denying it")
+		if !m.confirm.editing || m.mode != ModeConfirm || m.confirm.request == nil {
+			t.Fatal("first Ctrl+C changed argument editing or the confirmation")
 		}
 		select {
 		case result := <-m.confirmResultCh:
-			t.Fatalf("Ctrl+C unexpectedly resolved the confirmation: %#v", result)
+			t.Fatalf("Ctrl+C resolved the confirmation: %#v", result)
 		default:
+		}
+		if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(m.handleCtrlC())); !ok || !m.quitting {
+			t.Fatal("second Ctrl+C did not quit while editing arguments")
 		}
 	})
 }

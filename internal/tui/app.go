@@ -300,6 +300,8 @@ type Model struct {
 	questionGeneration  uint64
 	questionRecords     map[string]agent.QuestionSnapshot
 	questionShown       map[string]bool
+	questionSubmissions map[string]questionSubmission
+	questionDrafts      map[string]questionSubmission
 	questionWaiting     map[string]bool
 	questionWaitBinding string
 
@@ -904,6 +906,14 @@ type applyResizeMsg struct{ version int }
 
 // Update is the central message dispatcher.
 func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
+	if key, ok := msg.(tea.KeyMsg); ok {
+		if isCtrlC(key) {
+			return m, m.handleCtrlC()
+		}
+		if m.quit.by == "ctrl+c" {
+			m.clearPendingQuit()
+		}
+	}
 	defer func() {
 		if m.compactionHistoryActive() {
 			m.input.Suspend()

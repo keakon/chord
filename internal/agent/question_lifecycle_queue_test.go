@@ -72,6 +72,113 @@ func TestQuestionSessionSwitchCompletesAfterPersistencePressure(t *testing.T) {
 	}
 }
 
+func TestTUISubmissionUsesReservedEventCapacity(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.eventOverflowLimit = 0
+	for len(a.eventCh) < cap(a.eventCh) {
+		a.eventCh <- Event{}
+	}
+	for i := range tools.MaxPendingQuestions {
+		op := QuestionOperation{
+			Operation:   QuestionOpAnswer,
+			OperationID: fmt.Sprintf("answer-%d", i),
+			QuestionID:  "question",
+			Answers:     []string{"yes"},
+		}
+		if err := a.SubmitQuestionOperation(op); err != nil {
+			t.Fatalf("submission %d failed under event queue pressure: %v", i, err)
+		}
+	}
+	if got := len(a.deferredEvents); got != tools.MaxPendingQuestions {
+		t.Fatalf("reserved question event count = %d, want %d", got, tools.MaxPendingQuestions)
+	}
+	if err := a.SubmitQuestionOperation(QuestionOperation{
+		Operation: QuestionOpAnswer, OperationID: "over-capacity", QuestionID: "question", Answers: []string{"yes"},
+	}); err == nil {
+		t.Fatal("admitted more pending TUI decisions than the bounded reserve")
+	}
+	if _, _, ok := reliableOutputEventLog(QuestionOperationResultEvent{}); !ok {
+		t.Fatal("question operation results must use reliable TUI delivery")
+	}
+}
+
+func TestPendingQuestionCommitDefersNextModelRequest(t *testing.T) {
+	t.Parallel()
+	a := newQuestionTestAgent(t)
+	defer func() { a.questions.active = nil }()
+	pending := deliveryRequest{turnID: a.turn.ID, turnEpoch: a.turn.Epoch, source: "test"}
+	a.questions.active = &questionCommit{}
+	if !a.prepareInputDeliveryRequest(pending) || a.delivery.request == nil || *a.delivery.request != pending {
+		t.Fatal("next request was not held behind the active question commit")
+	}
+	a.resumeDeliveryRequest()
+	if a.delivery.request == nil {
+		t.Fatal("active question commit released the next request")
+	}
+	a.questions.active = nil
+	a.questions.failed = true
+	a.resumeDeliveryRequest()
+	if a.delivery.request == nil {
+		t.Fatal("failed question commit released a request with stale context")
+	}
+	a.questions.failed = false
+	a.turn.Epoch++
+	a.resumeDeliveryRequest()
+	if a.delivery.request != nil {
+		t.Fatal("settled question commit did not resume request admission")
+	}
+}
+
+func TestQuestionCommitRetriesPersistenceAdmissionPressure(t *testing.T) {
+	t.Parallel()
+	a := newQuestionTestAgent(t)
+	id := createTestQuestions(t, a, questionItems("Choice"), false).Result.QuestionIDs[0]
+	original := a.persist
+	blocked := newPersistencePump(1)
+	blocked.ch <- persistEntry{}
+	a.persist = blocked
+	defer func() { a.persist = original }()
+
+	c := &questionCommand{
+		owner:       identity.MainAgentID,
+		ctx:         context.Background(),
+		uiAdmission: true,
+		operation:   QuestionOperation{Operation: QuestionOpAnswer, OperationID: "queued-answer", QuestionID: id, Answers: []string{"yes"}},
+		reply:       make(chan QuestionReceipt, 1),
+	}
+	a.handleQuestionCommand(c)
+	if a.questions.active == nil {
+		t.Fatal("answer did not remain active while persistence admission was full")
+	}
+	select {
+	case receipt := <-c.reply:
+		t.Fatalf("answer returned before persistence retried: %+v", receipt)
+	default:
+	}
+	<-blocked.ch
+	a.persist = original
+
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case receipt := <-c.reply:
+			if !receipt.Accepted || receipt.Error != "" {
+				t.Fatalf("answer receipt = %+v", receipt)
+			}
+			return
+		case evt := <-a.eventCh:
+			switch evt.Type {
+			case EventQuestionCommitRetry:
+				a.retryQuestionCommit(evt.Payload.(*questionCommit))
+			case EventQuestionCommitted:
+				a.handleQuestionCommitted(evt.Payload.(*questionCommit))
+			}
+		case <-timeout:
+			t.Fatal("answer did not complete after persistence admission recovered")
+		}
+	}
+}
+
 func TestQuestionSessionSwitchCompletesWithFullOperationQueue(t *testing.T) {
 	t.Parallel()
 	a := newQuestionTestAgent(t)

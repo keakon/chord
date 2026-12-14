@@ -66,6 +66,9 @@ type PromptResolver interface {
 	// ResolveConfirm sends the user's confirmation response back to the pending
 	// confirm flow.
 	ResolveConfirm(action, finalArgsJSON, editSummary, denyReason, requestID string)
+	// SubmitQuestionOperation queues a local TUI decision without waiting for
+	// its durable receipt. The result is published as a QuestionOperationResultEvent.
+	SubmitQuestionOperation(QuestionOperation) error
 	ApplyQuestionOperation(context.Context, QuestionOperation) (QuestionReceipt, error)
 }
 

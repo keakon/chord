@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	tea "github.com/keakon/bubbletea/v2"
@@ -13,18 +15,14 @@ import (
 func (m *Model) handleQuestionKey(msg tea.KeyMsg) tea.Cmd {
 	cmd := m.handleQuestionKeyInput(msg)
 	var interact tea.Cmd
-	// Selection keys can submit directly. Every key that closes the dialog
-	// sets submitting before it gets here, so the keys that find submitting
-	// unset are exactly the ones that leave the dialog open — only those send
-	// an interaction operation, avoiding concurrent state commits.
-	if !m.question.submitting {
+	if m.question.request != nil && !m.question.interacting {
 		interact = m.beginQuestionInteraction()
 	}
 	return tea.Batch(interact, cmd)
 }
 
 func (m *Model) handleQuestionKeyInput(msg tea.KeyMsg) tea.Cmd {
-	if m.question.request == nil || m.question.submitting {
+	if m.question.request == nil {
 		return nil
 	}
 	if msg.String() == "esc" {
@@ -199,16 +197,37 @@ func (m *Model) submitCurrentQuestion(q tools.QuestionItem) tea.Cmd {
 	return m.resolveQuestion(selected)
 }
 
-// submitQuestionOperation guards against a missing or already-submitting
-// question, derives the operation ID from the current question, and dispatches
-// the operation. Callers supply only the operation and its payload.
+// submitQuestionOperation queues a local question decision and releases the
+// modal as soon as the agent accepts it into the ordered event stream.
 func (m *Model) submitQuestionOperation(op agent.QuestionOperation) tea.Cmd {
-	if m.question.request == nil || m.question.submitting {
+	if m.question.request == nil {
 		return nil
 	}
+	if m.agent == nil {
+		return m.enqueueToast("Question: agent is unavailable", "warn")
+	}
 	op.OperationID = questionOperationID(m.question.requestID, op.Operation)
-	m.question.submitting = true
-	return m.questionOperation(op)
+	request := *m.question.request
+	request.Item.Options = slices.Clone(request.Item.Options)
+	selected := make(map[int]bool, len(m.question.selected))
+	maps.Copy(selected, m.question.selected)
+	submission := questionSubmission{
+		request:      request,
+		requestID:    m.question.requestID,
+		prevMode:     m.question.prevMode,
+		custom:       m.question.custom,
+		selected:     selected,
+		text:         m.question.input.Value(),
+		sessionEpoch: m.sessionTranscriptEpoch,
+	}
+	if err := m.agent.SubmitQuestionOperation(op); err != nil {
+		return m.enqueueToast("Question: "+err.Error(), "warn")
+	}
+	if m.questionSubmissions == nil {
+		m.questionSubmissions = make(map[string]questionSubmission)
+	}
+	m.questionSubmissions[op.OperationID] = submission
+	return m.handleQuestionResolved(m.question.requestID)
 }
 
 // cancelQuestion withdraws the question's requirement. A question can only be

@@ -55,7 +55,7 @@ func (m *Model) handleInputHistoryKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	s := &m.inputHistory
 	switch msg.String() {
-	case "esc", "ctrl+c":
+	case "esc":
 		m.closeInputHistory()
 		return nil
 	case "enter":

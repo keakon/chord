@@ -122,17 +122,19 @@ type MainAgent struct {
 	// Internal event bus. Goroutines that perform async work (LLM calls,
 	// tool execution) send results here; the single-threaded Run loop
 	// processes them in order.
-	eventCh            chan Event
-	eventWakeCh        chan struct{}
-	eventSpaceCh       chan struct{}
-	eventMu            sync.Mutex
-	deferredEvents     []Event
-	loopEvents         []Event
-	eventOverflowPeak  atomic.Uint64
-	eventCoalesced     atomic.Uint64
-	eventBackpressure  atomic.Uint64
-	eventOverflowLimit int
-	loopEventLimit     int
+	eventCh                  chan Event
+	eventWakeCh              chan struct{}
+	eventSpaceCh             chan struct{}
+	eventMu                  sync.Mutex
+	deferredEvents           []Event
+	loopEvents               []Event
+	eventOverflowPeak        atomic.Uint64
+	eventCoalesced           atomic.Uint64
+	eventBackpressure        atomic.Uint64
+	eventOverflowLimit       int
+	loopEventLimit           int
+	questionAdmissionPending int
+	questionAdmissionIDs     map[string]struct{}
 
 	// pendingUserMessages holds user-facing context additions received while the
 	// agent is busy (turn != nil). User-authored input must not be silently

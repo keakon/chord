@@ -29,20 +29,29 @@ func TestTakeoverExistingQuestionCanStillBeAnswered(t *testing.T) {
 	}
 }
 
-func TestTakeoverQuestionCancelKeysStayBlocked(t *testing.T) {
-	for _, key := range []tea.Key{{Code: tea.KeyEscape}, {Code: 'c', Mod: tea.ModCtrl}} {
-		backend := &questionResolverAgent{accepted: true}
-		m := NewModelWithSize(backend, 100, 30)
-		m.mode = ModeQuestion
-		m.question = questionState{
-			request:   &QuestionRequest{Item: tools.QuestionItem{Header: "Choice", Question: "Choose a value"}},
-			requestID: "question-1", input: newQuestionTextarea(100),
-		}
-		m.takeover.sourceFrozen = true
-		m.handleKeyMsg(tea.KeyPressMsg(key))
-		if m.question.submitting || m.mode != ModeQuestion || m.question.request == nil {
-			t.Fatalf("%s cancelled the question during transfer", tea.KeyPressMsg(key).String())
-		}
+func TestTakeoverQuestionEscapeStaysBlockedAndCtrlCQuits(t *testing.T) {
+	backend := &questionResolverAgent{accepted: true}
+	m := NewModelWithSize(backend, 100, 30)
+	m.mode = ModeQuestion
+	m.question = questionState{
+		request:   &QuestionRequest{Item: tools.QuestionItem{Header: "Choice", Question: "Choose a value"}},
+		requestID: "question-1", input: newQuestionTextarea(100),
+	}
+	m.takeover.sourceFrozen = true
+	m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	if m.mode != ModeQuestion || m.question.request == nil || m.quit.by != "" {
+		t.Fatal("Escape cancelled the question during transfer")
+	}
+	m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	if m.mode != ModeQuestion || m.question.request == nil || m.quit.by != "ctrl+c" {
+		t.Fatal("first Ctrl+C changed the dialog instead of starting quit confirmation")
+	}
+	cmd := m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok {
+		t.Fatal("second Ctrl+C did not quit during transfer")
+	}
+	if len(backend.calls) != 0 {
+		t.Fatalf("Ctrl+C submitted a question operation: %+v", backend.calls)
 	}
 }
 

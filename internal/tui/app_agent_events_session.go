@@ -177,6 +177,9 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 	case agent.QuestionStateEvent:
 		effects.addFollowup(m.handleQuestionState(evt.Question))
 		return true, effects
+	case agent.QuestionOperationResultEvent:
+		effects.addFollowup(m.handleQuestionOperationResult(evt))
+		return true, effects
 	default:
 		return false, effects
 	}

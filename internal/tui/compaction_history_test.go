@@ -165,18 +165,26 @@ func TestCompactionHistoryKeysNeverReachTheLiveSession(t *testing.T) {
 	}
 }
 
-func TestCompactionHistoryCtrlCLeavesTheLayerOnly(t *testing.T) {
+func TestCompactionHistoryCtrlCQuitsWithoutChangingTheLayer(t *testing.T) {
 	m, _ := newCompactionHistoryIsolationModel(t)
 	m.mode = ModeInsert
 	m.openCompactionHistory()
 
-	m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: 3}))
+	key := tea.KeyPressMsg(tea.Key{Code: 3})
+	m.Update(key)
 
-	if m.compactionHistory.active {
-		t.Fatal("Ctrl+C must leave the history layer")
+	if !m.compactionHistory.active || m.quit.by != "ctrl+c" {
+		t.Fatal("first Ctrl+C must start quit confirmation without leaving history")
 	}
 	if m.mode != ModeInsert {
 		t.Fatalf("live mode = %v, want ModeInsert", m.mode)
+	}
+	_, cmd := m.Update(key)
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok || !m.quitting {
+		t.Fatal("second Ctrl+C did not quit from history")
+	}
+	if !m.compactionHistory.active {
+		t.Fatal("quitting changed the history state")
 	}
 }
 
@@ -210,9 +218,14 @@ func TestCompactionHistorySearchKeysBelongToTheQuery(t *testing.T) {
 		t.Fatal("the first Esc must not leave the history layer")
 	}
 
-	m.handleCompactionHistoryKey(tea.KeyPressMsg(tea.Key{Code: 3}))
-	if m.compactionHistory.active {
-		t.Fatal("Ctrl+C must leave the whole history layer from the search state")
+	key := tea.KeyPressMsg(tea.Key{Code: 3})
+	m.Update(key)
+	if !m.compactionHistory.active || m.compactionHistory.searching || m.quit.by != "ctrl+c" {
+		t.Fatal("first Ctrl+C changed the history search instead of starting quit confirmation")
+	}
+	_, cmd := m.Update(key)
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok || !m.quitting {
+		t.Fatal("second Ctrl+C did not quit from history search")
 	}
 }
 

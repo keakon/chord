@@ -24,6 +24,7 @@ type questionResolverAgent struct {
 	// response that loses its race with the deadline comes back as no_response.
 	terminal string
 	calls    []questionResolveCall
+	results  []agent.QuestionOperationResultEvent
 	// interactCalls counts accepted QuestionOpInteract operations, which the
 	// calls slice deliberately skips.
 	interactCalls int
@@ -50,7 +51,10 @@ func (a *questionResolverAgent) ApplyQuestionOperation(_ context.Context, op age
 		return agent.QuestionReceipt{Accepted: true}, nil
 	}
 	a.calls = append(a.calls, questionResolveCall{answers: op.Answers, reason: reason, requestID: op.QuestionID, op: op.Operation, userText: op.UserText})
-	receipt := agent.QuestionReceipt{Accepted: a.accepted, Status: reason, Error: "response was not accepted"}
+	receipt := agent.QuestionReceipt{Accepted: a.accepted, Status: reason}
+	if !a.accepted {
+		receipt.Error = "response was not accepted"
+	}
 	if a.terminal != "" {
 		receipt.Accepted = false
 		receipt.Status = a.terminal
@@ -58,17 +62,30 @@ func (a *questionResolverAgent) ApplyQuestionOperation(_ context.Context, op age
 	}
 	return receipt, nil
 }
-func runQuestionCmd(m *Model, cmd tea.Cmd) {
-	if cmd == nil {
-		return
+func (a *questionResolverAgent) SubmitQuestionOperation(op agent.QuestionOperation) error {
+	receipt, err := a.ApplyQuestionOperation(context.Background(), op)
+	if err != nil {
+		return err
 	}
-	switch msg := cmd().(type) {
-	case questionOperationMsg:
-		m.handleQuestionOperation(msg)
-	case tea.BatchMsg:
-		for _, c := range msg {
-			runQuestionCmd(m, c)
+	a.results = append(a.results, agent.QuestionOperationResultEvent{OperationID: op.OperationID, Receipt: receipt})
+	return nil
+}
+func runQuestionCmd(m *Model, cmd tea.Cmd) {
+	if cmd != nil {
+		switch msg := cmd().(type) {
+		case questionOperationMsg:
+			m.handleQuestionOperation(msg)
+		case tea.BatchMsg:
+			for _, c := range msg {
+				runQuestionCmd(m, c)
+			}
 		}
+	}
+	if backend, ok := m.agent.(*questionResolverAgent); ok {
+		for _, result := range backend.results {
+			m.handleAgentEvent(agentEventMsg{event: result})
+		}
+		backend.results = nil
 	}
 }
 

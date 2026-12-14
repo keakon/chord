@@ -15,6 +15,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Breaking Changes
 
+- `Ctrl+C` now starts quit confirmation in every TUI mode; press it twice within two seconds to exit. Use `Esc` for dialog actions and history navigation.
 - The `waiting_main` SubAgent state and `orchestration.waiting_main_*` settings are renamed to `waiting_owner` and `orchestration.waiting_owner_*`. A delegated task waits for its direct owner, which may itself be a SubAgent rather than main; update scripts and configuration that match the old state name or keys.
 - `present` no longer blocks `.chord/` files by default. They follow the same path rules as other files, so a matching wildcard allow can now permit delivery. Add a `present` deny rule for `.chord/**` after broader allows to keep that directory blocked.
 - The default role-switch key changes from `Alt+R` to `Tab`. In Insert mode, slash-command completion and an open `@`-mention picker take precedence; Tab closes the mention picker when it has no candidates. Set `keymap.switch_role: ["alt+r"]` to keep the previous binding.
@@ -83,6 +84,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Submitting an answer to a nonblocking question now closes the dialog as soon as the agent queues it. The decision reaches the next model request after it is durably recorded, and persistence failures remain visible.
 - In long sessions, pressing `gg` to return to the first message now loads its image previews without a click.
 - Model-pool retries now try sibling models on the same provider after a model times out before visible output. Each retry round starts with the next retryable candidate instead of returning to the pool head.
 - `on_wait_question` hooks run again when an agent starts waiting for answers to its questions. The hook data lists each pending question's `question_id`, `header`, `question`, option labels, and `multiple`.

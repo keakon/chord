@@ -5,10 +5,6 @@ import tea "github.com/keakon/bubbletea/v2"
 // Transfer admission blocks new work, not answers or an explicit user stop.
 // Keep these routes separate from composer and configuration shortcuts.
 func (m *Model) handleTakeoverKey(msg tea.KeyMsg) tea.Cmd {
-	// Inside a question Ctrl+C acts as Esc, so it shares the cancel gate below.
-	if isCtrlC(msg) && m.mode != ModeQuestion {
-		return m.handleCtrlC()
-	}
 	if isSuperC(msg) {
 		return m.handleSuperCopy()
 	}

@@ -53,11 +53,11 @@ Common keys:
 - `Ctrl+E`: open the error panel (view the errors recorded so far)
 - `Ctrl+G`: export a diagnostics bundle with runtime logs and a Go heap profile; see [diagnostic export](./troubleshooting.md#exporting-memory-and-runtime-diagnostics)
 - `q`: press twice to quit
-- `Ctrl+C`: press twice to quit
+- `Ctrl+C`: press twice within ~2s to quit from any TUI mode
 
 ### Answering questions
 
-Questions open automatically. If another dialog is active, they wait in a shared queue with permission confirmations, completion approvals, and Handoff decisions. Blocking decisions take priority, followed by completion approvals and nonblocking questions; requests at the same priority keep their arrival order. The current dialog stays open while you read or edit it. Nonblocking questions let the agent continue independent work while the answer dialog is open. The dialog keeps your input while it stays open, including when a submission fails.
+Questions open automatically. If another dialog is active, they wait in a shared queue with permission confirmations, completion approvals, and Handoff decisions. Blocking decisions take priority, followed by completion approvals and nonblocking questions; requests at the same priority keep their arrival order. The current dialog stays open while you read or edit it. Nonblocking questions let the agent continue independent work while the answer dialog is open. Submitting a decision closes the dialog as soon as the agent accepts it into its ordered queue. The agent includes it in the next model request after the durable commit; a persistence failure is reported instead of presenting the answer as saved.
 
 Asynchronous answers, answer revisions, and system decisions appear as decision cards in the conversation. These cards stay fully visible without a collapse control, with the question, selected answers, and option descriptions on separate lines. Multiple selections are shown individually, custom answers retain line breaks, and defaults adopted by the system are clearly labeled. Question tool cards show readable receipts such as “Questions sent; awaiting answers.”; this receipt confirms that the questions were sent, not that you answered or authorized an action.
 
@@ -179,7 +179,7 @@ Only `y` confirms. `n` and `esc` cancel, and `Enter` is not bound. After you con
 
 Stopping a job yourself does not raise a toast. When the job ends, its owner still receives the result, stating plainly that you stopped it; a job that had outlived the turn that started it arrives as a JOB RESULT card.
 
-`Esc`, `Ctrl+X`, and `Ctrl+C` do not stop a background job, including one still running inside the current turn: a long command that outran the foreground budget has already become a job. Confirming the stop dialog (reached by clicking `x`, or with `ctrl+j` then `j` / `k` and `Enter`) is the only way to stop one. Jobs do not outlive Chord itself: quitting or switching sessions terminates all of them.
+`Esc` and `Ctrl+X` do not stop a background job, including one still running inside the current turn: a long command that outran the foreground budget has already become a job. `Ctrl+C` quits Chord after two presses within about two seconds, but does not stop one job individually. Confirming the stop dialog (reached by clicking `x`, or with `ctrl+j` then `j` / `k` and `Enter`) is the only way to stop one. Jobs do not outlive Chord itself: quitting or switching sessions terminates all of them.
 
 Cancelling a turn does not mute the jobs it left behind either. When one finishes later, its result still arrives and opens a new turn — Chord wakes the main agent for every delivery rather than dropping a result nobody asked for — so a cancelled turn can be followed by a short result turn per job that completes. Stop those jobs, or quit Chord, if you want the session to stay quiet.
 
@@ -450,7 +450,7 @@ Every dialog is hidden while the browser is open, including ones that were alrea
 Keys inside the browser:
 
 - `Esc` or `q`: leave the browser
-- `Ctrl+C`: leave the browser (it does not quit chord)
+- `Ctrl+C`: press twice within ~2s to quit; use `Esc` to leave the browser
 - `Alt+←` / `Alt+→`: switch to an earlier / later snapshot; moving forward from the newest snapshot returns to the live session
 - `←` / `→` (or `h` / `l`): the same navigation within the browser
 - `↑` / `↓` (or `k` / `j`): focus the previous / next message card
@@ -683,7 +683,7 @@ Unused image byte and transport caches are released after about 30–45 seconds;
 - `yy` copies the focused message card body only, without the `User:`, `Assistant:` or `Thinking:` labels the card itself never shows; tool cards are copied as Markdown with `# Tool call`, `## Arguments`, `## Result`, and `## Diff` sections (`edit` cards use `## old_string` / `## new_string` for the replaced text instead, plus `## replace_all` only when it is enabled). Done rejection reasons are copied in a separate `## Rejection reason` section.
 - `2yy`, `3yy` and other multi-card copies keep each card's label and join them with `---`, so a range pastes as one transcript fragment.
 - `Cmd+C`: copy the current transcript or composer selection in macOS terminals that forward the key to Chord; when a confirmation dialog input is focused, copies that input instead
-- `Ctrl+C`: press twice to quit; in a dialog it acts like `Esc` and is not used for transcript copy
+- `Ctrl+C`: press twice within ~2s to quit from any TUI mode; use `Esc` for dialog actions. It is not used for transcript copy.
 
 ## Headless
 
@@ -708,7 +708,7 @@ When a model name or gateway behaves differently from the inference, override it
 
 ## Search saved inputs
 
-In Insert mode, press **Ctrl+R** or run `/history` to search inputs submitted in the TUI, including inputs waiting in the send queue. Search defaults to prompts from the current project. Use Tab to focus the project/type filters and Space or arrow keys to switch to all projects or all input types. Up/Down and PageUp/PageDown select results; Ctrl+R selects the next result. Enter replaces the draft without sending it. Esc or Ctrl+C closes the search and preserves your draft. Ctrl+U clears the query; Ctrl+PageUp/PageDown scrolls the preview. Mouse clicks select results and mouse wheels scroll the list or preview.
+In Insert mode, press **Ctrl+R** or run `/history` to search inputs submitted in the TUI, including inputs waiting in the send queue. Search defaults to prompts from the current project. Use Tab to focus the project/type filters and Space or arrow keys to switch to all projects or all input types. Up/Down and PageUp/PageDown select results; Ctrl+R selects the next result. Enter replaces the draft without sending it. Esc closes the search and preserves your draft. Ctrl+C follows the global quit behavior. Ctrl+U clears the query; Ctrl+PageUp/PageDown scrolls the preview. Mouse clicks select results and mouse wheels scroll the list or preview.
 
 History keeps the original text and folded pastes, before file references are expanded. Shell inputs restore shell mode. Restoring clears current attachments, and attachments from history must be added again; one Undo restores the previous draft and its attachments. Restoring while editing a queued input preserves that queue item's identity. The up/down composer history remains limited to the current process.
 

@@ -137,6 +137,7 @@ type questionCommand struct {
 	onReply                  func(QuestionReceipt)
 	ctx                      context.Context
 	snapshotQuery            QuestionSnapshotQuery
+	uiAdmission              bool
 }
 
 type questionWait struct {
@@ -265,6 +266,63 @@ func (a *MainAgent) ApplyQuestionOperation(ctx context.Context, op QuestionOpera
 	}
 	return a.requestQuestion(ctx, &questionCommand{operation: op, ctx: ctx, reply: make(chan QuestionReceipt, 1)})
 }
+
+// SubmitQuestionOperation admits a local TUI decision in the agent's ordered
+// event stream. Its durable outcome is reported asynchronously.
+func (a *MainAgent) SubmitQuestionOperation(op QuestionOperation) error {
+	if op.OperationID == "" {
+		return fmt.Errorf("operation_id is required")
+	}
+	switch op.Operation {
+	case QuestionOpAnswer, QuestionOpWithdraw:
+	default:
+		return fmt.Errorf("invalid question operation")
+	}
+	select {
+	case <-a.stoppingCh:
+		return ErrAgentShutdown
+	default:
+	}
+
+	c := &questionCommand{operation: op, ctx: context.Background(), uiAdmission: true}
+	c.onReply = func(receipt QuestionReceipt) {
+		a.eventMu.Lock()
+		delete(a.questionAdmissionIDs, op.OperationID)
+		a.questionAdmissionPending--
+		a.eventMu.Unlock()
+		a.emitToTUI(QuestionOperationResultEvent{OperationID: op.OperationID, Receipt: receipt})
+	}
+
+	a.eventMu.Lock()
+	defer a.eventMu.Unlock()
+	select {
+	case <-a.stoppingCh:
+		return ErrAgentShutdown
+	default:
+	}
+	if _, exists := a.questionAdmissionIDs[op.OperationID]; exists {
+		return nil
+	}
+	if a.questionAdmissionPending >= tools.MaxPendingQuestions {
+		return fmt.Errorf("question operation queue is busy")
+	}
+	if a.questionAdmissionIDs == nil {
+		a.questionAdmissionIDs = make(map[string]struct{})
+	}
+	a.questionAdmissionIDs[op.OperationID] = struct{}{}
+	a.questionAdmissionPending++
+	evt := Event{Type: EventQuestionCommand, Payload: c}
+	if !a.trySendEventLocked(evt) {
+		// A local answer has a small reserve beyond ordinary producer
+		// backpressure. Its outstanding count is bounded by pending questions.
+		evt = a.sequenceEvent(evt)
+		a.deferredEvents = append(a.deferredEvents, evt)
+		a.updateEventOverflowPeakLocked()
+		a.wakeDeferredEvents()
+	}
+	return nil
+}
+
 func (a *MainAgent) QuestionSnapshots(ctx context.Context, query QuestionSnapshotQuery) (QuestionReceipt, error) {
 	return a.requestQuestion(ctx, &questionCommand{operation: QuestionOperation{Operation: questionOpSnapshot}, snapshotQuery: query, ctx: ctx, reply: make(chan QuestionReceipt, 1)})
 }
@@ -315,7 +373,11 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 	if r.active != nil {
 		// Internal pause barriers retain a queue slot even under user-operation
 		// pressure. They must settle before a deferred session switch can run.
-		if len(r.queue) >= maxQuestionOperations && c.operation.Operation != questionOpPause {
+		queueLimit := maxQuestionOperations
+		if c.uiAdmission {
+			queueLimit += tools.MaxPendingQuestions
+		}
+		if len(r.queue) >= queueLimit && c.operation.Operation != questionOpPause {
 			questionReply(c, QuestionReceipt{Error: "question operations are busy"})
 			return
 		}
@@ -363,15 +425,12 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 	commit := &questionCommit{command: c, fact: fact, msg: msg, receipt: receipt, manager: manager}
 	r.active = commit
 	if !a.tryEnqueueQuestionCommit(commit) {
-		if c.operation.Operation != questionOpPause {
-			r.active = nil
-			questionReply(c, QuestionReceipt{Error: "question persistence queue is busy"})
+		if c.uiAdmission || c.operation.Operation == questionOpPause {
+			a.scheduleQuestionCommitRetry(commit)
 			return
 		}
-		// A session switch deferred its questions behind this pause: failing it
-		// would strand switching and reject every later question operation, so
-		// keep the command active and retry once the pump drains.
-		a.scheduleQuestionCommitRetry(commit)
+		r.active = nil
+		questionReply(c, QuestionReceipt{Error: "question persistence queue is busy"})
 	}
 }
 
@@ -860,6 +919,9 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 		r.switchEvent = nil
 		a.dispatch(evt)
 	}
+	if r.active == nil && !r.failed && a.delivery.request != nil {
+		a.resumeDeliveryRequest()
+	}
 }
 
 func (r *questionRuntime) recordQuestion(q QuestionSnapshot) {
@@ -1055,6 +1117,15 @@ type QuestionTranscriptEvent struct {
 }
 
 func (QuestionTranscriptEvent) agentEvent() {}
+
+// QuestionOperationResultEvent reports the durable result of a local TUI
+// decision after its immediate queue admission.
+type QuestionOperationResultEvent struct {
+	OperationID string
+	Receipt     QuestionReceipt
+}
+
+func (QuestionOperationResultEvent) agentEvent() {}
 
 func (QuestionStateEvent) agentEvent() {}
 

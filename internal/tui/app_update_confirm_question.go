@@ -113,6 +113,10 @@ func (m *Model) presentQuestionRequest(dlg questionDialog, prevMode Mode) tea.Cm
 		prevMode:  prevMode,
 		input:     ei,
 	}
+	if submission, ok := m.questionDrafts[dlg.requestID]; ok {
+		m.restoreQuestionSubmissionDraft(submission)
+		delete(m.questionDrafts, dlg.requestID)
+	}
 	m.terminalTitleRequestSeen = m.displayState == stateForeground
 	var timeoutCmd tea.Cmd
 	if !dlg.request.Deadline.IsZero() {
@@ -159,7 +163,6 @@ func (m *Model) handleQuestionResolved(requestID string) tea.Cmd {
 	}
 	if m.question.request != nil && m.question.requestID == requestID {
 		prevMode := m.question.prevMode
-		m.question.submitting = false
 		m.question.interacting = false
 		m.question = questionState{}
 		m.terminalTitleRequestSeen = false

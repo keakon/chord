@@ -7,9 +7,14 @@ import (
 )
 
 func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
+	if isCtrlC(msg) {
+		return m.handleCtrlC()
+	}
+	if m.quit.by == "ctrl+c" {
+		m.clearPendingQuit()
+	}
 	// The read-only history layer owns the keyboard while it is open: no key
-	// reaches the live session, and Ctrl+C leaves the layer instead of
-	// quitting the process.
+	// reaches the live session.
 	if m.compactionHistoryActive() {
 		return m.handleCompactionHistoryKey(msg)
 	}
@@ -17,18 +22,10 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		return m.handleTakeoverKey(msg)
 	}
 	if m.interactionSuppressed() {
-		if isCtrlC(msg) {
-			return m.handleCtrlC()
-		}
 		return nil
 	}
 	if m.compactionHistoryActionFires(msg) {
 		return m.openCompactionHistory()
-	}
-	// Ctrl+C is handled globally (quit or cancel) before mode-specific handlers.
-	// Some terminals send Ctrl+C as rune 3 (ETX) or as Code=='c'+ModCtrl; match all.
-	if isCtrlC(msg) {
-		return m.handleCtrlC()
 	}
 	// The Normal-mode quit handler needs the pending state to recognize the
 	// second press of the configured Quit binding; every other key clears it.

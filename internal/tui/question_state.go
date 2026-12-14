@@ -39,19 +39,19 @@ type questionTimeoutTickMsg struct{ generation uint64 }
 
 // questionState holds the transient state for the active question dialog.
 type questionState struct {
-	interacted, interacting, submitting bool
-	request                             *QuestionRequest // full request (nil when inactive)
-	requestID                           string           // broker request this dialog answers
-	cursor                              int              // highlighted option (0-based)
-	selected                            map[int]bool     // toggled option indices (multi-select)
-	custom                              bool             // true when custom text input is focused
-	input                               textarea.Model   // free-text input for custom answers / text-only Qs
-	scrollOffset                        int
-	followCursor                        bool
-	bodyHeight                          int
-	visibleBodyHeight                   int
-	dialogRect                          image.Rectangle // rendered overlay bounds, for wheel hit-testing
-	prevMode                            Mode            // mode to restore on close
+	interacted, interacting bool
+	request                 *QuestionRequest // full request (nil when inactive)
+	requestID               string           // broker request this dialog answers
+	cursor                  int              // highlighted option (0-based)
+	selected                map[int]bool     // toggled option indices (multi-select)
+	custom                  bool             // true when custom text input is focused
+	input                   textarea.Model   // free-text input for custom answers / text-only Qs
+	scrollOffset            int
+	followCursor            bool
+	bodyHeight              int
+	visibleBodyHeight       int
+	dialogRect              image.Rectangle // rendered overlay bounds, for wheel hit-testing
+	prevMode                Mode            // mode to restore on close
 
 	// deadline is the request's absolute close time from question_timeout.
 	// The dialog only displays the countdown; the broker owns termination.

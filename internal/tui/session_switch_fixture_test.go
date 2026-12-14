@@ -218,6 +218,9 @@ func (s *sessionControlAgent) RemoveSubAgentDraft(draftID string) bool {
 func (s *sessionControlAgent) ResolveConfirm(action, finalArgsJSON, editSummary, denyReason, requestID string) {
 	s.confirmResolutions = append(s.confirmResolutions, action+" "+requestID)
 }
+func (s *sessionControlAgent) SubmitQuestionOperation(agent.QuestionOperation) error {
+	return nil
+}
 func (s *sessionControlAgent) ApplyQuestionOperation(context.Context, agent.QuestionOperation) (agent.QuestionReceipt, error) {
 	return agent.QuestionReceipt{Accepted: true}, nil
 }

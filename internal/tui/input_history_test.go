@@ -122,10 +122,12 @@ func TestInputHistoryCommandsAndShortcuts(t *testing.T) {
 	if m.mode != ModeInputHistorySearch || m.input.Value() != "draft" {
 		t.Fatal("Ctrl+R did not open history")
 	}
-	m.handleCtrlC()
-	if m.mode != ModeInsert || m.quitting {
-		t.Fatal("Ctrl+C did not close history")
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 3}))
+	if m.mode != ModeInputHistorySearch || m.quitting || m.quit.by != "ctrl+c" {
+		t.Fatal("first Ctrl+C changed input history instead of starting quit confirmation")
 	}
+	m.clearPendingQuit()
+	m.closeInputHistory()
 	m.input.SetValue(historyCommand)
 	m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	if m.mode != ModeInputHistorySearch || m.input.Value() != "" || m.inputHistory.query.Value() != "" {

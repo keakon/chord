@@ -181,6 +181,39 @@ func TestNormalModeNonQuitKeyBetweenQuitKeysCancelsQuit(t *testing.T) {
 	}
 }
 
+func TestCtrlCQuitsAcrossInputBarriers(t *testing.T) {
+	stubTUITicks(t)
+	for _, state := range []string{"question", "takeover", "startup", "history", "confirm", "switch"} {
+		t.Run(state, func(t *testing.T) {
+			backend := &questionResolverAgent{accepted: true}
+			m := NewModelWithSize(backend, 120, 40)
+			m.handleQuestionState(questionEventForTest("q", "Choice", "Choose", []string{"one"}, nil, false, time.Time{}, "main").Question)
+			switch state {
+			case "takeover":
+				m.takeover.sourceFrozen = true
+			case "startup":
+				m.startupRestorePending = true
+			case "history":
+				m.compactionHistory.active = true
+			case "confirm":
+				m.mode = ModeConfirm
+				m.confirm.request = &ConfirmRequest{ToolName: "shell"}
+			case "switch":
+				m.sessionSwitch.kind = "resume"
+			}
+			mode := m.mode
+			m.Update(ctrlKeyPress('c'))
+			if m.quitting || m.quit.by != "ctrl+c" || m.mode != mode || len(backend.calls) != 0 {
+				t.Fatalf("first press: mode=%v quit=%+v calls=%v", m.mode, m.quit, backend.calls)
+			}
+			_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 3}))
+			if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok || !m.quitting {
+				t.Fatal("second Ctrl+C did not quit")
+			}
+		})
+	}
+}
+
 func TestNormalModeCtrlCAfterQuitKeyDoesNotQuit(t *testing.T) {
 	stubTUITicks(t)
 	m := NewModel(nil)
@@ -194,8 +227,12 @@ func TestNormalModeCtrlCAfterQuitKeyDoesNotQuit(t *testing.T) {
 	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); ok {
 		t.Fatal("ctrl+c after q returned tea.Quit")
 	}
-	if !m.quit.at.IsZero() || m.quit.by != "" {
-		t.Fatalf("pending quit = (%v, %q), want cleared by ctrl+c", m.quit.at, m.quit.by)
+	if m.quit.by != "ctrl+c" || m.quit.at.IsZero() {
+		t.Fatalf("pending quit = (%v, %q), want first ctrl+c", m.quit.at, m.quit.by)
+	}
+	_, cmd = m.Update(ctrlKeyPress('c'))
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok || !m.quitting {
+		t.Fatal("q before two Ctrl+C presses prevented exit")
 	}
 }
 

@@ -41,7 +41,7 @@ TUI 有两种模式：
 | ------------------ | ------------------------------------------------- |
 | `i`                | 回到 Insert 模式                                  |
 | `q`                | 2 秒内连按两次退出                                |
-| `Ctrl+C`           | 2 秒内连按两次退出；在浮层/对话框内执行与 `Esc` 相同的返回、关闭或取消操作 |
+| `Ctrl+C`           | 任意 TUI 模式下 2 秒内连按两次退出；对话框操作使用 `Esc` |
 | `?`                | 切换内置帮助/键位速查浮层                         |
 | `Esc`              | （agent 运行中）取消当前轮次；loop 模式下第一次按先退出 loop，再按一次取消当前轮 |
 | `Shift+Tab` | 在主 Agent 与子 Agent 之间切换查看对象，保持角色不变。 |
@@ -303,4 +303,4 @@ action 名就是 `config.yaml` 里可设置的 lower snake_case 标识符，下�
 
 ## 输入历史搜索
 
-Insert 模式的 `Ctrl+R` 打开输入历史搜索；Normal 模式保留速度切换。可通过 `keymap.insert_history_search` 自定义搜索入口。搜索内 `Ctrl+R` 选择下一条，`Enter` 回填但不发送，`Esc` / `Ctrl+C` 关闭，`Ctrl+U` 清空查询，`Tab` / `Shift+Tab` 切换查询与筛选控件，`Ctrl+PageUp` / `Ctrl+PageDown` 翻动预览。
+Insert 模式的 `Ctrl+R` 打开输入历史搜索；Normal 模式保留速度切换。可通过 `keymap.insert_history_search` 自定义搜索入口。搜索内 `Ctrl+R` 选择下一条，`Enter` 回填但不发送，`Esc` 关闭，`Ctrl+C` 遵循全局退出行为，`Ctrl+U` 清空查询，`Tab` / `Shift+Tab` 切换查询与筛选控件，`Ctrl+PageUp` / `Ctrl+PageDown` 翻动预览。

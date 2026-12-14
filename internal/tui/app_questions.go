@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,16 @@ type questionOperationMsg struct {
 	operation  string
 	receipt    agent.QuestionReceipt
 	err        error
+}
+
+type questionSubmission struct {
+	request      QuestionRequest
+	requestID    string
+	prevMode     Mode
+	custom       bool
+	selected     map[int]bool
+	text         string
+	sessionEpoch uint64
 }
 
 func (m *Model) questionOperation(op agent.QuestionOperation) tea.Cmd {
@@ -84,11 +95,87 @@ func (m *Model) presentQuestionByID(id string, prev Mode) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if draft, ok := m.questionDrafts[id]; ok {
+		prev = draft.prevMode
+	}
 	cmd := m.presentQuestionRequest(questionDialog{request: questionRequestFromSnapshot(q), requestID: id}, prev)
 	if q.Outcome != "" {
 		return cmd
 	}
 	return tea.Batch(cmd, m.confirmQuestionPresentation())
+}
+
+func (m *Model) handleQuestionOperationResult(evt agent.QuestionOperationResultEvent) tea.Cmd {
+	submission, ok := m.questionSubmissions[evt.OperationID]
+	if !ok {
+		if evt.Receipt.Accepted {
+			return nil
+		}
+		reason := evt.Receipt.Error
+		if reason == "" {
+			reason = "question operation was not accepted"
+		}
+		return m.enqueueToast("Question: "+reason, "warn")
+	}
+	delete(m.questionSubmissions, evt.OperationID)
+	if evt.Receipt.Accepted {
+		return nil
+	}
+	reason := evt.Receipt.Error
+	if reason == "" {
+		reason = "question operation was not accepted"
+	}
+	toast := m.enqueueToast("Question: "+reason, "warn")
+	if submission.sessionEpoch != m.sessionTranscriptEpoch || strings.Contains(reason, "outcome requires recovery") {
+		return toast
+	}
+	if q, exists := m.questionRecords[submission.requestID]; exists && q.Outcome != "" {
+		return toast
+	}
+	return tea.Batch(toast, m.restoreQuestionSubmission(submission))
+}
+
+func (m *Model) restoreQuestionSubmission(submission questionSubmission) tea.Cmd {
+	if m.question.request != nil && m.question.requestID == submission.requestID {
+		m.restoreQuestionSubmissionDraft(submission)
+		return nil
+	}
+	if m.questionRecords == nil {
+		m.questionRecords = make(map[string]agent.QuestionSnapshot)
+	}
+	if _, exists := m.questionRecords[submission.requestID]; !exists {
+		m.questionRecords[submission.requestID] = agent.QuestionSnapshot{
+			ID:       submission.requestID,
+			Item:     submission.request.Item,
+			Deadline: submission.request.Deadline,
+			Visible:  true,
+		}
+	}
+	if m.questionDrafts == nil {
+		m.questionDrafts = make(map[string]questionSubmission)
+	}
+	m.questionDrafts[submission.requestID] = submission
+	m.removeQueuedQuestion(submission.requestID)
+	m.pendingDialogs = append(m.pendingDialogs, pendingDialog{questionID: submission.requestID, arrivedAt: time.Now()})
+	if m.question.request == nil && !m.dialogActive() && m.mode == submission.prevMode {
+		m.removeQueuedQuestion(submission.requestID)
+		return m.presentQuestionByID(submission.requestID, submission.prevMode)
+	}
+	return nil
+}
+
+func (m *Model) restoreQuestionSubmissionDraft(submission questionSubmission) {
+	m.question.custom = submission.custom
+	m.question.selected = make(map[int]bool, len(submission.selected))
+	maps.Copy(m.question.selected, submission.selected)
+	m.question.input.SetValue(submission.text)
+	if submission.custom || len(submission.request.Item.Options) == 0 {
+		m.question.input.Focus()
+	} else {
+		m.question.input.Blur()
+	}
+	m.question.renderCacheText = ""
+	m.recalcViewportSize()
 }
 
 func (m *Model) beginQuestionInteraction() tea.Cmd {
@@ -119,7 +206,6 @@ func (m *Model) handleQuestionOperation(msg questionOperationMsg) tea.Cmd {
 			reason = msg.err.Error()
 		}
 		if m.question.requestID == msg.id {
-			m.question.submitting = false
 			m.question.interacting = false
 		}
 		return m.enqueueToast("Question: "+reason, "warn")

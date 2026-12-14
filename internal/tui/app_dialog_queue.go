@@ -136,6 +136,8 @@ func (m *Model) resetDialogsOnSessionSwitch() tea.Cmd {
 	m.pendingDialogs = nil
 	m.questionRecords = nil
 	m.questionShown = nil
+	m.questionSubmissions = nil
+	m.questionDrafts = nil
 	m.questionWaiting = nil
 	m.questionWaitBinding = ""
 	prevMode := ModeNormal

@@ -201,8 +201,12 @@ func TestDialogEditorsKeepFocusedInputAndDecisionsInSmallTerminal(t *testing.T) 
 	}
 }
 
-func TestSubmittingQuestionDropsCachedSubmitHint(t *testing.T) {
-	m := NewModelWithSize(nil, 80, 24)
+func TestQuestionSubmissionReleasesDialogBeforeReceipt(t *testing.T) {
+	backend := &questionResolverAgent{accepted: true}
+	m := NewModelWithSize(backend, 80, 24)
+	m.mode = ModeQuestion
+	m.question.requestID = "choice"
+	m.question.prevMode = ModeInsert
 	m.question.request = &QuestionRequest{Item: tools.QuestionItem{
 		Header: "Choice", Question: "Choose a format", Multiple: true,
 		Options: []tools.QuestionOption{{ID: "plain", Label: "Plain"}},
@@ -215,13 +219,12 @@ func TestSubmittingQuestionDropsCachedSubmitHint(t *testing.T) {
 	if !strings.Contains(before, "[Esc] cancel") || strings.Contains(before, "hide") || strings.Contains(before, "[Ctrl+D]") {
 		t.Fatalf("question hints do not match current cancellation bindings:\n%s", before)
 	}
-	m.resolveQuestion([]string{"plain"})
-	during := ansi.Strip(m.renderQuestionDialog())
-	if !strings.Contains(during, "Submitting") || strings.Contains(during, "[Ctrl+W]") || strings.Contains(during, "[Enter]") || strings.Contains(during, "[Esc]") {
-		t.Fatalf("submitting question retained stale actions:\n%s", during)
+	cmd := m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if m.mode != ModeInsert || m.dialogActive() || m.renderQuestionDialog() != "" || len(backend.calls) != 1 {
+		t.Fatalf("before receipt: mode=%v active=%v calls=%v", m.mode, m.dialogActive(), backend.calls)
 	}
-	m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
-	if !m.question.submitting || m.question.request == nil {
-		t.Fatal("Escape changed an in-flight submission")
+	runQuestionCmd(&m, cmd)
+	if len(backend.calls) != 1 || backend.calls[0].answers[0] != "plain" {
+		t.Fatalf("submitted answers = %+v", backend.calls)
 	}
 }

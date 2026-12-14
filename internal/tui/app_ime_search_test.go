@@ -272,7 +272,7 @@ func TestLoadQueuedDraftIntoComposerQueuesIMERestore(t *testing.T) {
 	}
 }
 
-func TestHandleCtrlCCancelSessionSelectRestoresInsertIME(t *testing.T) {
+func TestHandleCtrlCQuitsWithoutLeavingSessionSelect(t *testing.T) {
 	m := NewModel(nil)
 	m.mode = ModeSessionSelect
 	m.sessionSelect.prevMode = ModeInsert
@@ -280,11 +280,14 @@ func TestHandleCtrlCCancelSessionSelectRestoresInsertIME(t *testing.T) {
 	preventIMEApplyInTests(&m)
 
 	_ = m.handleCtrlC()
-	if m.mode != ModeInsert {
-		t.Fatalf("mode = %v, want ModeInsert", m.mode)
+	if m.mode != ModeSessionSelect || m.quitting || m.quit.by != "ctrl+c" {
+		t.Fatalf("first Ctrl+C changed session selection: mode=%v quit=%+v", m.mode, m.quit)
 	}
-	if !m.ime.pending || m.ime.pendingTarget != "zh-orig" {
-		t.Fatalf("pending IME restore = (%v, %q), want (true, zh-orig)", m.ime.pending, m.ime.pendingTarget)
+	if m.ime.pending {
+		t.Fatal("first Ctrl+C unexpectedly restored the insert-mode IME")
+	}
+	if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(m.handleCtrlC())); !ok || !m.quitting {
+		t.Fatal("second Ctrl+C did not quit from session selection")
 	}
 }
 

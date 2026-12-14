@@ -614,7 +614,7 @@ func (m *Model) renderStatusBar() string {
 	m.resetStatusBarCopyRegions()
 
 	// Exit confirmation hint: "press same key again to quit"
-	if !m.compactionHistoryActive() && m.quit.by != "" && !m.quit.at.IsZero() && time.Since(m.quit.at) < pendingQuitWindow {
+	if m.quit.by != "" && !m.quit.at.IsZero() && time.Since(m.quit.at) < pendingQuitWindow {
 		hint := "Press q again to quit"
 		if m.quit.by == "ctrl+c" {
 			hint = "Press Ctrl+C again to quit"

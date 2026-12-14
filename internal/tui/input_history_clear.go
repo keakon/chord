@@ -40,7 +40,7 @@ func (m *Model) routeInputHistoryCommand(value string, snapshot submittedInput) 
 func (m *Model) handleInputHistoryClearKey(msg tea.KeyMsg) tea.Cmd {
 	s := &m.inputHistory
 	switch msg.String() {
-	case "esc", "ctrl+c":
+	case "esc":
 		m.closeInputHistory()
 	case "tab", "shift+tab", "left", "right":
 		if !s.clearing {

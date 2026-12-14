@@ -15,6 +15,7 @@
 
 ### 不兼容变更
 
+- `Ctrl+C` 现在在所有 TUI 模式下都用于退出；2 秒内连按两次退出。对话框操作和历史浏览使用 `Esc`。
 - SubAgent 的 `waiting_main` 状态与 `orchestration.waiting_main_*` 配置项分别重命名为 `waiting_owner` 与 `orchestration.waiting_owner_*`。委托任务等待的是它的直接 owner，而 owner 本身也可能是 SubAgent，不一定是 main；匹配旧状态名或配置键的脚本需要同步更新。
 - `present` 不再默认拒绝交付 `.chord/` 下的文件。这些文件与其他文件一样按路径规则判断，匹配的通配允许规则也可放行。要继续阻止交付，请在较宽泛的允许规则之后为 `.chord/**` 添加 `present` 拒绝规则。
 - role 切换的默认键位从 `Alt+R` 改为 `Tab`。Insert 模式下，slash 命令补全和打开的 `@` mention 选择器优先处理 Tab；mention 选择器没有候选时，Tab 会关闭它。要保留原键位，可设置 `keymap.switch_role: ["alt+r"]`。
@@ -83,6 +84,7 @@
 
 ### 修复
 
+- 提交非阻塞问题的答案后，agent 一旦将决议加入有序队列，弹窗就会立即关闭。决议在持久化成功后进入下一次模型请求，持久化错误仍会明确显示。
 - 在长会话中按 `gg` 回到首条消息时，图片预览会自动加载，无需点击。
 - 模型在产生可见输出前超时，Chord 会继续尝试同一服务商下的其他模型；后续重试轮从下一项仍可重试的模型开始，不再每轮优先池首项。
 - Agent 开始等待问题的回答时，`on_wait_question` hook 会重新触发。hook 数据列出每个待答问题的 `question_id`、`header`、`question`、选项文字和 `multiple`。

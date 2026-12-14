@@ -41,7 +41,7 @@ func (m *Model) renderQuestionDialog() string {
 
 	q := m.question.request.Item
 	selectedKey := questionSelectedFingerprint(m.question.selected)
-	if !m.question.submitting && !m.question.custom && m.question.deadline.IsZero() && len(q.Options) > 0 && m.question.renderCacheText != "" &&
+	if !m.question.custom && m.question.deadline.IsZero() && len(q.Options) > 0 && m.question.renderCacheText != "" &&
 		m.question.renderCacheWidth == m.width &&
 		m.question.renderCacheHeight == m.height &&
 		m.question.renderCacheOffset == m.question.scrollOffset &&
@@ -68,9 +68,6 @@ func (m *Model) renderQuestionDialog() string {
 	}
 	if m.question.interacted {
 		lines = append(lines, "Automatic selection cancelled; answer when ready")
-	}
-	if m.question.submitting {
-		lines = append(lines, "Submitting…")
 	}
 	if q.DefaultOptionID != "" {
 		for _, o := range q.Options {
@@ -192,13 +189,6 @@ func (m *Model) renderQuestionDialog() string {
 	if len(lines) > overlayContentHeight(cfg, area) {
 		cfg.Hint = appendHintChip(cfg.Hint, hint("PgUp/PgDn", "scroll"))
 	}
-	if m.question.submitting {
-		// Nothing cancels an in-flight submission, and the body already reports
-		// the pending state, so drop the answer/cancel hints rather than
-		// advertising a key that is intentionally inert here.
-		cfg.Hint = ""
-		cfg.CompactHint = ""
-	}
 	bodyHeight := overlayContentHeight(cfg, area)
 	m.question.bodyHeight, m.question.visibleBodyHeight = len(lines), bodyHeight
 	offset := m.question.scrollOffset
@@ -218,7 +208,7 @@ func (m *Model) renderQuestionDialog() string {
 	}
 	out, rect := RenderOverlay(cfg, strings.Join(visible, "\n"), area)
 	m.question.dialogRect = rect
-	if !m.question.submitting && !m.question.custom && m.question.deadline.IsZero() && len(q.Options) > 0 {
+	if !m.question.custom && m.question.deadline.IsZero() && len(q.Options) > 0 {
 		m.question.renderCacheWidth = m.width
 		m.question.renderCacheHeight = m.height
 		m.question.renderCacheOffset = m.question.scrollOffset

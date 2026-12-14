@@ -11,8 +11,7 @@ import (
 
 // The history layer owns every key and every mouse event while it is open.
 // Nothing it receives reaches the live session: no message is sent, no queue
-// entry is changed, no request is answered, and Ctrl+C leaves the layer
-// instead of quitting the process.
+// entry is changed, and no request is answered.
 
 // handleCompactionHistoryKey routes a key to the history layer.
 func (m *Model) handleCompactionHistoryKey(msg tea.KeyMsg) tea.Cmd {
@@ -21,11 +20,6 @@ func (m *Model) handleCompactionHistoryKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	key := msg.String()
-	// Ctrl+C leaves the history from every sub-state, including the search
-	// field. It never reaches the quit handling of the live session.
-	if isCtrlC(msg) {
-		return m.closeCompactionHistory()
-	}
 	if isSuperC(msg) {
 		return m.copyCompactionHistoryBlock()
 	}

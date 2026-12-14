@@ -41,7 +41,7 @@ Undo keeps at most 64 edits within an 8 MiB budget, including attachment bytes. 
 | ------------------ | ----------------------------------------------- |
 | `i`                | Return to Insert mode                           |
 | `q`                | Press twice within ~2s to quit                  |
-| `Ctrl+C`           | Press twice within ~2s to quit; inside an overlay or dialog it performs the same back, close, or cancel action as `Esc` |
+| `Ctrl+C`           | Press twice within ~2s to quit from any TUI mode; use `Esc` for dialog actions |
 | `?`                | Toggle the in-app help / cheatsheet overlay     |
 | `Esc`              | (when agent is running) Cancel the current turn; in loop mode the first press leaves loop mode and a second press cancels the turn |
 | `Shift+Tab` | Cycle the focused agent view without changing the role. |
@@ -303,4 +303,4 @@ Press your configured help key (default `?`) in Normal mode to toggle an in-app 
 
 ## Input history search
 
-`Ctrl+R` opens saved input search in Insert mode and retains service-tier switching in Normal mode. Customize the search binding with `keymap.insert_history_search`. Inside search, `Ctrl+R` selects the next result, `Enter` restores without sending, `Esc` / `Ctrl+C` closes, `Ctrl+U` clears the query, `Tab` / `Shift+Tab` cycles the query and filters, and `Ctrl+PageUp` / `Ctrl+PageDown` pages the preview.
+`Ctrl+R` opens saved input search in Insert mode and retains service-tier switching in Normal mode. Customize the search binding with `keymap.insert_history_search`. Inside search, `Ctrl+R` selects the next result, `Enter` restores without sending, `Esc` closes, `Ctrl+C` follows the global quit behavior, `Ctrl+U` clears the query, `Tab` / `Shift+Tab` cycles the query and filters, and `Ctrl+PageUp` / `Ctrl+PageDown` pages the preview.

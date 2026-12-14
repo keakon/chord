@@ -118,7 +118,15 @@ func TestCompactionHistoryExitDuringTakeoverKeepsLiveSessionFrozen(t *testing.T)
 				}
 				m.activities["main"] = agent.AgentActivityEvent{AgentID: "main", Type: agent.ActivityStreaming}
 				m.Update(key)
-				if m.compactionHistoryActive() || backend.cancelCalls != 0 || m.quit.by != "" {
+				if isCtrlC(key) {
+					if !m.compactionHistoryActive() || backend.cancelCalls != 0 || m.quit.by != "ctrl+c" {
+						t.Fatalf("first Ctrl+C changed history or stopped work: history=%t cancelCalls=%d quit=%q", m.compactionHistoryActive(), backend.cancelCalls, m.quit.by)
+					}
+					_, cmd = m.Update(key)
+					if _, ok := testFindMsg[tea.QuitMsg](testCmdMsgs(cmd)); !ok || !m.quitting {
+						t.Fatal("second Ctrl+C did not quit during takeover")
+					}
+				} else if m.compactionHistoryActive() || backend.cancelCalls != 0 || m.quit.by != "" {
 					t.Fatalf("history=%t cancelCalls=%d quit=%q", m.compactionHistoryActive(), backend.cancelCalls, m.quit.by)
 				}
 				if !m.takeoverInputFrozen() || m.mode != mode.mode {

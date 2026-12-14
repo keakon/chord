@@ -29,6 +29,7 @@ func (loopBusyAgentStub) QueueSubAgentDraft(string, []message.ContentPart) bool 
 func (loopBusyAgentStub) UpdateSubAgentDraft(string, []message.ContentPart) bool { return false }
 func (loopBusyAgentStub) RemoveSubAgentDraft(string) bool                        { return false }
 func (loopBusyAgentStub) ResolveConfirm(string, string, string, string, string)  {}
+func (loopBusyAgentStub) SubmitQuestionOperation(agent.QuestionOperation) error  { return nil }
 func (loopBusyAgentStub) ApplyQuestionOperation(context.Context, agent.QuestionOperation) (agent.QuestionReceipt, error) {
 	return agent.QuestionReceipt{Accepted: true}, nil
 }

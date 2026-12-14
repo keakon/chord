@@ -92,18 +92,11 @@ func (m *Model) clearPendingQuitForKey() {
 }
 
 func (m *Model) handleCtrlC() tea.Cmd {
-	if m.mode != ModeInsert && m.mode != ModeNormal {
-		return m.handleModeKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
-	}
 	now := time.Now()
 	if m.quit.by == "ctrl+c" && !m.quit.at.IsZero() && now.Sub(m.quit.at) < pendingQuitWindow {
 		m.clearPendingQuit()
 		m.quitting = true
 		return tea.Quit
-	}
-	if m.quit.by == "q" {
-		m.clearPendingQuit()
-		return nil
 	}
 	// Ctrl+C no longer cancels busy agent or compaction.
 	// ESC is the dedicated cancel key. Ctrl+C only initiates quit.
