@@ -201,13 +201,10 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 
 	usageLines := []string{currentStyles.InfoPanelLineBg.Width(lineW).Render(currentStyles.InfoPanelTitle.Render("USAGE"))}
 	if current > 0 || limit > 0 || currentBytes > 0 || msgCount > 0 {
-		contextValue := "unknown"
-		if current > 0 || limit > 0 {
-			contextValue = formatTokens(current)
-			if current > 0 && (usageState == ctxmgr.ContextUsageEstimated ||
-				usageState == ctxmgr.ContextUsageStale || usageState == ctxmgr.ContextUsageRestored) {
-				contextValue = "≈" + contextValue
-			}
+		contextValue := formatTokens(current)
+		if current > 0 && (usageState == ctxmgr.ContextUsageEstimated ||
+			usageState == ctxmgr.ContextUsageStale || usageState == ctxmgr.ContextUsageRestored) {
+			contextValue = "≈" + contextValue
 		}
 		if limit > 0 {
 			percent := float64(current) / float64(limit)

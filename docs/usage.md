@@ -128,7 +128,8 @@ Cancelled child tasks add an expanded `AGENT CANCELLED` card to their own conver
 
 ### `USAGE` block
 
-- `Context` shows the input-side token burden of the most recent model request, as reported by the provider. A `≈` prefix marks the single estimate used when that response omitted usage; a session that has not had a measured response yet shows `0`. If context history is available before a token budget is known, the row still appears with a zero reading.
+- `Context` shows `0` until the provider first reports token usage for the focused agent. `Bytes` and `Messages` update independently, even during retries. The percentage and gauge appear only when the token budget is known.
+- If a later response omits usage or a request times out, Chord can estimate token usage from the same model’s last measured ratio of tokens to bytes. `≈` marks this estimate and any reading retained after a model switch or restored from history.
 - In the main view, `Bytes` and `Messages` describe the context sent to the model. After request-level reduction, `Bytes` shows the reduced size and a `↓` percentage: `(bytes before reduction - bytes after reduction) / bytes before reduction`. The percentage is per request and includes savings from any reduced summaries it reuses. When you restore a session, Chord precomputes the reduced size for display. If it cannot yet prepare a request, it shows the current durable context estimate.
 - In a SubAgent view, `Messages` counts the current context messages and `Bytes` estimates their size. These counts continue to update as messages arrive after a compaction.
 - `Bytes` counts the installed system prompt, message content, image payloads, and tool names/descriptions. It excludes JSON escaping overhead, tool-call argument JSON, thinking metadata, and request parameters such as stream settings or thinking budgets.

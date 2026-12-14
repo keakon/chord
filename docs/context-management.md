@@ -121,7 +121,7 @@ only injected while `model_driven` is enabled (see below).
 
 When you view a built-in SubAgent's transcript after its runtime is released,
 the sidebar shows its last saved context reading with `≈`, without a
-percentage or gauge. If no reading was saved, the sidebar shows `unknown`.
+percentage or gauge. If no reading was saved, the sidebar shows `0`.
 
 The context size behind threshold decisions comes only from provider-reported
 usage for the active model. A successful response without usage may be shown

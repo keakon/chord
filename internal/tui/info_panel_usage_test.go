@@ -89,7 +89,7 @@ func TestInfoPanelSubAgentUsageKeepsGrowingAfterCheckpoint(t *testing.T) {
 	m := NewModel(backend)
 	m.setFocusedAgent("worker-1")
 	first := terminaltext.StripANSI(m.renderInfoPanel(50, 24))
-	if !strings.Contains(first, "Context: unknown") ||
+	if !strings.Contains(first, "Context: 0") ||
 		!strings.Contains(first, "Bytes: 4.0 KB") ||
 		!strings.Contains(first, "Messages: 4") {
 		t.Fatalf("incorrect initial sidebar:\n%s", first)
@@ -97,7 +97,8 @@ func TestInfoPanelSubAgentUsageKeepsGrowingAfterCheckpoint(t *testing.T) {
 	backend.contextBytes = 44_032
 	backend.contextMessageCount = 19
 	grown := terminaltext.StripANSI(m.renderInfoPanel(50, 24))
-	if !strings.Contains(grown, "Bytes: 43.0 KB") || !strings.Contains(grown, "Messages: 19") ||
+	if !strings.Contains(grown, "Context: 0") ||
+		!strings.Contains(grown, "Bytes: 43.0 KB") || !strings.Contains(grown, "Messages: 19") ||
 		strings.Contains(grown, "Last compact") || strings.Contains(grown, "KB (") {
 		t.Fatalf("incorrect sidebar after messages grew:\n%s", grown)
 	}
@@ -237,14 +238,10 @@ func TestRenderInfoPanelShowsContextWhenOnlyLimitSet(t *testing.T) {
 	}
 }
 
-// TestRenderInfoPanelSubAgentWithoutContextLimit simulates TUI focus on a
-// SubAgent whose ctxMgr has not yet received a context limit (maxTokens=0,
-// lastTotalContextTokens=0). The USAGE section should be hidden because both
-// current and limit are zero.
 func TestRenderInfoPanelSubAgentWithoutContextLimit(t *testing.T) {
 	backend := newInfoPanelAgent()
 	backend.contextCurrent = 0
-	backend.contextLimit = 0 // SubAgent ctxMgr before first successful LLM call
+	backend.contextLimit = 0
 	backend.usage = analytics.SessionStats{
 		InputTokens:  3_100_000,
 		OutputTokens: 19_800,
@@ -264,15 +261,21 @@ func TestRenderInfoPanelSubAgentWithoutContextLimit(t *testing.T) {
 	}
 }
 
-// TestRenderInfoPanelSubAgentAfterLLMCallShowsContext simulates a SubAgent that
-// has received its first successful LLM response, setting both context limit
-// and current usage. Context gauge should render normally.
 func TestRenderInfoPanelSubAgentAfterLLMCallShowsContext(t *testing.T) {
 	backend := newInfoPanelAgent()
-	backend.contextCurrent = 50_000
-	backend.contextLimit = 128_000 // set by SetMaxTokens after first LLM call
+	backend.contextLimit = 128_000
+	backend.contextBytes = 4096
+	backend.contextMessageCount = 1
 	m := NewModel(backend)
+	m.setFocusedAgent("worker-1")
 
+	lines := infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
+	want := []string{"Context: 0 (0%)", "[" + strings.Repeat("□", 32) + "]", "Bytes: 4.0 KB", "Messages: 1"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("before first usage got %#v, want %#v", lines, want)
+	}
+
+	backend.contextCurrent = 50_000
 	plain := terminaltext.StripANSI(m.renderInfoPanel(40, 24))
 	if !strings.Contains(plain, "Context") {
 		t.Fatalf("rendered info panel should show Context after SubAgent LLM call; got %q", plain)
@@ -372,7 +375,7 @@ func TestRenderInfoPanelRetainedReadingWithoutBudget(t *testing.T) {
 	backend.contextCurrent = 0
 	backend.contextUsageState = ctxmgr.ContextUsageUnknown
 	lines = infoPanelSectionLines(infoPanelPlainLines(m.renderInfoPanel(40, 24)), "USAGE")
-	want[0] = "Context: unknown"
+	want[0] = "Context: 0"
 	if !slices.Equal(lines, want) {
 		t.Fatalf("missing context reading should render no percentage or gauge, got %#v, want %#v", lines, want)
 	}

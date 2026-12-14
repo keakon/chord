@@ -852,6 +852,9 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 		continueCh:            make(chan continueMsg, 1),
 		wakeCh:                make(chan struct{}, 1),
 	}
+	// Short histories skip compaction preparation, but the sidebar needs the
+	// model budget even while the first request is pending.
+	s.applyModelCompactionConfig()
 	s.setRuleset(cfg.Ruleset)
 	s.taskAttempt.Store(max(cfg.Attempt, 1))
 	if !s.setState(SubAgentStateRunning, "") {

@@ -35,6 +35,25 @@ func reportSubAgentTestUsage(t *testing.T, sub *SubAgent, modelRef string, input
 	}
 }
 
+func TestSubAgentContextBudgetBeforeFirstUsage(t *testing.T) {
+	parent := newTestMainAgent(t, t.TempDir())
+	parent.globalConfig = config.DefaultConfig()
+	parent.globalConfig.Context.Compaction.Reserved = 128
+	sub := newControllableTestSubAgent(t, parent, "task-1")
+	sub.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "task"})
+	ref := sub.llmClient.NextRequestModelRef()
+	if sub.noteMissingContextUsageForModel(ref) {
+		t.Fatal("missing usage without a sample must not produce an estimate")
+	}
+	const wantBudget = 8192 - 1024 - 128
+	if current, limit := sub.GetContextStats(); current != 0 || limit != wantBudget {
+		t.Fatalf("context before first usage = (%d, %d), want (0, %d)", current, limit, wantBudget)
+	}
+	if state := sub.GetContextUsageState(); state != ctxmgr.ContextUsageUnknown {
+		t.Fatalf("initial usage state = %v, want unknown", state)
+	}
+}
+
 func TestSubAgentContextLengthRecoveryCompressesAndRetriesOnce(t *testing.T) {
 	t.Parallel()
 	provider := &blockingStreamProvider{calls: []scriptedStreamCall{
