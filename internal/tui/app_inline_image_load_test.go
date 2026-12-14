@@ -2,14 +2,17 @@ package tui
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/jpeg"
+	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/keakon/bubbletea/v2"
 
 	"github.com/keakon/chord/internal/imageutil"
+	"github.com/keakon/chord/internal/message"
 )
 
 func inlineImageTestModel(t *testing.T, backend ImageBackend) Model {
@@ -29,6 +32,79 @@ func inlineImageTestModel(t *testing.T, backend ImageBackend) Model {
 	setCurrentTerminalImageCapabilities(caps)
 	m.viewport.AppendBlock(&Block{ID: 1, Type: BlockUser, ImageCount: 1, ImageParts: []BlockImagePart{{FileName: "sample.jpg", MimeType: "image/jpeg", Data: encoded.Bytes()}}})
 	return m
+}
+
+func TestInlineImageOnJumpToSpilledTranscript(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		backend     ImageBackend
+		atWindowTop bool
+	}{
+		{"kitty", ImageBackendKitty, false},
+		{"iterm2", ImageBackendITerm2, false},
+		{"same-offset", ImageBackendKitty, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, path := fileInlineImageTestModel(t, tc.backend)
+			defer m.Close()
+			blocks := make([]*Block, startupTranscriptWindowMinBlocks+1)
+			parts := []message.ContentPart{{Type: message.ContentPartImage, ImagePath: path, MimeType: "image/jpeg"}}
+			blocks[0] = &Block{ID: 1, Type: BlockUser, Content: "Attachment", ImageCount: 1, ImageParts: imagePartsFromContentParts(parts)}
+			for i := 1; i < len(blocks); i++ {
+				blocks[i] = &Block{ID: i + 1, Type: BlockAssistant, Content: "Reply"}
+			}
+			const offscreen = startupTranscriptTailBlocks / 2
+			blocks[offscreen] = &Block{ID: offscreen + 1, Type: BlockUser, ImageCount: 1, ImageParts: []BlockImagePart{{Data: makeTestPNG(t), MimeType: "image/png"}}}
+			m.viewport.ReplaceBlocks(m.maybeWindowStartupTranscript(transcriptRestoreReasonFocusSwitch, blocks))
+			drainStartupDeferredArchiveSpill(t, &m, m.startupDeferredTranscript)
+			first := m.startupDeferredTranscript.allBlocks[0]
+			outside := m.startupDeferredTranscript.allBlocks[offscreen]
+			if !first.spillCold || !outside.spillCold || m.viewport.offset == 0 {
+				t.Fatal("expected both image cards to be cold at the tail")
+			}
+			if tc.atWindowTop {
+				m.viewport.ScrollToTop()
+			}
+
+			m.handleNormalKey(modelSelectKey("g"))
+			cmd := m.handleNormalKey(modelSelectKey("g"))
+			if m.viewport.offset != 0 || m.focusedBlockID != first.ID {
+				t.Fatal("gg did not land on the first card")
+			}
+			_ = m.View()
+			if cmd == nil {
+				t.Fatalf("gg skipped image preparation before paint: %s, rows after paint=%d", m.lastImageProtocolSummary, first.ImageParts[0].RenderRows)
+			}
+			out := &fakeTerminalImageOut{}
+			wrapped := WrapTerminalImageOutput(out)
+			for steps := 0; cmd != nil && steps < 4; steps++ {
+				switch msg := cmd().(type) {
+				case inlineImagesLoadedMsg:
+					cmd = m.handleInlineImagesLoaded(msg)
+				case tea.RawMsg:
+					if _, err := wrapped.Write(fmt.Append(nil, msg.Msg)); err != nil {
+						t.Fatal(err)
+					}
+					cmd = nil
+				default:
+					t.Fatalf("unexpected image command: %T", msg)
+				}
+			}
+			if _, err := wrapped.Write([]byte("FRAME")); err != nil {
+				t.Fatal(err)
+			}
+			marker := "\x1b]1337;File="
+			if tc.backend == ImageBackendKitty {
+				marker = fmt.Sprintf("i=%d,", first.ImageParts[0].RenderImageID)
+			}
+			if !strings.Contains(out.String(), marker) {
+				t.Fatalf("gg did not emit %q", marker)
+			}
+			if !outside.spillCold {
+				t.Fatal("image preparation materialized an off-screen card in the new window")
+			}
+		})
+	}
 }
 
 func TestInlineTransportIsAsyncAndRejectsStaleSession(t *testing.T) {

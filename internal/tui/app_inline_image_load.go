@@ -43,54 +43,43 @@ func (m *Model) inlineImageRequests() ([]inlineImageRequest, string) {
 	if m.viewport == nil || !m.imageCaps.SupportsInline || !m.inlineImagesAllowed() {
 		return nil, ""
 	}
-	blocks, starts := m.viewport.visibleBlocks(), m.viewport.blockStarts()
-	windowStart, windowEnd := m.viewport.offset, m.viewport.offset+m.viewport.height
+	windowStart := m.viewport.offset
 	var requests []inlineImageRequest
 	var signature strings.Builder
 	layout := m.ensureLayout()
 	fmt.Fprintf(&signature, "%d:%d:%d:%v:%v:", m.imageCaps.Backend, m.width, m.height, layout.main, m.imageViewerOwner())
-	for i, block := range blocks {
-		if !blockSupportsImagePreview(block) {
+	for start, part := range m.viewport.visibleInlineImages() {
+		if part.RenderCols <= 0 {
 			continue
 		}
-		block = m.viewport.materialize(block)
-		for _, part := range block.ImageParts {
-			if part.RenderRows <= 0 || part.RenderStartLine < 0 || part.RenderCols <= 0 {
-				continue
-			}
-			start, end := starts[i]+part.RenderStartLine, starts[i]+part.RenderEndLine
-			if end < windowStart || start >= windowEnd {
-				continue
-			}
-			key, err := imageInlineCacheKey(part)
+		key, err := imageInlineCacheKey(part)
+		if err != nil {
+			continue
+		}
+		r := inlineImageRequest{part: part, cols: part.RenderCols, rows: part.RenderRows}
+		if len(part.Data) == 0 {
+			r.metadata, r.metadataPresent = imagePathMetadataSnapshot(part)
+		}
+		if m.imageCaps.Backend == ImageBackendKitty {
+			r.imageID, err = kittyRenderImageID(part, r.cols, r.rows)
 			if err != nil {
 				continue
 			}
-			r := inlineImageRequest{part: part, cols: part.RenderCols, rows: part.RenderRows}
-			if len(part.Data) == 0 {
-				r.metadata, r.metadataPresent = imagePathMetadataSnapshot(part)
+			r.alreadySent = m.kittyImageTransmitted(r.imageID) && m.kittyPlacementSent(r.imageID)
+			if m.kittyImageTransmitted(r.imageID) {
+				m.kittyImageCache[r.imageID] = time.Time{}
 			}
-			if m.imageCaps.Backend == ImageBackendKitty {
-				r.imageID, err = kittyRenderImageID(part, r.cols, r.rows)
-				if err != nil {
-					continue
-				}
-				r.alreadySent = m.kittyImageTransmitted(r.imageID) && m.kittyPlacementSent(r.imageID)
-				if m.kittyImageTransmitted(r.imageID) {
-					m.kittyImageCache[r.imageID] = time.Time{}
-				}
-			} else {
-				visibleStart := max(start, windowStart)
-				r.rows -= visibleStart - start
-				if r.rows <= 0 {
-					continue
-				}
-				r.row = layout.main.Min.Y + visibleStart - windowStart + 1
-				r.col = layout.main.Min.X + imagePartBodyLeftColumn() + 1
+		} else {
+			visibleStart := max(start, windowStart)
+			r.rows -= visibleStart - start
+			if r.rows <= 0 {
+				continue
 			}
-			fmt.Fprintf(&signature, "%q:%q:%d:%d:%d:%d:%t;", key, part.FileName, r.cols, r.rows, r.row, r.col, r.alreadySent)
-			requests = append(requests, r)
+			r.row = layout.main.Min.Y + visibleStart - windowStart + 1
+			r.col = layout.main.Min.X + imagePartBodyLeftColumn() + 1
 		}
+		fmt.Fprintf(&signature, "%q:%q:%d:%d:%d:%d:%t;", key, part.FileName, r.cols, r.rows, r.row, r.col, r.alreadySent)
+		requests = append(requests, r)
 	}
 	return requests, signature.String()
 }

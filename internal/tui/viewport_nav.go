@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"iter"
 	"slices"
 
 	"github.com/keakon/chord/internal/tools"
@@ -250,33 +251,45 @@ func (v *Viewport) GetBlockAtOffset() *Block {
 
 // HasVisibleInlineImage reports whether any currently visible block contains at least one visible image.
 func (v *Viewport) HasVisibleInlineImage() bool {
-	if v == nil || v.height <= 0 {
-		return false
-	}
-	blocks := v.visibleBlocks()
-	starts := v.blockStarts()
-	windowStart := v.offset
-	windowEnd := v.offset + v.height
-	for i, block := range blocks {
-		if !blockSupportsImagePreview(block) {
-			continue
-		}
-		if i >= len(starts) {
-			break
-		}
-		blockStart := starts[i]
-		for _, part := range block.ImageParts {
-			if part.RenderRows <= 0 || part.RenderStartLine < 0 {
-				continue
-			}
-			globalStart := blockStart + part.RenderStartLine
-			globalEnd := blockStart + part.RenderEndLine
-			if globalEnd >= windowStart && globalStart < windowEnd {
-				return true
-			}
-		}
+	for range v.visibleInlineImages() {
+		return true
 	}
 	return false
+}
+
+func (v *Viewport) visibleInlineImages() iter.Seq2[int, BlockImagePart] {
+	return func(yield func(int, BlockImagePart) bool) {
+		if v == nil || v.height <= 0 {
+			return
+		}
+		blocks, starts := v.visibleBlocks(), v.blockStarts()
+		windowEnd := v.offset + v.height
+		for i, block := range blocks {
+			if starts[i] >= windowEnd {
+				break
+			}
+			if !blockSupportsImagePreview(block) {
+				continue
+			}
+			if span := v.blockSpansCache[i]; span > 0 {
+				if starts[i]+span <= v.offset {
+					continue
+				}
+				// A spilled card can have a cached span but no image positions.
+				// Navigation requests the image before View paints the card.
+				v.materialize(block).LineCount(v.width)
+			}
+			for _, part := range block.ImageParts {
+				if part.RenderRows <= 0 || part.RenderStartLine < 0 {
+					continue
+				}
+				start := starts[i] + part.RenderStartLine
+				if starts[i]+part.RenderEndLine >= v.offset && start < windowEnd && !yield(start, part) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // TotalLines returns the cached total number of rendered lines.

@@ -391,7 +391,12 @@ func (m *Model) focusDirectoryEntryBlock(entries []DirectoryEntry, index, dir in
 func (m *Model) jumpToVisibleBlockOrdinal(ordinal int) tea.Cmd {
 	prevOffset := m.viewport.offset
 	if m.hasDeferredStartupTranscript() {
+		prevWindowStart := m.startupDeferredTranscript.windowStart
 		if m.maybeJumpDeferredStartupTranscriptOrdinal(ordinal, "jump_ordinal") {
+			// Line offsets are local to each transcript window.
+			if prevWindowStart != m.startupDeferredTranscript.windowStart && m.imageCaps.SupportsInline {
+				return m.imageProtocolCmdWithReason("viewport-moved")
+			}
 			return m.refreshInlineImagesIfViewportMoved(prevOffset)
 		}
 	}
