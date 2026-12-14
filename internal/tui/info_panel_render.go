@@ -7,11 +7,15 @@ import (
 	"time"
 
 	"github.com/keakon/lipgloss/v2"
+
+	"github.com/keakon/chord/internal/agent"
 )
 
 // infoPanelFingerprint builds a cheap key over the data used to build the
 // unscrolled info panel content. The scroll offset is applied separately.
-func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIntegrations) string {
+// payloadStats is the render pass's single focused-context snapshot, shared
+// with the usage block so a parked transcript is not loaded twice per render.
+func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIntegrations, payloadStats agent.ContextPayloadStats) string {
 	var b strings.Builder
 	var number [64]byte
 	appendInt := func(v int) {
@@ -107,8 +111,8 @@ func (m *Model) infoPanelFingerprint(width, height int, integrations infoPanelIn
 	cur, limit := m.agent.GetContextStats()
 	usageState := m.agent.GetContextUsageState()
 	reminder, threshold := m.contextPressureLinesForFocusedModel()
-	contextBytes := m.agent.GetContextBytes()
-	msgCount := m.agent.GetContextMessageCount()
+	contextBytes := payloadStats.Bytes
+	msgCount := payloadStats.Messages
 	reduction := m.agent.GetContextReductionStats()
 	stats := m.agent.GetSidebarUsageStats()
 	appendInt(cur)
@@ -345,7 +349,10 @@ func (m *Model) renderInfoPanel(width int, height int) string {
 	// Scrolling invalidates only cachedInfoPanelOut, preserving the complete
 	// rendered content for a cheap viewport slice below.
 	integrations := m.captureInfoPanelIntegrations()
-	fp := m.infoPanelFingerprint(width, 0, integrations)
+	// One focused-context snapshot feeds both the fingerprint and the usage
+	// block; a parked or settled transcript must not be loaded once per getter.
+	payloadStats := m.agent.GetContextPayloadStats()
+	fp := m.infoPanelFingerprint(width, 0, integrations, payloadStats)
 	contentCached := fp == m.cachedInfoPanelFP &&
 		m.cachedInfoPanelW == width
 	if contentCached && m.cachedInfoPanelOutValid && m.cachedInfoPanelH == height {
@@ -378,7 +385,7 @@ func (m *Model) renderInfoPanel(width int, height int) string {
 		if snap := m.focusedModelState().RateLimit; snap != nil {
 			appendBlock("", m.renderRateLimitBlock(snap, lineW))
 		}
-		appendBlock("", m.buildInfoPanelUsageBlock(width, lineW, stats))
+		appendBlock("", m.buildInfoPanelUsageBlock(width, lineW, stats, payloadStats))
 		appendBlock("", m.buildInfoPanelTimeBlock(lineW))
 		appendBlock(infoPanelSectionLSP, m.buildInfoPanelLSPBlock(lineW, integrations))
 		appendBlock(infoPanelSectionMCP, m.buildInfoPanelMCPBlock(lineW, integrations))

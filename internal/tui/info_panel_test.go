@@ -54,6 +54,11 @@ type infoPanelAgent struct {
 	keysTotal          int
 	wakeRateLimitCalls int
 	walltimeStats      analytics.WalltimeStats
+	// contextPayloadStatsCalls counts combined reads; the individual getter
+	// counters prove a render does not fall back to the two-call path.
+	contextPayloadStatsCalls  int
+	contextMessageGetterCalls int
+	contextBytesGetterCalls   int
 }
 
 func newInfoPanelAgent() *infoPanelAgent {
@@ -108,11 +113,18 @@ func (a *infoPanelAgent) ContextPressureLinesForModelRef(modelRef string) (remin
 }
 
 func (a *infoPanelAgent) GetContextMessageCount() int {
+	a.contextMessageGetterCalls++
 	return a.contextMessageCount
 }
 
 func (a *infoPanelAgent) GetContextBytes() int {
+	a.contextBytesGetterCalls++
 	return a.contextBytes
+}
+
+func (a *infoPanelAgent) GetContextPayloadStats() agent.ContextPayloadStats {
+	a.contextPayloadStatsCalls++
+	return agent.ContextPayloadStats{Messages: a.contextMessageCount, Bytes: a.contextBytes}
 }
 
 func (a *infoPanelAgent) GetContextReductionStats() agent.ContextReductionStats {

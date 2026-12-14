@@ -68,6 +68,9 @@ func (loopBusyAgentStub) ContextPressureLinesForModelRef(string) (float64, float
 }
 func (loopBusyAgentStub) GetContextMessageCount() int { return 0 }
 func (loopBusyAgentStub) GetContextBytes() int        { return 0 }
+func (loopBusyAgentStub) GetContextPayloadStats() agent.ContextPayloadStats {
+	return agent.ContextPayloadStats{}
+}
 func (loopBusyAgentStub) GetContextReductionStats() agent.ContextReductionStats {
 	return agent.ContextReductionStats{}
 }

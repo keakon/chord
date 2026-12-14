@@ -210,6 +210,15 @@ type RoleController interface {
 	AvailableAgents() []string
 }
 
+// ContextPayloadStats is one snapshot of the focused agent's context payload:
+// how many messages it holds and how many bytes its request payload occupies.
+// Reading a parked or settled transcript loads it from disk, so a caller that
+// needs both numbers takes them from one snapshot instead of two getter calls.
+type ContextPayloadStats struct {
+	Messages int
+	Bytes    int
+}
+
 // UsageReporter aggregates token usage and context-window stats for status,
 // sidebar, and stats overlay rendering.
 type UsageReporter interface {
@@ -252,6 +261,10 @@ type UsageReporter interface {
 	GetContextMessageCount() int
 	// GetContextBytes returns request payload bytes for the focused agent.
 	GetContextBytes() int
+	// GetContextPayloadStats returns GetContextMessageCount and GetContextBytes
+	// from one routing pass, so a caller that needs both reads a parked or
+	// settled transcript at most once.
+	GetContextPayloadStats() ContextPayloadStats
 	// GetContextReductionStats returns request-level prompt trimming effect for the focused agent.
 	GetContextReductionStats() ContextReductionStats
 }

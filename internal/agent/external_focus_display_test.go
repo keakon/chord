@@ -126,6 +126,9 @@ func TestExternalTaskFocusHidesChordOwnedAgentData(t *testing.T) {
 			if got := a.GetContextBytes(); got != 0 {
 				t.Fatalf("external context bytes = %d, want 0", got)
 			}
+			if got := a.GetContextPayloadStats(); got != (ContextPayloadStats{}) {
+				t.Fatalf("external context payload stats = %#v, want zeros", got)
+			}
 			if got := a.NextRequestModelRef(); got != "" {
 				t.Fatalf("external next request model = %q, want empty", got)
 			}

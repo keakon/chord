@@ -303,22 +303,22 @@ func TestInfoPanelCollapsedJobsShowsHeaderOnly(t *testing.T) {
 func TestInfoPanelFingerprintTracksRunningJobs(t *testing.T) {
 	m := newJobsTestModel(t, 160, 60)
 	refreshJobs(m)
-	before := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations())
+	before := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 
 	m.activeJobsSnapshot = []tools.JobState{{ID: "job-1", Status: jobStatusRunning}}
 	m.jobsSnapshotValid = true
 	m.jobsSnapshotFrame = m.renderFrameGeneration
 	bucket := time.Now().Unix()
-	withJob := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations())
+	withJob := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 	if withJob == before {
 		t.Fatal("fingerprint did not change when a job started")
 	}
-	if again := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations()); again != withJob && time.Now().Unix() == bucket {
+	if again := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats()); again != withJob && time.Now().Unix() == bucket {
 		t.Fatal("fingerprint changed within the same second bucket")
 	}
 
 	m.activeJobsSnapshot = nil
-	killed := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations())
+	killed := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 	if killed == withJob {
 		t.Fatal("fingerprint did not change when the job was killed")
 	}
@@ -1180,18 +1180,18 @@ func TestInfoPanelJobsElapsedAdvancesPerSecond(t *testing.T) {
 		m.jobsSnapshotValid = true
 		m.jobsSnapshotFrame = m.renderFrameGeneration
 
-		first := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations())
+		first := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 		firstRendered := terminaltext.StripANSI(m.renderInfoPanel(32, 60))
 
 		// Inside one second bucket the key is stable, so the panel is reused instead
 		// of being rebuilt on every frame.
-		if again := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations()); again != first {
+		if again := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats()); again != first {
 			t.Fatal("JOBS fingerprint changed inside one second bucket")
 		}
 
 		// Virtual time crosses the elapsed and cache buckets without wall-clock waiting.
 		time.Sleep(1100 * time.Millisecond)
-		second := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations())
+		second := m.infoPanelFingerprint(32, 0, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 		if second == first {
 			t.Fatal("JOBS fingerprint should advance across second buckets")
 		}

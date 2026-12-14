@@ -146,7 +146,7 @@ func TestInfoPanelModelSpeedFollowsDisplayRef(t *testing.T) {
 			t.Fatalf("model block = %q, want %q before speed", text, label)
 		}
 	}
-	if usage := ansi.Strip(m.buildInfoPanelUsageBlock(40, 34, backend.usage)); strings.Contains(usage, "tok/s") || !strings.Contains(usage, "TOKENS") {
+	if usage := ansi.Strip(m.buildInfoPanelUsageBlock(40, 34, backend.usage, backend.GetContextPayloadStats())); strings.Contains(usage, "tok/s") || !strings.Contains(usage, "TOKENS") {
 		t.Fatalf("usage block = %q, want tokens without model speed", usage)
 	}
 

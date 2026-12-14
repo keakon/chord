@@ -196,6 +196,36 @@ func (a *MainAgent) ContextPressureLinesForModelRef(modelRef string) (reminder, 
 	return reminder, threshold
 }
 
+// GetContextPayloadStats returns the focused agent's context message count and
+// request payload bytes from one routing pass. It exists so a single render
+// reads a parked or settled transcript once instead of once per getter; a load
+// error reports both numbers as zero, matching the individual getters, and an
+// external backend owns its context outside Chord, so it reports zero as well.
+func (a *MainAgent) GetContextPayloadStats() ContextPayloadStats {
+	target := a.focusedAgentSnapshot()
+	if externalBackendForTarget(target) != "" {
+		return ContextPayloadStats{}
+	}
+	if target.sub != nil {
+		return ContextPayloadStats{
+			Messages: target.sub.GetContextMessageCount(),
+			Bytes:    target.sub.GetContextBytes(),
+		}
+	}
+	if target.parked || target.settled {
+		manager := a.recoveryManager()
+		msgs, err := loadTaskHistoryMessages(manager, target.task, loadToolActivityStarted(manager))
+		if err != nil {
+			return ContextPayloadStats{}
+		}
+		return ContextPayloadStats{Messages: len(msgs), Bytes: ctxmgr.MessagePayloadBytes(msgs)}
+	}
+	return ContextPayloadStats{
+		Messages: a.ctxMgr.MessageCount(),
+		Bytes:    a.ctxMgr.ContextPayloadBytes() + a.mainLLMToolDefinitionTextBytes(),
+	}
+}
+
 // GetContextMessageCount returns the number of messages in the focused agent's context (for sidebar).
 func (a *MainAgent) GetContextMessageCount() int {
 	target := a.focusedAgentSnapshot()

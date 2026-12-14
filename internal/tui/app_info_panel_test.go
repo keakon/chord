@@ -432,11 +432,11 @@ func TestInfoPanelFingerprintTracksClarificationCompletionDisplay(t *testing.T) 
 		State:      string(agent.SubAgentStateCancelled),
 	}
 	m.sidebar.Update([]agent.SubAgentInfo{info}, "main", "builder")
-	before := m.infoPanelFingerprint(80, 24, infoPanelIntegrations{})
+	before := m.infoPanelFingerprint(80, 24, infoPanelIntegrations{}, m.agent.GetContextPayloadStats())
 
 	info.CompletedBeforeClarificationCancel = true
 	m.sidebar.Update([]agent.SubAgentInfo{info}, "main", "builder")
-	after := m.infoPanelFingerprint(80, 24, infoPanelIntegrations{})
+	after := m.infoPanelFingerprint(80, 24, infoPanelIntegrations{}, m.agent.GetContextPayloadStats())
 
 	if before == after {
 		t.Fatal("info panel fingerprint did not change with completed display status")

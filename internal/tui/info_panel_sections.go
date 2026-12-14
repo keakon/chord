@@ -170,7 +170,7 @@ func keyPoolHealthSeverity(healthy, total int) keyPoolSeverity {
 	}
 }
 
-func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.SessionStats) string {
+func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.SessionStats, payloadStats agent.ContextPayloadStats) string {
 	if m.focusedModelState().Backend != "" {
 		// Context and token usage belong to a model Chord sent requests to.
 		return ""
@@ -187,8 +187,8 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 	current, limit := m.agent.GetContextStats()
 	usageState := m.agent.GetContextUsageState()
 	reduction := m.agent.GetContextReductionStats()
-	currentBytes := m.agent.GetContextBytes()
-	msgCount := m.agent.GetContextMessageCount()
+	currentBytes := payloadStats.Bytes
+	msgCount := payloadStats.Messages
 	isMain := m.focusedAgentID == ""
 	if isMain {
 		if reduction.CurrentBytes > 0 {

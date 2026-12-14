@@ -25,7 +25,7 @@ func TestUsageUpdatedEventInvalidatesInfoPanelCache(t *testing.T) {
 	}
 	backend.contextCurrent = 2_000
 	backend.usage.InputTokens = 2_000
-	m.cachedInfoPanelFP = m.infoPanelFingerprint(40, 24, m.captureInfoPanelIntegrations())
+	m.cachedInfoPanelFP = m.infoPanelFingerprint(40, 24, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 	m.cachedInfoPanelOut = first
 
 	m.handleAgentEvent(agentEventMsg{event: agent.UsageUpdatedEvent{}})
@@ -707,14 +707,14 @@ func TestRenderInfoPanelTimeBlockHidesZeroBuckets(t *testing.T) {
 func TestInfoPanelFingerprintChangesWhenWalltimeBucketChanges(t *testing.T) {
 	backend := newInfoPanelAgent()
 	m := NewModel(backend)
-	first := m.infoPanelFingerprint(42, 24, m.captureInfoPanelIntegrations())
+	first := m.infoPanelFingerprint(42, 24, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 	backend.walltimeStats = analytics.WalltimeStats{Tool: int64(3 * time.Second)}
-	second := m.infoPanelFingerprint(42, 24, m.captureInfoPanelIntegrations())
+	second := m.infoPanelFingerprint(42, 24, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 	if first == second {
 		t.Fatalf("fingerprint must change when a walltime bucket changes")
 	}
 	backend.walltimeStats = analytics.WalltimeStats{Tool: int64(3 * time.Second), Cooldown: int64(1 * time.Second)}
-	third := m.infoPanelFingerprint(42, 24, m.captureInfoPanelIntegrations())
+	third := m.infoPanelFingerprint(42, 24, m.captureInfoPanelIntegrations(), m.agent.GetContextPayloadStats())
 	if third == second {
 		t.Fatalf("fingerprint must change when a second bucket appears")
 	}
@@ -1126,5 +1126,41 @@ func TestRenderInfoPanelContextColorKeepsBudgetDuringPendingModelSwitch(t *testi
 	line = renderContextLine(0.62)
 	if !strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelWarningFg)) || strings.Contains(line, contextFGSGR(currentStyles.Palette.InfoPanelCriticalFg)) {
 		t.Fatalf("Context at 62%% should use the committed model's 0.8 threshold: %q", line)
+	}
+}
+
+// A render must take the focused context payload from one combined snapshot
+// shared by the fingerprint and the usage block. The individual getters stay
+// untouched, and a content-cache hit still takes exactly one snapshot for that
+// render instead of zero or two.
+func TestRenderInfoPanelReadsContextPayloadSnapshotOncePerRender(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.contextBytes = 24_576
+	backend.contextMessageCount = 12
+	m := NewModel(backend)
+
+	first := terminaltext.StripANSI(m.renderInfoPanel(40, 24))
+	if backend.contextPayloadStatsCalls != 1 {
+		t.Fatalf("context payload getter calls after first render = %d, want 1", backend.contextPayloadStatsCalls)
+	}
+	if backend.contextMessageGetterCalls != 0 || backend.contextBytesGetterCalls != 0 {
+		t.Fatalf("render read the individual context getters (%d messages / %d bytes), want the combined snapshot only",
+			backend.contextMessageGetterCalls, backend.contextBytesGetterCalls)
+	}
+	if !strings.Contains(first, "Bytes: 24.0 KB") || !strings.Contains(first, "Messages: 12") {
+		t.Fatalf("info panel did not render the combined context payload, got:\n%s", first)
+	}
+
+	// Content-cache hit: identical inputs and output, still one read per render.
+	second := terminaltext.StripANSI(m.renderInfoPanel(40, 24))
+	if second != first {
+		t.Fatalf("cached info panel output changed without input changes")
+	}
+	if backend.contextPayloadStatsCalls != 2 {
+		t.Fatalf("context payload getter calls after cached render = %d, want 2 (one per render)", backend.contextPayloadStatsCalls)
+	}
+	if backend.contextMessageGetterCalls != 0 || backend.contextBytesGetterCalls != 0 {
+		t.Fatalf("cached render read the individual context getters (%d messages / %d bytes), want none",
+			backend.contextMessageGetterCalls, backend.contextBytesGetterCalls)
 	}
 }

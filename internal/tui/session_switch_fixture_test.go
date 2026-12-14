@@ -367,6 +367,9 @@ func (s *sessionControlAgent) ContextPressureLinesForModelRef(string) (float64, 
 }
 func (s *sessionControlAgent) GetContextMessageCount() int { return 0 }
 func (s *sessionControlAgent) GetContextBytes() int        { return 0 }
+func (s *sessionControlAgent) GetContextPayloadStats() agent.ContextPayloadStats {
+	return agent.ContextPayloadStats{}
+}
 func (s *sessionControlAgent) GetContextReductionStats() agent.ContextReductionStats {
 	return agent.ContextReductionStats{}
 }
