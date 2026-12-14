@@ -15,6 +15,10 @@ const (
 	// cacheSweepIdleDelay is the minimum duration the terminal must stay in
 	// background and globally idle before render caches are dropped.
 	cacheSweepIdleDelay = 5 * time.Minute
+	// foregroundIdleCacheReclaimDelay is the minimum continuous foreground
+	// input-idle and globally idle interval before off-screen render caches are
+	// dropped without spilling or shrinking the hot budget.
+	foregroundIdleCacheReclaimDelay = 5 * time.Minute
 	// freeOSMemoryIdleDelay is how long the terminal must stay in background and
 	// globally idle before a heap reclaim attempt.
 	freeOSMemoryIdleDelay = 30 * time.Second
@@ -51,6 +55,12 @@ type idleSweepTickMsg struct {
 	generation uint64
 }
 
+// foregroundIdleCacheReclaimTickMsg is sent when the foreground cache-reclaim
+// deadline arrives.
+type foregroundIdleCacheReclaimTickMsg struct {
+	generation uint64
+}
+
 // idleSweepTick returns a command that sends an idleSweepTickMsg after the
 // provided delay.
 func idleSweepTick(generation uint64, delay time.Duration) tea.Cmd {
@@ -82,6 +92,118 @@ func (m *Model) clearIdleSweepSchedule() {
 	}
 	m.idleSweepScheduled = false
 	m.idleSweepGeneration++
+}
+
+func foregroundIdleCacheReclaimTick(generation uint64, delay time.Duration) tea.Cmd {
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	return tickCmd(delay, func(time.Time) tea.Msg {
+		return foregroundIdleCacheReclaimTickMsg{generation: generation}
+	})
+}
+
+func (m *Model) scheduleForegroundIdleCacheReclaimTick(delay time.Duration) tea.Cmd {
+	if m.foregroundIdleCacheReclaimScheduled {
+		return nil
+	}
+	m.foregroundIdleCacheReclaimScheduled = true
+	m.foregroundIdleCacheReclaimGeneration++
+	return foregroundIdleCacheReclaimTick(m.foregroundIdleCacheReclaimGeneration, delay)
+}
+
+func (m *Model) cancelForegroundIdleCacheReclaim() {
+	if !m.foregroundIdleCacheReclaimScheduled {
+		return
+	}
+	m.foregroundIdleCacheReclaimScheduled = false
+	m.foregroundIdleCacheReclaimGeneration++
+}
+
+// resetForegroundIdleCacheReclaim clears every foreground reclaim anchor and
+// invalidates a pending tick. It is used when the terminal leaves the
+// foreground or focus is restored, so the next eligible interval starts fresh.
+func (m *Model) resetForegroundIdleCacheReclaim() {
+	m.lastForegroundUserInputAt = time.Time{}
+	m.foregroundIdleSince = time.Time{}
+	m.foregroundIdleCacheReclaimDone = false
+	m.cancelForegroundIdleCacheReclaim()
+}
+
+func isForegroundUserInputMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseMsg, tea.PasteMsg, tea.WindowSizeMsg, tea.FocusMsg:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Model) noteForegroundUserInput(at time.Time) {
+	if m.displayState != stateForeground {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if at.After(m.lastForegroundUserInputAt) {
+		m.lastForegroundUserInputAt = at
+	}
+	m.foregroundIdleCacheReclaimDone = false
+}
+
+// foregroundIdleCacheReclaimDue returns the earliest eligible time for the
+// current continuous foreground idle window. Zero means no window is open.
+func (m *Model) foregroundIdleCacheReclaimDue() time.Time {
+	if m.displayState != stateForeground {
+		return time.Time{}
+	}
+	since := m.lastForegroundUserInputAt
+	if m.foregroundIdleSince.After(since) {
+		since = m.foregroundIdleSince
+	}
+	if since.IsZero() {
+		return time.Time{}
+	}
+	return since.Add(foregroundIdleCacheReclaimDelay)
+}
+
+// updateForegroundIdleCacheReclaimState reconciles the foreground idle window
+// after a message has been handled and keeps one generation-guarded tick
+// scheduled for its deadline. The background idle window is independent.
+func (m *Model) updateForegroundIdleCacheReclaimState() tea.Cmd {
+	if !m.foregroundIdleCacheReclaimArmed {
+		return nil
+	}
+	if m.displayState != stateForeground {
+		m.resetForegroundIdleCacheReclaim()
+		return nil
+	}
+	now := time.Now()
+	if m.lastForegroundUserInputAt.IsZero() {
+		m.lastForegroundUserInputAt = now
+	}
+	if m.hasActiveWorkForIdleReclaim() {
+		if !m.foregroundIdleSince.IsZero() || m.foregroundIdleCacheReclaimScheduled || m.foregroundIdleCacheReclaimDone {
+			m.foregroundIdleSince = time.Time{}
+			m.foregroundIdleCacheReclaimDone = false
+			m.cancelForegroundIdleCacheReclaim()
+		}
+		return nil
+	}
+	if m.foregroundIdleSince.IsZero() {
+		m.foregroundIdleSince = now
+		m.foregroundIdleCacheReclaimDone = false
+	}
+	if m.foregroundIdleCacheReclaimDone {
+		return nil
+	}
+	due := m.foregroundIdleCacheReclaimDue()
+	if due.IsZero() {
+		m.foregroundIdleSince = now
+		due = now.Add(foregroundIdleCacheReclaimDelay)
+	}
+	return m.scheduleForegroundIdleCacheReclaimTick(due.Sub(now))
 }
 
 // hasActiveWorkForIdleReclaim reports whether any agent, job, draft, dialog, or
@@ -221,6 +343,48 @@ func (m *Model) handleIdleSweepTick(msg idleSweepTickMsg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// handleForegroundIdleCacheReclaimTick drops off-screen render caches once the
+// foreground has stayed input-idle and globally idle for a full interval. The
+// elapsed checks and work predicate are re-evaluated here because user input or
+// work may have resumed while the timer was pending.
+func (m *Model) handleForegroundIdleCacheReclaimTick(msg foregroundIdleCacheReclaimTickMsg) tea.Cmd {
+	if !m.foregroundIdleCacheReclaimScheduled || msg.generation != m.foregroundIdleCacheReclaimGeneration {
+		return nil
+	}
+	m.foregroundIdleCacheReclaimScheduled = false
+	if m.displayState != stateForeground {
+		m.resetForegroundIdleCacheReclaim()
+		return nil
+	}
+	// A finished job may still be cached as running; refresh before deciding
+	// whether the global idle interval is continuous.
+	m.refreshJobSnapshot()
+	if m.hasActiveWorkForIdleReclaim() {
+		m.foregroundIdleSince = time.Time{}
+		m.foregroundIdleCacheReclaimDone = false
+		m.cancelForegroundIdleCacheReclaim()
+		return nil
+	}
+	now := time.Now()
+	if m.lastForegroundUserInputAt.IsZero() {
+		m.lastForegroundUserInputAt = now
+	}
+	if m.foregroundIdleSince.IsZero() {
+		m.foregroundIdleSince = now
+		m.foregroundIdleCacheReclaimDone = false
+	}
+	due := m.foregroundIdleCacheReclaimDue()
+	if due.IsZero() || now.Before(due) {
+		if due.IsZero() {
+			due = now.Add(foregroundIdleCacheReclaimDelay)
+		}
+		return m.scheduleForegroundIdleCacheReclaimTick(due.Sub(now))
+	}
+	m.reclaimForegroundIdleOffScreenCaches()
+	m.foregroundIdleCacheReclaimDone = true
+	return nil
+}
+
 // freeOSMemoryResultMsg reports one heap reclaim attempt.
 type freeOSMemoryResultMsg struct {
 	generation  uint64
@@ -322,6 +486,17 @@ func (m *Model) handleFreeOSMemoryResult(msg freeOSMemoryResultMsg) tea.Cmd {
 	// was pending predates it.
 	m.clearIdleSweepSchedule()
 	return m.updateBackgroundIdleSweepState()
+}
+
+// reclaimForegroundIdleOffScreenCaches releases only rebuildable render caches
+// for blocks outside the active window and deferred archive halo. It keeps
+// block content, position/line metadata, spill state, and the hot budget.
+func (m *Model) reclaimForegroundIdleOffScreenCaches() {
+	if m.viewport == nil {
+		return
+	}
+	m.viewport.DropOffScreenCaches()
+	m.dropStartupDeferredTranscriptHiddenCaches()
 }
 
 // performIdleSweep executes the actual idle cleanup work.

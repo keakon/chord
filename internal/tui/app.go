@@ -661,8 +661,10 @@ func NewModelWithSize(a agent.AgentForTUI, width, height int) Model {
 		terminalNotificationProtocol: detectTerminalNotificationProtocolFromProcessEnv(),
 
 		// visibilityState
-		displayState:     stateForeground,
-		lastForegroundAt: time.Now(),
+		displayState:              stateForeground,
+		lastForegroundAt:          initStarted,
+		lastForegroundUserInputAt: initStarted,
+		foregroundIdleSince:       initStarted,
 
 		cadenceProfiles:            defaultCadenceProfiles(),
 		infoPanelCollapsedSections: make(map[infoPanelSectionID]bool),
@@ -825,12 +827,14 @@ func (m Model) ConfirmResultCh() <-chan ConfirmResult { return m.confirmResultCh
 // Init returns the initial set of commands.
 func (m *Model) Init() tea.Cmd {
 	m.ensureViewportCallbacks()
+	m.foregroundIdleCacheReclaimArmed = true
 	cmds := []tea.Cmd{
 		func() tea.Msg { return focusInputMsg{} },
 		m.startAtMentionFileLoad(),
 		m.waitInputHistoryStore(),
 		m.waitInputHistorySearch(),
 		m.startImageMemorySweep(),
+		m.updateForegroundIdleCacheReclaimState(),
 	}
 	if cmd := m.startRuntimeCacheCleanup(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -906,6 +910,20 @@ type applyResizeMsg struct{ version int }
 
 // Update is the central message dispatcher.
 func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
+	var foregroundInputAt time.Time
+	if isForegroundUserInputMsg(msg) {
+		foregroundInputAt = time.Now()
+	}
+	// Run last so every early return below still records foreground activity and
+	// reconciles the idle window against the state the handler produced.
+	defer func() {
+		if !foregroundInputAt.IsZero() {
+			m.noteForegroundUserInput(foregroundInputAt)
+		}
+		if reclaimCmd := m.updateForegroundIdleCacheReclaimState(); reclaimCmd != nil {
+			cmd = tea.Batch(cmd, reclaimCmd)
+		}
+	}()
 	if key, ok := msg.(tea.KeyMsg); ok {
 		if isCtrlC(key) {
 			return m, m.handleCtrlC()
@@ -1273,6 +1291,14 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		}
 		for _, item := range msg {
 			cmds = append(cmds, m.handleAgentEvent(item))
+			if agentEventMayChangeJobState(item) {
+				// Observe work state against the post-event job registry, not the
+				// frame-old snapshot that still shows a finished job as running.
+				m.invalidateJobSnapshot()
+			}
+			if idleCmd := m.updateForegroundIdleCacheReclaimState(); idleCmd != nil {
+				cmds = append(cmds, idleCmd)
+			}
 			if m.displayState == stateBackground {
 				if idleCmd := m.updateBackgroundIdleSweepState(); idleCmd != nil {
 					cmds = append(cmds, idleCmd)
@@ -1377,6 +1403,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 
 	case idleSweepTickMsg:
 		return m, m.handleIdleSweepTick(msg)
+
+	case foregroundIdleCacheReclaimTickMsg:
+		return m, m.handleForegroundIdleCacheReclaimTick(msg)
 
 	case resizeCacheSweepTickMsg:
 		m.handleResizeCacheSweep(msg)

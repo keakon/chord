@@ -133,6 +133,24 @@ type visibilityState struct {
 	lastForegroundAt time.Time
 	// lastBackgroundAt records when we last received a BlurMsg.
 	lastBackgroundAt time.Time
+	// lastForegroundUserInputAt records the last foreground keyboard, mouse,
+	// paste, resize, or focus interaction. Zero means no foreground input.
+	lastForegroundUserInputAt time.Time
+	// foregroundIdleSince tracks when the current continuous foreground and
+	// globally idle window began. Zero means no eligible window.
+	foregroundIdleSince time.Time
+	// foregroundIdleCacheReclaimScheduled is set while a foreground cache-reclaim
+	// tick generation is live.
+	foregroundIdleCacheReclaimScheduled bool
+	// foregroundIdleCacheReclaimGeneration guards against stale foreground
+	// cache-reclaim tick messages.
+	foregroundIdleCacheReclaimGeneration uint64
+	// foregroundIdleCacheReclaimArmed becomes true in Init, once a Bubble Tea
+	// Update loop exists to deliver the tick. Before that no timer is scheduled.
+	foregroundIdleCacheReclaimArmed bool
+	// foregroundIdleCacheReclaimDone records that the current continuous idle
+	// window already dropped off-screen render caches.
+	foregroundIdleCacheReclaimDone bool
 	// lastCacheSweepAt records when the last cache idle sweep ran.
 	lastCacheSweepAt time.Time
 	// idleSweepScheduled is set when an idle sweep tick generation is live.

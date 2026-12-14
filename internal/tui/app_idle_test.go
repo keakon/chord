@@ -2,11 +2,17 @@ package tui
 
 import (
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	tea "github.com/keakon/bubbletea/v2"
+
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/tui/syntax"
+	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
 type idleReclaimAgent struct {
@@ -572,5 +578,416 @@ func TestNextIdleMaintenanceDelay(t *testing.T) {
 	m.freeOSMemoryPending = true
 	if got := m.nextIdleMaintenanceDelay(now); got != 4*time.Minute+30*time.Second {
 		t.Fatalf("pending reclaim delay = %v, want 4m30s", got)
+	}
+}
+
+type foregroundReclaimViewportFixture struct {
+	offscreen          *Block
+	visible            *Block
+	offscreenContent   string
+	visibleContent     string
+	starts             []int
+	spans              []int
+	total              int
+	offscreenLineCount int
+	offscreenLineWidth int
+}
+
+func newForegroundIdleReclaimTestModel(t *testing.T) *Model {
+	t.Helper()
+	resetJobsRegistry(t)
+	m := NewModelWithSize(nil, 80, 12)
+	m.displayState = stateForeground
+	now := time.Now()
+	m.lastForegroundUserInputAt = now.Add(-10 * time.Minute)
+	m.foregroundIdleSince = now.Add(-10 * time.Minute)
+	m.foregroundIdleCacheReclaimArmed = true
+	m.foregroundIdleCacheReclaimScheduled = true
+	m.foregroundIdleCacheReclaimGeneration = 1
+	return &m
+}
+
+func buildForegroundReclaimViewport(t *testing.T, m *Model) foregroundReclaimViewportFixture {
+	t.Helper()
+	v := m.viewport
+	offscreenContent := strings.Repeat("offscreen cache body\n", 8)
+	visibleContent := strings.Repeat("visible cache body\n", 40)
+	offscreen := &Block{ID: 1, Type: BlockAssistant, Content: offscreenContent}
+	visible := &Block{ID: 2, Type: BlockAssistant, Content: visibleContent}
+	v.AppendBlock(offscreen)
+	v.AppendBlock(visible)
+	v.sticky = false
+	if starts := v.blockStarts(); len(starts) != 2 {
+		t.Fatalf("fixture: blockStarts = %v, want two blocks", starts)
+	}
+	v.offset = max(v.TotalLines()-v.height, 0)
+	v.clampOffset()
+
+	offscreen.mdCache = []string{"offscreen markdown"}
+	offscreen.mdCacheWidth = v.width
+	offscreen.viewportCache = []string{"offscreen viewport"}
+	offscreen.viewportCacheWidth = v.width
+	offscreen.codeHL = syntax.New("", "", "go")
+	visible.mdCache = []string{"visible markdown"}
+	visible.mdCacheWidth = v.width
+	visible.viewportCache = []string{"visible viewport"}
+	visible.viewportCacheWidth = v.width
+
+	return foregroundReclaimViewportFixture{
+		offscreen:          offscreen,
+		visible:            visible,
+		offscreenContent:   offscreenContent,
+		visibleContent:     visibleContent,
+		starts:             append([]int(nil), v.blockStarts()...),
+		spans:              append([]int(nil), v.blockSpansCache...),
+		total:              v.TotalLines(),
+		offscreenLineCount: offscreen.lineCountCache,
+		offscreenLineWidth: offscreen.lineCacheWidth,
+	}
+}
+
+func (f foregroundReclaimViewportFixture) assertPositionsUnchanged(t *testing.T, v *Viewport) {
+	t.Helper()
+	if got := v.blockStarts(); !slices.Equal(got, f.starts) {
+		t.Fatalf("blockStarts changed: before=%v after=%v", f.starts, got)
+	}
+	if got := v.blockSpansCache; !slices.Equal(got, f.spans) {
+		t.Fatalf("blockSpans changed: before=%v after=%v", f.spans, got)
+	}
+	if got := v.TotalLines(); got != f.total {
+		t.Fatalf("TotalLines changed: before=%d after=%d", f.total, got)
+	}
+	if f.offscreen.Content != f.offscreenContent {
+		t.Fatalf("off-screen content changed: %q", f.offscreen.Content)
+	}
+	if f.visible.Content != f.visibleContent {
+		t.Fatalf("visible content changed: %q", f.visible.Content)
+	}
+	if f.offscreen.lineCountCache != f.offscreenLineCount || f.offscreen.lineCacheWidth != f.offscreenLineWidth {
+		t.Fatalf("off-screen line metadata changed: count=%d/%d width=%d/%d",
+			f.offscreen.lineCountCache, f.offscreenLineCount, f.offscreen.lineCacheWidth, f.offscreenLineWidth)
+	}
+}
+
+func TestForegroundIdleCacheReclaimDropsOnlyOffScreenCaches(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	fixture := buildForegroundReclaimViewport(t, m)
+	v := m.viewport
+	baseHot, maxHot := v.baseHotBytes, v.maxHotBytes
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	cmd := m.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: generation})
+	if cmd != nil {
+		t.Fatal("eligible foreground tick should not schedule another command")
+	}
+	if fixture.offscreen.mdCache != nil || fixture.offscreen.viewportCache != nil || fixture.offscreen.codeHL != nil {
+		t.Fatal("off-screen derived caches were not released")
+	}
+	if fixture.visible.mdCache == nil {
+		t.Fatal("visible Markdown cache must survive")
+	}
+	if fixture.offscreen.spillCold || fixture.visible.spillCold {
+		t.Fatal("foreground cache reclaim must not spill block content")
+	}
+	if v.baseHotBytes != baseHot || v.maxHotBytes != maxHot {
+		t.Fatalf("hot budget changed: base=%d/%d max=%d/%d", v.baseHotBytes, baseHot, v.maxHotBytes, maxHot)
+	}
+	if m.idleOversizedSpillPending || m.idleOversizedSpillScheduled {
+		t.Fatal("foreground cache reclaim must not queue oversized spill")
+	}
+	if !m.lastCacheSweepAt.IsZero() {
+		t.Fatal("foreground cache reclaim must not touch the background cache sweep timestamp")
+	}
+	if !m.backgroundIdleSince.IsZero() || m.idleSweepScheduled {
+		t.Fatal("foreground cache reclaim must not open the background idle window")
+	}
+	if m.freeOSMemoryPending || !m.lastFreeOSMemoryAt.IsZero() {
+		t.Fatal("foreground cache reclaim must not touch heap reclaim state")
+	}
+	if !m.foregroundIdleCacheReclaimDone || m.foregroundIdleCacheReclaimScheduled {
+		t.Fatalf("done=%t scheduled=%t, want one completed sweep", m.foregroundIdleCacheReclaimDone, m.foregroundIdleCacheReclaimScheduled)
+	}
+	fixture.assertPositionsUnchanged(t, v)
+	if m.updateForegroundIdleCacheReclaimState() != nil {
+		t.Fatal("a completed idle interval must not reschedule the sweep")
+	}
+}
+
+func TestForegroundIdleCacheReclaimReleasedBlockRendersWhenRevisited(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	fixture := buildForegroundReclaimViewport(t, m)
+	v := m.viewport
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	m.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: generation})
+	fixture.assertPositionsUnchanged(t, v)
+
+	v.sticky = false
+	v.offset = 0
+	v.clampOffset()
+	rendered := terminaltext.StripANSI(v.Render("", nil, -1, 0, ""))
+	if !strings.Contains(rendered, "offscreen cache body") {
+		t.Fatalf("revisited off-screen block did not render its content: %q", rendered)
+	}
+	fixture.assertPositionsUnchanged(t, v)
+}
+
+func TestForegroundIdleCacheReclaimUserInputPostponesSweep(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	fixture := buildForegroundReclaimViewport(t, m)
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+
+	if elapsed := time.Since(m.lastForegroundUserInputAt); elapsed > time.Second {
+		t.Fatalf("key press did not refresh foreground input time: %v", elapsed)
+	}
+	cmd := m.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: generation})
+	if cmd == nil {
+		t.Fatal("early tick should reschedule the remaining interval")
+	}
+	if fixture.offscreen.mdCache == nil {
+		t.Fatal("user activity must postpone the cache sweep")
+	}
+	if m.foregroundIdleCacheReclaimDone {
+		t.Fatal("user activity must clear the completed-sweep guard")
+	}
+	if !m.foregroundIdleCacheReclaimScheduled {
+		t.Fatal("postponed sweep should keep a timer scheduled")
+	}
+	if due := m.foregroundIdleCacheReclaimDue(); time.Until(due) < 4*time.Minute {
+		t.Fatalf("due time = %v, want a fresh five-minute interval", due)
+	}
+}
+
+func TestForegroundIdleCacheReclaimIgnoresKeyRelease(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	before := m.lastForegroundUserInputAt
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	m.Update(tea.KeyReleaseMsg{Code: 'a'})
+
+	if !m.lastForegroundUserInputAt.Equal(before) {
+		t.Fatalf("key release moved the foreground input time: before=%v after=%v", before, m.lastForegroundUserInputAt)
+	}
+	if !m.foregroundIdleCacheReclaimScheduled || m.foregroundIdleCacheReclaimGeneration != generation {
+		t.Fatal("key release must not reschedule the foreground idle sweep")
+	}
+}
+
+func TestForegroundIdleCacheReclaimStaleGenerationIsIgnored(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	fixture := buildForegroundReclaimViewport(t, m)
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	cmd := m.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: generation - 1})
+	if cmd != nil {
+		t.Fatal("stale generation must not schedule a follow-up")
+	}
+	if !m.foregroundIdleCacheReclaimScheduled || m.foregroundIdleCacheReclaimDone {
+		t.Fatal("stale generation must leave the live timer and interval untouched")
+	}
+	if fixture.offscreen.mdCache == nil {
+		t.Fatal("stale generation must not release caches")
+	}
+}
+
+func TestForegroundIdleCacheReclaimRestartsAfterWorkEnds(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	fixture := buildForegroundReclaimViewport(t, m)
+	oldGeneration := m.foregroundIdleCacheReclaimGeneration
+
+	updated, _ := m.Update(agentEventBatchMsg{{
+		event: agent.AgentActivityEvent{Type: agent.ActivityStreaming, AgentID: "main"},
+	}})
+	model := updated.(*Model)
+	if !model.foregroundIdleSince.IsZero() {
+		t.Fatal("resumed work must clear the no-work anchor")
+	}
+	if model.foregroundIdleCacheReclaimScheduled {
+		t.Fatal("resumed work must cancel the pending foreground timer")
+	}
+	if model.foregroundIdleCacheReclaimGeneration == oldGeneration {
+		t.Fatal("resumed work must invalidate the pending timer generation")
+	}
+	if cmd := model.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: oldGeneration}); cmd != nil {
+		t.Fatal("timer cancelled by work must be stale")
+	}
+	if fixture.offscreen.mdCache == nil {
+		t.Fatal("work must prevent the cache sweep")
+	}
+
+	updated, _ = model.Update(agentEventBatchMsg{{
+		event: agent.AgentActivityEvent{Type: agent.ActivityIdle, AgentID: "main"},
+	}})
+	model = updated.(*Model)
+	if model.foregroundIdleSince.IsZero() || time.Since(model.foregroundIdleSince) > time.Second {
+		t.Fatalf("work ending must start a fresh no-work interval, got %v", model.foregroundIdleSince)
+	}
+	if !model.foregroundIdleCacheReclaimScheduled {
+		t.Fatal("work ending must schedule a fresh foreground timer")
+	}
+	if model.foregroundIdleCacheReclaimDone {
+		t.Fatal("work ending must clear the completed-sweep guard")
+	}
+	if due := model.foregroundIdleCacheReclaimDue(); time.Until(due) < 4*time.Minute {
+		t.Fatalf("due time = %v, want a fresh five-minute interval", due)
+	}
+}
+
+func TestForegroundIdleCacheReclaimBusyToIdleInSameBatchStartsFreshWindow(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	oldGeneration := m.foregroundIdleCacheReclaimGeneration
+
+	updated, _ := m.Update(agentEventBatchMsg{
+		{event: agent.AgentActivityEvent{Type: agent.ActivityStreaming, AgentID: "main"}},
+		{event: agent.AgentActivityEvent{Type: agent.ActivityIdle, AgentID: "main"}},
+	})
+	model := updated.(*Model)
+	if model.foregroundIdleSince.IsZero() || time.Since(model.foregroundIdleSince) > time.Second {
+		t.Fatalf("busy-to-idle batch must restart the no-work interval, got %v", model.foregroundIdleSince)
+	}
+	if !model.foregroundIdleCacheReclaimScheduled {
+		t.Fatal("busy-to-idle batch must schedule a fresh foreground timer")
+	}
+	if model.foregroundIdleCacheReclaimGeneration == oldGeneration {
+		t.Fatal("busy-to-idle batch must use a new timer generation")
+	}
+	if due := model.foregroundIdleCacheReclaimDue(); time.Until(due) < 4*time.Minute {
+		t.Fatalf("due time = %v, want a fresh five-minute interval", due)
+	}
+}
+
+func TestForegroundIdleCacheReclaimCancelsOnBlurAndRestartsOnFocus(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	fixture := buildForegroundReclaimViewport(t, m)
+	blurGeneration := m.foregroundIdleCacheReclaimGeneration
+
+	updated, _ := m.Update(tea.BlurMsg{})
+	model := updated.(*Model)
+	if model.displayState != stateBackground {
+		t.Fatal("blur should move the terminal to background")
+	}
+	if model.foregroundIdleCacheReclaimScheduled {
+		t.Fatal("blur must cancel the foreground timer")
+	}
+	if model.foregroundIdleCacheReclaimGeneration == blurGeneration {
+		t.Fatal("blur must invalidate the pending foreground generation")
+	}
+	if !model.foregroundIdleSince.IsZero() || !model.lastForegroundUserInputAt.IsZero() {
+		t.Fatal("blur must clear the foreground idle anchors")
+	}
+	if model.foregroundIdleCacheReclaimDone {
+		t.Fatal("blur must clear the completed-sweep guard")
+	}
+	if cmd := model.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: blurGeneration}); cmd != nil {
+		t.Fatal("timer cancelled by blur must be stale")
+	}
+	if fixture.offscreen.mdCache == nil {
+		t.Fatal("blur must prevent the foreground cache sweep")
+	}
+
+	focusGeneration := model.foregroundIdleCacheReclaimGeneration
+	updated, _ = model.Update(tea.FocusMsg{})
+	model = updated.(*Model)
+	if model.displayState != stateForeground {
+		t.Fatal("focus should move the terminal to foreground")
+	}
+	if !model.foregroundIdleCacheReclaimScheduled {
+		t.Fatal("focus should schedule a fresh foreground timer")
+	}
+	if model.foregroundIdleCacheReclaimGeneration == focusGeneration {
+		t.Fatal("focus should use a new timer generation")
+	}
+	if elapsed := time.Since(model.lastForegroundUserInputAt); elapsed > time.Second {
+		t.Fatalf("focus did not start a fresh input interval: %v", elapsed)
+	}
+	if elapsed := time.Since(model.foregroundIdleSince); elapsed > time.Second {
+		t.Fatalf("focus did not start a fresh no-work interval: %v", elapsed)
+	}
+	if due := model.foregroundIdleCacheReclaimDue(); time.Until(due) < 4*time.Minute {
+		t.Fatalf("due time = %v, want a fresh five-minute interval", due)
+	}
+}
+
+func TestForegroundIdleCacheReclaimKeepsDeferredArchiveHalo(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	blocks := make([]*Block, 30)
+	for i := range blocks {
+		block := &Block{ID: i + 1, Type: BlockAssistant, Content: "archive block body"}
+		block.mdCache = []string{"archive markdown"}
+		block.mdCacheWidth = m.viewport.width
+		block.lineCountCache = 1
+		block.lineCacheWidth = m.viewport.width
+		blocks[i] = block
+	}
+	state := &startupDeferredTranscriptState{
+		allBlocks:   blocks,
+		windowStart: 15,
+		windowEnd:   17,
+	}
+	m.startupDeferredTranscript = state
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	m.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: generation})
+
+	for _, i := range []int{0, 4, 27, 29} {
+		if blocks[i].mdCache != nil {
+			t.Fatalf("archive block %d outside the window/halo kept its Markdown cache", i)
+		}
+		if blocks[i].Content != "archive block body" {
+			t.Fatalf("archive block %d lost its content: %q", i, blocks[i].Content)
+		}
+		if blocks[i].lineCountCache != 1 || blocks[i].lineCacheWidth != m.viewport.width {
+			t.Fatalf("archive block %d lost line metadata: count=%d width=%d", i, blocks[i].lineCountCache, blocks[i].lineCacheWidth)
+		}
+	}
+	for _, i := range []int{5, 15, 17, 26} {
+		if blocks[i].mdCache == nil {
+			t.Fatalf("archive block %d inside the window/halo lost its Markdown cache", i)
+		}
+	}
+	if state.archiveSpillAllowOversized {
+		t.Fatal("foreground cache reclaim must not enable archive oversized spill")
+	}
+	if state.windowStart != 15 || state.windowEnd != 17 {
+		t.Fatalf("deferred archive window changed: %d..%d", state.windowStart, state.windowEnd)
+	}
+	if m.idleOversizedSpillPending || m.idleOversizedSpillScheduled {
+		t.Fatal("foreground cache reclaim must not queue oversized spill")
+	}
+}
+
+func TestForegroundIdleCacheReclaimLeavesBackgroundMaintenanceUnchanged(t *testing.T) {
+	m := newForegroundIdleReclaimTestModel(t)
+	buildForegroundReclaimViewport(t, m)
+	backgroundIdleSince := time.Now().Add(-time.Minute)
+	lastCacheSweepAt := time.Now().Add(-2 * time.Minute)
+	lastFreeOSMemoryAt := time.Now().Add(-3 * time.Minute)
+	m.backgroundIdleSince = backgroundIdleSince
+	m.lastCacheSweepAt = lastCacheSweepAt
+	m.lastFreeOSMemoryAt = lastFreeOSMemoryAt
+	m.idleSweepScheduled = true
+	m.idleSweepGeneration = 7
+	m.freeOSMemoryPending = true
+	m.freeOSMemoryGeneration = 3
+	generation := m.foregroundIdleCacheReclaimGeneration
+
+	m.handleForegroundIdleCacheReclaimTick(foregroundIdleCacheReclaimTickMsg{generation: generation})
+
+	if !m.backgroundIdleSince.Equal(backgroundIdleSince) {
+		t.Fatalf("backgroundIdleSince changed: %v", m.backgroundIdleSince)
+	}
+	if !m.lastCacheSweepAt.Equal(lastCacheSweepAt) {
+		t.Fatalf("lastCacheSweepAt changed: %v", m.lastCacheSweepAt)
+	}
+	if !m.lastFreeOSMemoryAt.Equal(lastFreeOSMemoryAt) {
+		t.Fatalf("lastFreeOSMemoryAt changed: %v", m.lastFreeOSMemoryAt)
+	}
+	if !m.idleSweepScheduled || m.idleSweepGeneration != 7 {
+		t.Fatalf("background idle timer changed: scheduled=%t generation=%d", m.idleSweepScheduled, m.idleSweepGeneration)
+	}
+	if !m.freeOSMemoryPending || m.freeOSMemoryGeneration != 3 {
+		t.Fatalf("heap reclaim state changed: pending=%t generation=%d", m.freeOSMemoryPending, m.freeOSMemoryGeneration)
 	}
 }

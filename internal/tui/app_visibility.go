@@ -191,6 +191,7 @@ func (m *Model) handleBlurMsg() tea.Cmd {
 	}
 	m.deferredResumeTailOnFocus = m.startupDeferredTranscriptPinnedToTail()
 	m.lastForegroundAt = time.Time{}
+	m.resetForegroundIdleCacheReclaim()
 	m.exitRenderFreeze()
 	m.setStreamRenderInvalidation(streamRenderInvalidateClear)
 	titleCmd := m.syncTerminalTitleState()
@@ -215,6 +216,8 @@ func (m *Model) handleFocusMsg() tea.Cmd {
 	m.lastForegroundAt = now
 	m.backgroundIdleSince = time.Time{}
 	m.idleSweepScheduled = false
+	m.resetForegroundIdleCacheReclaim()
+	m.lastForegroundUserInputAt = now
 	if m.terminalTitleNeedsUserResponse() {
 		m.terminalTitleRequestSeen = true
 	}
