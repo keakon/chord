@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tools"
@@ -34,6 +35,7 @@ type FileEdit struct {
 type SidebarEntry struct {
 	ID                                 string // instance ID (e.g. "agent-1") or "main"
 	TaskID                             string
+	CreatedAt                          time.Time
 	OwnerAgentID                       string
 	OwnerTaskID                        string
 	TreeDepth                          int
@@ -134,14 +136,7 @@ func (s *Sidebar) Update(subAgents []agent.SubAgentInfo, focusedID, mainRole str
 	}
 	entries = append(entries, mainEntry)
 
-	// Sort SubAgents by instance ID for stable ordering.
-	sorted := make([]agent.SubAgentInfo, len(subAgents))
-	copy(sorted, subAgents)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].InstanceID < sorted[j].InstanceID
-	})
-
-	for _, info := range sorted {
+	for _, info := range subAgents {
 		if strings.TrimSpace(info.InstanceID) == "" {
 			continue
 		}
@@ -152,6 +147,7 @@ func (s *Sidebar) Update(subAgents []agent.SubAgentInfo, focusedID, mainRole str
 		entry := SidebarEntry{
 			ID:                                 info.InstanceID,
 			TaskID:                             info.TaskID,
+			CreatedAt:                          info.CreatedAt,
 			OwnerAgentID:                       info.OwnerAgentID,
 			OwnerTaskID:                        info.OwnerTaskID,
 			AgentDefName:                       info.AgentDefName,
@@ -184,11 +180,22 @@ func (s *Sidebar) Update(subAgents []agent.SubAgentInfo, focusedID, mainRole str
 func orderSidebarTaskTree(entries []SidebarEntry) []SidebarEntry {
 	sorted := append([]SidebarEntry(nil), entries...)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		left, right := sidebarStatusPriority(sidebarDisplayStatus(sorted[i])), sidebarStatusPriority(sidebarDisplayStatus(sorted[j]))
-		if left != right {
-			return left < right
+		left, right := &sorted[i], &sorted[j]
+		lp, rp := sidebarStatusPriority(sidebarDisplayStatus(*left)), sidebarStatusPriority(sidebarDisplayStatus(*right))
+		if lp != rp {
+			return lp < rp
 		}
-		return sorted[i].ID < sorted[j].ID
+		// A task rebuilt from its transcript may lack a creation time.
+		if left.CreatedAt.IsZero() != right.CreatedAt.IsZero() {
+			return !left.CreatedAt.IsZero()
+		}
+		if order := left.CreatedAt.Compare(right.CreatedAt); order != 0 {
+			return order < 0
+		}
+		if left.TaskID != right.TaskID {
+			return left.TaskID < right.TaskID
+		}
+		return left.ID < right.ID
 	})
 
 	byTask := make(map[string]string, len(sorted))

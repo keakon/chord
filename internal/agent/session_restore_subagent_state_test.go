@@ -1089,6 +1089,10 @@ func TestRestoreSessionCompletedTaskCanRehydrateFollowUp(t *testing.T) {
 	if rec := records[sub.taskID]; rec == nil || rec.AgentDefName != "restorer" {
 		t.Fatalf("completed durable task = %#v, want restorer agent definition", rec)
 	}
+	createdAt := records[sub.taskID].CreatedAt
+	if createdAt.IsZero() {
+		t.Fatal("completed task has no creation time")
+	}
 
 	a2 := newTestMainAgentForRestore(t, projectRoot, sessionDir)
 	a2.SetAgentConfigs(map[string]*config.AgentConfig{
@@ -1104,8 +1108,8 @@ func TestRestoreSessionCompletedTaskCanRehydrateFollowUp(t *testing.T) {
 	if _, err := a2.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
 	}
-	if got := a2.GetSubAgents(); len(got) != 1 || got[0].InstanceID != sub.instanceID || got[0].State != string(SubAgentStateCompleted) {
-		t.Fatalf("GetSubAgents() = %#v, want one visible parked task before rehydrate", got)
+	if got := a2.GetSubAgents(); len(got) != 1 || got[0].InstanceID != sub.instanceID || got[0].State != string(SubAgentStateCompleted) || !got[0].CreatedAt.Equal(createdAt) {
+		t.Fatalf("GetSubAgents() = %#v, want one visible parked task with creation time %v before rehydrate", got, createdAt)
 	}
 	if rec := a2.taskRecordByTaskID(sub.taskID); rec == nil || rec.AgentDefName != "restorer" {
 		t.Fatalf("restored durable task = %#v, want restorer agent definition", rec)
@@ -1124,6 +1128,9 @@ func TestRestoreSessionCompletedTaskCanRehydrateFollowUp(t *testing.T) {
 	}
 	if restored.instanceID != handle.AgentID {
 		t.Fatalf("restored.instanceID = %q, want %q", restored.instanceID, handle.AgentID)
+	}
+	if got := a2.GetSubAgents(); len(got) != 1 || got[0].InstanceID != handle.AgentID || !got[0].CreatedAt.Equal(createdAt) {
+		t.Fatalf("GetSubAgents() after rehydrate = %#v, want instance %q with creation time %v", got, handle.AgentID, createdAt)
 	}
 }
 

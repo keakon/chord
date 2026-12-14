@@ -120,6 +120,8 @@ Subagents can also use a supported [external coding-agent backend](external-agen
 
 Each child task shows its current state through the status icon: `○` running, `?` awaiting its owner (the coordinating agent), `⇣` awaiting its own child tasks, `✓` delivered, `✗` failed, `⊘` cancelled, `…` idle, or `◇` unknown. The header shows completed agents over visible rows, including the main agent; the main agent counts as completed while idle. `✓` means that attempt has handed back its result; it does not mean the overall task has passed review.
 
+The main agent stays at the top. Each parent’s tasks are grouped by status, with running tasks first. Within a group, older tasks come first and tasks with no known creation time come last. Each task’s children appear directly below it. In the conversation, `Shift+Tab` cycles through agents in sidebar order.
+
 A completed task stays marked `✓` and counts as completed if its only later follow-up was an explicit clarification that was cancelled. Cancelling required rework or the task itself still shows `⊘`; cancellation history and scheduling are unchanged.
 
 Click any task row to open that agent's conversation. When a task awaits its owner (`?`), the coordination request also appears as an `AGENT MESSAGE` card in the owner's conversation.

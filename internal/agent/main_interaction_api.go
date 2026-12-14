@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/keakon/chord/internal/recovery"
 
@@ -145,9 +146,14 @@ func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 			backend = config.BackendKindClaudeCode
 		}
 		rec := a.subs.taskRecords[runtime.TaskID()]
+		createdAt := time.Time{}
+		if rec != nil {
+			createdAt = rec.CreatedAt
+		}
 		infos = append(infos, SubAgentInfo{
 			InstanceID:       runtime.InstanceID(),
 			TaskID:           runtime.TaskID(),
+			CreatedAt:        createdAt,
 			OwnerAgentID:     ownerAgentID,
 			OwnerTaskID:      ownerTaskID,
 			Depth:            depth,
@@ -223,6 +229,7 @@ func (a *MainAgent) parkedSubAgentInfo(rec *DurableTaskRecord) SubAgentInfo {
 	return SubAgentInfo{
 		InstanceID:       rec.LatestInstanceID,
 		TaskID:           rec.TaskID,
+		CreatedAt:        rec.CreatedAt,
 		OwnerAgentID:     rec.OwnerAgentID,
 		OwnerTaskID:      rec.OwnerTaskID,
 		Depth:            rec.Depth,

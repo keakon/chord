@@ -109,7 +109,7 @@ Press <kbd>Esc</kbd> to enter Normal mode, then press <kbd>q</kbd> twice within 
 
 ## Features
 
-- [Multi-agent workflows](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent delegates subtasks in parallel or in sequence. Subagents report back when done; press <kbd>Shift</kbd>+<kbd>Tab</kbd> to follow each one.
+- [Multi-agent workflows](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent delegates subtasks in parallel or in sequence. Subagents report back when done. Press <kbd>Shift</kbd>+<kbd>Tab</kbd> to cycle through agents in [sidebar order](./docs/usage.md#agents-block).
 - [Declarative workflows](./docs/configuration.md#declarative-workflows): enable workflows in global config, then run a saved plan with `/workflow`.
 - [Long sessions that fit](./docs/context-management.md): Chord trims bulky old tool output before each request. Near the limit, it compacts history and archives the original. The [context gauge](./docs/usage.md#usage-block) starts at `0` and marks estimates with `≈`.
 - [Automatic model fallback](./docs/configuration.md#model-pools-selecting-providermodel) lets another model take over when a request fails. Chord skips routes with configuration or parameter errors for the rest of the request.

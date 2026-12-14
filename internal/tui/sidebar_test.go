@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tools"
@@ -492,6 +493,37 @@ func TestSidebarOrdersRunningAgentBeforeCompleted(t *testing.T) {
 	}
 	if runIdx > waitIdx || runIdx > doneIdx {
 		t.Fatalf("running agent must sort before waiting/completed; order=%#v", order)
+	}
+}
+
+func TestSidebarOrdersSameStatusByTaskCreationTime(t *testing.T) {
+	sidebar := NewSidebar(uitheme.Default())
+	start := time.Unix(100, 0)
+	sidebar.Update([]agent.SubAgentInfo{
+		{InstanceID: "coder-2", TaskID: "task-new", CreatedAt: start.Add(time.Second), State: "running"},
+		{InstanceID: "coder-4", TaskID: "child-a", OwnerTaskID: "task-old", CreatedAt: start.Add(3 * time.Second), State: "running"},
+		{InstanceID: "reviewer-3", TaskID: "child-z", OwnerTaskID: "task-old", CreatedAt: start.Add(2 * time.Second), State: "running"},
+		{InstanceID: "reviewer-1", TaskID: "task-old", CreatedAt: start, State: "running"},
+		{InstanceID: "worker-0", TaskID: "done", CreatedAt: start.Add(-time.Second), State: "completed"},
+	}, "main", "builder")
+
+	if got, want := strings.Join(sidebar.AgentIDs(), ","), "main,reviewer-1,reviewer-3,coder-4,coder-2,worker-0"; got != want {
+		t.Fatalf("agent order = %q, want %q", got, want)
+	}
+}
+
+func TestSidebarOrdersTiedAndMissingCreationTimes(t *testing.T) {
+	sidebar := NewSidebar(uitheme.Default())
+	createdAt := time.Unix(100, 0)
+	sidebar.Update([]agent.SubAgentInfo{
+		{InstanceID: "worker-d", State: "running"},
+		{InstanceID: "worker-b", State: "running"},
+		{InstanceID: "worker-a", TaskID: "task-z", CreatedAt: createdAt, State: "running"},
+		{InstanceID: "worker-z", TaskID: "task-a", CreatedAt: createdAt, State: "running"},
+	}, "main", "builder")
+
+	if got, want := strings.Join(sidebar.AgentIDs(), ","), "main,worker-z,worker-a,worker-b,worker-d"; got != want {
+		t.Fatalf("agent order = %q, want %q", got, want)
 	}
 }
 

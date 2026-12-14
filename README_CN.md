@@ -109,7 +109,7 @@ chord
 
 ## 功能
 
-- [多 Agent 协作](./docs/usage_CN.md#多-agent-与焦点切换)：[定义子 Agent 角色并授予主 Agent 委派权限](./docs/configuration_CN.md#agent-配置)后，主 Agent 把子任务委派出去，按需并行或接力。子 Agent 完成后通知主 Agent，按 <kbd>Shift</kbd>+<kbd>Tab</kbd> 查看每个 Agent。
+- [多 Agent 协作](./docs/usage_CN.md#多-agent-与焦点切换)：[定义子 Agent 角色并授予主 Agent 委派权限](./docs/configuration_CN.md#agent-配置)后，主 Agent 把子任务委派出去，按需并行或接力。子 Agent 完成后通知主 Agent。按 <kbd>Shift</kbd>+<kbd>Tab</kbd> 可按[侧栏顺序](./docs/usage_CN.md#agents-区)切换查看各个 Agent。
 - [声明式工作流](./docs/configuration_CN.md#声明式工作流)：在全局配置中开启后，用 `/workflow` 运行已保存的计划。
 - [长会话不爆上下文](./docs/context-management_CN.md)：每次请求前自动剪掉旧的大块工具输出，上下文接近上限时压缩成摘要，原文归档备查。[上下文用量](./docs/usage_CN.md#usage-区)初始显示 `0`，估算值标有 `≈`。
 - [模型自动切换](./docs/configuration_CN.md#模型池)让池中的其他模型在请求失败时接手。本次请求会跳过已报配置或参数错误的路由。

@@ -909,11 +909,18 @@ func TestInsertShiftTabCyclesViewUnderTheDefaultKeymap(t *testing.T) {
 		events:         make(chan agent.AgentEvent, 1),
 		currentRole:    "builder",
 		availableRoles: []string{"builder", "planner"},
-		subAgents: []agent.SubAgentInfo{{
-			InstanceID:   "agent-1",
-			AgentDefName: "reviewer",
-			TaskDesc:     "check code",
-		}},
+		subAgents: []agent.SubAgentInfo{
+			{
+				InstanceID: "worker-a",
+				TaskID:     "task-new",
+				CreatedAt:  time.Date(2026, time.January, 2, 10, 0, 0, 0, time.UTC),
+			},
+			{
+				InstanceID: "worker-z",
+				TaskID:     "task-old",
+				CreatedAt:  time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC),
+			},
+		},
 	}
 	m := NewModelWithSize(backend, 100, 24)
 	m.refreshSidebar()
@@ -923,8 +930,8 @@ func TestInsertShiftTabCyclesViewUnderTheDefaultKeymap(t *testing.T) {
 	if got := backend.currentRole; got != "builder" {
 		t.Fatalf("default Shift+Tab must preserve the role, currentRole = %q", got)
 	}
-	if got := m.focusedAgentID; got != "agent-1" {
-		t.Fatalf("default Shift+Tab should cycle the agent view, focusedAgentID = %q", got)
+	if got := m.focusedAgentID; got != "worker-z" {
+		t.Fatalf("default Shift+Tab should follow creation order, focusedAgentID = %q", got)
 	}
 }
 

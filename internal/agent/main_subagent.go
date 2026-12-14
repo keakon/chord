@@ -47,6 +47,7 @@ func (u AgentUsage) Zero() bool {
 type SubAgentInfo struct {
 	InstanceID       string
 	TaskID           string
+	CreatedAt        time.Time
 	OwnerAgentID     string
 	OwnerTaskID      string
 	Depth            int
