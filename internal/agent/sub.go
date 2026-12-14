@@ -158,13 +158,14 @@ type SubAgent struct {
 	// llmRequestSeq counts this agent's LLM request goroutines. It is written
 	// only by the run loop before spawning one, so the goroutine can capture a
 	// stable streaming-segment identity (see StreamSegmentEndedEvent).
-	llmRequestSeq        uint64
-	unsupportedPartToast toastGate
-	persistenceHealth    agentPersistenceHealth
-	nativeReceipt        atomic.Pointer[nativeReceiptPersistence]
-	startupWatchdogSeq   atomic.Uint64
-	done                 chan struct{}
-	doneOnce             sync.Once
+	llmRequestSeq         uint64
+	unsupportedPartToast  toastGate
+	persistenceRecoveryMu sync.Mutex
+	persistenceHealth     agentPersistenceHealth
+	nativeReceipt         atomic.Pointer[nativeReceiptPersistence]
+	startupWatchdogSeq    atomic.Uint64
+	done                  chan struct{}
+	doneOnce              sync.Once
 	// llmWG tracks in-flight LLM-request goroutines. runLoop exits as soon as
 	// parentCtx is cancelled, but an LLM goroutine finishing concurrently still
 	// performs post-call synchronous writes (usage ledger, hooks); runLoop joins
@@ -545,6 +546,23 @@ func (s *SubAgent) transcriptPersistenceHealthy() bool {
 	return s != nil && s.PersistenceHealth().State == PersistenceHealthy
 }
 
+func (s *SubAgent) recoverTranscriptBeforeNextTurn() {
+	if s == nil || s.PersistenceHealth().State != PersistenceDegraded ||
+		s.parentCtx == nil || s.parentCtx.Err() != nil || s.sessionExecutionPaused() ||
+		s.llmRequestInFlight.Load() || nativeMessagesTurnPending(s.ctxMgr) {
+		return
+	}
+	s.turnMu.Lock()
+	canCheckpoint := s.turn == nil || (!s.turn.deliveryPending.Load() && s.turn.PendingToolCalls.Load() == 0 && s.turn.activeToolBatchCancel == nil)
+	s.turnMu.Unlock()
+	if !canCheckpoint {
+		return
+	}
+	if err := s.checkpointTranscript(); err != nil {
+		log.Warnf("SubAgent transcript recovery before next turn failed agent=%v task_id=%v error=%v", s.instanceID, s.taskID, err)
+	}
+}
+
 func (s *SubAgent) PersistenceHealth() PersistenceHealth {
 	if s == nil {
 		return PersistenceHealth{State: PersistenceHealthy}
@@ -575,8 +593,13 @@ func (s *SubAgent) notePersistenceFailure(err error) {
 }
 
 func (s *SubAgent) checkpointTranscript() error {
+	if s == nil {
+		return nil
+	}
+	s.persistenceRecoveryMu.Lock()
+	defer s.persistenceRecoveryMu.Unlock()
 	manager := s.recoveryManager()
-	if s == nil || manager == nil || !s.persistenceHealth.beginRecovery() {
+	if manager == nil || !s.persistenceHealth.beginRecovery() {
 		return nil
 	}
 	if s.parent != nil {
@@ -585,12 +608,13 @@ func (s *SubAgent) checkpointTranscript() error {
 	}
 	if s.parent != nil {
 		s.parent.flushPersist()
-		if err := s.skillPublisher.reconcileAfterFlush(s.parent.persist, s.ctxMgr.Snapshot(), s.ctxMgr.Append); err != nil {
+		if err := s.skillPublisher.reconcileTranscriptBeforeRewrite(s.parent.persist, s.ctxMgr.Snapshot(), s.ctxMgr.Append); err != nil {
 			s.notePersistenceFailure(err)
 			return err
 		}
 	}
 	if err := s.reconcileDirectoryInstructionsAfterFlush(); err != nil {
+		s.notePersistenceFailure(err)
 		return err
 	}
 	if err := manager.RewriteLog(s.instanceID, s.ctxMgr.Snapshot()); err != nil {

@@ -85,6 +85,77 @@ func TestSessionPauseCheckpointClearsOnlyMatchingTranscriptFailures(t *testing.T
 	}
 }
 
+func TestCheckpointClearsOnlyMatchingDroppedTranscriptFailures(t *testing.T) {
+	manager := recovery.NewRecoveryManager(t.TempDir())
+	other := recovery.NewRecoveryManager(t.TempDir())
+	defer manager.Close()
+	defer other.Close()
+	pump := newPersistencePump(1)
+	for range maxRetainedPersistFailures + 1 {
+		pump.rememberFailure(persistEntry{recovery: manager, agentID: "worker"}, errors.New("disk full"))
+	}
+	pump.rememberFailure(persistEntry{recovery: manager, agentID: "sibling"}, errors.New("disk full"))
+	pump.rememberFailure(persistEntry{recovery: other, agentID: "worker"}, errors.New("other session"))
+
+	if !pump.transcriptFailed(manager, "worker") {
+		t.Fatal("capped worker failure did not block its transcript")
+	}
+	pump.clearCheckpointFailures(manager, "worker")
+	if pump.transcriptFailed(manager, "worker") {
+		t.Fatal("checkpoint left the rewritten transcript blocked")
+	}
+	if !pump.transcriptFailed(manager, "sibling") || pump.strictError(manager) == nil {
+		t.Fatal("checkpoint cleared a sibling failure or the session-wide gate")
+	}
+	if !pump.transcriptFailed(other, "worker") {
+		t.Fatal("checkpoint cleared another manager's failure")
+	}
+}
+
+func TestUnattributedDroppedPersistenceFailureStaysFailClosed(t *testing.T) {
+	manager := recovery.NewRecoveryManager(t.TempDir())
+	defer manager.Close()
+	pump := newPersistencePump(1)
+	pump.failureMu.Lock()
+	pump.droppedFailures = 1
+	pump.failureMu.Unlock()
+
+	if !pump.transcriptFailed(manager, identity.MainAgentID) || pump.strictError(manager) == nil {
+		t.Fatal("unattributed dropped failure did not fail closed")
+	}
+	pump.clearCheckpointFailures(manager, identity.MainAgentID)
+	if !pump.transcriptFailed(manager, identity.MainAgentID) {
+		t.Fatal("transcript checkpoint cleared an unattributed dropped failure")
+	}
+}
+
+func TestRetryFailuresDoesNotForgetCappedUnknownResults(t *testing.T) {
+	manager := recovery.NewRecoveryManager(t.TempDir())
+	defer manager.Close()
+	pump := newPersistencePump(1)
+	for range maxRetainedPersistFailures + 1 {
+		pump.rememberFailure(
+			persistEntry{
+				recovery: manager,
+				agentID:  "worker",
+				msg:      message.Message{Role: message.RoleUser, Content: "unpersisted"},
+			},
+			&recovery.PersistWriteError{RetrySafe: true, Cause: errors.New("disk full")},
+		)
+	}
+
+	if err := pump.retryFailures(manager); err == nil {
+		t.Fatal("retry cleared failures whose outcomes were dropped")
+	}
+	rows, err := manager.LoadMessages("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 || !pump.transcriptFailed(manager, "worker") {
+		t.Fatalf("retry wrote or forgot an unknown transcript result: rows=%+v", rows)
+	}
+}
+
 func TestSubPersistSealWaitsForAlreadyFiredCallback(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

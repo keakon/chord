@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 )
@@ -78,8 +79,9 @@ func TestPersistencePumpFailureBacklogCap(t *testing.T) {
 	pump := newPersistencePump(1)
 	manager := &recovery.RecoveryManager{}
 	other := &recovery.RecoveryManager{}
+	healthy := &recovery.RecoveryManager{}
 	for range maxRetainedPersistFailures + 6 {
-		pump.rememberFailure(persistEntry{recovery: manager, agentID: "main", msg: message.Message{Content: "payload"}}, errors.New("disk full"))
+		pump.rememberFailure(persistEntry{recovery: manager, agentID: identity.MainAgentID, msg: message.Message{Content: "payload"}}, errors.New("disk full"))
 	}
 	pump.rememberFailure(persistEntry{recovery: other}, errors.New("other session failure"))
 
@@ -99,10 +101,16 @@ func TestPersistencePumpFailureBacklogCap(t *testing.T) {
 	}
 	// A session with no retained failures stays clean even though the global
 	// backlog evicted entries from other sessions.
-	if err := pump.strictError(&recovery.RecoveryManager{}); err != nil {
+	if err := pump.strictError(healthy); err != nil {
 		t.Fatalf("healthy manager should have no strict error, got %v", err)
 	}
-	if !pump.managerFailed(manager) || pump.managerFailed(&recovery.RecoveryManager{}) {
-		t.Fatal("managerFailed should reflect only retained failures")
+	if !pump.transcriptFailed(manager, identity.MainAgentID) {
+		t.Fatal("failed main transcript should stay blocked")
+	}
+	if pump.transcriptFailed(manager, "sibling") {
+		t.Fatal("a sibling transcript without failures should not be blocked")
+	}
+	if pump.transcriptFailed(healthy, identity.MainAgentID) {
+		t.Fatal("a healthy manager's main transcript should not be blocked")
 	}
 }

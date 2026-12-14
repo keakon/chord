@@ -629,6 +629,7 @@ func (s *SubAgent) handleContinue(takeover bool) {
 			recoveryNote = subAgentTakeoverRecoveryInstruction(last)
 		}
 	}
+	s.recoverTranscriptBeforeNextTurn()
 	if err := s.prepareContextContinuation(takeover); err != nil {
 		log.Warnf("SubAgent continue could not prepare transcript agent=%v error=%v", s.instanceID, err)
 		s.notePersistenceFailure(err)

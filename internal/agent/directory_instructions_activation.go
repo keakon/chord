@@ -112,11 +112,6 @@ func (s *SubAgent) reconcileDirectoryInstructionsAfterFlush() error {
 	if p == nil || p.candidate == nil || p.adopted {
 		return nil
 	}
-	if s.parent != nil {
-		if err := s.parent.persist.strictError(s.recoveryManager()); err != nil {
-			return err
-		}
-	}
 	s.ctxMgr.Append(p.candidate.Clone())
 	p.adopted = true
 	if r := s.directoryInstructions.Load(); p.dynamic && r != nil && r.binding == p.binding {

@@ -136,7 +136,7 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	beforeReconcile := s.ctxMgr.MessageCount()
 	if s.parent != nil {
 		s.parent.flushPersist()
-		if err := s.skillPublisher.reconcileAfterFlush(s.parent.persist, s.ctxMgr.Snapshot(), s.ctxMgr.Append); err != nil {
+		if err := s.skillPublisher.reconcileTranscriptBeforeRewrite(s.parent.persist, s.ctxMgr.Snapshot(), s.ctxMgr.Append); err != nil {
 			return nil, false, subModelDrivenSkipRewriteFailed
 		}
 	}

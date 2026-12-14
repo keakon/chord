@@ -40,6 +40,7 @@ type persistencePump struct {
 	failureMu       sync.Mutex
 	failures        []persistFailure
 	droppedFailures int // entries evicted from the backlog cap; their outcomes stay unknown
+	droppedScopes   map[persistFailureScope]int
 	pauseCloseErr   error
 }
 
@@ -55,13 +56,25 @@ type persistFailure struct {
 	err   error
 }
 
+type persistFailureScope struct {
+	manager *recovery.RecoveryManager
+	agentID string
+}
+
 func (p *persistencePump) rememberFailure(entry persistEntry, err error) {
-	if p == nil || err == nil {
+	if p == nil || err == nil || entry.recovery == nil {
 		return
 	}
 	p.failureMu.Lock()
 	p.failures = append(p.failures, persistFailure{entry, err})
 	if excess := len(p.failures) - maxRetainedPersistFailures; excess > 0 {
+		if p.droppedScopes == nil {
+			p.droppedScopes = make(map[persistFailureScope]int)
+		}
+		for _, failure := range p.failures[:excess] {
+			scope := persistFailureScope{manager: failure.entry.recovery, agentID: failure.entry.agentID}
+			p.droppedScopes[scope]++
+		}
 		copy(p.failures, p.failures[excess:])
 		tail := p.failures[len(p.failures)-excess:]
 		for i := range tail {
@@ -81,28 +94,62 @@ func (p *persistencePump) strictError(manager *recovery.RecoveryManager) error {
 	p.failureMu.Lock()
 	defer p.failureMu.Unlock()
 	var errs []error
-	found := false
 	for _, failure := range p.failures {
 		if failure.entry.recovery == nil || failure.entry.recovery == manager {
 			errs = append(errs, failure.err)
-			found = true
 		}
 	}
-	if found && p.droppedFailures > 0 {
-		errs = append(errs, fmt.Errorf("%d earlier persistence failures were dropped from the backlog and their outcomes are unknown", p.droppedFailures))
+	if count := p.droppedFailuresForManagerLocked(manager); count > 0 {
+		errs = append(errs, fmt.Errorf("%d earlier persistence failures were dropped from the backlog and their outcomes are unknown", count))
 	}
 	return errors.Join(errs...)
 }
 
-func (p *persistencePump) managerFailed(manager *recovery.RecoveryManager) bool {
+func (p *persistencePump) droppedFailuresForManagerLocked(manager *recovery.RecoveryManager) int {
+	var attributed int
+	var dropped int
+	for scope, count := range p.droppedScopes {
+		attributed += count
+		if scope.manager == nil || scope.manager == manager {
+			dropped += count
+		}
+	}
+	if unknown := p.droppedFailures - attributed; unknown > 0 {
+		dropped += unknown
+	}
+	return dropped
+}
+
+func (p *persistencePump) transcriptFailed(manager *recovery.RecoveryManager, agentID string) bool {
+	if p == nil {
+		return false
+	}
 	p.failureMu.Lock()
 	defer p.failureMu.Unlock()
 	for _, failure := range p.failures {
-		if failure.entry.recovery == manager {
+		if (failure.entry.recovery == nil || failure.entry.recovery == manager) &&
+			(failure.entry.agentID == "" || failure.entry.agentID == agentID) {
+			return true
+		}
+	}
+	if p.droppedFailures > attributedDroppedFailures(p.droppedScopes) {
+		return true
+	}
+	for scope, count := range p.droppedScopes {
+		if count > 0 && (scope.manager == nil || scope.manager == manager) &&
+			(scope.manager == nil || scope.agentID == "" || scope.agentID == agentID) {
 			return true
 		}
 	}
 	return false
+}
+
+func attributedDroppedFailures(scopes map[persistFailureScope]int) int {
+	var attributed int
+	for _, count := range scopes {
+		attributed += count
+	}
+	return attributed
 }
 
 func (p *persistencePump) clearCheckpointFailures(manager *recovery.RecoveryManager, agentID string) {
@@ -118,25 +165,32 @@ func (p *persistencePump) clearCheckpointFailures(manager *recovery.RecoveryMana
 		}
 	}
 	p.failures = retained
+	if p.droppedScopes == nil {
+		return
+	}
+	scope := persistFailureScope{manager: manager, agentID: agentID}
+	p.droppedFailures -= p.droppedScopes[scope]
+	delete(p.droppedScopes, scope)
 }
 
 func (p *persistencePump) retryFailures(manager *recovery.RecoveryManager) error {
 	p.failureMu.Lock()
-	for _, failure := range p.failures {
-		if failure.entry.recovery == manager {
-			writeErr, ok := errors.AsType[*recovery.PersistWriteError](failure.err)
-			if !ok || !writeErr.RetrySafe {
-				p.failureMu.Unlock()
-				return p.strictError(manager)
+	blocked := make(map[string]bool)
+	blockedAll := p.droppedFailures > attributedDroppedFailures(p.droppedScopes)
+	for scope, count := range p.droppedScopes {
+		if (scope.manager == manager || scope.manager == nil) && count > 0 {
+			if scope.agentID == "" || scope.manager == nil {
+				blockedAll = true
+			} else {
+				blocked[scope.agentID] = true
 			}
 		}
 	}
 	failures := p.failures
 	p.failures = nil
 	p.failureMu.Unlock()
-	blocked := false
 	for _, failure := range failures {
-		if blocked && failure.entry.recovery == manager {
+		if failure.entry.recovery == manager && (blockedAll || blocked[failure.entry.agentID]) {
 			p.rememberFailure(failure.entry, failure.err)
 			continue
 		}
@@ -147,6 +201,11 @@ func (p *persistencePump) retryFailures(manager *recovery.RecoveryManager) error
 		writeErr, ok := errors.AsType[*recovery.PersistWriteError](failure.err)
 		if !ok || !writeErr.RetrySafe {
 			p.rememberFailure(failure.entry, failure.err)
+			if failure.entry.agentID == "" {
+				blockedAll = true
+			} else {
+				blocked[failure.entry.agentID] = true
+			}
 			continue
 		}
 		write := manager.PersistMessage
@@ -155,7 +214,11 @@ func (p *persistencePump) retryFailures(manager *recovery.RecoveryManager) error
 		}
 		if err := write(failure.entry.agentID, failure.entry.msg); err != nil {
 			p.rememberFailure(failure.entry, err)
-			blocked = true
+			if failure.entry.agentID == "" {
+				blockedAll = true
+			} else {
+				blocked[failure.entry.agentID] = true
+			}
 		}
 	}
 	return p.strictError(manager)
@@ -289,7 +352,7 @@ func (a *MainAgent) startPersistLoop() {
 		if entry.durable && entry.recovery == nil {
 			persistErr = fmt.Errorf("durable message has no recovery manager")
 		}
-		if entry.recovery != nil && a.persist.managerFailed(entry.recovery) {
+		if entry.recovery != nil && a.persist.transcriptFailed(entry.recovery, entry.agentID) {
 			persistErr = &recovery.PersistWriteError{RetrySafe: true, Cause: fmt.Errorf("message append blocked by earlier persistence failure")}
 		} else if entry.recovery != nil {
 			write := entry.recovery.PersistMessage

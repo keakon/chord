@@ -297,14 +297,26 @@ func (s *SubAgent) handleSkillDiscoveryPublish(evt skillDiscoveryPublishEvent) {
 // reconcileAfterFlush is called only after the owning ordered pump has fully
 // drained, before any snapshot is used to replace/freeze its transcript.
 func (p *skillDiscoveryPublisher) reconcileAfterFlush(pump *persistencePump, history []message.Message, appendMessage func(message.Message)) error {
+	return p.reconcileAfterFlushWithCheck(pump, history, appendMessage, func() error {
+		return pump.strictError(p.manager)
+	})
+}
+
+func (p *skillDiscoveryPublisher) reconcileTranscriptBeforeRewrite(pump *persistencePump, history []message.Message, appendMessage func(message.Message)) error {
+	return p.reconcileAfterFlushWithCheck(pump, history, appendMessage, nil)
+}
+
+func (p *skillDiscoveryPublisher) reconcileAfterFlushWithCheck(pump *persistencePump, history []message.Message, appendMessage func(message.Message), check func() error) error {
 	if p.candidate == nil {
 		return nil
 	}
 	if p.manager == nil || pump == nil {
 		return errPersistenceQueueUnavailable
 	}
-	if err := pump.strictError(p.manager); err != nil {
-		return err
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	id := p.candidate.SkillDiscovery.ID
 	found := false

@@ -17,6 +17,7 @@ func (s *SubAgent) handleUserInput(input pendingUserMessage) {
 	if input.DrainContextAppends {
 		s.drainContextAppendsBeforeTurn()
 	}
+	s.recoverTranscriptBeforeNextTurn()
 	turn := s.newTurn()
 	s.llmRequestInFlight.Store(true)
 	s.consumeRestoredPauseInputs()

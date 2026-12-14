@@ -144,6 +144,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - A cancelled SubAgent can no longer start another turn while its cancellation is being processed, so a message already queued for it no longer starts a model request.
 - A completion that arrives after the task was settled as cancelled now becomes its final outcome. The task ends as completed and keeps the full completion report, including after a session restore; the parent agent's completion notice marks it as superseding the earlier cancelled result.
 - Stopping a background job with `job_kill` now delivers its stopped result to the task that started it: a task waiting on that job wakes with the result, and a task still running receives it on its next request instead of being cancelled.
+- A failed SubAgent transcript append no longer blocks other agents' ordinary transcript writes. Once storage is available, Chord repairs that transcript before the next turn and does not replay tool calls with unknown outcomes.
 
 ## 0.8.3 - 2026-11-05
 
