@@ -551,6 +551,24 @@ func TestResultContractRehydratesAndRendersPrompt(t *testing.T) {
 	if prompt := restored.buildSystemPrompt(); !strings.Contains(prompt, string(canonical)) {
 		t.Fatal("rehydrated system prompt must carry the result contract")
 	}
+	// The contract block must state the successful-completion condition with
+	// the top-level pairing, and how result_type relates to a submitted ref;
+	// it must not offer a fixed example that could stand in for the schema.
+	prompt := restored.buildSystemPrompt()
+	for _, want := range []string{
+		"### Result contract",
+		"For successful completion, call `complete` with top-level summary, result_type and exactly one of result or result_ref.",
+		"The delivered JSON object must satisfy this schema.",
+		"Use a short label for result_type.",
+		"With result_ref, match the reference's result_type.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("system prompt must contain %q, got:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, `"result_type":`) {
+		t.Fatalf("contract block must not embed a fixed result example, got:\n%s", prompt)
+	}
 
 	plain := newTestMainAgent(t, t.TempDir())
 	plainSub := newControllableTestSubAgent(t, plain, "adhoc-no-contract")

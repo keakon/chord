@@ -623,6 +623,9 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	if rel == "" {
 		rel = strings.TrimSpace(args.RelPath)
 	}
+	if rel == "" {
+		return "", fmt.Errorf("artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path")
+	}
 	abs, err := ResolveSessionArtifactPath(sessionDir, rel)
 	if err != nil {
 		return "", err

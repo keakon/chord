@@ -239,6 +239,68 @@ func TestReadArtifactPagesAndReportsDigest(t *testing.T) {
 	}
 }
 
+// A pathless read_artifact call must point the model at the mailbox or
+// handoff that referenced the artifact instead of leaving it to guess a
+// session path. The check runs after the session-dir requirement and the
+// path/rel_path fallback, so it only fires when both spellings are blank.
+func TestReadArtifactMissingPathGuidance(t *testing.T) {
+	// The session-dir requirement is checked first: without a session even an
+	// empty call reports the missing session, not the missing path.
+	if out, err := (ReadArtifactTool{}).Execute(context.Background(), json.RawMessage(`{}`)); err == nil || err.Error() != "session directory is unavailable" {
+		t.Fatalf("no-session Execute = %q, %v; want the session-dir rejection first", out, err)
+	} else if out != "" {
+		t.Fatalf("no-session output = %q, want empty", out)
+	}
+	const want = "artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path"
+	dir := t.TempDir()
+	ctx := WithSessionDir(context.Background(), dir)
+	for name, raw := range map[string]string{
+		"empty_object":   `{}`,
+		"empty_path":     `{"path":""}`,
+		"blank_rel_path": `{"rel_path":"   "}`,
+		"blank_both":     `{"path":" ","rel_path":"  "}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(raw))
+			if err == nil || err.Error() != want {
+				t.Fatalf("Execute(%s) error = %v, want the exact missing-path guidance", raw, err)
+			}
+			if out != "" {
+				t.Fatalf("Execute(%s) output = %q, want empty", raw, out)
+			}
+		})
+	}
+
+	// An existing artifact stays readable through rel_path alone and through a
+	// blank path with a valid rel_path.
+	rel := filepath.ToSlash(filepath.Join("artifacts", "reports", "report.md"))
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte("body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string]string{
+		"rel_path_only": `{"rel_path":"` + rel + `"}`,
+		"blank_path":    `{"path":"   ","rel_path":"` + rel + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(raw))
+			if err != nil || !strings.Contains(out, "body") {
+				t.Fatalf("Execute(%s) = %q, %v; want the artifact body", raw, out, err)
+			}
+		})
+	}
+
+	// A non-empty path keeps priority: an escaping path fails as an escape
+	// even when rel_path would resolve, instead of being reported as missing.
+	out, err := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(`{"path":"../outside.md","rel_path":"`+rel+`"}`))
+	if err == nil || !strings.Contains(err.Error(), "escapes session directory") {
+		t.Fatalf("Execute = %q, %v; want the escaping path rejected", out, err)
+	}
+}
+
 // TestSaveImmutableResultEnforcesStoreCeiling pins the size ceiling that
 // canonicalResultObject applies on behalf of the immutable result store, and
 // that a rejected result leaves nothing behind.

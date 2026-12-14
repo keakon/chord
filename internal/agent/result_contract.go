@@ -266,12 +266,12 @@ func (s *SubAgent) resultContractPromptBlock() string {
 	return strings.Join([]string{
 		"### Result contract",
 		"",
-		"Call `complete` with a machine-readable result that satisfies this JSON Schema:",
+		"For successful completion, call `complete` with top-level summary, result_type and exactly one of result or result_ref. The delivered JSON object must satisfy this schema.",
 		"",
 		"```json",
 		string(s.resultSchemaJSON),
 		"```",
 		"",
-		"Supply it as result_type (a short label for this result shape; with result_ref it must match the reference's result_type) together with result or result_ref; the engine checks the delivered result against this contract before accepting `complete`.",
+		"Use a short label for result_type. With result_ref, match the reference's result_type.",
 	}, "\n")
 }

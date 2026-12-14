@@ -545,6 +545,67 @@ func TestCompactContextDescriptionRetainsCallConstraintsWithoutDelegation(t *tes
 	}
 }
 
+// The always-sent description used to spend two sentences on the same fact:
+// which fields are required. A single minimal example carries both the field
+// set and the shape, so the description must offer exactly that example once —
+// no additional placeholder payloads before or after it.
+func TestCompactContextDescriptionMinimalCheckpointExample(t *testing.T) {
+	const example = `{"active_objective":"Verify parsing","next_step":"Run parser tests"}`
+	const want = "A minimal checkpoint can be " + example + ". All other fields are optional."
+	for name, validator := range map[string]CompactContextValidator{
+		"main":   {ContinuationStateMaxTokens: 2048},
+		"worker": {WorkerSurface: true, ContinuationStateMaxTokens: 2048},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tool := NewCompactContextTool(validator)
+			description := tool.Description()
+			if !strings.Contains(description, want) {
+				t.Fatalf("description must state %q, got:\n%s", want, description)
+			}
+			if got := strings.Count(description, `{"active_objective"`); got != 1 {
+				t.Fatalf("description must offer exactly one example, got %d:\n%s", got, description)
+			}
+
+			var minimal map[string]any
+			if err := json.Unmarshal([]byte(example), &minimal); err != nil {
+				t.Fatalf("the example must be valid JSON: %v", err)
+			}
+			if len(minimal) != 2 || minimal["active_objective"] != "Verify parsing" || minimal["next_step"] != "Run parser tests" {
+				t.Fatalf("example = %#v, want only the two required non-empty string fields", minimal)
+			}
+
+			parameters := tool.Parameters()
+			required, _ := parameters["required"].([]string)
+			if !slices.Equal(required, []string{"active_objective", "next_step"}) {
+				t.Fatalf("required = %v, want exactly the two example fields", required)
+			}
+			properties, _ := parameters["properties"].(map[string]any)
+			if len(properties) <= len(required) {
+				t.Fatalf("properties = %d, want additional optional fields", len(properties))
+			}
+			for field := range properties {
+				if field != "active_objective" && field != "next_step" && slices.Contains(required, field) {
+					t.Fatalf("property %q must stay optional", field)
+				}
+			}
+
+			// The advertised example must be a valid call, and accepting it
+			// must not claim that a reset already happened.
+			raw := json.RawMessage(example)
+			if err := ValidateToolArgs(tool, raw); err != nil {
+				t.Fatalf("ValidateToolArgs = %v, want the advertised example to pass schema validation", err)
+			}
+			result, err := tool.Execute(context.Background(), raw)
+			if err != nil {
+				t.Fatalf("Execute = %v, want the minimal checkpoint accepted", err)
+			}
+			if !strings.Contains(result, "Context checkpoint request accepted") || !strings.Contains(result, "No reset has occurred yet") {
+				t.Fatalf("result = %q, want accepted-without-reset wording", result)
+			}
+		})
+	}
+}
+
 // The rejection guidance must stay generic. The runtime validates every field
 // against its own schema description and returns the reason, so the model fixes
 // a rejection by addressing the reported problem — not by memorizing one
