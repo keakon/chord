@@ -523,6 +523,7 @@ func TestStatusIndicatorCoversEveryProducibleStatus(t *testing.T) {
 		{string(agent.SubAgentStateRunning), "○"},
 		{string(agent.SubAgentStateWaitingOwner), "?"},
 		{string(agent.SubAgentStateWaitingDescendant), "⇣"},
+		{string(agent.SubAgentStateWaitingJob), "⌛︎"},
 		{subAgentStatusDone, "✓"},
 		{string(agent.SubAgentStateCompleted), "✓"},
 		{string(agent.SubAgentStateCancelled), "⊘"},

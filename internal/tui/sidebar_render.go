@@ -316,7 +316,7 @@ func statusIndicator(status string) string {
 	case "waiting_descendant":
 		return "⇣"
 	case "waiting_job":
-		return "⏳"
+		return "⌛︎"
 	case "done", "completed":
 		return "✓"
 	case "cancelled":
