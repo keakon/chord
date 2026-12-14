@@ -71,10 +71,10 @@ func TestSkillBodyVisibleInMessagesTurnAndCheckpointBoundaries(t *testing.T) {
 			want:     false,
 		},
 		{
-			name:         "an aged copy is already summarized on this request",
+			name:         "age one batch before stale keeps the body",
 			messages:     []message.Message{user, assistant, result},
 			currentBatch: 6,
-			want:         false,
+			want:         true,
 		},
 		{
 			name:     "a summarized copy carries no digest",
@@ -106,7 +106,8 @@ func TestSkillBodyVisibleInMessagesTurnAndCheckpointBoundaries(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := skillBodyVisibleInMessages(tc.messages, digest, tc.currentBatch, 3); got != tc.want {
+			gates := skillReductionGates{staleAgeTurns: 3, staleOutputBytes: 1500}
+			if got := skillBodyVisibleInMessages(tc.messages, digest, tc.currentBatch, gates, skillPreparedSurface{}); got != tc.want {
 				t.Fatalf("skillBodyVisibleInMessages = %v, want %v", got, tc.want)
 			}
 		})
@@ -133,7 +134,7 @@ func TestSkillInvocationStatesOnlyMarkVisibleBodiesLoaded(t *testing.T) {
 		assistant,
 		{Role: message.RoleTool, ToolCallID: call.ID, Content: skillFullResult(t, sk, ""), ToolStatus: message.ToolStatusSuccess},
 	}
-	states := skillInvocationStatesFromVisibleBodies(fullHistory, view, 0, 0)
+	states := skillInvocationStatesFromVisibleBodies(fullHistory, view, 0, skillReductionGates{}, skillPreparedSurface{})
 	if len(states) != 1 || !states[0].BodyPresent {
 		t.Fatalf("full body should be marked loaded: %+v", states)
 	}
@@ -143,7 +144,7 @@ func TestSkillInvocationStatesOnlyMarkVisibleBodiesLoaded(t *testing.T) {
 		assistant,
 		{Role: message.RoleTool, ToolCallID: call.ID, Content: tools.FormatSkillAlreadyLoadedResult(sk, ""), ToolStatus: message.ToolStatusSuccess},
 	}
-	states = skillInvocationStatesFromVisibleBodies(envelopeHistory, view, 0, 0)
+	states = skillInvocationStatesFromVisibleBodies(envelopeHistory, view, 0, skillReductionGates{}, skillPreparedSurface{})
 	if len(states) != 1 || states[0].BodyPresent {
 		t.Fatalf("name-only already-loaded envelope must not be marked loaded: %+v", states)
 	}

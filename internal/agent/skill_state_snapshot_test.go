@@ -15,6 +15,20 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
+// agedLargeSkillBody extends the base history with a much later unrelated
+// request batch and swaps in a skill body large enough for the stale gate, so
+// the fallback must stop reporting it complete without a prepared surface.
+func agedLargeSkillBody(base []message.Message, meta *skill.Meta) []message.Message {
+	out := append(append([]message.Message(nil), base...), message.Message{Role: message.RoleAssistant, RequestBatch: 100, Content: "Working"})
+	for i := range out {
+		if out[i].Role != message.RoleTool || out[i].ToolCallID != "skill-1" {
+			continue
+		}
+		out[i].Content = tools.FormatSkillInvocationResult(&skill.Skill{Meta: *meta, Content: strings.Repeat("Inspect the sample code. ", 120)}, "")
+	}
+	return out
+}
+
 func TestSkillStateSnapshotMatchesFullHistory(t *testing.T) {
 	v := skillActivationFixture(t, 1)
 	v.TaskID = identity.MainAgentID
@@ -52,7 +66,7 @@ func TestSkillStateSnapshotMatchesFullHistory(t *testing.T) {
 		{name: "checkpoint carry", history: []message.Message{checkpoint}, earlier: true, activated: true},
 		{name: "checkpoint after body", history: append(append([]message.Message(nil), activated...), checkpoint), earlier: true, activated: true, notice: true},
 		{name: "notice without archived read", history: []message.Message{notice}, activated: true, notice: true},
-		{name: "unrelated batch ages body", history: append(append([]message.Message(nil), base...), message.Message{Role: message.RoleAssistant, RequestBatch: 100, Content: "Working"}), earlier: true},
+		{name: "unrelated batch ages a large body without a prepared surface", history: agedLargeSkillBody(base, meta), earlier: true},
 	}
 	for _, status := range []string{message.ToolStatusError, message.ToolStatusCancelled} {
 		history := append([]message.Message(nil), base...)
@@ -85,7 +99,7 @@ func TestSkillStateSnapshotMatchesFullHistory(t *testing.T) {
 			for _, msg := range tt.history {
 				a.ctxMgr.Append(msg)
 				fullHistory := a.ctxMgr.Snapshot()
-				want := skillInvocationStatesFromVisibleBodies(fullHistory, a.skillActivationView(), a.currentRequestBatch(fullHistory), a.contextReductionPolicy().StaleAgeTurns)
+				want := skillInvocationStatesFromVisibleBodies(fullHistory, a.skillActivationView(), a.currentRequestBatch(fullHistory), skillReductionGatesFromPolicy(a.contextReductionPolicy()), skillPreparedSurface{})
 				if got := a.FocusedSkillInvocationStates(); !reflect.DeepEqual(got, want) {
 					t.Fatalf("append: got %+v, want %+v", got, want)
 				}
@@ -249,7 +263,7 @@ func skillStateBenchAgent(rounds int) *MainAgent {
 	})
 	a.ctxMgr.Append(message.Message{
 		Role: message.RoleTool, ToolCallID: "skill-1", ToolStatus: message.ToolStatusSuccess,
-		Content: tools.FormatSkillInvocationResult(&skill.Skill{Meta: *meta, Content: "Inspect the diff carefully."}, ""),
+		Content: tools.FormatSkillInvocationResult(&skill.Skill{Meta: *meta, Content: strings.Repeat("Inspect the diff carefully. ", 120)}, ""),
 	})
 	return a
 }

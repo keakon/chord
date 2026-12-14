@@ -31,6 +31,8 @@ func (a *MainAgent) rememberPreparedLLMRequest(turnID uint64, original, prepared
 	a.lastPreparedReductionPolicy = policy
 	a.lastPreparedLLMToolDefHash = toolDefHash
 	a.lastPreparedReductionStats = cloneContextReductionStats(a.contextReductionStats)
+	// The stored surface changed: invalidate the sidebar's cached skill states.
+	a.skillInvocationCache.notePreparedSurfaceChangedLocked(a.historyGeneration())
 	// Fold this request's retention signals into the session and window
 	// aggregators. The request's stats are final here — every
 	// rememberPrepared=true exit of prepareMessagesForLLMWithOptions stores
@@ -207,6 +209,18 @@ func (a *MainAgent) updatePreparedLLMRequestSurface(turnID uint64, prepared []me
 	a.lastPreparedLLMTurnID = turnID
 	a.lastPreparedLLMRequestPrefix = cowRequestShapeSlice(a.lastPreparedLLMRequestPrefix, prepared)
 	a.lastPreparedReductionStats = cloneContextReductionStats(a.contextReductionStats)
+	// The provider-facing surface changed: invalidate the sidebar's cached
+	// skill states even when the durable history did not change.
+	a.skillInvocationCache.notePreparedSurfaceChangedLocked(a.historyGeneration())
+}
+
+// historyGeneration returns the durable history generation the request surface
+// was prepared from, or zero for agents without a message manager.
+func (a *MainAgent) historyGeneration() uint64 {
+	if a == nil || a.ctxMgr == nil {
+		return 0
+	}
+	return a.ctxMgr.HistoryGeneration()
 }
 
 type stableReductionSurface struct {

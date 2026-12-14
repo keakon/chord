@@ -20,8 +20,8 @@ func skillInvocationStatesFromHistory(history []message.Message, view skillActiv
 // a complete encoded body still survives the history window. A successful
 // name-only envelope such as "already loaded" records the invocation but not
 // the instruction text, so it must not paint the skill as loaded.
-func skillInvocationStatesFromVisibleBodies(history []message.Message, view skillActivationView, currentBatch uint64, staleAge int) []skill.InvocationState {
-	return skillInvocationStatesWithBodies(history, view, skillBodyNamesVisibleInMessages(history, currentBatch, staleAge))
+func skillInvocationStatesFromVisibleBodies(history []message.Message, view skillActivationView, currentBatch uint64, gates skillReductionGates, surface skillPreparedSurface) []skill.InvocationState {
+	return skillInvocationStatesWithBodies(history, view, skillBodyNamesVisibleInMessages(history, currentBatch, gates, surface))
 }
 
 func skillInvocationStatesWithBodies(history []message.Message, view skillActivationView, bodies map[string]struct{}) []skill.InvocationState {

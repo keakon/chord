@@ -70,7 +70,28 @@ func (a *MainAgent) userSkillsSnapshot() []*skill.Meta {
 // agent. The catalog is the complete discovered set so the TUI selector can
 // explain a skill the role's ruleset denies instead of silently omitting it.
 func (a *MainAgent) skillInvocationStates() []skill.InvocationState {
-	return a.skillInvocationCache.snapshot(a.ctxMgr, a.skillActivationView(), a.liveSkillRequestBatch(), a.contextReductionPolicy().StaleAgeTurns)
+	surface, surfaceVersion := a.preparedSkillSurfaceSnapshot()
+	return a.skillInvocationCache.snapshot(a.ctxMgr, a.skillActivationView(), a.liveSkillRequestBatch(), skillReductionGatesFromPolicy(a.contextReductionPolicy()), surfaceVersion, surface)
+}
+
+// preparedSkillSurfaceSnapshot returns the latest actual prepared request
+// surface together with the version that identifies it. Both are read under
+// loopReductionMu so a concurrent request preparation cannot mix a surface
+// with the epoch of the previous one. A history rewrite since preparation
+// retires the surface: the messages it described are no longer the durable
+// context the sidebar renders.
+func (a *MainAgent) preparedSkillSurfaceSnapshot() (skillPreparedSurface, uint64) {
+	if a == nil {
+		return skillPreparedSurface{}, 0
+	}
+	a.loopReductionMu.Lock()
+	defer a.loopReductionMu.Unlock()
+	epoch := a.skillInvocationCache.preparedSurfaceEpoch
+	surface := skillPreparedSurface{messages: a.lastPreparedLLMRequestPrefix}
+	if !surface.present() || a.historyGeneration() != a.skillInvocationCache.preparedSurfaceGeneration {
+		return skillPreparedSurface{}, epoch
+	}
+	return surface, epoch
 }
 
 func (a *MainAgent) liveSkillRequestBatch() uint64 {
@@ -294,15 +315,18 @@ func (a *MainAgent) loadedSkillsSnapshot() []*skill.Meta {
 func (a *MainAgent) HasCallableSkills() bool { return len(a.callableSkillsSnapshot()) > 0 }
 
 // HasSkillBodyInContext reports whether the skill tool may answer a reload
-// with the short "already loaded" envelope. The durable snapshot is the right
-// source: requesttrim never edits it, and the batch age check below accounts
-// for the copies that reduction would replace on the next request.
+// with the short "already loaded" envelope. The prepared surface is the
+// authority: it says exactly whether the last request carried the complete
+// body. When the surface does not carry a load (cleared by compaction or a
+// model/session reset, or appended after the last request), the conservative
+// history fallback decides.
 func (a *MainAgent) HasSkillBodyInContext(digest string) bool {
 	if a == nil || a.ctxMgr == nil {
 		return false
 	}
 	messages, batch := a.skillHistorySnapshot()
-	return skillBodyVisibleInMessages(messages, digest, batch, a.contextReductionPolicy().StaleAgeTurns)
+	surface, _ := a.preparedSkillSurfaceSnapshot()
+	return skillBodyVisibleInMessages(messages, digest, batch, skillReductionGatesFromPolicy(a.contextReductionPolicy()), surface)
 }
 
 func (a *MainAgent) startupSkillsSnapshot() []*skill.Meta {

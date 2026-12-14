@@ -54,7 +54,7 @@ func (s *SubAgent) userSkillsSnapshot() []*skill.Meta {
 // skillInvocationStates returns per-skill visibility and load state for the
 // TUI's focused view of this worker.
 func (s *SubAgent) skillInvocationStates() []skill.InvocationState {
-	return s.skillInvocationCache.snapshot(s.ctxMgr, s.skillActivationView(), 0, 0)
+	return s.skillInvocationCache.snapshot(s.ctxMgr, s.skillActivationView(), 0, skillReductionGates{}, 0, skillPreparedSurface{})
 }
 
 func (s *SubAgent) availableSkillsPromptBlock() string {
@@ -158,7 +158,7 @@ func (s *SubAgent) HasSkillBodyInContext(digest string) bool {
 		return false
 	}
 	messages, _ := s.ctxMgr.SkillHistorySnapshot()
-	return skillBodyVisibleInMessages(messages, digest, 0, 0)
+	return skillBodyVisibleInMessages(messages, digest, 0, skillReductionGates{}, skillPreparedSurface{})
 }
 
 func (s *SubAgent) startupSkillsSnapshot() []*skill.Meta {
