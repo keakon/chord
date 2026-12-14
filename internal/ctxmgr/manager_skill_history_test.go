@@ -26,13 +26,13 @@ func TestSkillHistorySnapshotOwnsEvidenceAndOmitsUnrelatedPayloads(t *testing.T)
 		{Role: message.RoleUser, Kind: message.KindSkillDiscovery, Content: "notice", SkillDiscovery: &message.SkillDiscoveryRecord{Skills: []message.SkillActivationRef{ref}}},
 		{Role: message.RoleUser, IsCompactionSummary: true, Content: "checkpoint", CompactionSkillActivation: &message.SkillActivationCarry{Facts: []message.SkillActivationFact{*fact.Clone()}}},
 		{Role: message.RoleUser, Question: []byte(`{"source_id":"input","result":{}}`)},
-		{Role: message.RoleAssistant, RequestBatch: 42, Content: "unrelated reply"},
+		{Role: message.RoleAssistant, Content: "unrelated reply"},
 	}
 	m.RestoreMessages(history)
 	before := m.Snapshot()
-	got, batch := m.SkillHistorySnapshot()
-	if batch != 42 || len(got) != 7 {
-		t.Fatalf("snapshot length/batch = %d/%d", len(got), batch)
+	got := m.SkillHistorySnapshot()
+	if len(got) != 7 {
+		t.Fatalf("snapshot length = %d", len(got))
 	}
 	if got[0].Content != "" || len(got[0].Parts) != 0 || !message.IsUserAuthored(got[0]) {
 		t.Fatalf("user boundary includes payload or changed meaning: %+v", got[0])
@@ -68,7 +68,7 @@ func TestSkillHistorySnapshotKeepsDeclarationsAndBoundaries(t *testing.T) {
 		{Role: message.RoleUser, Question: []byte(`{"result":{}}`)},
 		{Role: message.RoleUser, Content: "Next task"},
 	})
-	got, _ := m.SkillHistorySnapshot()
+	got := m.SkillHistorySnapshot()
 	if len(got) != 4 || got[1].ToolCalls[0].Name != toolname.Shell || !message.IsUserAuthored(got[3]) {
 		t.Fatalf("declaration or boundary lost: %+v", got)
 	}
@@ -89,15 +89,12 @@ func TestSkillHistorySnapshotConcurrentHistoryChanges(t *testing.T) {
 			}
 		}()
 		for range 100 {
-			got, batch := m.SkillHistorySnapshot()
+			got := m.SkillHistorySnapshot()
 			if len(got) == 0 {
 				continue
 			}
 			if len(got) != 2 && len(got) != 3 {
 				t.Fatalf("partial snapshot: %+v", got)
-			}
-			if batch != uint64(len(got)-1) {
-				t.Fatalf("batch %d does not match snapshot length %d", batch, len(got))
 			}
 			got[0].ToolCalls[0].Args[0] = '!'
 		}
@@ -110,12 +107,12 @@ func TestSkillHistorySnapshotSinceTracksAppendsAndRewrites(t *testing.T) {
 	var previous SkillHistoryVersion
 	check := func() {
 		t.Helper()
-		want, wantBatch := m.SkillHistorySnapshot()
-		got, batch, version := m.SkillHistorySnapshotSince(previous)
-		if version == previous || batch != wantBatch || !reflect.DeepEqual(got, want) {
-			t.Fatalf("history change not reflected: got %v/%d, want %v/%d", got, batch, want, wantBatch)
+		want := m.SkillHistorySnapshot()
+		got, version := m.SkillHistorySnapshotSince(previous)
+		if version == previous || !reflect.DeepEqual(got, want) {
+			t.Fatalf("history change not reflected: got %v, want %v", got, want)
 		}
-		if got, batch, next := m.SkillHistorySnapshotSince(version); got != nil || batch != 0 || next != version {
+		if got, next := m.SkillHistorySnapshotSince(version); got != nil || next != version {
 			t.Fatal("unchanged history was projected again")
 		}
 		previous = version

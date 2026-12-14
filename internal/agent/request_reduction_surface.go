@@ -9,7 +9,63 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-func (a *MainAgent) rememberPreparedLLMRequest(turnID uint64, original, prepared []message.Message, discardedInputs map[string]string, nextReviewAge []int, toolResults int, policy requesttrim.Policy) {
+// requestSource identifies the session and durable history a prepared request
+// was built from. The zero value means "the agent's current identity": a
+// caller that prepares a request inline has no older snapshot to attribute it
+// to. Request paths that hand a snapshot to another goroutine must carry it
+// explicitly, because the agent may advance to another session before the
+// surface is published.
+type requestSource struct {
+	sessionEpoch         uint64
+	hasSessionEpoch      bool
+	historyGeneration    uint64
+	hasHistoryGeneration bool
+}
+
+func (in llmRequestInput) requestSource() requestSource {
+	return requestSource{
+		sessionEpoch:         in.sessionEpoch,
+		hasSessionEpoch:      in.hasSessionEpoch,
+		historyGeneration:    in.HistoryGeneration,
+		hasHistoryGeneration: in.hasHistoryGeneration,
+	}
+}
+
+// resolveRequestSource fills the identity an inline caller left unattributed
+// from the live session state. Only inline preparation may omit it: a request
+// that hands its snapshot to another goroutine must carry the source
+// explicitly, or a session switch before resolution would attribute its write
+// to the wrong session.
+func (a *MainAgent) resolveRequestSource(source requestSource) requestSource {
+	if !source.hasSessionEpoch {
+		source.sessionEpoch = a.currentSessionEpoch()
+		source.hasSessionEpoch = true
+	}
+	if !source.hasHistoryGeneration {
+		source.historyGeneration = a.historyGeneration()
+		source.hasHistoryGeneration = true
+	}
+	return source
+}
+
+// preparedSurfaceCurrent reports whether the request source still names the
+// live session and its durable history, returning the resolved source. A
+// request prepared before a session switch or a durable-history rewrite must
+// not publish its surface: the stored skill states and reduced prefix would
+// describe messages the session no longer has. Caller must hold
+// loopReductionMu.
+func (a *MainAgent) preparedSurfaceCurrent(source requestSource) (requestSource, bool) {
+	if a == nil {
+		return requestSource{}, false
+	}
+	source = a.resolveRequestSource(source)
+	if source.sessionEpoch != a.currentSessionEpoch() || source.historyGeneration != a.historyGeneration() {
+		return requestSource{}, false
+	}
+	return source, true
+}
+
+func (a *MainAgent) rememberPreparedLLMRequest(turnID uint64, original, prepared []message.Message, discardedInputs map[string]string, nextReviewAge []int, toolResults int, policy requesttrim.Policy, source requestSource) {
 	if a == nil || turnID == 0 {
 		return
 	}
@@ -17,10 +73,14 @@ func (a *MainAgent) rememberPreparedLLMRequest(turnID uint64, original, prepared
 	toolDefHash := a.computeToolDefinitionHash()
 	a.loopReductionMu.Lock()
 	defer a.loopReductionMu.Unlock()
+	source, current := a.preparedSurfaceCurrent(source)
+	if !current {
+		return
+	}
 	a.lastPreparedLLMTurnID = turnID
-	shapes, source := a.incrementalMessageShapesLocked(original)
+	shapes, shapeSource := a.incrementalMessageShapesLocked(original)
 	a.lastPreparedLLMRequestShape = shapes
-	a.lastPreparedLLMShapeSource = source
+	a.lastPreparedLLMShapeSource = shapeSource
 	a.lastPreparedLLMRequestPrefix = cowRequestShapeSlice(a.lastPreparedLLMRequestPrefix, prepared)
 	a.lastPreparedLLMReducedIndices = reducedIndices
 	if discardedInputs != nil {
@@ -32,7 +92,9 @@ func (a *MainAgent) rememberPreparedLLMRequest(turnID uint64, original, prepared
 	a.lastPreparedLLMToolDefHash = toolDefHash
 	a.lastPreparedReductionStats = cloneContextReductionStats(a.contextReductionStats)
 	// The stored surface changed: invalidate the sidebar's cached skill states.
-	a.skillInvocationCache.notePreparedSurfaceChangedLocked(a.historyGeneration())
+	// The note records the source identity, not the live one: a write accepted
+	// here must not survive a session switch that lands before a reader looks.
+	a.skillInvocationCache.notePreparedSurfaceChangedLocked(source.historyGeneration, source.sessionEpoch)
 	// Fold this request's retention signals into the session and window
 	// aggregators. The request's stats are final here — every
 	// rememberPrepared=true exit of prepareMessagesForLLMWithOptions stores
@@ -196,12 +258,16 @@ func (a *MainAgent) incrementalReductionSurface(prepared []message.Message) (fro
 	return previous.Messages, previous.ReducedIndices, previous.NextReviewAge, previous.ToolResults, len(previous.Messages), true
 }
 
-func (a *MainAgent) updatePreparedLLMRequestSurface(turnID uint64, prepared []message.Message) {
+func (a *MainAgent) updatePreparedLLMRequestSurface(turnID uint64, prepared []message.Message, source requestSource) {
 	if a == nil || turnID == 0 {
 		return
 	}
 	a.loopReductionMu.Lock()
 	defer a.loopReductionMu.Unlock()
+	source, current := a.preparedSurfaceCurrent(source)
+	if !current {
+		return
+	}
 	if a.lastPreparedLLMTurnID != turnID || len(a.lastPreparedLLMRequestShape) != len(prepared) {
 		a.lastPreparedLLMRequestShape = requestshape.Shapes(prepared)
 		a.lastPreparedLLMShapeSource = append([]message.Message(nil), prepared...)
@@ -211,7 +277,7 @@ func (a *MainAgent) updatePreparedLLMRequestSurface(turnID uint64, prepared []me
 	a.lastPreparedReductionStats = cloneContextReductionStats(a.contextReductionStats)
 	// The provider-facing surface changed: invalidate the sidebar's cached
 	// skill states even when the durable history did not change.
-	a.skillInvocationCache.notePreparedSurfaceChangedLocked(a.historyGeneration())
+	a.skillInvocationCache.notePreparedSurfaceChangedLocked(source.historyGeneration, source.sessionEpoch)
 }
 
 // historyGeneration returns the durable history generation the request surface

@@ -71,7 +71,29 @@ func (a *MainAgent) userSkillsSnapshot() []*skill.Meta {
 // explain a skill the role's ruleset denies instead of silently omitting it.
 func (a *MainAgent) skillInvocationStates() []skill.InvocationState {
 	surface, surfaceVersion := a.preparedSkillSurfaceSnapshot()
-	return a.skillInvocationCache.snapshot(a.ctxMgr, a.skillActivationView(), a.liveSkillRequestBatch(), skillReductionGatesFromPolicy(a.contextReductionPolicy()), surfaceVersion, surface)
+	return a.skillInvocationCache.snapshot(a.ctxMgr, a.skillActivationView(), a.currentSessionEpoch(), surfaceVersion, surface)
+}
+
+func (a *MainAgent) currentSessionEpoch() uint64 {
+	if a == nil {
+		return 0
+	}
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.sessionEpoch
+}
+
+// beginSkillBodyHistoryTransition records the history window that belongs to
+// the session being replaced. A resume restores the target transcript before
+// advancing the session identity, so the boundary must be opened while the old
+// history is still current; advanceSessionIdentity preserves that baseline.
+func (a *MainAgent) beginSkillBodyHistoryTransition() {
+	if a == nil || a.ctxMgr == nil {
+		return
+	}
+	// Read the current generation before taking cache.mu. snapshot no longer
+	// holds cache.mu across ctxmgr, so this remains the only lock direction.
+	a.skillInvocationCache.beginBodyHistoryTransition(a.historyGeneration())
 }
 
 // preparedSkillSurfaceSnapshot returns the latest actual prepared request
@@ -87,26 +109,13 @@ func (a *MainAgent) preparedSkillSurfaceSnapshot() (skillPreparedSurface, uint64
 	a.loopReductionMu.Lock()
 	defer a.loopReductionMu.Unlock()
 	epoch := a.skillInvocationCache.preparedSurfaceEpoch
+	generation := a.skillInvocationCache.preparedSurfaceGeneration
+	surfaceSessionEpoch := a.skillInvocationCache.preparedSurfaceSessionEpoch
 	surface := skillPreparedSurface{messages: a.lastPreparedLLMRequestPrefix}
-	if !surface.present() || a.historyGeneration() != a.skillInvocationCache.preparedSurfaceGeneration {
+	if !surface.present() || surfaceSessionEpoch != a.currentSessionEpoch() || a.historyGeneration() != generation {
 		return skillPreparedSurface{}, epoch
 	}
 	return surface, epoch
-}
-
-func (a *MainAgent) liveSkillRequestBatch() uint64 {
-	a.stateMu.RLock()
-	epoch := a.sessionEpoch
-	a.stateMu.RUnlock()
-	return a.requestBatches.current(epoch)
-}
-
-func (a *MainAgent) skillHistorySnapshot() ([]message.Message, uint64) {
-	messages, maxBatch := a.ctxMgr.SkillHistorySnapshot()
-	if batch := a.liveSkillRequestBatch(); batch > 0 {
-		return messages, batch
-	}
-	return messages, maxBatch
 }
 
 func (a *MainAgent) CallableSkills() []*skill.Meta { return a.callableSkillsSnapshot() }
@@ -315,18 +324,18 @@ func (a *MainAgent) loadedSkillsSnapshot() []*skill.Meta {
 func (a *MainAgent) HasCallableSkills() bool { return len(a.callableSkillsSnapshot()) > 0 }
 
 // HasSkillBodyInContext reports whether the skill tool may answer a reload
-// with the short "already loaded" envelope. The prepared surface is the
-// authority: it says exactly whether the last request carried the complete
-// body. When the surface does not carry a load (cleared by compaction or a
-// model/session reset, or appended after the last request), the conservative
-// history fallback decides.
+// with the short "already loaded" envelope. Requesttrim keeps the latest
+// successful body of each skill complete for the whole current turn; a
+// prepared surface that actually carries a summarized copy still wins because
+// it is the request the model saw. Without a surface carrying the call, the
+// current-turn body is complete and will be sent in full.
 func (a *MainAgent) HasSkillBodyInContext(digest string) bool {
 	if a == nil || a.ctxMgr == nil {
 		return false
 	}
-	messages, batch := a.skillHistorySnapshot()
 	surface, _ := a.preparedSkillSurfaceSnapshot()
-	return skillBodyVisibleInMessages(messages, digest, batch, skillReductionGatesFromPolicy(a.contextReductionPolicy()), surface)
+	bodyHistoryAvailable := a.skillInvocationCache.bodyHistoryAllowed(a.historyGeneration())
+	return skillBodyVisibleInMessages(a.ctxMgr.SkillHistorySnapshot(), digest, surface, bodyHistoryAvailable)
 }
 
 func (a *MainAgent) startupSkillsSnapshot() []*skill.Meta {

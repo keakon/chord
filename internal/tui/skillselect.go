@@ -47,8 +47,8 @@ func skillSelectIdleHint() string {
 //	◎  relevant — a project read matched the skill's paths and the model
 //	   has (or is about to get) the name-and-description notice
 //	●  loaded — the body is live in this agent's context
-//	↻  reload — the body was loaded but compaction archived it; load it
-//	   again to use it
+//	↻  reload — the body was loaded earlier but is not complete in the
+//	   current turn; load it again to use it
 //	◌  manual-only — the model never sees it; only an explicit /skill load
 //	   brings the body in
 //	⊘  denied — the role's ruleset refuses the skill

@@ -51,7 +51,7 @@ Chord discovers Skills from these directories by default:
 - `~/.config/chord/skills/`
 - additional directories configured via `skills.paths`
 
-At runtime, Chord does not preload every skill body into the system prompt. The model calls the `skill` tool to load matching skill content on demand. Loading a skill again while its full body is still visible in the conversation returns a short already-loaded envelope that points at the earlier copy instead of appending the instructions a second time; a body that compaction archived or summarized is loaded in full again.
+At runtime, Chord does not preload every skill body into the system prompt. The model calls the `skill` tool to load matching skill content on demand. Within the current turn, Chord keeps the latest successful load of each skill complete in every request, even as older tool output is trimmed; a new message from you starts a new turn, and Chord's own notices do not. Loading the same skill again with the same arguments while that load is still current returns a short already-loaded envelope that points at the earlier copy instead of appending the instructions a second time. A body from an earlier turn or a copy superseded by a newer load can be summarized like other old tool output. Durable compaction can still archive the body, and oversize recovery still applies; loading the skill again returns the full text.
 
 In the TUI, the **SKILLS** panel lists discovered skills, one icon per row and no status text. The icon shape carries the state:
 
@@ -60,11 +60,11 @@ In the TUI, the **SKILLS** panel lists discovered skills, one icon per row and n
 | `○` | idle: model-invocable, body not loaded, no path match yet |
 | `◎` | relevant: a project read matched the skill's `paths` and the model has (or is about to get) the name-and-description notice |
 | `●` | loaded: the body is live in this agent's context, whether the `skill` tool loaded it or you loaded it with `/skill` |
-| `↻` | reload: the body was loaded but compaction archived it; load it again to use it |
+| `↻` | reload: the body was loaded earlier but is not complete in the current turn; load it again to use it |
 | `◌` | manual-only: the model never sees it, only an explicit `/skill` load brings the body in |
 | `⊘` | denied: the role's ruleset refuses the skill (selector rows only) |
 
-The icon color is the accent: green for a live body, amber for a body that needs reloading; everything else stays dim. Failed skill loads do not mark the skill as invoked, and unknown (not-discovered) skills are not shown until they are discovered.
+The icon color is the accent: green for a live body, amber for a body that was loaded earlier but is not complete in the current turn, and dim otherwise. Failed skill loads do not mark the skill as invoked, and unknown (not-discovered) skills are not shown until they are discovered.
 
 Each agent can see and load only the skills its permissions allow. Loading state is separate: a skill loaded by the main agent is not automatically marked as loaded by a sub-agent. Restoring a sub-task recovers its loading history and applies current permissions.
 

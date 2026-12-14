@@ -166,7 +166,7 @@ func TestModelDrivenPreflightReusesLastPreparedSurface(t *testing.T) {
 	}
 	// This turn actually sent the above request, so the remembered reduced
 	// surface is the provider-truth baseline.
-	a.rememberPreparedLLMRequest(a.currentTurnID(), snapshot, snapshot, nil, nil, countToolResults(snapshot), a.contextReductionPolicy())
+	a.rememberPreparedLLMRequest(a.currentTurnID(), snapshot, snapshot, nil, nil, countToolResults(snapshot), a.contextReductionPolicy(), requestSource{})
 	snapshot = append(snapshot,
 		message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{testToolCall("cc-1", tools.NameCompactContext)}},
 		message.Message{Role: message.RoleTool, ToolCallID: "cc-1", Content: requestAcceptedToolResult},
@@ -194,7 +194,7 @@ func TestModelDrivenPreflightFallsBackToScratchWhenHeadChanged(t *testing.T) {
 		{Role: message.RoleUser, Content: "original user request"},
 		{Role: message.RoleAssistant, Content: strings.Repeat("analysis ", 4000)},
 	}
-	a.rememberPreparedLLMRequest(a.currentTurnID(), snapshot, snapshot, nil, nil, countToolResults(snapshot), a.contextReductionPolicy())
+	a.rememberPreparedLLMRequest(a.currentTurnID(), snapshot, snapshot, nil, nil, countToolResults(snapshot), a.contextReductionPolicy(), requestSource{})
 	// A mid-head change (the user edited the original request) invalidates the
 	// remembered prefix: the preflight must fall back to the scratch
 	// reduction instead of reusing a stale baseline.

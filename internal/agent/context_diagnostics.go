@@ -14,14 +14,18 @@ import (
 type llmRequestInput struct {
 	Messages          []message.Message
 	HistoryGeneration uint64
-	sessionEpoch      uint64
-	hasSessionEpoch   bool
-	stageBoundary     stageBoundaryRequest
+	// hasHistoryGeneration separates a snapshot taken before the first durable
+	// rewrite (a real generation 0) from an input that carries no history
+	// identity at all, such as an inline request assembled by a caller.
+	hasHistoryGeneration bool
+	sessionEpoch         uint64
+	hasSessionEpoch      bool
+	stageBoundary        stageBoundaryRequest
 }
 
 func snapshotLLMRequest(m *ctxmgr.Manager) llmRequestInput {
 	messages, generation := m.SnapshotWithGeneration()
-	return llmRequestInput{Messages: messages, HistoryGeneration: generation}
+	return llmRequestInput{Messages: messages, HistoryGeneration: generation, hasHistoryGeneration: true}
 }
 
 var diagnosticsEpoch atomic.Uint64

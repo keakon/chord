@@ -608,7 +608,7 @@ func TestContextNoticeRowKeepsStableSurfaceReusable(t *testing.T) {
 	if prepared[2].Content == readContent {
 		t.Fatal("aged webfetch result should be reduced on request 1")
 	}
-	a.updatePreparedLLMRequestSurface(a.currentTurnID(), prepared)
+	a.updatePreparedLLMRequestSurface(a.currentTurnID(), prepared, requestSource{})
 
 	notice := message.Message{
 		Role:            message.RoleUser,

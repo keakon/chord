@@ -41,5 +41,5 @@ func (a *MainAgent) rebuildMainLLMRequestMessages(messages []message.Message) ([
 	if err != nil {
 		return nil, err
 	}
-	return a.prepareMessagesForLLMWithOptions(messages, false), nil
+	return a.prepareMessagesForLLMWithOptions(messages, false, requestSource{}), nil
 }

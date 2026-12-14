@@ -103,6 +103,58 @@ func TestSkillResultSkipsContentShapeReduction(t *testing.T) {
 	}
 }
 
+// The latest load of a skill inside the current turn is the workflow the model
+// is executing: no age or size gate may replace it with a summary.
+func TestCurrentTurnSkillBodyStaysComplete(t *testing.T) {
+	policy := DefaultPolicy()
+	ctx := Context{
+		ToolName:             tools.NameSkill,
+		Content:              skillEnvelopeContent(t.TempDir(), skillTestBody()),
+		ToolStatus:           message.ToolStatusSuccess,
+		Age:                  policy.StaleAgeTurns + 5,
+		ToolResults:          policy.MinToolResultsPrune + 5,
+		Policy:               policy,
+		CurrentTurnSkillBody: true,
+	}
+	verdict := Classify(ctx)
+	if verdict.Class != None || verdict.Reason != retentionReasonCurrentSkillBody {
+		t.Fatalf("current-turn skill classified as (%q, %q), want protected by %q", verdict.Class, verdict.Reason, retentionReasonCurrentSkillBody)
+	}
+	decision := RetentionDecision(ctx, verdict, "", "")
+	if decision.Level != RetentionFull || !decision.Complete || decision.Recovery != retentionRecoveryNone {
+		t.Fatalf("current-turn skill decision = %+v, want full and complete", decision)
+	}
+	ctx.Age = 0
+	if next := NextReviewAge(ctx); next != 0 {
+		t.Fatalf("NextReviewAge() = %d, want 0 while the turn protects the body", next)
+	}
+	ctx.Age = policy.StaleAgeTurns + 5
+
+	// The same bytes outside the current turn keep the ordinary skill summary.
+	ctx.CurrentTurnSkillBody = false
+	if verdict := Classify(ctx); verdict.Class != requestReductionSkill {
+		t.Fatalf("skill body outside the current turn classified as %q, want %q", verdict.Class, requestReductionSkill)
+	}
+}
+
+// A repeated copy is replaced by the later identical call even when it is the
+// current turn's latest load: that newer copy carries the instructions.
+func TestRepeatedSkillBodyOverridesCurrentTurnProtection(t *testing.T) {
+	policy := DefaultPolicy()
+	ctx := Context{
+		ToolName:             tools.NameSkill,
+		Content:              skillEnvelopeContent(t.TempDir(), skillTestBody()),
+		ToolStatus:           message.ToolStatusSuccess,
+		Age:                  1,
+		Repeated:             true,
+		Policy:               policy,
+		CurrentTurnSkillBody: true,
+	}
+	if verdict := Classify(ctx); verdict.Class != requestReductionRepeated {
+		t.Fatalf("repeated current-turn skill classified as %q, want %q", verdict.Class, requestReductionRepeated)
+	}
+}
+
 // The summary drops the instructions, so the archive address has to stay: the
 // envelope text is not rebuildable by re-running anything else.
 func TestSkillInstructionSummaryKeepsFullTextRecoverable(t *testing.T) {

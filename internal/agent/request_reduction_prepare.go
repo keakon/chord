@@ -11,7 +11,7 @@ import (
 )
 
 func (a *MainAgent) prepareMessagesForLLM(messages []message.Message) []message.Message {
-	return a.prepareMessagesForLLMWithOptions(messages, true)
+	return a.prepareMessagesForLLMWithOptions(messages, true, requestSource{})
 }
 
 // newReductionHistoryScanForAgent attaches the agent's per-call memo so the
@@ -24,7 +24,7 @@ func newReductionHistoryScanForAgent(a *MainAgent, messages []message.Message) *
 	return requesttrim.NewScan(messages, memo)
 }
 
-func (a *MainAgent) prepareMessagesForLLMWithOptions(messages []message.Message, rememberPrepared bool) (result []message.Message) {
+func (a *MainAgent) prepareMessagesForLLMWithOptions(messages []message.Message, rememberPrepared bool, source requestSource) (result []message.Message) {
 	messages = projectGeneratedImagePreviews(messages)
 	messages = projectCheckpointRequests(messages)
 	if a != nil && a.ctxMgr != nil && rememberPrepared {
@@ -53,7 +53,7 @@ func (a *MainAgent) prepareMessagesForLLMWithOptions(messages []message.Message,
 		return messages
 	}
 	scan := newReductionHistoryScanForAgent(a, messages)
-	currentBatch := a.currentRequestBatch(messages)
+	currentBatch := a.requestBatchFrom(source, messages)
 	externalReadInvalidated := a.externallyInvalidatedReadsAfterMutatingShell(messages, scan)
 	// Two independent read-invalidation sources merge here. The mutating-shell
 	// scan covers read results older than a mutating shell — including
@@ -71,7 +71,7 @@ func (a *MainAgent) prepareMessagesForLLMWithOptions(messages []message.Message,
 		}
 	}
 
-	rp := a.newReductionPass(messages, policy, scan, currentBatch, externalReadInvalidated, rememberPrepared)
+	rp := a.newReductionPass(messages, policy, scan, currentBatch, externalReadInvalidated, rememberPrepared, source)
 	if a != nil {
 		if reused, handled := rp.tryReuseWrapUpGrace(); handled {
 			return reused
@@ -106,6 +106,9 @@ type reductionPass struct {
 	modelSnapshot           llmModelContinuitySnapshot
 	wrapUpGraceActive       bool
 	rememberPrepared        bool
+	// source attributes the surface this pass publishes to the session and
+	// durable history the request was prepared from.
+	source requestSource
 
 	prepared []message.Message
 	stats    ContextReductionStats
@@ -122,6 +125,7 @@ type reductionPass struct {
 	toolResults                int
 	nextReviewAge              []int
 	toolResultThresholdCrossed bool
+	currentTurnSkillBodies     map[string]struct{}
 	readValidityByIndex        map[int]requesttrim.ReadValidity
 	diagnosticsSuperseded      map[int]bool
 
@@ -168,7 +172,7 @@ type reductionProposal struct {
 
 // newReductionPass captures the reuse probes' inputs. Full scan preparation
 // waits until both probes miss so stable requests keep their cheap path.
-func (a *MainAgent) newReductionPass(messages []message.Message, policy requesttrim.Policy, scan *requesttrim.Scan, currentBatch uint64, externalReadInvalidated map[int]bool, rememberPrepared bool) *reductionPass {
+func (a *MainAgent) newReductionPass(messages []message.Message, policy requesttrim.Policy, scan *requesttrim.Scan, currentBatch uint64, externalReadInvalidated map[int]bool, rememberPrepared bool, source requestSource) *reductionPass {
 	rp := &reductionPass{
 		a:                       a,
 		messages:                messages,
@@ -177,6 +181,7 @@ func (a *MainAgent) newReductionPass(messages []message.Message, policy requestt
 		currentBatch:            currentBatch,
 		externalReadInvalidated: externalReadInvalidated,
 		rememberPrepared:        rememberPrepared,
+		source:                  source,
 	}
 	if a != nil {
 		rp.modelSnapshot = a.llmModelContinuitySnapshot()
@@ -211,6 +216,12 @@ func (rp *reductionPass) initializeScan() {
 	rp.requestAge = requesttrim.RequestBatchesAfter(rp.prepared, rp.currentBatch)
 	rp.repeated = scan.RepeatedOutputs()
 	rp.toolResults = countToolResults(rp.prepared)
+	// The compaction scratch prepares its input without a message manager: that
+	// projection is not a live request, and keeping skill bodies complete there
+	// would only inflate the summary input that records skills by name.
+	if a != nil && a.ctxMgr != nil {
+		rp.currentTurnSkillBodies = currentTurnSkillBodyCalls(rp.messages)
+	}
 	rp.nextReviewAge = make([]int, len(rp.prepared))
 	if enabled && len(frozenNextReviewAge) > 0 {
 		copy(rp.nextReviewAge, frozenNextReviewAge)
@@ -285,7 +296,7 @@ func (rp *reductionPass) tryReuseWrapUpGrace() (reused []message.Message, handle
 	rp.a.setContextReductionStats(stats)
 	if rp.rememberPrepared {
 		rp.a.setPreparedStablePrefixLen(len(previous.Messages))
-		rp.a.rememberPreparedLLMRequest(rp.a.currentTurnID(), rp.messages, reuse, nil, previous.NextReviewAge, previous.ToolResults, previous.Policy)
+		rp.a.rememberPreparedLLMRequest(rp.a.currentTurnID(), rp.messages, reuse, nil, previous.NextReviewAge, previous.ToolResults, previous.Policy, rp.source)
 	}
 	return reuse, true
 }
@@ -304,7 +315,7 @@ func (rp *reductionPass) tryReuseStableSurfaceBeforeScan() (reused []message.Mes
 		rp.a.setPreparedStablePrefixLen(n)
 	}
 	previous, _ := rp.a.stableReductionSurfaceCandidate(rp.a.currentTurnID())
-	rp.a.rememberPreparedLLMRequest(rp.a.currentTurnID(), rp.messages, reuse, nil, previous.NextReviewAge, previous.ToolResults, previous.Policy)
+	rp.a.rememberPreparedLLMRequest(rp.a.currentTurnID(), rp.messages, reuse, nil, previous.NextReviewAge, previous.ToolResults, previous.Policy, rp.source)
 	return reuse, true
 }
 
@@ -441,6 +452,7 @@ func (rp *reductionPass) collectReductionProposals() {
 		toolName := toolname.Normalize(meta.Name)
 		age := rp.requestAge[i]
 		validity := rp.readValidityByIndex[i]
+		_, currentTurnSkillBody := rp.currentTurnSkillBodies[rp.prepared[i].ToolCallID]
 		ctx := requesttrim.Context{
 			ToolName:              toolName,
 			ToolCallID:            rp.prepared[i].ToolCallID,
@@ -453,6 +465,7 @@ func (rp *reductionPass) collectReductionProposals() {
 			Policy:                rp.policy,
 			Repeated:              rp.repeated[i],
 			ToolResults:           rp.toolResults,
+			CurrentTurnSkillBody:  currentTurnSkillBody,
 			ShellReadOnly:         toolName == tools.NameShell && a.shellCommandReadOnly(rp.prepared[i].ToolCallID, meta.Args),
 			ReadInvalidated:       validity.Invalidated,
 			ReadSuperseded:        validity.Superseded,
@@ -796,9 +809,9 @@ func (rp *reductionPass) finalize() []message.Message {
 		if rp.rememberPrepared {
 			a.setPreparedStablePrefixLen(prefixLen)
 			if prefixLen > 0 {
-				a.rememberPreparedLLMRequest(a.currentTurnID(), rp.messages, surface, nil, reusedFrom.NextReviewAge, reusedFrom.ToolResults, reusedFrom.Policy)
+				a.rememberPreparedLLMRequest(a.currentTurnID(), rp.messages, surface, nil, reusedFrom.NextReviewAge, reusedFrom.ToolResults, reusedFrom.Policy, rp.source)
 			} else {
-				a.rememberPreparedLLMRequest(a.currentTurnID(), rp.messages, surface, nil, rp.nextReviewAge, rp.toolResults, rp.policy)
+				a.rememberPreparedLLMRequest(a.currentTurnID(), rp.messages, surface, nil, rp.nextReviewAge, rp.toolResults, rp.policy, rp.source)
 			}
 		}
 		return surface
@@ -837,14 +850,30 @@ func (rp *reductionPass) finalize() []message.Message {
 	a.fillReductionModelContinuity(&rp.stats)
 	a.setContextReductionStats(rp.stats)
 	if rp.rememberPrepared {
-		a.rememberPreparedLLMRequest(a.currentTurnID(), rp.messages, rp.prepared, rp.discardedInputs, rp.nextReviewAge, rp.toolResults, rp.policy)
+		a.rememberPreparedLLMRequest(a.currentTurnID(), rp.messages, rp.prepared, rp.discardedInputs, rp.nextReviewAge, rp.toolResults, rp.policy, rp.source)
 	}
 	return rp.prepared
 }
 
+// currentRequestBatch reports the live session's request batch. Callers outside
+// request preparation run on the event loop, where the session epoch cannot
+// advance underneath them.
 func (a *MainAgent) currentRequestBatch(messages []message.Message) uint64 {
+	return a.requestBatchFrom(requestSource{}, messages)
+}
+
+// requestBatchFrom reads the batch reserved for the session the request was
+// prepared in. Preparation can outlive a session switch: reading the live epoch
+// there would hand the request the new session's batch, misattribute its age,
+// and race the identity writer. A request without a captured epoch falls back
+// to the locked accessor rather than the bare field.
+func (a *MainAgent) requestBatchFrom(source requestSource, messages []message.Message) uint64 {
 	if a != nil {
-		if batch := a.requestBatches.current(a.sessionEpoch); batch > 0 {
+		epoch := source.sessionEpoch
+		if !source.hasSessionEpoch {
+			epoch = a.currentSessionEpoch()
+		}
+		if batch := a.requestBatches.current(epoch); batch > 0 {
 			return batch
 		}
 	}

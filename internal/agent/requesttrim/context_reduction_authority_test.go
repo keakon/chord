@@ -60,6 +60,19 @@ func authorityMatrixCases(t *testing.T, sessionDir string) []authorityCase {
 
 	return []authorityCase{
 		{
+			name:      "current-turn skill body stays the workflow's authoritative copy",
+			authority: "current user turn",
+			ctx: Context{
+				ToolName: tools.NameSkill, Meta: ToolCall{Name: tools.NameSkill},
+				Content: skillEnvelopeContent(t.TempDir(), skillTestBody()), ToolStatus: "success",
+				Age: policy.StaleAgeTurns + 1, ToolResults: policy.MinToolResultsPrune + 1,
+				Policy: policy, CurrentTurnSkillBody: true, ArchiveDir: sessionDir,
+			},
+			wantClass: None, wantLevel: RetentionFull,
+			wantRecovery: retentionRecoveryNone, wantReason: retentionReasonCurrentSkillBody,
+			worstCase: "the workflow the model is still executing is replaced by a summary of its headings, so later steps run without the instructions that authorized them",
+		},
+		{
 			name:      "current read stays the file's authoritative view",
 			authority: "file system revision",
 			ctx: Context{

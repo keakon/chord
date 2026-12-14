@@ -353,6 +353,7 @@ func (a *MainAgent) resetSessionRuntimeState() {
 		a.refreshSystemPrompt()
 		a.emitLoopStateChanged()
 	}
+	a.beginSkillBodyHistoryTransition()
 	a.ctxMgr.RestoreMessages(nil)
 	a.restoreQuestions(nil)
 	a.installContextNoticePresence(nil)
@@ -388,9 +389,14 @@ func (a *MainAgent) resetSessionRuntimeState() {
 }
 
 func (a *MainAgent) advanceSessionIdentity(sessionDir string) {
+	generation := a.historyGeneration()
 	a.stateMu.Lock()
 	a.sessionEpoch++
+	epoch := a.sessionEpoch
 	a.sessionDir = sessionDir
+	// Publish the boundary with the epoch: a sidebar read must never observe a
+	// new session identity whose replaced history is still admitted.
+	a.skillInvocationCache.noteSessionAdvanced(epoch, generation)
 	a.stateMu.Unlock()
 }
 

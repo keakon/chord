@@ -54,6 +54,7 @@ const (
 // protected it, not the shape of the bytes.
 const (
 	retentionReasonCurrentRead       = "current_read_authority"
+	retentionReasonCurrentSkillBody  = "current_skill_body_authority"
 	RetentionReasonRecentHighRisk    = "recent_high_risk"
 	retentionReasonRecentError       = "recent_error"
 	retentionReasonRecentDiagnostics = "recent_diagnostics"

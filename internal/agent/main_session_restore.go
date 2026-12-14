@@ -882,6 +882,10 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 		r.cancel()
 	}
 	a.directoryPreparation = nil
+	// Resume restores the target transcript before the session identity advances.
+	// Open the body-history boundary against the current (replaced) history so
+	// the restored target is admitted while the old body is retired.
+	a.beginSkillBodyHistoryTransition()
 	a.ctxMgr.RestoreMessages(append([]message.Message(nil), loaded.Messages...))
 	a.restoreQuestions(loaded.Messages)
 	a.installContextNoticePresence(loaded.Messages)

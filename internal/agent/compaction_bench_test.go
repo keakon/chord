@@ -49,7 +49,7 @@ func BenchmarkPrepareMessagesForLLMCold(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				prepared := a.prepareMessagesForLLMWithOptions(messages, false)
+				prepared := a.prepareMessagesForLLMWithOptions(messages, false, requestSource{})
 				if len(prepared) != len(messages) {
 					b.Fatalf("prepared messages = %d, want %d", len(prepared), len(messages))
 				}
@@ -63,7 +63,7 @@ func TestPrepareMessagesForLLMColdAllocsGuard(t *testing.T) {
 	messages := benchmarkContextReductionMessages(100)
 	var prepared []message.Message
 	allocs := testing.AllocsPerRun(100, func() {
-		prepared = a.prepareMessagesForLLMWithOptions(messages, false)
+		prepared = a.prepareMessagesForLLMWithOptions(messages, false, requestSource{})
 		if len(prepared) != len(messages) {
 			t.Fatalf("prepared messages = %d, want %d", len(prepared), len(messages))
 		}

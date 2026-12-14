@@ -40,7 +40,7 @@ func TestGeneratedImagePreviewProjectionUsedByRequestEntrypoints(t *testing.T) {
 		{Type: message.ContentPartImage, ArtifactID: "sha256-first", ImagePath: "first.png"},
 		{Type: message.ContentPartImage, ArtifactID: "sha256-second", ImagePath: "second.png"},
 	}}}
-	main := (&MainAgent{}).prepareMessagesForLLMWithOptions(history, false)
+	main := (&MainAgent{}).prepareMessagesForLLMWithOptions(history, false, requestSource{})
 	worker := (&SubAgent{}).prepareContextForLLM(llmRequestInput{Messages: history}).Messages
 	retry, _ := filterUnsupportedBinaryPartsForModel(history, nil)
 	for _, request := range [][]message.Message{main, worker, retry} {

@@ -139,7 +139,7 @@ func TestCheckpointProjectionBeforeReductionAndFallbackPreparation(t *testing.T)
 		msgs := []message.Message{requestViewFixture()}
 		first := a.prepareMessagesForLLM(msgs)
 		again := a.prepareMessagesForLLM(msgs)
-		fallback := a.prepareMessagesForLLMWithOptions(msgs, false)
+		fallback := a.prepareMessagesForLLMWithOptions(msgs, false, requestSource{})
 		if strings.Contains(first[0].Content, message.CompactionTypedStateHeading) || first[0].Content != again[0].Content || first[0].Content != fallback[0].Content {
 			t.Fatal("unstable request projection")
 		}

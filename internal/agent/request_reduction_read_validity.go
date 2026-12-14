@@ -188,6 +188,31 @@ func stableReductionSurfaceNeedsReview(surface stableReductionSurface, scan *req
 	if surface.ToolResults < surface.Policy.MinToolResultsPrune && toolResults >= surface.Policy.MinToolResultsPrune {
 		return true
 	}
+	// A new user turn or checkpoint ends request-level skill-body retention.
+	// Re-run the scan even when the tail carries no tool result to cross an age
+	// frontier, so a body the previous turn held complete now takes the
+	// ordinary cross-turn rule instead of staying frozen in the cached prefix.
+	if turnBoundaryAfter(messages, boundary) && hasCurrentTurnSkillBody(surface.Messages) {
+		return true
+	}
+	// A newer load of the same skill moves request-level protection to the new
+	// body. Re-run the scan so the body frozen in the prefix takes the ordinary
+	// rules instead of staying complete on a protection it no longer owns.
+	if newToolResults > 0 {
+		callMeta := scan.CallMeta()
+		for i := boundary; i < len(messages); i++ {
+			if messages[i].Role != message.RoleTool || toolname.Normalize(callMeta[messages[i].ToolCallID].Name) != tools.NameSkill {
+				continue
+			}
+			if _, complete := tools.SkillResultBodyDigest(messages[i].Content); !complete {
+				continue
+			}
+			if hasCurrentTurnSkillBody(surface.Messages) {
+				return true
+			}
+			break
+		}
+	}
 	if newToolResults == 0 {
 		return false
 	}

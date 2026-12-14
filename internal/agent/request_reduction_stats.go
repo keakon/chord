@@ -17,7 +17,7 @@ func (a *MainAgent) refreshVisibleContextReductionStats(messages []message.Messa
 		return
 	}
 	a.clearReductionCache(true)
-	_ = a.prepareMessagesForLLMWithOptions(messages, false)
+	_ = a.prepareMessagesForLLMWithOptions(messages, false, requestSource{})
 }
 
 // statsRefreshDeferral delays the restore-time reduction scan (file stat/hash

@@ -601,12 +601,11 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	if err := a.ensureSessionBuilt(preparationCtx); err != nil {
 		return nil, a.preparationError(err)
 	}
-	var requestSessionEpoch uint64
-	if input.hasSessionEpoch {
-		requestSessionEpoch = input.sessionEpoch
-	} else {
-		requestSessionEpoch = a.sessionEpoch
-	}
+	// Resolve the request's source identity once: this request can outlive its
+	// preparation, and every later store must be attributed to the session and
+	// durable history it was snapshotted from, not to whatever is live then.
+	source := a.resolveRequestSource(input.requestSource())
+	requestSessionEpoch := source.sessionEpoch
 	requestBatch := a.requestBatches.reserve(requestSessionEpoch, maxRequestBatch(messages))
 	var requestStarted atomic.Bool
 	defer func() {
@@ -620,7 +619,7 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	if projectionErr != nil {
 		return nil, projectionErr
 	}
-	messages = filterQuestionStateMessages(a.prepareMessagesForLLM(messages))
+	messages = filterQuestionStateMessages(a.prepareMessagesForLLMWithOptions(messages, true, source))
 	observer.SetReduction(a.diagnosticReduction())
 	if observation, ok := ctx.Value(questionRequestContextKey{}).(*questionRequestObservation); ok {
 		messages = questionRequestContext(observation.projection, messages)
@@ -653,7 +652,7 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	}
 
 	noticeRequestMessages := messages
-	a.updatePreparedLLMRequestSurface(a.currentTurnID(), messages)
+	a.updatePreparedLLMRequestSurface(a.currentTurnID(), messages, source)
 
 	mountMode := a.mcpToolMountMode()
 	messages, fallbackMCPToolDefs, mountFellBack, mountReplayPositions := a.mountRuntimeMCPTools(messages, mountMode)

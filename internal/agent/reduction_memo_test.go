@@ -22,7 +22,7 @@ func BenchmarkReductionHistoryScan(b *testing.B) {
 		b.Run(fmt.Sprintf("tool_results_%d", toolResults), func(b *testing.B) {
 			a := benchmarkContextReductionAgent()
 			messages := benchmarkContextReductionMessages(toolResults)
-			a.prepareMessagesForLLMWithOptions(messages, false)
+			a.prepareMessagesForLLMWithOptions(messages, false, requestSource{})
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
@@ -68,7 +68,7 @@ func TestReductionMemoProducesIdenticalSurface(t *testing.T) {
 
 	// Warm the memo over the full history plus a shorter prefix, so both
 	// cached and freshly computed verdicts feed the final prepare.
-	warm.prepareMessagesForLLMWithOptions(messages[:6], false)
+	warm.prepareMessagesForLLMWithOptions(messages[:6], false, requestSource{})
 
 	got := warm.prepareMessagesForLLM(messages)
 	want := cold.prepareMessagesForLLM(messages)

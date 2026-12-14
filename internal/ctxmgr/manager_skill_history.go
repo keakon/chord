@@ -8,13 +8,13 @@ import (
 )
 
 // SkillHistorySnapshot returns an ownership-isolated projection for skill
-// load/activation state, plus the maximum request batch across the full history.
-// It preserves turn boundaries, checkpoints, skill calls/results and activation
-// evidence, but omits unrelated output, attachments and replay/file metadata.
-// Catalog, permission and body-age decisions remain with the caller.
-func (m *Manager) SkillHistorySnapshot() ([]message.Message, uint64) {
-	messages, maxBatch, _ := m.SkillHistorySnapshotSince(SkillHistoryVersion{})
-	return messages, maxBatch
+// load/activation state. It preserves turn boundaries, checkpoints, skill
+// calls/results and activation evidence, but omits unrelated output,
+// attachments and replay/file metadata. Catalog, permission and body-age
+// decisions remain with the caller.
+func (m *Manager) SkillHistorySnapshot() []message.Message {
+	messages, _ := m.SkillHistorySnapshotSince(SkillHistoryVersion{})
+	return messages
 }
 
 // SkillHistoryVersion identifies an exact history. Appends change length;
@@ -25,21 +25,22 @@ type SkillHistoryVersion struct {
 	length     int
 }
 
-// SkillHistorySnapshotSince skips the projection and returns nil, 0, previous
+// Generation returns the history rewrite generation this version identifies.
+func (v SkillHistoryVersion) Generation() uint64 { return v.generation }
+
+// SkillHistorySnapshotSince skips the projection and returns nil, previous
 // if the history is unchanged. The zero version requests a full projection.
-func (m *Manager) SkillHistorySnapshotSince(previous SkillHistoryVersion) ([]message.Message, uint64, SkillHistoryVersion) {
+func (m *Manager) SkillHistorySnapshotSince(previous SkillHistoryVersion) ([]message.Message, SkillHistoryVersion) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	version := SkillHistoryVersion{manager: m, generation: m.historyGeneration, length: len(m.messages)}
 	if previous == version {
-		return nil, 0, version
+		return nil, version
 	}
 
 	relevantCalls := make(map[string]struct{})
-	var maxBatch uint64
 	for i := range m.messages {
 		msg := &m.messages[i]
-		maxBatch = max(maxBatch, msg.RequestBatch)
 		if msg.Role == message.RoleAssistant {
 			for _, call := range msg.ToolCalls {
 				if toolname.Normalize(call.Name) == toolname.Skill {
@@ -96,5 +97,5 @@ func (m *Manager) SkillHistorySnapshotSince(previous SkillHistoryVersion) ([]mes
 		}
 		out = append(out, projected)
 	}
-	return out, maxBatch, version
+	return out, version
 }

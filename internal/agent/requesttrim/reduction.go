@@ -161,6 +161,12 @@ type Context struct {
 	Policy      Policy
 	Repeated    bool
 	ToolResults int
+	// CurrentTurnSkillBody marks the latest successful load of a skill inside
+	// the current real user turn. Reduction must keep it complete: the model is
+	// executing that workflow, and a summary would drop the instructions it
+	// still needs. Older duplicates and bodies from earlier turns are not
+	// marked and keep their ordinary reduction rules.
+	CurrentTurnSkillBody bool
 	// ShellReadOnly marks a shell result whose command was classified read-only
 	// (cat, ls, git log, ...). Such output is the shell-based analogue of a read
 	// and gets a longer protection age: session data shows identical re-calls
@@ -267,6 +273,14 @@ func classifyString(ctx Context) Verdict {
 	}
 	if ctx.Repeated && ctx.Age >= 1 {
 		return ReducedVerdict(requestReductionRepeated)
+	}
+	// The latest loaded body of each skill is the instructions the current turn
+	// is following. It stays complete until a new user message or a checkpoint
+	// ends the turn; an older same-name copy is not marked this way and keeps
+	// the ordinary gates below. Repeated copies lose even this protection: the
+	// identical newer copy already carries the instructions.
+	if ctx.CurrentTurnSkillBody {
+		return protectedVerdict(retentionReasonCurrentSkillBody)
 	}
 	if ctx.Age < ctx.Policy.HighRiskProtectAgeTurns && isHighRiskToolOutput(ctx) {
 		return protectedVerdict(RetentionReasonRecentHighRisk)
@@ -429,6 +443,12 @@ func classifyString(ctx Context) Verdict {
 // changes (repeat detection and the generic tool-count gate) are handled by the
 // caller before consulting this frontier.
 func NextReviewAge(ctx Context) int {
+	// A current-turn skill body is protected for as long as the turn lasts, so
+	// no later age threshold can change its classification. A new user message
+	// or checkpoint ends that state; the surface review re-runs the scan then.
+	if ctx.CurrentTurnSkillBody {
+		return 0
+	}
 	thresholds := []int{
 		ctx.Policy.ErrorAgeTurns,
 		ctx.Policy.ConfirmAgeTurns,

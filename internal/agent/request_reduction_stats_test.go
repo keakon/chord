@@ -347,7 +347,7 @@ func TestContextReductionStatsSnapshotsCloneMaps(t *testing.T) {
 		OverCompression: map[string]int{contextReductionOverCompressionResearch: 1},
 	}
 	a.setContextReductionStats(preparedStats)
-	a.updatePreparedLLMRequestSurface(turnID, preparedMessages)
+	a.updatePreparedLLMRequestSurface(turnID, preparedMessages, requestSource{})
 
 	a.loopReductionMu.Lock()
 	a.contextReductionStats.ByToolAndRule[tools.NameShell+"/stale"] = ContextReductionBucket{Messages: 99, Bytes: 99}
@@ -392,7 +392,7 @@ func TestSetIdleAndDrainPendingKeepsVisibleContextReductionStats(t *testing.T) {
 	a.newTurn("")
 	want := ContextReductionStats{Messages: 2, Bytes: 2048, TokensBefore: 1000, TokensAfter: 700, TokensSaved: 300}
 	a.setContextReductionStats(want)
-	a.rememberPreparedLLMRequest(a.currentTurnID(), []message.Message{{Role: "user", Content: "u"}}, []message.Message{{Role: "user", Content: "u"}}, nil, nil, 0, a.contextReductionPolicy())
+	a.rememberPreparedLLMRequest(a.currentTurnID(), []message.Message{{Role: "user", Content: "u"}}, []message.Message{{Role: "user", Content: "u"}}, nil, nil, 0, a.contextReductionPolicy(), requestSource{})
 
 	a.setIdleAndDrainPending()
 

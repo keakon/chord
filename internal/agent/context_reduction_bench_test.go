@@ -36,7 +36,7 @@ func BenchmarkPrepareMessagesForLLMProtectedShell(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		prepared := a.prepareMessagesForLLMWithOptions(messages, false)
+		prepared := a.prepareMessagesForLLMWithOptions(messages, false, requestSource{})
 		if len(prepared) != len(messages) {
 			b.Fatalf("prepared messages = %d, want %d", len(prepared), len(messages))
 		}

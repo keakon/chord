@@ -30,7 +30,7 @@ func skillDigest(t *testing.T, result string) string {
 
 func TestSkillBodyVisibleInMessagesTurnAndCheckpointBoundaries(t *testing.T) {
 	root := t.TempDir()
-	sk, err := skill.LoadSkill(writeTempSkill(t, root, "code-review", "review the diff", false).Location)
+	sk, err := skill.LoadSkill(writeTempSkill(t, root, "code-review", strings.Repeat("review the diff carefully. ", 80), false).Location)
 	if err != nil {
 		t.Fatalf("LoadSkill: %v", err)
 	}
@@ -42,28 +42,24 @@ func TestSkillBodyVisibleInMessagesTurnAndCheckpointBoundaries(t *testing.T) {
 	user := message.Message{Role: message.RoleUser, Content: "start"}
 
 	cases := []struct {
-		name         string
-		messages     []message.Message
-		currentBatch uint64
-		want         bool
+		name     string
+		messages []message.Message
+		want     bool
 	}{
 		{
-			name:         "loaded earlier in the same turn",
-			messages:     []message.Message{user, assistant, result},
-			currentBatch: 4,
-			want:         true,
+			name:     "loaded earlier in the same turn",
+			messages: []message.Message{user, assistant, result},
+			want:     true,
 		},
 		{
-			name:         "synthetic user messages do not end the turn",
-			messages:     []message.Message{user, {Role: message.RoleUser, Kind: message.KindStreamContinue, Content: "continue"}, assistant, result},
-			currentBatch: 4,
-			want:         true,
+			name:     "synthetic user messages do not end the turn",
+			messages: []message.Message{user, {Role: message.RoleUser, Kind: message.KindStreamContinue, Content: "continue"}, assistant, result},
+			want:     true,
 		},
 		{
-			name:         "a newer user message starts a new turn",
-			messages:     []message.Message{user, assistant, result, {Role: message.RoleUser, Content: "next request"}},
-			currentBatch: 4,
-			want:         false,
+			name:     "a newer user message starts a new turn",
+			messages: []message.Message{user, assistant, result, {Role: message.RoleUser, Content: "next request"}},
+			want:     false,
 		},
 		{
 			name:     "a checkpoint replaced the head that held the body",
@@ -71,10 +67,9 @@ func TestSkillBodyVisibleInMessagesTurnAndCheckpointBoundaries(t *testing.T) {
 			want:     false,
 		},
 		{
-			name:         "age one batch before stale keeps the body",
-			messages:     []message.Message{user, assistant, result},
-			currentBatch: 6,
-			want:         true,
+			name:     "a later request batch does not age a current-turn body without a prepared surface",
+			messages: []message.Message{user, assistant, result, {Role: message.RoleAssistant, RequestBatch: 100, Content: "working"}},
+			want:     true,
 		},
 		{
 			name:     "a summarized copy carries no digest",
@@ -100,14 +95,12 @@ func TestSkillBodyVisibleInMessagesTurnAndCheckpointBoundaries(t *testing.T) {
 				{Role: message.RoleAssistant, RequestBatch: 4, ToolCalls: []message.ToolCall{{ID: "new", Name: tools.NameSkill}}},
 				{Role: message.RoleTool, ToolCallID: "new", Content: full, ToolStatus: message.ToolStatusSuccess},
 			},
-			currentBatch: 4,
-			want:         true,
+			want: true,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gates := skillReductionGates{staleAgeTurns: 3, staleOutputBytes: 1500}
-			if got := skillBodyVisibleInMessages(tc.messages, digest, tc.currentBatch, gates, skillPreparedSurface{}); got != tc.want {
+			if got := skillBodyVisibleInMessages(tc.messages, digest, skillPreparedSurface{}, true); got != tc.want {
 				t.Fatalf("skillBodyVisibleInMessages = %v, want %v", got, tc.want)
 			}
 		})
@@ -134,7 +127,7 @@ func TestSkillInvocationStatesOnlyMarkVisibleBodiesLoaded(t *testing.T) {
 		assistant,
 		{Role: message.RoleTool, ToolCallID: call.ID, Content: skillFullResult(t, sk, ""), ToolStatus: message.ToolStatusSuccess},
 	}
-	states := skillInvocationStatesFromVisibleBodies(fullHistory, view, 0, skillReductionGates{}, skillPreparedSurface{})
+	states := skillInvocationStatesFromVisibleBodies(fullHistory, view, skillPreparedSurface{}, true)
 	if len(states) != 1 || !states[0].BodyPresent {
 		t.Fatalf("full body should be marked loaded: %+v", states)
 	}
@@ -144,7 +137,7 @@ func TestSkillInvocationStatesOnlyMarkVisibleBodiesLoaded(t *testing.T) {
 		assistant,
 		{Role: message.RoleTool, ToolCallID: call.ID, Content: tools.FormatSkillAlreadyLoadedResult(sk, ""), ToolStatus: message.ToolStatusSuccess},
 	}
-	states = skillInvocationStatesFromVisibleBodies(envelopeHistory, view, 0, skillReductionGates{}, skillPreparedSurface{})
+	states = skillInvocationStatesFromVisibleBodies(envelopeHistory, view, skillPreparedSurface{}, true)
 	if len(states) != 1 || states[0].BodyPresent {
 		t.Fatalf("name-only already-loaded envelope must not be marked loaded: %+v", states)
 	}

@@ -4,35 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/keakon/chord/internal/agent/requesttrim"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
-
-// skillReductionGates describes the requesttrim gates that can replace a
-// complete skill body with a summary. A zero value means the agent has no
-// request-level reduction (SubAgent histories) or reduction is disabled, so
-// every successful body inside the turn window stays complete.
-//
-// MinToolResultsPrune is absent because the skill-history projection drops
-// unrelated tool results, so a fallback scan cannot count them. The fallback
-// therefore assumes the count gate is satisfied: it reports a body complete
-// only when the age or byte gate alone rules the summary out, which never
-// paints a body green after reduction could have removed it.
-type skillReductionGates struct {
-	staleAgeTurns    int
-	staleOutputBytes int
-}
-
-func skillReductionGatesFromPolicy(policy requesttrim.Policy) skillReductionGates {
-	if policy.Disabled {
-		return skillReductionGates{}
-	}
-	return skillReductionGates{
-		staleAgeTurns:    policy.StaleAgeTurns,
-		staleOutputBytes: policy.StaleOutputBytes,
-	}
-}
 
 // skillPreparedSurface is the latest actual prepared LLM request surface. The
 // messages are borrowed read-only agent state: the reduction path replaces the
@@ -61,20 +35,25 @@ func (s skillPreparedSurface) resultContent(toolCallID string) (string, bool) {
 }
 
 // skillBodyVisibleInMessages reports whether a complete skill result with the
-// given body digest survives into the current request surface — the window a
-// reload would duplicate. The scan stops at the latest user-authored message or
-// compaction checkpoint: a body from an earlier turn belongs to work the user
-// has already moved past, and a checkpoint replaced the head that held it.
+// given body digest is the instructions the current turn is following — the
+// window a reload would duplicate. The scan stops at the latest user-authored
+// message or compaction checkpoint: a body from an earlier turn belongs to
+// work the user has already moved past, and a checkpoint replaced the head
+// that held it.
 //
 // Within the window only the latest successful load of each skill decides the
 // state. A newer load supersedes an older body even when the older copy is
 // still complete, so the answer always describes the instructions the model is
-// actually following.
-func skillBodyVisibleInMessages(messages []message.Message, digest string, currentBatch uint64, gates skillReductionGates, surface skillPreparedSurface) bool {
-	if strings.TrimSpace(digest) == "" {
+// actually following. Request-level reduction keeps that latest body complete,
+// so it is visible even when the prepared surface is absent or does not carry
+// the call yet; a surface that carries a summarized copy still wins, because
+// it is the request the model actually saw. bodyHistoryAvailable is false while
+// a session switch still sees the replaced session's unchanged history.
+func skillBodyVisibleInMessages(messages []message.Message, digest string, surface skillPreparedSurface, bodyHistoryAvailable bool) bool {
+	if !bodyHistoryAvailable || strings.TrimSpace(digest) == "" {
 		return false
 	}
-	for _, body := range visibleSkillBodiesInMessages(messages, currentBatch, gates, surface) {
+	for _, body := range visibleSkillBodiesInMessages(messages, surface) {
 		if body.digest == digest {
 			return true
 		}
@@ -83,12 +62,15 @@ func skillBodyVisibleInMessages(messages []message.Message, digest string, curre
 }
 
 // skillBodyNamesVisibleInMessages returns the skills whose latest complete
-// encoded bodies survive the same turn, checkpoint, request-surface, and
-// fallback gates as skillBodyVisibleInMessages. Callers that classify several
-// skills pay for one transcript scan instead of one scan per digest.
-func skillBodyNamesVisibleInMessages(messages []message.Message, currentBatch uint64, gates skillReductionGates, surface skillPreparedSurface) map[string]struct{} {
+// encoded bodies survive the same turn, checkpoint, and request-surface checks
+// as skillBodyVisibleInMessages. Callers that classify several skills pay for
+// one transcript scan instead of one scan per digest.
+func skillBodyNamesVisibleInMessages(messages []message.Message, surface skillPreparedSurface, bodyHistoryAvailable bool) map[string]struct{} {
 	visible := make(map[string]struct{})
-	for _, body := range visibleSkillBodiesInMessages(messages, currentBatch, gates, surface) {
+	if !bodyHistoryAvailable {
+		return visible
+	}
+	for _, body := range visibleSkillBodiesInMessages(messages, surface) {
 		if body.name != "" {
 			visible[body.name] = struct{}{}
 		}
@@ -106,19 +88,64 @@ type skillBodyCandidate struct {
 	name       string
 	digest     string
 	toolCallID string
-	contentLen int
-	batch      uint64
 }
 
-func visibleSkillBodiesInMessages(messages []message.Message, currentBatch uint64, gates skillReductionGates, surface skillPreparedSurface) []visibleSkillBody {
+func visibleSkillBodiesInMessages(messages []message.Message, surface skillPreparedSurface) []visibleSkillBody {
 	candidates := latestSkillBodyCandidates(messages)
 	visible := make([]visibleSkillBody, 0, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.complete(currentBatch, gates, surface) {
+		if candidate.complete(surface) {
 			visible = append(visible, visibleSkillBody{name: candidate.name, digest: candidate.digest})
 		}
 	}
 	return visible
+}
+
+// currentTurnSkillBodyCalls returns the tool-call IDs of the bodies requesttrim
+// must keep complete: the latest successful load of each skill inside the
+// current real user turn. Synthetic user-role messages do not end the turn;
+// a checkpoint or a new user message does. Older duplicates and earlier-turn
+// bodies are intentionally absent, so they keep their ordinary reduction rules.
+func currentTurnSkillBodyCalls(messages []message.Message) map[string]struct{} {
+	candidates := latestSkillBodyCandidates(messages)
+	if len(candidates) == 0 {
+		return nil
+	}
+	calls := make(map[string]struct{}, len(candidates))
+	for _, candidate := range candidates {
+		calls[candidate.toolCallID] = struct{}{}
+	}
+	return calls
+}
+
+// hasCurrentTurnSkillBody reports whether the final turn in messages holds a
+// latest complete body. Callers use it to decide whether a new turn boundary
+// must re-run reduction instead of reusing a surface that still protects it.
+func hasCurrentTurnSkillBody(messages []message.Message) bool {
+	return len(latestSkillBodyCandidates(messages)) > 0
+}
+
+// currentTurnStart returns the index after the latest real user message or
+// compaction checkpoint. Synthetic user-role messages do not end a turn.
+func currentTurnStart(messages []message.Message) int {
+	for i := range slices.Backward(messages) {
+		if messages[i].IsCompactionSummary || message.IsUserAuthored(messages[i]) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// turnBoundaryAfter reports whether messages[boundary:] contains a real user
+// turn or a compaction checkpoint.
+func turnBoundaryAfter(messages []message.Message, boundary int) bool {
+	if boundary < 0 {
+		boundary = 0
+	}
+	if boundary >= len(messages) {
+		return false
+	}
+	return currentTurnStart(messages[boundary:]) > 0
 }
 
 // latestSkillBodyCandidates returns one body per skill name: the latest
@@ -129,19 +156,12 @@ func latestSkillBodyCandidates(messages []message.Message) []skillBodyCandidate 
 	if len(messages) == 0 {
 		return nil
 	}
-	start := 0
-	for i := range slices.Backward(messages) {
-		if messages[i].IsCompactionSummary || message.IsUserAuthored(messages[i]) {
-			start = i + 1
-			break
-		}
-	}
-	type skillCall struct {
-		toolName  string
-		skillName string
-		batch     uint64
-	}
-	calls := make(map[string]skillCall)
+	start := currentTurnStart(messages)
+	// Only a skill declaration names a body. A later declaration of the same
+	// call ID as another tool supersedes it, so the result stops matching.
+	// Call IDs are opaque: register and look them up verbatim, trimming only
+	// to detect an empty ID.
+	calls := make(map[string]string)
 	for i := start; i < len(messages); i++ {
 		msg := &messages[i]
 		if msg.Role != message.RoleAssistant {
@@ -151,12 +171,11 @@ func latestSkillBodyCandidates(messages []message.Message) []skillBodyCandidate 
 			if strings.TrimSpace(tc.ID) == "" {
 				continue
 			}
-			toolName := tools.NormalizeName(tc.Name)
-			skillName := ""
-			if toolName == tools.NameSkill {
-				skillName = strings.TrimSpace(extractToolArgument(tc.Name, tc.Args))
+			if tools.NormalizeName(tc.Name) != tools.NameSkill {
+				delete(calls, tc.ID)
+				continue
 			}
-			calls[tc.ID] = skillCall{toolName: toolName, skillName: skillName, batch: msg.RequestBatch}
+			calls[tc.ID] = strings.TrimSpace(extractToolArgument(tc.Name, tc.Args))
 		}
 	}
 	var candidates []skillBodyCandidate
@@ -166,8 +185,8 @@ func latestSkillBodyCandidates(messages []message.Message) []skillBodyCandidate 
 		if msg.Role != message.RoleTool || strings.TrimSpace(msg.ToolCallID) == "" {
 			continue
 		}
-		call, ok := calls[msg.ToolCallID]
-		if !ok || call.toolName != tools.NameSkill || !restoreSkillResultSucceeded(*msg) {
+		name, ok := calls[msg.ToolCallID]
+		if !ok || !restoreSkillResultSucceeded(*msg) {
 			continue
 		}
 		resultDigest, ok := tools.SkillResultBodyDigest(msg.Content)
@@ -175,11 +194,9 @@ func latestSkillBodyCandidates(messages []message.Message) []skillBodyCandidate 
 			continue
 		}
 		candidate := skillBodyCandidate{
-			name:       call.skillName,
+			name:       name,
 			digest:     resultDigest,
 			toolCallID: msg.ToolCallID,
-			contentLen: len(msg.Content),
-			batch:      call.batch,
 		}
 		if index, seen := latest[candidate.name]; seen {
 			candidates[index] = candidate
@@ -194,23 +211,12 @@ func latestSkillBodyCandidates(messages []message.Message) []skillBodyCandidate 
 // complete reports whether this load's instructions survive request reduction.
 // The actual prepared surface wins whenever it carries the call: its content
 // either still holds the full encoded body or reduction replaced it. Anything
-// the surface does not carry was appended after preparation, so it has not
-// been reduced yet; the fallback still applies the age and byte gates so a
-// missing surface or a skipped preparation never reports a large aged body as
-// complete.
-func (c skillBodyCandidate) complete(currentBatch uint64, gates skillReductionGates, surface skillPreparedSurface) bool {
+// the surface does not carry was appended after preparation, and the current
+// turn's latest body is exactly what requesttrim protects, so it is complete.
+func (c skillBodyCandidate) complete(surface skillPreparedSurface) bool {
 	if content, ok := surface.resultContent(c.toolCallID); ok {
 		_, complete := tools.SkillResultBodyDigest(content)
 		return complete
 	}
-	if gates.staleAgeTurns <= 0 || currentBatch == 0 {
-		return true
-	}
-	if c.batch == 0 || currentBatch < c.batch {
-		// No trustworthy batch for this result: only a body the stale gate
-		// cannot shrink is safe to report complete.
-		return c.contentLen <= gates.staleOutputBytes
-	}
-	age := int(currentBatch - c.batch)
-	return age < gates.staleAgeTurns || c.contentLen <= gates.staleOutputBytes
+	return true
 }
