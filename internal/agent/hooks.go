@@ -594,9 +594,9 @@ func (a *MainAgent) fireHookInDir(ctx context.Context, point string, turnID uint
 }
 
 // syncToolHooksConfigured reports whether user hooks exist at either sync tool
-// point. When they do, speculative execution and its loop-side finalize hook
-// step aside: calls dispatch through the execution pipeline, whose sync hooks
-// run on the execution goroutine.
+// point. When they do, speculative execution steps aside: calls dispatch
+// through the execution pipeline, whose sync hooks run on the execution
+// goroutine.
 func (a *MainAgent) syncToolHooksConfigured() bool {
 	return a.hookEngine.HasSyncHooks(hook.OnToolCall) ||
 		a.hookEngine.HasSyncHooks(hook.OnBeforeToolResultAppend)

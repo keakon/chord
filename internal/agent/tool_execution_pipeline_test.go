@@ -104,7 +104,7 @@ func TestToolExecutionPipelineWriteUpdatesFileStateAndTracker(t *testing.T) {
 		Args: json.RawMessage(`{"path":"` + path + `","content":"new\n"}`),
 	}
 
-	result, err := pipeline.execute(context.Background(), call, false)
+	result, err := pipeline.execute(context.Background(), call)
 	if err != nil {
 		t.Fatalf("execute write: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestToolExecutionPipelineApplyPatchPartialFailureRecordsCommittedFiles(t *t
 	}
 	call := message.ToolCall{ID: "patch-1", Name: tools.NameApplyPatch, Args: args}
 
-	result, err := pipeline.execute(context.Background(), call, false)
+	result, err := pipeline.execute(context.Background(), call)
 	if err == nil || !tools.ErrorHasCommittedChanges(err) {
 		t.Fatalf("execute error = %v, want partial failure with committed files", err)
 	}
@@ -232,7 +232,7 @@ func TestToolExecutionPipelineZeroCommitStaleApplyPatchSurfacesWarning(t *testin
 	}
 	call := message.ToolCall{ID: "patch-stale", Name: tools.NameApplyPatch, Args: args}
 
-	result, execErr := pipeline.execute(context.Background(), call, false)
+	result, execErr := pipeline.execute(context.Background(), call)
 	if execErr == nil || tools.ErrorHasCommittedChanges(execErr) {
 		t.Fatalf("execute error = %v, want zero-commit failure", execErr)
 	}
@@ -268,7 +268,7 @@ func TestToolExecutionPipelineRelativeDeleteReleasesTrackedLease(t *testing.T) {
 		Args: json.RawMessage(`{"paths":["delete.txt"],"reason":"cleanup"}`),
 	}
 
-	result, err := pipeline.execute(context.Background(), call, false)
+	result, err := pipeline.execute(context.Background(), call)
 	if err != nil {
 		t.Fatalf("execute delete: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestToolExecutionPipelineStaleDeleteNamesChangeAge(t *testing.T) {
 		ID:   "delete-stale",
 		Name: tools.NameDelete,
 		Args: json.RawMessage(`{"paths":["drifted.txt"],"reason":"cleanup"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute delete: %v", err)
 	}
@@ -355,7 +355,7 @@ func TestToolExecutionPipelineUnobservedDeleteBacksUpRegularFile(t *testing.T) {
 		ID:   "delete-unobserved",
 		Name: tools.NameDelete,
 		Args: json.RawMessage(`{"paths":["unobserved.txt"],"reason":"cleanup"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute delete: %v", err)
 	}
@@ -393,7 +393,7 @@ func TestToolExecutionPipelineUnobservedDeleteBacksUpEmptyFile(t *testing.T) {
 		ID:   "delete-empty",
 		Name: tools.NameDelete,
 		Args: json.RawMessage(`{"paths":["empty.txt"],"reason":"cleanup"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute delete: %v", err)
 	}
@@ -436,7 +436,7 @@ func TestToolExecutionPipelineUnobservedDeleteDoesNotFollowSymlink(t *testing.T)
 		ID:   "delete-link",
 		Name: tools.NameDelete,
 		Args: json.RawMessage(`{"paths":["link.txt"],"reason":"cleanup"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute delete: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestToolExecutionPipelineDeleteContinuesWhenBackupFails(t *testing.T) {
 		ID:   "delete-backup-failure",
 		Name: tools.NameDelete,
 		Args: json.RawMessage(`{"paths":["unbacked.txt"],"reason":"cleanup"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute delete: %v", err)
 	}
@@ -518,7 +518,7 @@ func TestToolExecutionPipelineDeletePartialFailureRecordsCommittedFiles(t *testi
 		Args: json.RawMessage(`{"paths":["first.txt","second.txt"],"reason":"cleanup"}`),
 	}
 
-	result, err := pipeline.execute(ctx, call, false)
+	result, err := pipeline.execute(ctx, call)
 	if !errors.Is(err, context.Canceled) || !tools.ErrorHasCommittedChanges(err) {
 		t.Fatalf("execute error = %v, want committed context cancellation", err)
 	}
@@ -561,7 +561,7 @@ func TestToolExecutionPipelineStaleWriteBacksUpAndContinues(t *testing.T) {
 		Args: json.RawMessage(`{"path":"` + path + `","content":"new\n"}`),
 	}
 
-	_, err := pipeline.execute(context.Background(), call, false)
+	_, err := pipeline.execute(context.Background(), call)
 	if err != nil {
 		t.Fatalf("execute write error = %v, want stale write to back up and continue", err)
 	}
@@ -614,7 +614,7 @@ func TestToolExecutionPipelineUnreadableFileWriteProceedsWithoutBackup(t *testin
 		Args: json.RawMessage(`{"path":"` + path + `","content":"new\n"}`),
 	}
 
-	result, err := pipeline.execute(context.Background(), call, false)
+	result, err := pipeline.execute(context.Background(), call)
 	if err != nil {
 		t.Fatalf("execute write to unreadable file error = %v, want write to proceed", err)
 	}
@@ -656,7 +656,7 @@ func TestToolExecutionPipelineUnobservedWriteBacksUpAndContinues(t *testing.T) {
 		Args: json.RawMessage(`{"path":"` + path + `","content":"new\n"}`),
 	}
 
-	result, err := pipeline.execute(context.Background(), call, false)
+	result, err := pipeline.execute(context.Background(), call)
 	if err != nil {
 		t.Fatalf("execute unobserved write error = %v, want write to back up and continue", err)
 	}
@@ -700,7 +700,7 @@ func TestToolExecutionPipelineWriteConflictIsWrappedAndDoesNotExecute(t *testing
 		Args: json.RawMessage(`{"path":"` + path + `","content":"new\n"}`),
 	}
 
-	_, err := pipeline.execute(context.Background(), call, false)
+	_, err := pipeline.execute(context.Background(), call)
 	if err == nil {
 		t.Fatal("execute write succeeded, want conflict error")
 	}
@@ -773,7 +773,7 @@ func TestToolExecutionPipelineStripsUnknownArgs(t *testing.T) {
 		ID:   "call-1",
 		Name: "StrictArgs",
 		Args: json.RawMessage(`{"value":"ok","extra":1,"noise":"x"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute returned error instead of stripping unknowns: %v", err)
 	}
@@ -805,7 +805,7 @@ func TestToolExecutionPipelineStripsUnknownArgsOnFailedExecution(t *testing.T) {
 		ID:   "call-2",
 		Name: "StrictArgs",
 		Args: json.RawMessage(`{"value":"ok","extra":1}`),
-	}, false)
+	})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("execute err = %v, want boom failure", err)
 	}
@@ -822,7 +822,7 @@ func TestToolExecutionPipelineAuditsIgnoredArgumentValues(t *testing.T) {
 		ID:   "call-audit",
 		Name: "StrictArgs",
 		Args: json.RawMessage(`{"value":"ok","format":"json"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute returned error: %v", err)
 	}
@@ -846,7 +846,7 @@ func TestToolExecutionPipelineAuditsSchemaFailureArguments(t *testing.T) {
 		ID:   "call-invalid-audit",
 		Name: "StrictArgs",
 		Args: json.RawMessage(`{".value":"ok"}`),
-	}, false)
+	})
 	if err == nil || !strings.Contains(err.Error(), "args.value is required") {
 		t.Fatalf("execute err = %v, want missing required value", err)
 	}
@@ -875,7 +875,7 @@ func TestToolExecutionKeepsStructuredPayloadFreeOfNotes(t *testing.T) {
 		ID:   "call-question",
 		Name: tools.NameQuestion,
 		Args: json.RawMessage(`{"questions":[{"header":"first","header":"mode","question":"Which mode?","options":[{"id":"fast","label":"fast","description":"go fast"}]}]}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute returned error: %v", err)
 	}
@@ -898,7 +898,7 @@ func TestToolExecutionPipelineUsesLastDuplicateArgumentValue(t *testing.T) {
 		ID:   "call-duplicate",
 		Name: "StrictArgs",
 		Args: json.RawMessage(`{"value":"first","value":"last"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute returned error: %v", err)
 	}
@@ -961,7 +961,7 @@ func TestToolExecutionPipelineStripsUnknownArgsAddedByUserEdit(t *testing.T) {
 		ID:   "call-edit",
 		Name: "StrictArgs",
 		Args: json.RawMessage(`{"value":"ok"}`),
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("execute rejected a user-edited unknown field instead of stripping it: %v", err)
 	}
@@ -1042,8 +1042,8 @@ func TestMainAndSubToolExecutionPipelineConsistentValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			call := message.ToolCall{ID: "call-1", Name: "RequiredValue", Args: tc.args}
-			mainResult, mainErr := mainAgent.executeToolCallWithHook(context.Background(), call, false)
-			subResult, subErr := subAgent.executeToolCallWithHook(context.Background(), call, false)
+			mainResult, mainErr := mainAgent.toolExecutionPipeline().execute(context.Background(), call)
+			subResult, subErr := subAgent.toolExecutionPipeline().execute(context.Background(), call)
 
 			if tc.wantErrText != "" {
 				if mainErr == nil || !strings.Contains(mainErr.Error(), tc.wantErrText) {
@@ -1084,10 +1084,10 @@ func TestToolDurationAnchorCoversFullExecution(t *testing.T) {
 		run  func() (ToolExecutionResult, error)
 	}{
 		{name: "main", run: func() (ToolExecutionResult, error) {
-			return mainAgent.executeToolCallWithHook(context.Background(), call, false)
+			return mainAgent.toolExecutionPipeline().execute(context.Background(), call)
 		}},
 		{name: "sub", run: func() (ToolExecutionResult, error) {
-			return subAgent.executeToolCallWithHook(context.Background(), call, false)
+			return subAgent.toolExecutionPipeline().execute(context.Background(), call)
 		}},
 	} {
 		t.Run(exec.name, func(t *testing.T) {
@@ -1189,8 +1189,8 @@ func TestMainAndSubToolExecutionPipelineConsistentPermissionDecisions(t *testing
 			mainAgent.confirmFn = tc.confirm
 			call := message.ToolCall{ID: "call-1", Name: "RequiredValue", Args: json.RawMessage(`{"value":"old"}`)}
 
-			mainResult, mainErr := mainAgent.executeToolCallWithHook(context.Background(), call, false)
-			subResult, subErr := subAgent.executeToolCallWithHook(context.Background(), call, false)
+			mainResult, mainErr := mainAgent.toolExecutionPipeline().execute(context.Background(), call)
+			subResult, subErr := subAgent.toolExecutionPipeline().execute(context.Background(), call)
 
 			if tc.wantErrText != "" {
 				if mainErr == nil || !strings.Contains(mainErr.Error(), tc.wantErrText) {
@@ -1234,7 +1234,7 @@ func TestToolExecutionPipelineRejectsMalformedOrUnknownToolBeforePermission(t *t
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := pipeline.execute(context.Background(), message.ToolCall{ID: "call-1", Name: tc.toolName, Args: json.RawMessage(`{}`)}, false)
+			_, err := pipeline.execute(context.Background(), message.ToolCall{ID: "call-1", Name: tc.toolName, Args: json.RawMessage(`{}`)})
 			if err == nil || !strings.Contains(err.Error(), tc.wantErrText) {
 				t.Fatalf("err = %v, want containing %q", err, tc.wantErrText)
 			}
@@ -1250,7 +1250,7 @@ func TestToolExecutionPipelineUnknownToolNamesToolMatchingArgs(t *testing.T) {
 	registry.Register(requiredValueTool{})
 	pipeline := toolExecutionPipeline{registry: registry}
 	call := func(args string) error {
-		_, err := pipeline.execute(context.Background(), message.ToolCall{ID: "call-1", Name: "garbled_tool9", Args: json.RawMessage(args)}, false)
+		_, err := pipeline.execute(context.Background(), message.ToolCall{ID: "call-1", Name: "garbled_tool9", Args: json.RawMessage(args)})
 		return err
 	}
 
@@ -1326,8 +1326,8 @@ func TestMainAndSubToolExecutionPipelineConsistentHookHandling(t *testing.T) {
 			mainAgent.hookEngine = fixedToolHookEngine{result: tc.hookResult}
 			call := message.ToolCall{ID: "call-1", Name: "RequiredValue", Args: json.RawMessage(`{"value":"old"}`)}
 
-			mainResult, mainErr := mainAgent.executeToolCallWithHook(context.Background(), call, true)
-			subResult, subErr := subAgent.executeToolCallWithHook(context.Background(), call, true)
+			mainResult, mainErr := mainAgent.toolExecutionPipeline().execute(context.Background(), call)
+			subResult, subErr := subAgent.toolExecutionPipeline().execute(context.Background(), call)
 
 			if tc.wantErrText != "" {
 				if mainErr == nil || !strings.Contains(mainErr.Error(), tc.wantErrText) {
@@ -1379,7 +1379,7 @@ func TestToolExecutionPipelineRechecksDelegatePermissionAfterHookModification(t 
 	_, err := pipeline.execute(context.Background(), message.ToolCall{
 		Name: tools.NameDelegate,
 		Args: json.RawMessage(`{"description":"inspect","agent_type":"reviewer"}`),
-	}, true)
+	})
 	if err == nil || !errors.Is(err, errToolPermissionDenied) {
 		t.Fatalf("execute() err = %v, want Delegate permission deny", err)
 	}
@@ -1405,7 +1405,7 @@ func TestToolExecutionPipelineRechecksPermissionAfterHookModification(t *testing
 	_, err := pipeline.execute(context.Background(), message.ToolCall{
 		Name: "RequiredValue",
 		Args: json.RawMessage(`{"value":"safe"}`),
-	}, true)
+	})
 	if err == nil || !errors.Is(err, errToolPermissionDenied) {
 		t.Fatalf("execute() err = %v, want permission deny for hook-modified args", err)
 	}
@@ -1572,7 +1572,7 @@ func TestHiddenSiblingNudgeSurvivesMalformedEnvelope(t *testing.T) {
 	}
 	call := message.ToolCall{ID: "patch-1", Name: tools.NameApplyPatch, Args: json.RawMessage(`{"input":"*** Begin Patch\n*** End Patch"}`)}
 
-	execResult, err := pipeline.execute(context.Background(), call, false)
+	execResult, err := pipeline.execute(context.Background(), call)
 	if err == nil {
 		t.Fatal("malformed hidden envelope executed")
 	}

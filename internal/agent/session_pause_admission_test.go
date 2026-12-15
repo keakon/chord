@@ -152,7 +152,7 @@ func TestFrozenPipelineReportsUnstartedExecution(t *testing.T) {
 			execute := pipeline.executeSpeculative
 			if !speculative {
 				execute = func(ctx context.Context, call message.ToolCall) (ToolExecutionResult, error) {
-					return pipeline.execute(ctx, call, false)
+					return pipeline.execute(ctx, call)
 				}
 			}
 			result, err := execute(t.Context(), message.ToolCall{ID: "call-1", Name: "sample_tool", Args: json.RawMessage(`{}`)})

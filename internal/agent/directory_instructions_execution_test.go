@@ -41,11 +41,11 @@ func TestDirectoryInstructionsReadThenWriteStillExecutes(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	read, err := p.execute(context.Background(), directoryCall("read", tools.NameRead, map[string]string{"path": path}), false)
+	read, err := p.execute(context.Background(), directoryCall("read", tools.NameRead, map[string]string{"path": path}))
 	if err != nil || !read.ExecutionStarted || read.DirectoryDiscovery == nil {
 		t.Fatalf("read=%+v err=%v", read, err)
 	}
-	write, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": path, "content": "changed"}), false)
+	write, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": path, "content": "changed"}))
 	if err != nil || !write.ExecutionStarted {
 		t.Fatalf("write=%+v err=%v", write, err)
 	}
@@ -111,7 +111,7 @@ func TestDirectoryInstructionsPatchAppliesWithoutDiscovery(t *testing.T) {
 	p, root := directoryPipelineFixture(t)
 	writeResolverRule(t, filepath.Join(root, "deep"), "Review changes here.")
 	patch := "*** Begin Patch\n*** Add File: first.txt\n+first\n*** Add File: deep/last.txt\n+last\n*** End Patch"
-	result, err := p.execute(context.Background(), directoryCall("patch", tools.NameApplyPatch, map[string]string{"patch": patch}), false)
+	result, err := p.execute(context.Background(), directoryCall("patch", tools.NameApplyPatch, map[string]string{"patch": patch}))
 	if err != nil || !result.ExecutionStarted {
 		t.Fatalf("patch=%+v err=%v", result, err)
 	}
@@ -148,7 +148,7 @@ func TestDirectoryInstructionsUnreadableRuleDoesNotBlockWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(dir, "new.txt")
-	result, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": target, "content": "sample"}), false)
+	result, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": target, "content": "sample"}))
 	if err != nil || !result.ExecutionStarted {
 		t.Fatalf("write blocked by directory rules: %+v, %v", result, err)
 	}
@@ -198,7 +198,7 @@ func TestDirectoryInstructionsExternalRuleSymlinkLoadsAndKeepsResponseOpen(t *te
 	if err := os.WriteFile(path, []byte("original"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	read, err := p.execute(context.Background(), directoryCall("read", tools.NameRead, map[string]string{"path": path}), false)
+	read, err := p.execute(context.Background(), directoryCall("read", tools.NameRead, map[string]string{"path": path}))
 	if err != nil || !read.ExecutionStarted {
 		t.Fatalf("read=%+v err=%v", read, err)
 	}
@@ -208,7 +208,7 @@ func TestDirectoryInstructionsExternalRuleSymlinkLoadsAndKeepsResponseOpen(t *te
 	if o := read.DirectoryDiscovery.Observations["."]; o.Status != "present" || o.Body != "shared rule" || o.SourcePath != shared {
 		t.Fatalf("external rule not loaded: %+v", read.DirectoryDiscovery.Observations)
 	}
-	write, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": path, "content": "changed"}), false)
+	write, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": path, "content": "changed"}))
 	if err != nil || !write.ExecutionStarted {
 		t.Fatalf("sibling write=%+v err=%v", write, err)
 	}
@@ -224,7 +224,7 @@ func TestDirectoryInstructionsKnownEmptyChainKeepsResponseOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"read-one", "read-two"} {
-		result, err := p.execute(context.Background(), directoryCall(id, tools.NameRead, map[string]string{"path": path}), false)
+		result, err := p.execute(context.Background(), directoryCall(id, tools.NameRead, map[string]string{"path": path}))
 		if err != nil {
 			t.Fatalf("read=%+v err=%v", result, err)
 		}
@@ -283,11 +283,11 @@ func TestDirectoryInstructionsGrepExpansionFailureKeepsResponseOpen(t *testing.T
 	}
 	t.Setenv("HOME", "")
 	call := directoryCall("search", tools.NameGrep, map[string]any{"pattern": "sample", "paths": []string{"~/missing.go", present}})
-	result, err := p.execute(context.Background(), call, false)
+	result, err := p.execute(context.Background(), call)
 	if err != nil || !result.ExecutionStarted {
 		t.Fatalf("grep=%+v err=%v", result, err)
 	}
-	next, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": present, "content": "updated"}), false)
+	next, err := p.execute(context.Background(), directoryCall("write", tools.NameWrite, map[string]string{"path": present, "content": "updated"}))
 	if err != nil || !next.ExecutionStarted {
 		t.Fatalf("sibling write=%+v err=%v", next, err)
 	}

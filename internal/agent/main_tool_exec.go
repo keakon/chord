@@ -96,7 +96,7 @@ func (a *MainAgent) executeToolCall(ctx context.Context, tc message.ToolCall) (T
 		}
 		return execResult, intercept.confirmErr
 	}
-	return a.toolExecutionPipeline().execute(ctx, tc, true)
+	return a.toolExecutionPipeline().execute(ctx, tc)
 }
 
 // executeToolCallSpeculative runs a tool without firing hooks,

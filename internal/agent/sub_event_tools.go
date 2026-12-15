@@ -12,7 +12,6 @@ import (
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/executiongate"
 	"github.com/keakon/chord/internal/hook"
-	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
@@ -42,8 +41,9 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 
 	pendingCalls := make([]message.ToolCall, 0, len(batch.Calls))
 	for _, tc := range batch.Calls {
-		// Speculative reuse stands down under sync tool hooks so their finalize
-		// hook never runs on this event loop (mirror of the MainAgent gate).
+		// Speculative reuse stands down under sync tool hooks so both hooks run
+		// on the execution pipeline instead of this event loop (mirror of the
+		// MainAgent gate).
 		if turn.streamingToolExec == nil || s.syncToolHooksConfigured() {
 			pendingCalls = append(pendingCalls, tc)
 			continue
@@ -59,138 +59,19 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 			s.recordPermissionApproval(turn, tc.ID, tc.Name, string(tc.Args), s.effectiveToolBaseDir())
 		}
 
-		effective := tc
-		execResult := ToolExecutionResult{EffectiveArgsJSON: string(effective.Args)}
-
-		// Finalize hook: on_tool_call (must not fire speculatively).
-		hookModified := false
-		if hookResult, hookErr := s.fireHook(batchCtx, hook.OnToolCall, turn.ID, buildToolHookData(effective, s.effectiveToolBaseDir())); hookErr == nil && hookResult != nil {
-			switch hookResult.Action {
-			case hook.ActionBlock:
-				msg := "blocked by hook"
-				if hookResult.Message != "" {
-					msg = hookResult.Message
-				}
-				_, _ = turn.streamingToolExec.DiscardCall(tc.ID, "hook_block")
-				blocked := &toolResult{CallID: tc.ID, Name: tc.Name, ArgsJSON: execResult.EffectiveArgsJSON, Error: fmt.Errorf("tool %q %s", tc.Name, msg), TurnID: turn.ID}
-				if !turn.registerReadyToolResult(tc.ID, blocked) {
-					continue
-				}
-				s.enqueuePromotedToolResult(blocked)
-				continue
-			case hook.ActionModify:
-				if modified, ok := hookResult.Data.(map[string]any); ok {
-					if newArgs, ok := modified["args"]; ok {
-						if raw, err := jsonx.Marshal(newArgs); err == nil {
-							originalArgs := append(json.RawMessage(nil), effective.Args...)
-							effective.Args = raw
-							execResult.EffectiveArgsJSON = string(raw)
-							execResult.Audit = syncAuditEffectiveArgs(execResult.Audit, originalArgs, effective.Args)
-							hookModified = true
-							turn.updatePendingToolCall(PendingToolCall{CallID: tc.ID, Name: tc.Name, AgentID: s.instanceID, ArgsJSON: execResult.EffectiveArgsJSON, Audit: execResult.Audit})
-							s.parent.emitToTUI(ToolCallUpdateEvent{ID: tc.ID, Name: tc.Name, ArgsJSON: modelRequestedToolArgsJSON(execResult.EffectiveArgsJSON, execResult.Audit), ArgsStreamingDone: true, AgentID: s.instanceID})
-						}
-					}
-				}
-			}
-		}
-
-		// repetition removed
-
-		if payload, ok, drift := turn.streamingToolExec.Promote(effective); ok {
-			audit := promotedToolAudit(execResult.Audit, payload.Audit, payload.ArgsJSON)
-			tr := &toolResult{
-				CallID:           payload.CallID,
-				Name:             payload.Name,
-				ArgsJSON:         payload.ArgsJSON,
-				Audit:            audit,
-				Result:           payload.Result,
-				Payload:          payload.Payload,
-				Notes:            append([]string(nil), payload.Notes...),
-				Error:            payload.Error,
-				TurnID:           turn.ID,
-				Duration:         payload.Duration,
-				Diff:             payload.Diff,
-				DiffAdded:        payload.DiffAdded,
-				DiffRemoved:      payload.DiffRemoved,
-				FileCreated:      payload.FileCreated,
-				LSPReviews:       append([]message.LSPReview(nil), payload.LSPReviews...),
-				FileState:        payload.FileState.Clone(),
-				walltimeTarget:   payload.walltimeTarget,
-				speculativeHooks: payload.speculativeHooks,
-				RecoveryState:    payload.RecoveryState, SkillActivation: payload.SkillActivation, DirectoryDiscovery: payload.DirectoryDiscovery,
-			}
-			if err := s.commitPromotedToolSideEffects(effective, tr); err != nil {
+		if payload, ok, drift := turn.streamingToolExec.Promote(tc); ok {
+			tr := subToolResultFromPayload(payload)
+			tr.TurnID = turn.ID
+			if err := s.commitPromotedToolSideEffects(tc, tr); err != nil {
 				tr.Error = fmt.Errorf("commit promoted tool side effects: %w", err)
 			}
-			if !turn.registerReadyToolResult(effective.ID, tr) {
+			if !turn.registerReadyToolResult(tc.ID, tr) {
 				continue
 			}
 			s.enqueuePromotedToolResult(tr)
 			continue
-		} else if drift || hookModified {
-			if drift {
-				log.Debugf("SubAgent: speculative tool args drift; executing finalized call call_id=%s tool=%s", tc.ID, tc.Name)
-			}
-			if hookModified {
-				go func(tc message.ToolCall) {
-					release := func() {}
-					if turn.streamingToolExec != nil {
-						if r := turn.streamingToolExec.AcquireExecutionSlot(batchCtx); r != nil {
-							release = r
-						} else {
-							// Batch cancellation needs a synthetic result to resolve the batch, but
-							// whole-turn cancellation is closed by the SubAgent interrupt path.
-							if turn.Ctx.Err() != nil {
-								return
-							}
-							cancelled := &toolResult{CallID: tc.ID, Name: tc.Name, ArgsJSON: string(tc.Args), Error: contextCancelledError(batchCtx), TurnID: turn.ID}
-							if !turn.registerReadyToolResult(tc.ID, cancelled) {
-								return
-							}
-							select {
-							case s.toolCh <- cancelled:
-							case <-s.parentCtx.Done():
-							}
-							return
-						}
-					}
-					defer release()
-
-					stopHeartbeat := s.runActivityHeartbeat(batchCtx, subAgentToolHeartbeatInterval)
-					execResult, err := s.executeToolCallWithHook(withFinalizedToolBatch(batchCtx), tc, false)
-					stopHeartbeat()
-					completedAt := time.Now()
-					if turn.Ctx.Err() != nil && !preserveToolResultOnCancellation(execResult, err) {
-						return
-					}
-					var diff agentdiff.Summary
-					if toolExecutionCommitted(err) {
-						effectiveCall := tc
-						effectiveCall.Args = json.RawMessage(execResult.EffectiveArgsJSON)
-						diff = toolExecutionDiff(effectiveCall, execResult)
-					}
-					if err != nil && !executiongate.IsPaused(err) && batch.AbortSiblingsOnError {
-						if batchCancel != nil {
-							batchCancel()
-						}
-					}
-					tr := &toolResult{CallID: tc.ID, Name: tc.Name, ArgsJSON: execResult.EffectiveArgsJSON, Audit: execResult.Audit, Result: execResult.Result, Payload: execResult.Payload, Notes: append([]string(nil), execResult.Notes...), Images: execResult.Images, DeliveredFiles: message.CloneDeliveredFiles(execResult.DeliveredFiles), Error: err, TurnID: turn.ID, Diff: diff.Text, DiffAdded: diff.Added, DiffRemoved: diff.Removed, FileCreated: tc.Name == tools.NameWrite && !execResult.PreExisted, LSPReviews: append([]message.LSPReview(nil), execResult.LSPReviews...), FileState: execResult.FileState.Clone(), Duration: toolExecDuration(tc.Name, execResult, completedAt), walltimeTarget: execResult.walltimeTarget, RecoveryState: execResult.recoveryState(err), SkillActivation: execResult.SkillActivation, DirectoryDiscovery: execResult.DirectoryDiscovery}
-					composedResult := *tr
-					if !turn.registerReadyToolResult(tc.ID, tr) || turn.Ctx.Err() != nil {
-						return
-					}
-					composedResult.composed = finalizeToolResultTexts(turn.Ctx, turn, s.fireHook, composedResult.CallID, composedResult.Name, composedResult.ArgsJSON, composedResult.Result, composedResult.Error, composedResult.Audit, composedResult.FileState)
-					if !turn.registerReadyToolResult(tc.ID, &composedResult) || turn.Ctx.Err() != nil {
-						return
-					}
-					select {
-					case s.toolCh <- &composedResult:
-					case <-s.parentCtx.Done():
-					}
-				}(effective)
-				continue
-			}
+		} else if drift {
+			log.Debugf("SubAgent: speculative tool args drift; executing finalized call call_id=%s tool=%s", tc.ID, tc.Name)
 		}
 
 		pendingCalls = append(pendingCalls, tc)

@@ -453,7 +453,7 @@ func appendUniqueString(values []string, value string) []string {
 	return append(values, value)
 }
 
-func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall, fireHook bool) (execResult ToolExecutionResult, returnedErr error) {
+func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall) (execResult ToolExecutionResult, returnedErr error) {
 	p = p.directoryAttemptSnapshot()
 	finalized, _ := ctx.Value(finalizedToolBatchKey{}).(bool)
 	frozen := p.executionGate.Frozen()
@@ -519,23 +519,21 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall,
 	if err := p.applyPermission(preparationCtx, &tc, &execResult); err != nil {
 		return execResult, err
 	}
-	if fireHook {
-		modified, err := p.applyToolHook(preparationCtx, &tc, &execResult)
-		if err != nil {
+	modified, err := p.applyToolHook(preparationCtx, &tc, &execResult)
+	if err != nil {
+		return execResult, err
+	}
+	if modified {
+		if err := normalizeCompatibleToolCallArgs(&tc, &execResult); err != nil {
 			return execResult, err
 		}
-		if modified {
-			if err := normalizeCompatibleToolCallArgs(&tc, &execResult); err != nil {
-				return execResult, err
-			}
-			// A hook may rewrite the target, so re-anchor from the binding dir.
-			p = p.withMachineStateBaseDir(tc)
-			if err := captureDeliveryTargets(); err != nil {
-				return execResult, err
-			}
-			if err := p.applyPermission(preparationCtx, &tc, &execResult); err != nil {
-				return execResult, err
-			}
+		// A hook may rewrite the target, so re-anchor from the binding dir.
+		p = p.withMachineStateBaseDir(tc)
+		if err := captureDeliveryTargets(); err != nil {
+			return execResult, err
+		}
+		if err := p.applyPermission(preparationCtx, &tc, &execResult); err != nil {
+			return execResult, err
 		}
 	}
 	ignored, _, err := p.validateToolCallArgs(&tc, &execResult)

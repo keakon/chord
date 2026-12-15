@@ -44,7 +44,7 @@ func TestDirectoryInstructionsDiscoveryReResolvesRetargetedParent(t *testing.T) 
 			if err := os.Symlink(b, link); err != nil {
 				t.Fatal(err)
 			}
-			result, err := p.execute(t.Context(), call, false)
+			result, err := p.execute(t.Context(), call)
 			if err != nil || !result.ExecutionStarted {
 				t.Fatalf("%s did not execute: %+v, %v", name, result, err)
 			}

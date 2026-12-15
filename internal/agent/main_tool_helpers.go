@@ -312,13 +312,6 @@ func toolErrorSummary(err error) string {
 	return summary
 }
 
-func toolResultStatusFromError(isError bool) message.ToolResultStatus {
-	if isError {
-		return message.ToolStatusError
-	}
-	return message.ToolStatusSuccess
-}
-
 type toolExecutionBatch struct {
 	Calls                []message.ToolCall
 	AbortSiblingsOnError bool

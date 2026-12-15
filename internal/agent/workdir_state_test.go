@@ -375,7 +375,7 @@ func TestWorkDirSwitchKeepsInFlightRequestBinding(t *testing.T) {
 		t.Fatalf("write checkout %s: %v", rel, err)
 	}
 
-	if _, err := before.execute(ctx, message.ToolCall{ID: "call-inflight", Name: tools.NameRead, Args: args}, true); err != nil {
+	if _, err := before.execute(ctx, message.ToolCall{ID: "call-inflight", Name: tools.NameRead, Args: args}); err != nil {
 		t.Fatalf("in-flight read: %v", err)
 	}
 	if got := hooks.projectRoots(hook.OnToolCall); len(got) != 1 || got[0] != repo {

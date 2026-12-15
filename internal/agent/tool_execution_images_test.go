@@ -43,7 +43,7 @@ func TestToolImagePersistenceAndRecall(t *testing.T) {
 			if speculative {
 				result, err = pipeline.executeSpeculative(t.Context(), call)
 			} else {
-				result, err = pipeline.execute(t.Context(), call, false)
+				result, err = pipeline.execute(t.Context(), call)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -144,7 +144,7 @@ func TestToolImageArchiveKeepsDataOnFailure(t *testing.T) {
 					}
 				}
 				pipeline := toolExecutionPipeline{registry: registry, sessionDir: session}
-				result, err := pipeline.execute(t.Context(), message.ToolCall{ID: "image-call", Name: "sample_image", Args: json.RawMessage(`{}`)}, false)
+				result, err := pipeline.execute(t.Context(), message.ToolCall{ID: "image-call", Name: "sample_image", Args: json.RawMessage(`{}`)})
 				if !errors.Is(err, toolErr) {
 					t.Fatalf("archive error changed the tool outcome: %v", err)
 				}

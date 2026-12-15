@@ -175,7 +175,7 @@ func TestWalltimeConfirmRejectionClassifiesAsUserWaitOnly(t *testing.T) {
 	var execErr error
 	go func() {
 		defer close(execDone)
-		result, execErr = a.executeToolCallWithHook(a.turn.Ctx, message.ToolCall{ID: callID, Name: "RequiredValue", Args: json.RawMessage(`{"value":"x"}`)}, false)
+		result, execErr = a.toolExecutionPipeline().execute(a.turn.Ctx, message.ToolCall{ID: callID, Name: "RequiredValue", Args: json.RawMessage(`{"value":"x"}`)})
 	}()
 
 	// Let the confirm wait span a measurable interval, then reject it through

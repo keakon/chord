@@ -310,7 +310,7 @@ func (e *StreamingToolExecutor) runEntry(entry *streamingToolEntry) {
 	if e.onFirstVisibleResult != nil {
 		e.onFirstVisibleResult(call.ID, call.Name, time.Now())
 	}
-	status := toolResultStatusFromError(err != nil)
+	status := toolResultStatus(err != nil)
 	e.emit(ToolResultEvent{CallID: call.ID, Name: call.Name, ArgsJSON: result.EffectiveArgsJSON, Audit: result.Audit.Clone(), Result: result.Result, Payload: result.Payload, Notes: append([]string(nil), result.Notes...), Status: status, FileState: result.FileState.Clone(), Duration: toolExecDuration(call.Name, result, completedAt)})
 }
 
@@ -346,6 +346,36 @@ func (e *StreamingToolExecutor) startDeferredLocked() {
 		default:
 			return
 		}
+	}
+}
+
+// toolResultPayload converts a finished speculative execution into the receipt
+// shared by normal promotion and cancellation settlement. Keeping one builder
+// prevents either path from silently dropping metadata the other preserves.
+func (e *StreamingToolExecutor) toolResultPayload(entry *streamingToolEntry, call message.ToolCall, diff agentdiff.Summary) *ToolResultPayload {
+	return &ToolResultPayload{
+		CallID:             call.ID,
+		Name:               call.Name,
+		ArgsJSON:           entry.result.EffectiveArgsJSON,
+		Audit:              entry.result.Audit,
+		Result:             entry.result.Result,
+		Payload:            entry.result.Payload,
+		Notes:              append([]string(nil), entry.result.Notes...),
+		Images:             entry.result.Images,
+		Error:              entry.err,
+		TurnID:             e.turnID,
+		Duration:           toolExecDuration(call.Name, entry.result, entry.completedAt),
+		Diff:               diff.Text,
+		DiffAdded:          diff.Added,
+		DiffRemoved:        diff.Removed,
+		FileCreated:        call.Name == tools.NameWrite && !entry.result.PreExisted,
+		LSPReviews:         append([]message.LSPReview(nil), entry.result.LSPReviews...),
+		FileState:          entry.result.FileState.Clone(),
+		RecoveryState:      entry.result.recoveryState(entry.err),
+		SkillActivation:    entry.result.SkillActivation,
+		DirectoryDiscovery: entry.result.DirectoryDiscovery,
+		walltimeTarget:     entry.result.walltimeTarget,
+		speculativeHooks:   entry.result.speculativeHooks,
 	}
 }
 
@@ -399,7 +429,7 @@ func (e *StreamingToolExecutor) Promote(call message.ToolCall) (*ToolResultPaylo
 		effective.Args = json.RawMessage(entry.result.EffectiveArgsJSON)
 		diff = toolExecutionDiff(effective, entry.result)
 	}
-	return &ToolResultPayload{CallID: call.ID, Name: call.Name, ArgsJSON: entry.result.EffectiveArgsJSON, Audit: entry.result.Audit, Result: entry.result.Result, Images: entry.result.Images, Error: entry.err, TurnID: e.turnID, Duration: toolExecDuration(call.Name, entry.result, entry.completedAt), Diff: diff.Text, DiffAdded: diff.Added, DiffRemoved: diff.Removed, FileCreated: call.Name == tools.NameWrite && !entry.result.PreExisted, LSPReviews: append([]message.LSPReview(nil), entry.result.LSPReviews...), FileState: entry.result.FileState.Clone(), RecoveryState: entry.result.recoveryState(entry.err), SkillActivation: entry.result.SkillActivation, DirectoryDiscovery: entry.result.DirectoryDiscovery, walltimeTarget: entry.result.walltimeTarget, speculativeHooks: entry.result.speculativeHooks}, true, false
+	return e.toolResultPayload(entry, call, diff), true, false
 }
 
 func (e *StreamingToolExecutor) discardEntryLocked(callID string, entry *streamingToolEntry, reason string) StreamingToolDiscardInfo {
@@ -519,30 +549,7 @@ func (e *StreamingToolExecutor) DrainCompletedResults() map[string]*ToolResultPa
 			diff = toolExecutionDiff(effective, entry.result)
 		}
 
-		payload := &ToolResultPayload{
-			CallID:           callID,
-			Name:             entry.call.Name,
-			ArgsJSON:         entry.result.EffectiveArgsJSON,
-			Audit:            entry.result.Audit,
-			Result:           entry.result.Result,
-			Payload:          entry.result.Payload,
-			Notes:            append([]string(nil), entry.result.Notes...),
-			Images:           entry.result.Images,
-			Error:            entry.err,
-			TurnID:           e.turnID,
-			Duration:         toolExecDuration(entry.call.Name, entry.result, entry.completedAt),
-			Diff:             diff.Text,
-			DiffAdded:        diff.Added,
-			DiffRemoved:      diff.Removed,
-			FileCreated:      entry.call.Name == tools.NameWrite && !entry.result.PreExisted,
-			LSPReviews:       append([]message.LSPReview(nil), entry.result.LSPReviews...),
-			FileState:        entry.result.FileState.Clone(),
-			walltimeTarget:   entry.result.walltimeTarget,
-			speculativeHooks: entry.result.speculativeHooks,
-			RecoveryState:    entry.result.recoveryState(entry.err),
-			SkillActivation:  entry.result.SkillActivation, DirectoryDiscovery: entry.result.DirectoryDiscovery,
-		}
-		results[callID] = payload
+		results[callID] = e.toolResultPayload(entry, entry.call, diff)
 	}
 
 	return results

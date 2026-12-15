@@ -3,7 +3,6 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/keakon/chord/internal/llm"
@@ -121,28 +120,4 @@ func syncAuditEffectiveArgs(audit *message.ToolArgsAudit, original json.RawMessa
 	}
 	cloned.UserModified = strings.TrimSpace(cloned.EffectiveArgsJSON) != strings.TrimSpace(cloned.OriginalArgsJSON)
 	return cloned
-}
-
-// promotedToolAudit layers the on_tool_call hook's audit over the audit the
-// promoted speculative execution produced. The hook branch records provenance
-// (what the model originally asked for, that an upstream edit happened), but it
-// never ran the tool; the speculative execution did, after stripping fields the
-// schema does not declare. Promote only succeeds when the hook's arguments are
-// canonically identical to the speculative ones, so exactly the same fields
-// were stripped and executedArgsJSON is what actually ran. Taking the hook's
-// audit wholesale would advertise its unsanitized arguments as effective and
-// drop the argument diagnostics rendered by the tool card.
-func promotedToolAudit(hookAudit, executedAudit *message.ToolArgsAudit, executedArgsJSON string) *message.ToolArgsAudit {
-	if hookAudit == nil {
-		return executedAudit
-	}
-	merged := hookAudit.Clone()
-	merged.EffectiveArgsJSON = executedArgsJSON
-	merged.IgnoredArgs = nil
-	merged.InvalidArgs = nil
-	if executedAudit != nil {
-		merged.IgnoredArgs = slices.Clone(executedAudit.IgnoredArgs)
-		merged.InvalidArgs = slices.Clone(executedAudit.InvalidArgs)
-	}
-	return merged
 }

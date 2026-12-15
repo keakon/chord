@@ -218,7 +218,7 @@ func TestToolExecutionPipelineWritesStartedJournalBeforeExecute(t *testing.T) {
 	tool.startedMustBeSet = &started
 
 	call := message.ToolCall{ID: "call-1", Name: "mutating", Args: json.RawMessage(`{}`)}
-	if _, err := pipeline.execute(context.Background(), call, false); err != nil {
+	if _, err := pipeline.execute(context.Background(), call); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	if !tool.ran.Load() {
@@ -251,7 +251,7 @@ func TestToolExecutionPipelineSkipsStartedJournalForReadOnly(t *testing.T) {
 	}
 
 	call := message.ToolCall{ID: "call-1", Name: "lookup", Args: json.RawMessage(`{}`)}
-	if _, err := pipeline.execute(context.Background(), call, false); err != nil {
+	if _, err := pipeline.execute(context.Background(), call); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	if appended != 0 {
@@ -277,7 +277,7 @@ func TestToolExecutionPipelineJournalFailureBlocksExecute(t *testing.T) {
 	}
 
 	call := message.ToolCall{ID: "call-1", Name: "mutating", Args: json.RawMessage(`{}`)}
-	if _, err := pipeline.execute(context.Background(), call, false); err == nil {
+	if _, err := pipeline.execute(context.Background(), call); err == nil {
 		t.Fatal("execute succeeded despite journal failure, want error")
 	}
 	if tool.ran.Load() {

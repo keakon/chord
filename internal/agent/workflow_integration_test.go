@@ -343,7 +343,7 @@ func TestWorkflowCancelToolPermissions(t *testing.T) {
 			if args == "" {
 				args = cancelArgs
 			}
-			result, err := p.execute(ctx, message.ToolCall{ID: "workflow", Name: tools.NameWorkflow, Args: json.RawMessage(args)}, true)
+			result, err := p.execute(ctx, message.ToolCall{ID: "workflow", Name: tools.NameWorkflow, Args: json.RawMessage(args)})
 			if !errors.Is(err, tc.wantErr) || confirms != tc.confirms {
 				t.Fatalf("tool error = %v, confirmations = %d; want %v, %d", err, confirms, tc.wantErr, tc.confirms)
 			}

@@ -87,6 +87,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- SubAgents that receive a `view_image` result from early tool execution now keep the image in the tool result, so the model receives the image instead of only the text result.
 - Sub-agent mailbox messages now omit a repeated summary at the start of the payload, keeping the handoff artifact path visible even with long summaries. The TUI shows the same message body as the model without adding `From` and `Kind` rows.
 - Submitting an answer to a nonblocking question now closes the dialog as soon as the agent queues it. The decision reaches the next model request after it is durably recorded, and persistence failures remain visible.
 - In long sessions, pressing `gg` to return to the first message now loads its image previews without a click.

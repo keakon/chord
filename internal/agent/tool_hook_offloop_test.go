@@ -143,33 +143,73 @@ func TestSyncToolHookGateDisablesSpeculativeExecution(t *testing.T) {
 	}
 }
 
-// With sync tool hooks configured, promote must not fire the finalize hook on
-// the event loop; every call goes to the pipeline instead. Without hooks the
-// loop-side finalize hook stays (a no-op fast path).
+// Without sync tool hooks, a finished speculative result is reused and no
+// OnToolCall hook runs on the event loop. With sync tool hooks configured, the
+// gate sends every call through the execution pipeline instead, where
+// OnToolCall runs off-loop exactly once.
 func TestSyncToolHookGateSkipsSpeculativeReuseInPromote(t *testing.T) {
 	t.Parallel()
-	a := newGateTestMainAgent(t)
-	eng := gateTestHookEngineOf(a)
-	eng.hasHooks = true
-	turn := &Turn{ID: 78, Ctx: context.Background()}
-	turn.streamingToolExec = gateTestExec(turn, nil)
+	t.Run("reuse_without_hooks", func(t *testing.T) {
+		t.Parallel()
+		a := newGateTestMainAgent(t)
+		eng := gateTestHookEngineOf(a)
+		a.eventCh = make(chan Event, 8)
+		turn := &Turn{ID: 78, Ctx: context.Background()}
+		turn.streamingToolExec = gateTestExec(turn, nil)
+		call := message.ToolCall{ID: "call-gate-2", Name: tools.NameRead, Args: json.RawMessage(`{"file_path":"/tmp/chord-gate-probe.txt"}`)}
+		if !turn.streamingToolExec.Start(call) {
+			t.Fatal("speculative execution did not start")
+		}
+		waitForStreamingToolDone(t, turn.streamingToolExec, call.ID)
 
-	batch := toolExecutionBatch{Calls: []message.ToolCall{{ID: "call-gate-2", Name: tools.NameRead, Args: json.RawMessage(`{"file_path":"/tmp/chord-gate-probe.txt"}`)}}}
-	// The gate does not change the batch-fully-handled contract; it only stops
-	// the loop-side finalize hook and speculative reuse.
-	_ = a.promoteStreamingToolBatch(turn, batch)
-	if got := eng.fireCount(hook.OnToolCall); got != 0 {
-		t.Fatalf("OnToolCall fired %d times on the event loop, want 0", got)
-	}
+		if !a.promoteStreamingToolBatch(turn, toolExecutionBatch{Calls: []message.ToolCall{call}}) {
+			t.Fatal("promoteStreamingToolBatch() did not reuse the completed speculative result")
+		}
+		if got := eng.fireCount(hook.OnToolCall); got != 0 {
+			t.Fatalf("OnToolCall fired %d times for a reused speculative result, want 0", got)
+		}
+		select {
+		case evt := <-a.eventCh:
+			payload, ok := evt.Payload.(*ToolResultPayload)
+			if evt.Type != EventToolResult || !ok || payload.CallID != call.ID || payload.Result != "ok" {
+				t.Fatalf("reused event = %#v payload=%#v, want the speculative result", evt, evt.Payload)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("promoted speculative result was not queued")
+		}
+	})
 
-	eng.hasHooks = false
-	turn2 := &Turn{ID: 79, Ctx: context.Background()}
-	turn2.streamingToolExec = gateTestExec(turn2, nil)
-	batch2 := toolExecutionBatch{Calls: []message.ToolCall{{ID: "call-gate-3", Name: tools.NameRead, Args: json.RawMessage(`{"file_path":"/tmp/chord-gate-probe.txt"}`)}}}
-	_ = a.promoteStreamingToolBatch(turn2, batch2)
-	if got := eng.fireCount(hook.OnToolCall); got != 1 {
-		t.Fatalf("OnToolCall fired %d times without hooks, want 1 (loop-side fast path)", got)
-	}
+	t.Run("pipeline_with_hooks", func(t *testing.T) {
+		t.Parallel()
+		a := newGateTestMainAgent(t)
+		eng := gateTestHookEngineOf(a)
+		eng.hasHooks = true
+		a.eventCh = make(chan Event, 8)
+		a.tools.Register(gateTestReadOnlyTool{})
+		turn := &Turn{ID: 79, Ctx: context.Background()}
+		turn.streamingToolExec = gateTestExec(turn, nil)
+		call := message.ToolCall{ID: "call-gate-3", Name: tools.NameRead, Args: json.RawMessage(`{"file_path":"/tmp/chord-gate-probe.txt"}`)}
+
+		if !a.promoteStreamingToolBatch(turn, toolExecutionBatch{Calls: []message.ToolCall{call}}) {
+			t.Fatal("promoteStreamingToolBatch() did not dispatch the pipeline call")
+		}
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case evt := <-a.eventCh:
+				payload, ok := evt.Payload.(*ToolResultPayload)
+				if evt.Type != EventToolResult || !ok || payload.CallID != call.ID {
+					continue
+				}
+				if got := eng.fireCount(hook.OnToolCall); got != 1 {
+					t.Fatalf("OnToolCall fired %d times for the pipeline call, want 1", got)
+				}
+				return
+			case <-deadline:
+				t.Fatal("pipeline tool result was not queued")
+			}
+		}
+	})
 }
 
 // The off-loop finalize applies the hook's modify verdict to the composed

@@ -37,7 +37,7 @@ func TestSubAgent_ConsecutiveEditesWithWrappedArgsDoNotTriggerStaleReadInFinaliz
 	if err != nil {
 		t.Fatalf("Marshal read args: %v", err)
 	}
-	if _, err := sub.executeToolCallWithHook(context.Background(), message.ToolCall{ID: "read-1", Name: tools.NameRead, Args: readArgs}, false); err != nil {
+	if _, err := sub.toolExecutionPipeline().execute(context.Background(), message.ToolCall{ID: "read-1", Name: tools.NameRead, Args: readArgs}); err != nil {
 		t.Fatalf("Read failed: %v", err)
 	}
 
@@ -51,7 +51,7 @@ func TestSubAgent_ConsecutiveEditesWithWrappedArgsDoNotTriggerStaleReadInFinaliz
 	if err != nil {
 		t.Fatalf("Marshal wrapped patch1 args: %v", err)
 	}
-	if _, err := sub.executeToolCallWithHook(context.Background(), message.ToolCall{ID: "patch-1", Name: tools.NameApplyPatch, Args: wrapped1}, false); err != nil {
+	if _, err := sub.toolExecutionPipeline().execute(context.Background(), message.ToolCall{ID: "patch-1", Name: tools.NameApplyPatch, Args: wrapped1}); err != nil {
 		t.Fatalf("Edit-1 failed: %v", err)
 	}
 
@@ -64,7 +64,7 @@ func TestSubAgent_ConsecutiveEditesWithWrappedArgsDoNotTriggerStaleReadInFinaliz
 	if err != nil {
 		t.Fatalf("Marshal wrapped patch2 args: %v", err)
 	}
-	if _, err := sub.executeToolCallWithHook(context.Background(), message.ToolCall{ID: "patch-2", Name: tools.NameApplyPatch, Args: wrapped2}, false); err != nil {
+	if _, err := sub.toolExecutionPipeline().execute(context.Background(), message.ToolCall{ID: "patch-2", Name: tools.NameApplyPatch, Args: wrapped2}); err != nil {
 		t.Fatalf("Edit-2 failed: %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestSubAgent_ConsecutiveEditsTreatEquivalentRelativeAndAbsolutePathsAsSameF
 	if err != nil {
 		t.Fatalf("Marshal read args: %v", err)
 	}
-	if _, err := sub.executeToolCallWithHook(context.Background(), message.ToolCall{ID: "read-1", Name: tools.NameRead, Args: readArgs}, false); err != nil {
+	if _, err := sub.toolExecutionPipeline().execute(context.Background(), message.ToolCall{ID: "read-1", Name: tools.NameRead, Args: readArgs}); err != nil {
 		t.Fatalf("Read failed: %v", err)
 	}
 
@@ -110,7 +110,7 @@ func TestSubAgent_ConsecutiveEditsTreatEquivalentRelativeAndAbsolutePathsAsSameF
 	if err != nil {
 		t.Fatalf("Marshal patch args: %v", err)
 	}
-	if _, err := sub.executeToolCallWithHook(context.Background(), message.ToolCall{ID: "patch-1", Name: tools.NameApplyPatch, Args: patchArgs}, false); err != nil {
+	if _, err := sub.toolExecutionPipeline().execute(context.Background(), message.ToolCall{ID: "patch-1", Name: tools.NameApplyPatch, Args: patchArgs}); err != nil {
 		t.Fatalf("Edit failed: %v", err)
 	}
 }

@@ -1655,7 +1655,7 @@ func (s *SubAgent) noteMissingContextUsageForModel(modelRef string) bool {
 // repetition detection, hook interception, and output truncation.
 // It uses the SubAgent's own ruleset but the parent's hookEngine and confirmFn.
 func (s *SubAgent) executeToolCall(ctx context.Context, tc message.ToolCall) (ToolExecutionResult, error) {
-	return s.toolExecutionPipeline().execute(ctx, tc, true)
+	return s.toolExecutionPipeline().execute(ctx, tc)
 }
 
 // isSubAgentInternalTool reports whether a tool is required for SubAgent

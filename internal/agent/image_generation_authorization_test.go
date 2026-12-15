@@ -110,7 +110,7 @@ func TestViewImageArtifactExecuteUsesPermissionGuard(t *testing.T) {
 	rules := permissionRuleset(t, `"*": allow`)
 	p := toolExecutionPipeline{agentID: "main", sessionDir: dir, toolBaseDir: cwd, registry: registry, currentRuleset: func() permission.Ruleset { return rules }}
 	raw, _ := json.Marshal(map[string]string{"path": ref})
-	result, err := p.execute(t.Context(), message.ToolCall{ID: "view-call", Name: tools.NameViewImage, Args: raw}, false)
+	result, err := p.execute(t.Context(), message.ToolCall{ID: "view-call", Name: tools.NameViewImage, Args: raw})
 	if err != nil || len(result.Images) != 1 {
 		t.Fatal("pipeline did not carry approved artifact", err)
 	}

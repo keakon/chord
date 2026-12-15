@@ -274,7 +274,7 @@ func TestToolAskPolicyCancellationAfterDecision(t *testing.T) {
 		t.Fatal("policy denial reached confirmation")
 		return ConfirmResponse{}, nil
 	}
-	result, err := p.execute(ctx, message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{"value":"sample"}`)}, true)
+	result, err := p.execute(ctx, message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{"value":"sample"}`)})
 	if !errors.Is(err, errToolAskPolicyDenied) || decisions != 1 || result.ExecutionStarted || tool.calls.Load() != 0 {
 		t.Fatalf("err=%v decisions=%d started=%v executions=%d", err, decisions, result.ExecutionStarted, tool.calls.Load())
 	}

@@ -312,57 +312,6 @@ func TestModelRequestedToolArgsJSONUsesOriginalAuditArguments(t *testing.T) {
 	}
 }
 
-// TestPromotedToolAuditKeepsExecutionTruth verifies that layering an
-// on_tool_call hook's audit over a promoted speculative execution keeps the
-// hook's provenance while reporting what actually ran: the sanitized arguments
-// and the fields the schema check stripped. Promote only succeeds on
-// canonically identical arguments, so the hook's own copy is the one that never
-// executed, and taking it wholesale used to erase the IgnoredArgs record that
-// the tool card renders struck through.
-func TestPromotedToolAuditKeepsExecutionTruth(t *testing.T) {
-	hookAudit := &message.ToolArgsAudit{
-		OriginalArgsJSON:  `{"path":"a.go","bogus":1}`,
-		EffectiveArgsJSON: `{"bogus":1,"path":"a.go"}`,
-		UserModified:      true,
-		EditSummary:       "hook rewrote args",
-	}
-	executed := &message.ToolArgsAudit{
-		EffectiveArgsJSON: `{"path":"a.go"}`,
-		IgnoredArgs: []message.IgnoredToolArg{
-			{Path: "args.bogus", ValueJSON: "1", Reason: message.IgnoredToolArgReasonUnrecognized},
-		},
-		InvalidArgs: []message.InvalidToolArg{
-			{Path: "args.path", ValueJSON: "1", Reason: message.InvalidToolArgReasonInvalid},
-		},
-	}
-
-	merged := promotedToolAudit(hookAudit, executed, `{"path":"a.go"}`)
-	if merged.EffectiveArgsJSON != `{"path":"a.go"}` {
-		t.Fatalf("EffectiveArgsJSON = %q, want the arguments that actually ran", merged.EffectiveArgsJSON)
-	}
-	if len(merged.IgnoredArgs) != 1 || merged.IgnoredArgs[0].Path != "args.bogus" {
-		t.Fatalf("IgnoredArgs = %#v, want the record from the promoted execution", merged.IgnoredArgs)
-	}
-	if len(merged.InvalidArgs) != 1 || merged.InvalidArgs[0].Path != "args.path" {
-		t.Fatalf("InvalidArgs = %#v, want the record from the promoted execution", merged.InvalidArgs)
-	}
-	if merged.OriginalArgsJSON != hookAudit.OriginalArgsJSON || !merged.UserModified || merged.EditSummary != "hook rewrote args" {
-		t.Fatalf("hook provenance was lost: %#v", merged)
-	}
-
-	merged.IgnoredArgs[0].Path = "changed"
-	if executed.IgnoredArgs[0].Path != "args.bogus" {
-		t.Fatal("promotedToolAudit aliased the promoted execution's IgnoredArgs")
-	}
-	if hookAudit.EffectiveArgsJSON != `{"bogus":1,"path":"a.go"}` {
-		t.Fatal("promotedToolAudit mutated the hook audit in place")
-	}
-
-	if got := promotedToolAudit(nil, executed, `{"path":"a.go"}`); got != executed {
-		t.Fatal("without a hook audit the promoted execution's audit must pass through untouched")
-	}
-}
-
 func TestRegisteredLongToolNamesAreNotMalformed(t *testing.T) {
 	for _, token := range []string{strings.Repeat("a", 140), strings.Repeat("字", 50)} {
 		name := mcp.RegisteredMCPToolName("sample", token)

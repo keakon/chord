@@ -606,7 +606,7 @@ func TestExecuteToolCall_HiddenSiblingStillExecutesWithNudge(t *testing.T) {
 		Name: tools.NameApplyPatch,
 		Args: json.RawMessage(`{"patch":"*** Begin Patch\n*** Update File: ` + targetPath + `\n@@\n-old line\n+new line\n*** End Patch"}`),
 	}
-	execResult, err := a.executeToolCallWithHook(context.Background(), patchCall, false)
+	execResult, err := a.toolExecutionPipeline().execute(context.Background(), patchCall)
 	if err != nil {
 		t.Fatalf("execute hidden patch on edit-only model failed: %v", err)
 	}
@@ -624,7 +624,7 @@ func TestExecuteToolCall_HiddenSiblingStillExecutesWithNudge(t *testing.T) {
 		Name: tools.NameEdit,
 		Args: json.RawMessage(`{"path":"` + targetPath + `","old_string":"old line","new_string":"new line"}`),
 	}
-	execResult, err = a.executeToolCallWithHook(context.Background(), editCall, false)
+	execResult, err = a.toolExecutionPipeline().execute(context.Background(), editCall)
 	if err != nil {
 		t.Fatalf("execute edit on edit-only model failed: %v", err)
 	}
@@ -640,7 +640,7 @@ func TestExecuteToolCall_HiddenSiblingStillExecutesWithNudge(t *testing.T) {
 		{Permission: tools.NameEdit, Pattern: "*", Action: permission.ActionAllow},
 	}
 	writeFile(t, targetPath, "old line\n")
-	if _, err := a.executeToolCallWithHook(context.Background(), patchCall, false); err == nil {
+	if _, err := a.toolExecutionPipeline().execute(context.Background(), patchCall); err == nil {
 		t.Fatal("execute patch denied by permission succeeded; want rejection")
 	}
 	if got, err := os.ReadFile(targetPath); err != nil || string(got) != "old line\n" {
@@ -657,7 +657,7 @@ func TestExecuteToolCall_HiddenSiblingStillExecutesWithNudge(t *testing.T) {
 		Name: tools.NameApplyPatch,
 		Args: json.RawMessage(`{"patch":"*** Begin Patch\n*** Add File: ` + projectRoot + `/created.txt\n+hello\n*** End Patch"}`),
 	}
-	if _, err := a.executeToolCallWithHook(context.Background(), addCall, false); err == nil {
+	if _, err := a.toolExecutionPipeline().execute(context.Background(), addCall); err == nil {
 		t.Fatal("envelope Add File with write denied succeeded; want rejection")
 	}
 	if _, statErr := os.Stat(projectRoot + "/created.txt"); !os.IsNotExist(statErr) {
@@ -758,7 +758,7 @@ func TestExecuteToolCall_HiddenWriteDeleteStillExecutesWithNudge(t *testing.T) {
 		Name: tools.NameWrite,
 		Args: json.RawMessage(`{"path":"` + targetPath + `","content":"overwritten\n"}`),
 	}
-	execResult, err := a.executeToolCallWithHook(context.Background(), writeCall, false)
+	execResult, err := a.toolExecutionPipeline().execute(context.Background(), writeCall)
 	if err != nil {
 		t.Fatalf("execute hidden write on patch-native model failed: %v", err)
 	}
@@ -775,7 +775,7 @@ func TestExecuteToolCall_HiddenWriteDeleteStillExecutesWithNudge(t *testing.T) {
 		Name: tools.NameEdit,
 		Args: json.RawMessage(`{"path":"` + targetPath + `","old_string":"overwritten\n","new_string":"edited\n"}`),
 	}
-	execResult, err = a.executeToolCallWithHook(context.Background(), editCall, false)
+	execResult, err = a.toolExecutionPipeline().execute(context.Background(), editCall)
 	if err != nil {
 		t.Fatalf("execute hidden edit on patch-native model failed: %v", err)
 	}
@@ -792,7 +792,7 @@ func TestExecuteToolCall_HiddenWriteDeleteStillExecutesWithNudge(t *testing.T) {
 		Name: tools.NameDelete,
 		Args: json.RawMessage(`{"paths":["` + deletePath + `"],"reason":"cleanup"}`),
 	}
-	execResult, err = a.executeToolCallWithHook(context.Background(), deleteCall, false)
+	execResult, err = a.toolExecutionPipeline().execute(context.Background(), deleteCall)
 	if err != nil {
 		t.Fatalf("execute hidden delete on patch-native model failed: %v", err)
 	}
@@ -809,7 +809,7 @@ func TestExecuteToolCall_HiddenWriteDeleteStillExecutesWithNudge(t *testing.T) {
 		{Permission: tools.NameWrite, Pattern: "*", Action: permission.ActionDeny},
 	}
 	writeFile(t, targetPath, "old line\n")
-	if _, err := a.executeToolCallWithHook(context.Background(), writeCall, false); err == nil {
+	if _, err := a.toolExecutionPipeline().execute(context.Background(), writeCall); err == nil {
 		t.Fatal("execute write denied by permission succeeded; want rejection")
 	}
 	if got, err := os.ReadFile(targetPath); err != nil || string(got) != "old line\n" {

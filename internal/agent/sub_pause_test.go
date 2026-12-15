@@ -136,7 +136,7 @@ func TestToolPauseKeepsStartedExecutionAlive(t *testing.T) {
 	pipeline := toolExecutionPipeline{executionGate: gate, registry: reg}
 	done := make(chan error, 1)
 	go func() {
-		_, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{}`)}, false)
+		_, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{}`)})
 		done <- err
 	}()
 	var running context.Context
@@ -155,7 +155,7 @@ func TestToolPauseKeepsStartedExecutionAlive(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-2", Name: tool.Name(), Args: json.RawMessage(`{}`)}, false); !executiongate.IsPaused(err) {
+	if _, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-2", Name: tool.Name(), Args: json.RawMessage(`{}`)}); !executiongate.IsPaused(err) {
 		t.Fatalf("new execution error=%v", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestToolPauseKeepsAdmittedResourceWaitAlive(t *testing.T) {
 				if speculative {
 					result, err = pipeline.executeSpeculative(t.Context(), call)
 				} else {
-					result, err = pipeline.execute(t.Context(), call, false)
+					result, err = pipeline.execute(t.Context(), call)
 				}
 				done <- outcome{result: result, err: err}
 			}()
@@ -272,7 +272,7 @@ func TestToolCancellationDuringResourceWaitIsNotAdmitted(t *testing.T) {
 				if speculative {
 					result, err = pipeline.executeSpeculative(ctx, call)
 				} else {
-					result, err = pipeline.execute(ctx, call, false)
+					result, err = pipeline.execute(ctx, call)
 				}
 				done <- outcome{result: result, err: err}
 			}()
@@ -317,7 +317,7 @@ func TestToolPauseAbortsPreparationBeforeStartedJournal(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	go func() {
-		_, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-1", Name: "Dummy", Args: json.RawMessage(`{}`)}, true)
+		_, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-1", Name: "Dummy", Args: json.RawMessage(`{}`)})
 		done <- err
 	}()
 	<-preparing
@@ -380,7 +380,7 @@ func TestToolPausePreservesStartedFailure(t *testing.T) {
 	pipeline := toolExecutionPipeline{executionGate: gate, registry: reg}
 	done := make(chan error, 1)
 	go func() {
-		_, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{}`)}, false)
+		_, err := pipeline.execute(t.Context(), message.ToolCall{ID: "call-1", Name: tool.Name(), Args: json.RawMessage(`{}`)})
 		done <- err
 	}()
 	<-tool.started

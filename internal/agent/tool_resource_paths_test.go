@@ -58,7 +58,7 @@ func TestPatchCleanedPathsMatchResourcesAndExecution(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			for _, batch := range batches {
-				result, err := pipeline.execute(ctx, batch.Calls[0], false)
+				result, err := pipeline.execute(ctx, batch.Calls[0])
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -137,7 +137,7 @@ func TestDeleteSymlinkAncestorPreservesResponseOrder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	for _, batch := range batches {
-		result, err := pipeline.execute(ctx, batch.Calls[0], false)
+		result, err := pipeline.execute(ctx, batch.Calls[0])
 		if err != nil {
 			t.Fatal(err)
 		}

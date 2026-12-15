@@ -25,10 +25,6 @@ func (s *SubAgent) commitPromotedToolSideEffects(tc message.ToolCall, result *to
 	return nil
 }
 
-func (s *SubAgent) executeToolCallWithHook(ctx context.Context, tc message.ToolCall, fireHook bool) (ToolExecutionResult, error) {
-	return s.toolExecutionPipeline().execute(ctx, tc, fireHook)
-}
-
 func (s *SubAgent) executeToolCallSpeculative(ctx context.Context, tc message.ToolCall) (ToolExecutionResult, error) {
 	return s.toolExecutionPipeline().executeSpeculative(ctx, tc)
 }
