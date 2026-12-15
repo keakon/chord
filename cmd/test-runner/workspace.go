@@ -245,6 +245,34 @@ func (r *testRun) remove() error {
 }
 
 func (r *testRun) removeFiles() error {
+	info, err := os.Lstat(r.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect test run: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing non-directory test run %s", r.dir)
+	}
+	// Clear private work before the run's cleanup proof. OpenRoot itself may
+	// follow a symlink; SameFile ties the opened handle to the Lstat result so
+	// Root.RemoveAll stays inside that directory.
+	root, err := os.OpenRoot(r.dir)
+	if err != nil {
+		return fmt.Errorf("open test run: %w", err)
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil {
+		return fmt.Errorf("inspect test run: %w", err)
+	}
+	if !os.SameFile(info, opened) {
+		return fmt.Errorf("test run %s changed while opening", r.dir)
+	}
+	if err := root.RemoveAll(workDirectory); err != nil {
+		return fmt.Errorf("remove test work: %w", err)
+	}
 	if err := os.RemoveAll(r.dir); err != nil {
 		return fmt.Errorf("remove test run: %w", err)
 	}

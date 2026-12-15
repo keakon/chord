@@ -176,6 +176,26 @@ func TestPressureReclaimRequiresOwnedWorkspace(t *testing.T) {
 	}
 }
 
+// completeCleanupProof writes the receipt and reclaimable marker a run needs
+// before cleanup may delete it, then checks the same evidence via ready.
+func completeCleanupProof(t *testing.T, run *testRun) {
+	t.Helper()
+	receipt := externalsupervisor.Receipt{Version: 2, RunID: run.id, Cleanup: externalsupervisor.Cleanup{Proven: true}}
+	data, err := jsonx.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.dir, run.id+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.dir, readyFile), []byte(run.id), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.ready(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
 	base := t.TempDir()
 	newTestRun := func() *testRun {
@@ -194,17 +214,7 @@ func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
 		}
 	}
 	for _, run := range []*testRun{active, complete} {
-		receipt := externalsupervisor.Receipt{Version: 2, RunID: run.id, Cleanup: externalsupervisor.Cleanup{Proven: true}}
-		data, marshalErr := jsonx.Marshal(receipt)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		if err := os.WriteFile(filepath.Join(run.dir, run.id+".json"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(run.dir, readyFile), []byte(run.id), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		completeCleanupProof(t, run)
 	}
 	for _, run := range []*testRun{unknown, complete} {
 		if err := run.lock.Close(); err != nil {
@@ -270,5 +280,115 @@ func TestSweepSkippedWhileUnprovenRunRemains(t *testing.T) {
 	}
 	if _, err := os.Stat(leftover); err != nil {
 		t.Fatalf("exit swept work while an unproven run remained: %v", err)
+	}
+}
+
+func TestPrivateWorkRemovalFailureKeepsCleanupProof(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root bypasses directory write permissions")
+	}
+	base := t.TempDir()
+	// A previous run without a receipt is never reclaimed and keeps the shared
+	// work root, forcing this run's work under its own directory.
+	stale, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(stale.work, "shared-payload")
+	if err := os.WriteFile(shared, []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(run.dir, workDirectory); run.work != want {
+		t.Fatalf("work %s is not private under %s", run.work, run.dir)
+	}
+	completeCleanupProof(t, run)
+	payload := filepath.Join(run.work, "payload")
+	if err := os.WriteFile(payload, []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The run root stays writable; only work cannot release its contents.
+	if err := os.Chmod(run.work, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(run.work, 0o700) })
+	removeErr := run.remove()
+	if !errors.Is(removeErr, os.ErrPermission) {
+		t.Fatalf("remove() = %v, want the private work permission failure", removeErr)
+	}
+	if err := run.ready(); err != nil {
+		t.Errorf("failed cleanup lost the cleanup proof after %v: %v", removeErr, err)
+	}
+	for _, path := range []string{filepath.Join(run.dir, activeLock), payload} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("failed cleanup dropped %s after %v: %v", filepath.Base(path), removeErr, err)
+		}
+	}
+	if _, err := os.Stat(stale.dir); err != nil {
+		t.Fatalf("failed cleanup removed the no-receipt run: %v", err)
+	}
+	if _, err := os.Stat(shared); err != nil {
+		t.Fatalf("failed cleanup touched shared work: %v", err)
+	}
+	if err := run.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(run.work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := reclaimExistingWork(base, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(run.dir); err == nil {
+		t.Error("reclaim did not retry the restored run")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reclaim left the restored run in an unexpected state: %v", err)
+	}
+	if _, err := os.Stat(stale.dir); err != nil {
+		t.Fatalf("reclaim removed the no-receipt run: %v", err)
+	}
+	for _, path := range []string{shared, stale.work} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("reclaim touched shared work: %v", err)
+		}
+	}
+}
+
+func TestRemoveFilesMissingRunIsNoop(t *testing.T) {
+	run := testRun{dir: filepath.Join(t.TempDir(), "missing")}
+	if err := run.removeFiles(); err != nil {
+		t.Fatalf("removeFiles on a missing run = %v", err)
+	}
+}
+
+func TestRemoveFilesRejectsRunDirectorySymlink(t *testing.T) {
+	base := t.TempDir()
+	external := t.TempDir()
+	sentinel := filepath.Join(external, workDirectory, "sentinel")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sentinel, []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "run-linked")
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	run := testRun{dir: link}
+	if err := run.removeFiles(); err == nil {
+		t.Fatal("removeFiles followed a run directory symlink")
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("external work removed through run directory symlink: %v", err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("run directory symlink removed: %v", err)
 	}
 }
