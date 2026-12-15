@@ -58,31 +58,7 @@ func (b *Block) renderStatus(width int) []string {
 	}
 	label := currentStyles.ThinkingLabelStyle.Render(blockLabelWithID(title, b.displayLabelID()))
 
-	// A sub-agent mailbox card names its sender and kind as field rows rather
-	// than flattening them into "[agent] kind: …" inside the prose: the rows
-	// then read with the same grammar as a tool card's, and the body is left
-	// as the message itself. Every other status card leaves both empty.
-	metaLines := make([]string, 0, 2)
-	if b.StatusFrom != "" {
-		metaLines = append(metaLines, toolFieldInline(currentStyles.ToolResultExpandedStyle, "From", terminaltext.Sanitize(b.StatusFrom)))
-	}
-	if b.StatusKind != "" {
-		// The kind is a value, not a key, so it keeps its raw spelling: labels
-		// get humanized, enum values stay greppable.
-		metaLines = append(metaLines, toolFieldInline(currentStyles.ToolResultExpandedStyle, "Kind", terminaltext.Sanitize(b.StatusKind)))
-	}
-
-	// The From/Kind field rows above the body use a 2-space lead plus a "↳ "
-	// connector, which puts their labels at visual column 4. The body must
-	// nest under that header rather than sit at the lead/connector column,
-	// so when the field rows are present it is indented 2 more and rendered
-	// 2 columns narrower. Without the field rows (the info card), the body
-	// keeps the original 2-space indent.
 	cardBg := currentStyles.Palette.CompactionSummaryBg
-	bodyIndent := "  "
-	if len(metaLines) > 0 {
-		bodyIndent = "    "
-	}
 	bodyLines := b.statusCardBodyLines(width)
 	foldable := b.statusCardBodyFoldable(bodyLines)
 	if foldable && b.Collapsed {
@@ -101,11 +77,10 @@ func (b *Block) renderStatus(width int) []string {
 	// Cards that hide nothing keep the badge/body shape and carry no marker:
 	// mailbox cards carry the worker model's own message, and a body that
 	// renders to a single line is already its own summary.
-	lines := make([]string, 0, len(metaLines)+len(bodyLines)+2)
+	lines := make([]string, 0, len(bodyLines)+2)
 	lines = append(lines, label, "")
-	lines = append(lines, metaLines...)
 	for _, line := range bodyLines {
-		lines = append(lines, bodyIndent+line)
+		lines = append(lines, "  "+line)
 	}
 
 	return renderPrewrappedCard(style, innerWidth, lines, cardBg, cardRailPrefix("thinking", b.Focused))
@@ -127,11 +102,7 @@ func statusCardMetrics(width int) (innerWidth, contentWidth int) {
 // statusCardBodyLines renders a status card's body exactly as renderStatus
 // will, so the fold gate can tell how many lines the collapsed form would hide.
 func (b *Block) statusCardBodyLines(width int) []string {
-	_, contentWidth := statusCardMetrics(width)
-	bodyWidth := contentWidth
-	if b.StatusFrom != "" || b.StatusKind != "" {
-		bodyWidth = max(contentWidth-2, 10)
-	}
+	_, bodyWidth := statusCardMetrics(width)
 	if b.QuestionDecision {
 		// Decision fields are plain text: Markdown soft breaks would merge the
 		// question, selected answers and multiline custom input into paragraphs.
@@ -149,7 +120,7 @@ func (b *Block) statusCardBodyLines(width int) []string {
 // fully visible, and a body that renders to a single line is already its own
 // summary.
 func (b *Block) statusCardBodyFoldable(bodyLines []string) bool {
-	if b.QuestionDecision || b.StatusFrom != "" || b.StatusKind != "" {
+	if b.QuestionDecision || b.MailboxCard {
 		return false
 	}
 	return len(bodyLines) > 1

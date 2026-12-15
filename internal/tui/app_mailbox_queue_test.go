@@ -213,25 +213,29 @@ func TestMessagesToBlocksRestoresDurableSubAgentMailboxCard(t *testing.T) {
 	}
 }
 
-// The live event path and the session-restore path build the same card from
-// different data shapes — an AgentNotifyEvent versus a persisted
-// MailboxMetadata. They used to hand-roll the Block and drifted, so a resumed
-// session badged a risk alert "AGENT RISK" where the run had shown "AGENT
-// BLOCKED". Both now share one constructor; this pins the fields that must
-// agree no matter which path produced the card.
 func TestSubAgentMailboxCardAgreesAcrossLiveAndRestore(t *testing.T) {
-	live := newSubAgentMailboxBlock(1, "risk_alert", "", "worker-1", "adhoc-1", "worker cannot continue", "")
-	meta := &message.MailboxMetadata{AgentID: "worker-1", TaskID: "adhoc-1", Kind: "risk_alert"}
-	restored := newSubAgentMailboxBlock(1, meta.Kind, "", meta.AgentID, meta.TaskID, "<persisted body>", "")
+	const body = "SubAgent mailbox update:\n- agent_id: agent-1\n- kind: risk_alert\n- summary: worker cannot continue"
+	evt := mailboxTranscriptAppendedEvent("m1", body, "main", 0)
+	evt.Message.Kind = message.KindSubAgentMailbox
+	evt.Message.Mailbox.Kind = string(agent.SubAgentMailboxKindRiskAlert)
+	m := NewModelWithSize(nil, 100, 24)
+	_ = m.handleAgentEvent(agentEventMsg{event: evt})
+	live := m.findBlockByMailboxMessageID(evt.Message.Mailbox)
+	nextID := 1
+	blocks := messagesToBlocks([]message.Message{evt.Message}, &nextID)
+	if live == nil || len(blocks) != 1 {
+		t.Fatalf("live card present = %t, restored cards = %d", live != nil, len(blocks))
+	}
+	restored := blocks[0]
 
 	if live.StatusTitle != restored.StatusTitle {
 		t.Fatalf("title live %q vs restored %q", live.StatusTitle, restored.StatusTitle)
 	}
-	if live.StatusFrom != restored.StatusFrom {
-		t.Fatalf("from live %q vs restored %q", live.StatusFrom, restored.StatusFrom)
+	if live.Content != body || restored.Content != body {
+		t.Fatalf("body live %q vs restored %q, want %q", live.Content, restored.Content, body)
 	}
-	if live.StatusKind != restored.StatusKind {
-		t.Fatalf("kind live %q vs restored %q", live.StatusKind, restored.StatusKind)
+	if live.LinkedAgentID != restored.LinkedAgentID {
+		t.Fatalf("agent live %q vs restored %q", live.LinkedAgentID, restored.LinkedAgentID)
 	}
 	if live.LinkedTaskID != restored.LinkedTaskID {
 		t.Fatalf("task live %q vs restored %q", live.LinkedTaskID, restored.LinkedTaskID)

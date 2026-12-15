@@ -64,8 +64,8 @@ func TestMessagesToBlocksRestoresMainFollowUpNotifyWithoutMessageID(t *testing.T
 	if block.Type != BlockStatus || block.StatusTitle != "AGENT MESSAGE" {
 		t.Fatalf("block = %#v, want AGENT MESSAGE status card", block)
 	}
-	if block.StatusFrom != "main" || block.StatusKind != "follow_up" {
-		t.Fatalf("notify block fields = from %q kind %q, want main/follow_up", block.StatusFrom, block.StatusKind)
+	if block.ToggleAtWidth(20) || block.Collapsed {
+		t.Fatal("a wrapped follow-up without a message ID must stay expanded")
 	}
 	if block.Content != content {
 		t.Fatalf("block content = %q, want the persisted notify text", block.Content)

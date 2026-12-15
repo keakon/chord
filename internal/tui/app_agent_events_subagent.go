@@ -36,19 +36,13 @@ func subAgentMailboxCardTitle(kind, subtype string) string {
 	return "AGENT MESSAGE"
 }
 
-// newSubAgentMailboxBlock builds the status card for one sub-agent mailbox
-// entry. The live event path and the session-restore path both go through it:
-// they used to build the card by hand and drifted, so the same message was
-// badged "AGENT BLOCKED" while running but "AGENT RISK" after a restart, and
-// only the live card carried a "[agent] kind:" prefix. One constructor means
-// both render the same badge and the same From/Kind rows.
+// Live and restored cards use the model's transcript text as their entire body.
 func newSubAgentMailboxBlock(id int, kind, subtype, agentID, taskID, content, targetAgentID string) *Block {
 	return &Block{
 		ID:            id,
 		Type:          BlockStatus,
 		StatusTitle:   subAgentMailboxCardTitle(kind, subtype),
-		StatusFrom:    strings.TrimSpace(agentID),
-		StatusKind:    strings.TrimSpace(kind),
+		MailboxCard:   true,
 		Content:       content,
 		AgentID:       targetAgentID,
 		LinkedAgentID: strings.TrimSpace(agentID),

@@ -988,6 +988,55 @@ func TestMailboxTextKeepsDistinctPayload(t *testing.T) {
 	}
 }
 
+func TestMailboxTextRemovesExactSummaryPrefixFromPayload(t *testing.T) {
+	tests := []struct {
+		name    string
+		summary string
+		payload string
+		want    string
+	}{
+		{
+			name:    "artifact pointer survives a summary longer than the payload budget",
+			summary: strings.Repeat("report ", 320),
+			payload: strings.Repeat("report ", 320) + "\n\nDetailed handoff saved to artifact: artifacts/agent-messages/worker-1/msg-1.md",
+			want:    "- payload: Detailed handoff saved to artifact: artifacts/agent-messages/worker-1/msg-1.md",
+		},
+		{
+			name:    "newline-separated detail remains after the summary prefix",
+			summary: "headline",
+			payload: "headline\n\ncontinued detail",
+			want:    "- payload: continued detail",
+		},
+		{
+			name:    "text sharing only a non-delimited prefix remains intact",
+			summary: "report",
+			payload: "reporting details",
+			want:    "- payload: reporting details",
+		},
+		{
+			name:    "same line continuation remains intact",
+			summary: "report",
+			payload: "report pending review",
+			want:    "- payload: report pending review",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &SubAgentMailboxMessage{
+				MessageID: "msg-1", AgentID: "worker-1", TaskID: "task-1",
+				Kind: SubAgentMailboxKindCompleted, Summary: tt.summary, Payload: tt.payload,
+			}
+			text := formatSubAgentMailboxInjectionText(msg)
+			if !strings.HasSuffix(text, "- summary: "+tt.summary+"\n"+tt.want) {
+				t.Fatalf("unexpected summary or payload in %q", text)
+			}
+			if msg.Payload != tt.payload || msg.Summary != tt.summary {
+				t.Fatal("formatting changed the mailbox record")
+			}
+		})
+	}
+}
+
 // TestMainMailboxAndSnapshotDoNotDoubleBillSameCompletion exercises the
 // request-assembly path (buildTurnOverlayMessages): a completion whose
 // completed mailbox is delivered in the same request must produce exactly the

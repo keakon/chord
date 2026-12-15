@@ -597,7 +597,7 @@ func TestStatusCardFoldFamilies(t *testing.T) {
 
 	// A sub-agent mailbox card carries the worker model's own message, so it
 	// stays expanded and space is a no-op on it.
-	mailbox := &Block{Type: BlockStatus, StatusTitle: "AGENT MESSAGE", StatusKind: "progress", Content: "worker report\nmore detail"}
+	mailbox := newSubAgentMailboxBlock(1, "progress", "", "worker-1", "task-1", "worker report\nmore detail", "")
 	if mailbox.ToggleAtWidth(100) {
 		t.Fatal("mailbox status cards must not fold")
 	}

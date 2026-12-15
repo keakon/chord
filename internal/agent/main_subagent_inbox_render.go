@@ -137,14 +137,17 @@ func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
 	b.WriteString(string(msg.Priority))
 	b.WriteString("\n- summary: ")
 	b.WriteString(msg.Summary)
-	// Summary and Payload are rendered together only when they differ: several
-	// mailbox producers (completion, notify, escalate) fill both fields with
-	// the same text, so writing both lines billed the identical content twice
-	// inside one mailbox. Payload stays stored on the message for its other
-	// consumers (mailbox memory, artifact-body fallback, spool text); only the
-	// model-facing text elides the copy.
+	// Artifact payloads repeat the summary before the handoff pointer. Strip
+	// only a complete leading summary before budgeting the remaining detail.
 	summary := strings.TrimSpace(msg.Summary)
-	if payload := strings.TrimSpace(msg.Payload); payload != "" && payload != summary {
+	payload := strings.TrimSpace(msg.Payload)
+	if rest, ok := strings.CutPrefix(payload, summary); ok && summary != "" {
+		rest = strings.TrimLeft(rest, " \t\r")
+		if rest == "" || strings.HasPrefix(rest, "\n") {
+			payload = strings.TrimSpace(rest)
+		}
+	}
+	if payload != "" {
 		b.WriteString("\n- payload: ")
 		b.WriteString(truncateMailboxPayloadText(payload))
 	}

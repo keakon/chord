@@ -294,12 +294,8 @@ type Block struct {
 	// messages; no other status card sets it.
 	NoticeLevel string
 
-	// StatusFrom / StatusKind carry the structured sender and kind of a
-	// sub-agent mailbox card, so the card can render them as field rows
-	// instead of flattening them into the body's prose. Both are empty for
-	// every other status card.
-	StatusFrom string
-	StatusKind string
+	// MailboxCard keeps follow-ups expanded even when they have no message ID.
+	MailboxCard bool
 
 	// LoopAnchor marks the user block whose prompt text started or resumed loop mode.
 	// It is UI-only metadata and must not be treated as transcript content.

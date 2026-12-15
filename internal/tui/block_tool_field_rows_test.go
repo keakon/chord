@@ -4,17 +4,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
-// Every labelled row in a card is produced by the field-row helpers in
-// block_tool_common.go, which give a row three levels: a quiet connector, a
-// bold label, and a plain value. These tests pin that grammar on the two cards
-// that used to hand-roll it — notify and the sub-agent mailbox card — so the
-// renderers cannot drift back to ad-hoc literals.
+// Notify uses the same connector, bold label and plain value as other tools.
 func TestNotifyCardUsesFieldRowGrammar(t *testing.T) {
 	b := &Block{
 		ID:            0,
@@ -46,62 +41,34 @@ func TestNotifyCardUsesFieldRowGrammar(t *testing.T) {
 	}
 }
 
-func TestAgentMessageCardRendersSenderAndKindAsFieldRows(t *testing.T) {
-	b := &Block{
-		ID:          0,
-		Type:        BlockStatus,
-		StatusTitle: "AGENT MESSAGE",
-		StatusFrom:  "reviewer-4",
-		StatusKind:  "risk_alert",
-		Content:     "the tree disagrees with the CN copy",
-	}
+func TestAgentMessageCardUsesCanonicalBodyWithoutExtraMetadataRows(t *testing.T) {
+	body := "SubAgent mailbox update:\n" +
+		"- agent_id: worker-1\n" +
+		"- task_id: task-1\n" +
+		"- kind: completed\n" +
+		"- message_type: notice\n" +
+		"- subtype: task_completion\n" +
+		"- source: task-1#1\n" +
+		"- summary: implementation complete"
+	b := newSubAgentMailboxBlock(1, "completed", "task_completion", "worker-1", "task-1", body, "")
 	plain := terminaltext.StripANSI(strings.Join(b.Render(100, ""), "\n"))
 
-	for _, want := range []string{"↳ From: reviewer-4", "↳ Kind: risk_alert"} {
+	for _, want := range []string{
+		"AGENT COMPLETE",
+		"agent_id: worker-1",
+		"task_id: task-1",
+		"source: task-1#1",
+		"kind: completed",
+		"message_type: notice",
+		"subtype: task_completion",
+		"summary: implementation complete",
+	} {
 		if !strings.Contains(plain, want) {
-			t.Fatalf("agent message card missing %q; got:\n%s", want, plain)
+			t.Fatalf("agent message card missing canonical body text %q; got:\n%s", want, plain)
 		}
 	}
-	// The sender and kind must not also be flattened into the prose.
-	if strings.Contains(plain, "[reviewer-4]") {
-		t.Fatalf("agent message body repeats the sender it shows as a field row:\n%s", plain)
-	}
-}
-
-// The body of an AGENT MESSAGE/COMPLETE card nests under the From/Kind field
-// rows: their labels sit at visual column 4 (2-space lead + "↳ "), and the
-// body must align to that column instead of the lead/connector column. The
-// previous 2-space indent left the body visually flush-left of the labels.
-func TestAgentMessageCardBodyNestsUnderFieldRowLabels(t *testing.T) {
-	b := &Block{
-		ID:          0,
-		Type:        BlockStatus,
-		StatusTitle: "AGENT MESSAGE",
-		StatusFrom:  "reviewer-4",
-		StatusKind:  "risk_alert",
-		Content:     "the tree disagrees with the CN copy",
-	}
-	plain := terminaltext.StripANSI(strings.Join(b.Render(100, ""), "\n"))
-
-	// Compare the *visual* column of the body and the field-row label. The
-	// rail "│" and the connector "↳" are multi-byte UTF-8, so a byte-offset
-	// comparison would falsely report them as misaligned by 2 columns even
-	// when they line up in the terminal. Rune counts give the true terminal
-	// column.
-	fieldPos, bodyPos := -1, -1
-	for line := range strings.SplitSeq(plain, "\n") {
-		switch {
-		case fieldPos < 0 && strings.Contains(line, "From: reviewer-4"):
-			fieldPos = utf8.RuneCountInString(line[:strings.Index(line, "From: reviewer-4")])
-		case bodyPos < 0 && strings.Contains(line, "the tree disagrees"):
-			bodyPos = utf8.RuneCountInString(line[:strings.Index(line, "the tree disagrees")])
-		}
-	}
-	if fieldPos < 0 || bodyPos < 0 {
-		t.Fatalf("could not locate field row and body line in rendered output:\n%s", plain)
-	}
-	if fieldPos != bodyPos {
-		t.Fatalf("body left edge at col %d, field-row label at col %d, want equal (body must align with label, not connector); output:\n%s", bodyPos, fieldPos, plain)
+	if strings.Contains(plain, "↳ From:") || strings.Contains(plain, "↳ Kind:") {
+		t.Fatalf("agent message card adds metadata rows outside its canonical body:\n%s", plain)
 	}
 }
 
