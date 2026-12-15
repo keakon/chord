@@ -62,7 +62,7 @@ func TerminateGroup(pid, pgid int, _ string, _ time.Duration) (Cleanup, error) {
 
 func setCloseOnExec(_ ...*os.File) {}
 
-func lifecycleOutputFile(int) (*os.File, error) { return nil, ErrUnsupportedProcessGroup }
+func lifecycleFile(int, string) (*os.File, error) { return nil, ErrUnsupportedProcessGroup }
 
 func shutdownSignals() []os.Signal { return []os.Signal{os.Interrupt} }
 

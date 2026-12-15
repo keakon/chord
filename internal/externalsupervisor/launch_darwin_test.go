@@ -97,7 +97,7 @@ func TestLaunchBindsExitedChild(t *testing.T) {
 					return pid, pgid, token, identityErr
 				}
 				defer func() { managedProcessIdentity = original }()
-				code := launchManaged(outW, request, bufio.NewReader(hostR), stdinR, stdout, stderr, nil, 500*time.Millisecond)
+				code := launchManaged(outW, request, bufio.NewReader(hostR), stdinR, stdout, stderr, nil, nil, 500*time.Millisecond)
 				receipt, err := LoadReceipt(dir, runID)
 				if err != nil {
 					t.Fatal(err)

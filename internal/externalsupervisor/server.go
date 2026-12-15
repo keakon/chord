@@ -29,8 +29,11 @@ const (
 // It never reads the business pipes and never writes a task result: Chord owns
 // the conversation and the settlement, the supervisor owns the process.
 func Run(_ []string) int {
-	in := os.NewFile(LifecycleInFD, "lifecycle-in")
-	out, err := lifecycleOutputFile(LifecycleOutFD)
+	in, err := lifecycleFile(LifecycleInFD, "lifecycle-in")
+	if err != nil {
+		return ExitFailure
+	}
+	out, err := lifecycleFile(LifecycleOutFD, "lifecycle-out")
 	if err != nil {
 		return ExitFailure
 	}
@@ -44,34 +47,74 @@ func Run(_ []string) int {
 	// to be closed to the managed process before it exists.
 	setCloseOnExec(in, out, childStdin, childStdout, childStderr)
 
-	reader := bufio.NewReader(in)
-	request, err := readMessage(reader)
-	if err != nil || request.Type != TypeStart {
-		// Chord never asked for a process, so there is nothing to clean up.
-		return ExitOK
-	}
-	// Install the shutdown handler before the managed process exists. The
-	// supervisor may otherwise receive SIGHUP/SIGQUIT in the launch window
-	// and die without tearing the child group down or writing a receipt.
+	// Install the shutdown handler before waiting for the start request. A
+	// signal can arrive while Chord is still writing it, and the default
+	// disposition would kill the supervisor with no receipt. Queued here, the
+	// same signal is consumed by the launch's pre-start check once the request
+	// is complete. The handler also covers the launch window before the
+	// managed process exists.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, shutdownSignals()...)
 	defer signal.Stop(signals)
-	select {
-	case <-signals:
+	reader := bufio.NewReader(in)
+	request, received := readStartRequest(reader, in, signals)
+	if request.Type != TypeStart {
+		// Chord never asked for a process, so there is nothing to clean up.
+		closeAll(childStdin, childStdout, childStderr)
 		return ExitOK
-	default:
-	}
-	if request.Command == "" {
-		return fail(out, request, fmt.Errorf("start request without a command"), false, 0, 0, "", time.Now(), Cleanup{Proven: true, Note: "launch failed before a process was started"})
 	}
 	killGrace := time.Duration(request.KillGraceMS) * time.Millisecond
 	if killGrace <= 0 {
 		killGrace = defaultKillGrace
 	}
-	return launchManaged(out, request, reader, childStdin, childStdout, childStderr, signals, killGrace)
+	return launchManaged(out, request, reader, childStdin, childStdout, childStderr, signals, received, killGrace)
 }
 
-func launchManaged(out *os.File, request Message, reader *bufio.Reader, childStdin, childStdout, childStderr *os.File, signals <-chan os.Signal, killGrace time.Duration) int {
+// readStartRequest reads the first lifecycle message once. A shutdown signal
+// received before the frame completes bounds the read with readDrainGrace and
+// is returned so the launch can fail before cmd.Start. An incomplete frame
+// returns the zero Message.
+func readStartRequest(reader *bufio.Reader, in *os.File, signals <-chan os.Signal) (Message, os.Signal) {
+	type result struct {
+		request Message
+		err     error
+	}
+	readDone := make(chan result, 1)
+	go func() {
+		request, err := readMessage(reader)
+		readDone <- result{request: request, err: err}
+	}()
+
+	select {
+	case res := <-readDone:
+		if res.err != nil {
+			return Message{}, nil
+		}
+		return res.request, nil
+	case sig := <-signals:
+		if err := in.SetReadDeadline(time.Now().Add(readDrainGrace)); err != nil {
+			_ = in.Close()
+		}
+		res := <-readDone
+		if res.err != nil {
+			return Message{}, nil
+		}
+		return res.request, sig
+	}
+}
+
+func launchManaged(out *os.File, request Message, reader *bufio.Reader, childStdin, childStdout, childStderr *os.File, signals <-chan os.Signal, received os.Signal, killGrace time.Duration) int {
+	startedAt := time.Now()
+	// A launch that never created a process leaves the business pipes without
+	// an owner. Closing them is part of the failure report: Chord waits for an
+	// EOF that no managed process will ever produce.
+	failBeforeStart := func(err error) int {
+		closeAll(childStdin, childStdout, childStderr)
+		return fail(out, request, err, false, 0, 0, "", startedAt, Cleanup{Proven: true, Note: "launch failed before a process was started"})
+	}
+	if request.Command == "" {
+		return failBeforeStart(fmt.Errorf("start request without a command"))
+	}
 	cmd := exec.Command(request.Command, request.Args...)
 	cmd.Dir = request.Dir
 	cmd.Env = request.Env
@@ -79,17 +122,20 @@ func launchManaged(out *os.File, request Message, reader *bufio.Reader, childStd
 	cmd.Stdout = childStdout
 	cmd.Stderr = childStderr
 	ConfigureProcessGroup(cmd)
-	startedAt := time.Now()
-	select {
-	case <-signals:
-		return ExitOK
-	default:
+	// The last check before the process exists: a signal latched while the
+	// start frame was read, or one queued since, fails the launch.
+	sig := received
+	if sig == nil {
+		select {
+		case sig = <-signals:
+		default:
+		}
+	}
+	if sig != nil {
+		return failBeforeStart(fmt.Errorf("start %s: received %s before the process started", request.Command, sig))
 	}
 	if err := cmd.Start(); err != nil {
-		childStdin.Close()
-		childStdout.Close()
-		childStderr.Close()
-		return fail(out, request, fmt.Errorf("start %s: %w", request.Command, err), false, 0, 0, "", startedAt, Cleanup{Proven: true, Note: "launch failed before a process was started"})
+		return failBeforeStart(fmt.Errorf("start %s: %w", request.Command, err))
 	}
 	// The managed process owns its ends now. Holding any of them would hide
 	// EOF from Chord and make a dead process look alive.

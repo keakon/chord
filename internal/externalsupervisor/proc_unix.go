@@ -41,13 +41,13 @@ func (s GroupState) String() string {
 // unrelated process.
 var ErrIdentityMismatch = errors.New("supervised process identity no longer matches the bound process group")
 
-func lifecycleOutputFile(fd int) (*os.File, error) {
+func lifecycleFile(fd int, name string) (*os.File, error) {
 	// Inherited descriptors arrive in blocking mode. NewFile only registers
-	// nonblocking descriptors with the poller, which enforces write deadlines.
+	// nonblocking descriptors with the poller, which enforces I/O deadlines.
 	if err := syscall.SetNonblock(fd, true); err != nil {
 		return nil, fmt.Errorf("make lifecycle pipe nonblocking: %w", err)
 	}
-	return os.NewFile(uintptr(fd), "lifecycle-out"), nil
+	return os.NewFile(uintptr(fd), name), nil
 }
 
 // ConfigureProcessGroup makes the managed process lead its own session so the

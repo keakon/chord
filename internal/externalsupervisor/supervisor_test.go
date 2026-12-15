@@ -3,6 +3,7 @@
 package externalsupervisor
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/keakon/chord/internal/jsonx"
 )
 
 // writeManagedFixture writes a shell script standing in for the managed
@@ -472,40 +475,9 @@ func TestLoadReceiptRejectsProvenCleanupWithoutProcessIdentity(t *testing.T) {
 }
 
 func TestLaunchFailureAfterSpawnCleansWholeGroup(t *testing.T) {
-	parent := t.TempDir()
-	receiptDir := filepath.Join(parent, "receipts")
-	runID, err := NewRunID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	fixture := writeManagedFixture(t, "sleep 300 &\nsleep 300\n")
-	request := Message{
-		Type:        TypeStart,
-		RunID:       runID,
-		Command:     fixture,
-		Env:         managedFixtureEnv(),
-		Dir:         parent,
-		ReceiptDir:  receiptDir,
-		KillGraceMS: 500,
-	}
-	stdinR, stdinW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeAll(stdinR, stdinW, stdoutR, stderrR)
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer outR.Close()
+	request := newStartRequest(t, fixture)
+	pipes := newTestPipes(t)
 	var startedPID int
 	original := managedProcessIdentity
 	managedProcessIdentity = func(cmd *exec.Cmd) (int, int, string, error) {
@@ -523,11 +495,11 @@ func TestLaunchFailureAfterSpawnCleansWholeGroup(t *testing.T) {
 			_ = syscall.Kill(-startedPID, syscall.SIGKILL)
 		}
 	}()
-	code := launchManaged(outW, request, nil, stdinR, stdoutW, stderrW, nil, time.Second)
+	code := launchManaged(pipes.outW, request, nil, pipes.stdinR, pipes.stdoutW, pipes.stderrW, nil, nil, time.Second)
 	if code != ExitFailure {
 		t.Fatalf("launch exit = %d, want failure", code)
 	}
-	receipt := readReceipt(t, receiptDir)
+	receipt := readReceipt(t, request.ReceiptDir)
 	if !receipt.ProcessStarted || receipt.PID <= 0 || receipt.PGID <= 0 {
 		t.Fatalf("receipt identity = %+v, want the started process", receipt)
 	}
@@ -537,6 +509,380 @@ func TestLaunchFailureAfterSpawnCleansWholeGroup(t *testing.T) {
 	if got, err := probeGroup(receipt.PID, receipt.PGID, receipt.StartToken); got != GroupGone || err != nil {
 		t.Fatalf("group state = %v, %v, want gone", got, err)
 	}
+}
+
+// testPipes holds both ends of the lifecycle channel and of the three
+// business pipes. The supervisor owns inR, outW, stdinR, stdoutW and stderrW;
+// the host keeps the opposite ends.
+type testPipes struct {
+	inR, inW         *os.File
+	outR, outW       *os.File
+	stdinR, stdinW   *os.File
+	stdoutR, stdoutW *os.File
+	stderrR, stderrW *os.File
+}
+
+func testPipe(t *testing.T) (r, w *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, w
+}
+
+func newTestPipes(t *testing.T) *testPipes {
+	t.Helper()
+	pipes := &testPipes{}
+	pipes.inR, pipes.inW = testPipe(t)
+	pipes.outR, pipes.outW = testPipe(t)
+	pipes.stdinR, pipes.stdinW = testPipe(t)
+	pipes.stdoutR, pipes.stdoutW = testPipe(t)
+	pipes.stderrR, pipes.stderrW = testPipe(t)
+	t.Cleanup(func() {
+		closeAll(pipes.inR, pipes.inW, pipes.outR, pipes.outW, pipes.stdinR, pipes.stdinW, pipes.stdoutR, pipes.stdoutW, pipes.stderrR, pipes.stderrW)
+	})
+	return pipes
+}
+
+// assertLaunchFailedBeforeStart checks the report of a launch that must not
+// create a process: a proven receipt without an identity, one error reply
+// followed by EOF, and no business pipe left open.
+func assertLaunchFailedBeforeStart(t *testing.T, request Message, pipes *testPipes) Message {
+	t.Helper()
+	// Wait for the error reply before reading the receipt: a supervisor
+	// running in another process may not have handled the request yet, and the
+	// reply is written only after the receipt.
+	if err := pipes.outR.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("set lifecycle read deadline: %v", err)
+	}
+	reader := bufio.NewReader(pipes.outR)
+	reply, err := readMessage(reader)
+	if err != nil {
+		t.Fatalf("read lifecycle reply: %v", err)
+	}
+	if reply.Type != TypeError || reply.RunID != request.RunID || reply.Error == "" {
+		t.Fatalf("lifecycle reply = %+v, want one error reply for run %s", reply, request.RunID)
+	}
+	if _, err := readMessage(reader); !errors.Is(err, io.EOF) {
+		t.Fatalf("lifecycle channel after the error reply = %v, want EOF", err)
+	}
+
+	receipt, err := LoadReceipt(request.ReceiptDir, request.RunID)
+	if err != nil {
+		t.Fatalf("load receipt of the failed launch: %v", err)
+	}
+	if receipt.ProcessStarted || receipt.PID != 0 || receipt.PGID != 0 || receipt.StartToken != "" {
+		t.Fatalf("receipt bound a process that never started: %+v", receipt)
+	}
+	if receipt.Reason != ReasonLaunchFailed || !receipt.Cleanup.Proven {
+		t.Fatalf("receipt = %+v, want a proven %s", receipt, ReasonLaunchFailed)
+	}
+
+	assertPipesClosed(t, pipes)
+	return reply
+}
+
+// assertPipesClosed checks the supervisor closed its ends of the business
+// pipes without producing output.
+func assertPipesClosed(t *testing.T, pipes *testPipes) {
+	t.Helper()
+	for _, pipe := range []struct {
+		name string
+		file *os.File
+	}{{"stdout", pipes.stdoutR}, {"stderr", pipes.stderrR}} {
+		if err := pipe.file.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatalf("set %s read deadline: %v", pipe.name, err)
+		}
+		if data, err := io.ReadAll(pipe.file); err != nil {
+			t.Errorf("%s stayed open after the supervisor finished: %v", pipe.name, err)
+		} else if len(data) != 0 {
+			t.Errorf("%s = %q, want no output from a command that never ran", pipe.name, data)
+		}
+	}
+	if _, err := pipes.stdinW.Write([]byte("ping")); err == nil {
+		t.Error("managed stdin stayed open after the supervisor finished")
+	}
+}
+
+// A start request already read must not be dropped because a shutdown signal
+// is pending before the managed process exists. The launch has to fail like
+// any other launch failure: an error reply, a receipt that proves nothing was
+// started, and closed business pipes.
+func TestLaunchFailureOnShutdownSignalBeforeStart(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "command-ran")
+	fixture := writeManagedFixture(t, "printf 'ran\\n' > \"$1\"\n")
+	request := newStartRequest(t, fixture, marker)
+	pipes := newTestPipes(t)
+	// The shutdown handler is installed before the managed process exists, so
+	// the signal can already be queued when the launch reaches its last check
+	// before cmd.Start.
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+
+	code := launchManaged(pipes.outW, request, nil, pipes.stdinR, pipes.stdoutW, pipes.stderrW, signals, nil, time.Second)
+	if code != ExitFailure {
+		_, receiptErr := LoadReceipt(request.ReceiptDir, request.RunID)
+		t.Fatalf("launch with a pending shutdown signal = %d, want %d (receipt: %v)", code, ExitFailure, receiptErr)
+	}
+	assertLaunchFailedBeforeStart(t, request, pipes)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed command ran despite the shutdown signal: stat %s = %v", marker, err)
+	}
+}
+
+// A start request without a command belongs to the same launch-failure path:
+// no process can exist, so the pipes must close and the receipt must prove the
+// failure instead of leaving Chord waiting for an EOF.
+func TestLaunchFailureWithoutCommandClosesPipes(t *testing.T) {
+	request := newStartRequest(t, "")
+	pipes := newTestPipes(t)
+	code := launchManaged(pipes.outW, request, nil, pipes.stdinR, pipes.stdoutW, pipes.stderrW, nil, nil, time.Second)
+	if code != ExitFailure {
+		_, receiptErr := LoadReceipt(request.ReceiptDir, request.RunID)
+		t.Fatalf("launch without a command = %d, want %d (receipt: %v)", code, ExitFailure, receiptErr)
+	}
+	reply := assertLaunchFailedBeforeStart(t, request, pipes)
+	if !strings.Contains(reply.Error, "without a command") {
+		t.Fatalf("lifecycle error = %q, want the missing command", reply.Error)
+	}
+}
+
+// supervisorProcess is a real supervisor started through Run with the same
+// descriptors Start passes. The test holds the start request back, so it can
+// signal the supervisor while it waits for that request.
+type supervisorProcess struct {
+	*testPipes
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+func newSupervisorProcess(t *testing.T) *supervisorProcess {
+	t.Helper()
+	pipes := newTestPipes(t)
+	cmd := exec.Command(os.Args[0], CommandName)
+	cmd.Env = supervisorEnvironment()
+	cmd.ExtraFiles = []*os.File{pipes.inR, pipes.outW, pipes.stdinR, pipes.stdoutW, pipes.stderrW}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The supervisor owns these ends now, exactly as Start wires them.
+	closeAll(pipes.inR, pipes.outW, pipes.stdinR, pipes.stdoutW, pipes.stderrW)
+	p := &supervisorProcess{testPipes: pipes, cmd: cmd, done: make(chan struct{})}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		closeAll(p.inW, p.outR, p.stdinW, p.stdoutR, p.stderrR)
+		select {
+		case <-p.done:
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+		_ = p.cmd.Process.Kill()
+		select {
+		case <-p.done:
+		case <-time.After(2 * time.Second):
+			t.Errorf("supervisor %d did not exit after kill", p.cmd.Process.Pid)
+		}
+	})
+	return p
+}
+
+func (p *supervisorProcess) wait(t *testing.T, timeout time.Duration) error {
+	t.Helper()
+	select {
+	case <-p.done:
+		return p.err
+	case <-time.After(timeout):
+		t.Fatalf("supervisor did not exit within %s", timeout)
+		return nil
+	}
+}
+
+func newStartRequest(t *testing.T, command string, args ...string) Message {
+	t.Helper()
+	runID, err := NewRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	return Message{
+		Type:        TypeStart,
+		RunID:       runID,
+		Command:     command,
+		Args:        args,
+		Env:         managedFixtureEnv(),
+		Dir:         parent,
+		ReceiptDir:  filepath.Join(parent, "receipts"),
+		KillGraceMS: 500,
+	}
+}
+
+// writeRequestPrefix writes all but the closing brace of a valid start
+// request, padded well beyond the lifecycle pipe buffer. The frame is
+// deliberately left unterminated; a successful write proves the supervisor is
+// reading it, so the signal sent next cannot race its startup.
+func writeRequestPrefix(t *testing.T, proc *supervisorProcess, request Message) {
+	t.Helper()
+	data, err := jsonx.Marshal(struct {
+		Message
+		Pad string `json:"pad"`
+	}{Message: request, Pad: strings.Repeat(" ", 1<<20)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.inW.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("set lifecycle write deadline: %v", err)
+	}
+	if _, err := io.WriteString(proc.inW, strings.TrimSuffix(string(data), "}")); err != nil {
+		t.Fatalf("supervisor did not read the start request: %v", err)
+	}
+}
+
+func assertNoLifecycleOutput(t *testing.T, out *os.File) {
+	t.Helper()
+	if err := out.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("set lifecycle read deadline: %v", err)
+	}
+	if data, err := io.ReadAll(out); err != nil {
+		t.Fatalf("read lifecycle output: %v", err)
+	} else if len(data) != 0 {
+		t.Fatalf("lifecycle output = %q, want none without a run identity", data)
+	}
+}
+
+// A shutdown signal that arrives while Chord is still writing the start
+// request must not drop the frame: the single bounded read still returns it
+// with the signal that was already taken, so the launch can refuse cleanly.
+func TestReadStartRequestKeepsFrameAfterSignal(t *testing.T) {
+	type readResult struct {
+		message  Message
+		received os.Signal
+	}
+	pipes := newTestPipes(t)
+	request := newStartRequest(t, "/bin/true")
+	reader := bufio.NewReader(pipes.inR)
+	signals := make(chan os.Signal)
+	done := make(chan readResult, 1)
+	go func() {
+		message, received := readStartRequest(reader, pipes.inR, signals)
+		done <- readResult{message, received}
+	}()
+	// The unbuffered send returns only after readStartRequest took the signal,
+	// so the frame is written strictly after the signal was observed. The bound
+	// keeps a degraded helper from hanging the test forever.
+	select {
+	case signals <- syscall.SIGTERM:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readStartRequest did not receive the signal")
+	}
+	if err := writeMessage(pipes.inW, request); err != nil {
+		t.Fatalf("write start request: %v", err)
+	}
+	var result readResult
+	select {
+	case result = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readStartRequest did not return after a complete frame")
+	}
+	if result.message.Type != TypeStart || result.message.RunID != request.RunID {
+		t.Fatalf("request = %+v, want the start frame for run %s", result.message, request.RunID)
+	}
+	if result.received != syscall.SIGTERM {
+		t.Fatalf("received signal = %v, want %v", result.received, syscall.SIGTERM)
+	}
+	// The signal taken by the helper must still refuse the launch: the same
+	// request and received signal go through launchManaged's pre-start check.
+	code := launchManaged(pipes.outW, result.message, reader, pipes.stdinR, pipes.stdoutW, pipes.stderrW, signals, result.received, time.Second)
+	if code != ExitFailure {
+		t.Fatalf("launch with a signal taken during the read = %d, want %d", code, ExitFailure)
+	}
+	assertLaunchFailedBeforeStart(t, result.message, pipes)
+}
+
+// A complete start frame and a queued shutdown signal can both be ready when
+// the read starts. Whichever select arm wins, the frame is returned but the
+// launch must refuse it before cmd.Start and leave the full failure report.
+func TestReadStartRequestSignalAndFrameReady(t *testing.T) {
+	type readResult struct {
+		message  Message
+		received os.Signal
+	}
+	marker := filepath.Join(t.TempDir(), "command-ran")
+	fixture := writeManagedFixture(t, "printf 'ran\\n' > \"$1\"\n")
+	request := newStartRequest(t, fixture, marker)
+	pipes := newTestPipes(t)
+	reader := bufio.NewReader(pipes.inR)
+	// The complete frame is already buffered before the signal is queued, so
+	// both select arms are ready when readStartRequest runs.
+	if err := writeMessage(pipes.inW, request); err != nil {
+		t.Fatalf("write start request: %v", err)
+	}
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	done := make(chan readResult, 1)
+	go func() {
+		message, received := readStartRequest(reader, pipes.inR, signals)
+		done <- readResult{message, received}
+	}()
+	var result readResult
+	select {
+	case result = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readStartRequest did not return")
+	}
+	if result.message.Type != TypeStart || result.message.RunID != request.RunID {
+		t.Fatalf("request = %+v, want the start frame for run %s", result.message, request.RunID)
+	}
+	// received is the queued signal when that arm won, or nil with the signal
+	// still buffered when the read arm won. Both must fail the launch.
+	code := launchManaged(pipes.outW, result.message, reader, pipes.stdinR, pipes.stdoutW, pipes.stderrW, signals, result.received, time.Second)
+	if code != ExitFailure {
+		t.Fatalf("launch with a ready frame and signal = %d, want %d", code, ExitFailure)
+	}
+	assertLaunchFailedBeforeStart(t, result.message, pipes)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed command ran despite the queued signal: stat %s = %v", marker, err)
+	}
+}
+
+// A peer that keeps the lifecycle pipe open with an unterminated frame cannot
+// pin the supervisor after a shutdown signal: the single read is bounded and
+// ends without a receipt because no run identity was ever complete.
+func TestRunStopsIncompleteStartRequestOnShutdown(t *testing.T) {
+	request := newStartRequest(t, "/bin/true")
+	proc := newSupervisorProcess(t)
+	writeRequestPrefix(t, proc, request)
+	if err := proc.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal supervisor: %v", err)
+	}
+	// The write end stays open: only the supervisor's drain deadline can end
+	// this read. The wait also covers the default signal disposition delay.
+	if err := proc.wait(t, 5*time.Second); err != nil {
+		t.Fatalf("supervisor exit = %v, want a clean exit without a complete request", err)
+	}
+	if _, err := LoadReceipt(request.ReceiptDir, request.RunID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("receipt = %v, want none without a complete request", err)
+	}
+	assertNoLifecycleOutput(t, proc.outR)
+	assertPipesClosed(t, proc.testPipes)
+}
+
+// Closing the lifecycle channel without a request is the host-gone path: the
+// supervisor exits cleanly and fabricates neither a receipt nor an error.
+func TestRunExitsWithoutReceiptWhenStartRequestNeverComes(t *testing.T) {
+	proc := newSupervisorProcess(t)
+	if err := proc.inW.Close(); err != nil {
+		t.Fatalf("close lifecycle channel: %v", err)
+	}
+	if err := proc.wait(t, 5*time.Second); err != nil {
+		t.Fatalf("supervisor exit = %v, want a clean exit without a request", err)
+	}
+	assertNoLifecycleOutput(t, proc.outR)
+	assertPipesClosed(t, proc.testPipes)
 }
 
 // No handshake, no run: a supervisor that never answers must not leave Chord
@@ -690,26 +1036,52 @@ func TestLifecycleReplyBackpressureKeepsReceipt(t *testing.T) {
 	}
 }
 
-func TestInheritedLifecycleOutputSupportsDeadlines(t *testing.T) {
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeAll(reader, writer)
-	fd, err := syscall.Dup(int(writer.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := lifecycleOutputFile(fd)
-	if err != nil {
-		syscall.Close(fd)
-		t.Fatal(err)
-	}
-	defer out.Close()
-	err = writeLifecycleMessage(out, Message{Type: TypeError, Error: strings.Repeat("x", 256<<10)}, time.Now().Add(20*time.Millisecond))
-	if !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("inherited pipe write = %v, want deadline exceeded", err)
-	}
+func TestInheritedLifecyclePipesSupportDeadlines(t *testing.T) {
+	t.Run("input", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeAll(reader, writer)
+		fd, err := syscall.Dup(int(reader.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := lifecycleFile(fd, "lifecycle-in")
+		if err != nil {
+			syscall.Close(fd)
+			t.Fatal(err)
+		}
+		defer in.Close()
+		if err := in.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+			t.Fatalf("set read deadline: %v", err)
+		}
+		if _, err := readMessage(bufio.NewReader(in)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("inherited pipe read = %v, want deadline exceeded", err)
+		}
+	})
+
+	t.Run("output", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeAll(reader, writer)
+		fd, err := syscall.Dup(int(writer.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := lifecycleFile(fd, "lifecycle-out")
+		if err != nil {
+			syscall.Close(fd)
+			t.Fatal(err)
+		}
+		defer out.Close()
+		err = writeLifecycleMessage(out, Message{Type: TypeError, Error: strings.Repeat("x", 256<<10)}, time.Now().Add(20*time.Millisecond))
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("inherited pipe write = %v, want deadline exceeded", err)
+		}
+	})
 }
 
 func TestLifecycleStopAndDiscardBackpressure(t *testing.T) {
