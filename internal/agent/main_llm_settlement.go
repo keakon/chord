@@ -38,7 +38,7 @@ func (a *MainAgent) finishTerminalResponse(assistantMsg message.Message, payload
 
 // settleMainLLMResponse persists a completed response and settles its tools.
 // Recovery decisions belong to the caller; this path never replaces a response.
-func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCalls, malformedCalls []message.ToolCall, isTruncated, wasLengthRecovery bool) {
+func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCalls, malformedCalls, completeCalls []message.ToolCall, isTruncated, wasLengthRecovery bool) {
 	// Append the assistant message to the context.
 	// The caller selects the final trajectory.
 	// Replace malformed argument sentinels with replayable JSON.
@@ -127,6 +127,7 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 	// transfer, but does not make the current turn complete.
 	if a.sessionExecutionPaused() && len(validCalls) == 0 &&
 		(len(malformedCalls) != 0 || isTruncated && strings.TrimSpace(payload.Content) == "") {
+		a.turn.Efficiency.NoteJobListRound(completeCalls, false, wasLengthRecovery)
 		a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "no_valid_calls")
 		return
 	}
@@ -141,6 +142,7 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 		// validated against it for their whole execution.
 		a.applyPendingModelPoolSwitchesAtRequestBoundary()
 		a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "no_valid_calls")
+		a.turn.Efficiency.NoteJobListRound(completeCalls, false, wasLengthRecovery)
 		switch {
 		case payload.StopReason == "tool_calls":
 			log.Warnf("LLM response stop_reason=tool_calls but no tool calls parsed; going idle total_tool_calls=%v malformed_count=%v", len(payload.ToolCalls), len(malformedCalls))
@@ -170,6 +172,7 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 	// process-crash durable before any tool body can produce side effects.
 	if len(batches) > 0 && a.recoveryManager() != nil {
 		if err := a.waitPersistBarrier(persistBarrier, persistPending); err != nil {
+			a.turn.Efficiency.NoteJobListRound(completeCalls, false, wasLengthRecovery)
 			a.failIntentBarrier(validCalls, err)
 			return
 		}
@@ -179,6 +182,7 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 	}
 
 	a.turn.Efficiency.Dispatch(validCalls, wasLengthRecovery)
+	a.turn.Efficiency.NoteJobListRound(completeCalls, true, wasLengthRecovery)
 	a.turn.toolExecutionBatches = batches
 	a.turn.nextToolBatch = 0
 	a.turn.activeToolBatchCancel = nil

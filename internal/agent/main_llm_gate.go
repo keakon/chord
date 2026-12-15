@@ -1110,6 +1110,9 @@ func (a *MainAgent) handleCompactionOversizeSuspend(evt Event) {
 		log.Debugf("discarding stale oversize compaction request turn_id=%v current_turn_id=%v", pending.turnID, a.currentTurnID())
 		return
 	}
+	// The failed request round suspended for compaction breaks the job_list run;
+	// forced-shape length-recovery rounds neither count nor break it.
+	a.turn.Efficiency.NoteJobListRound(nil, false, a.turn.InLengthRecovery)
 	if !a.IsCompactionRunning() {
 		if a.turn.OversizeRecoveryCount >= maxOversizeRecoveryAttempts {
 			a.recordOversizeRecoveryAnalyticsEvent(

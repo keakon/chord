@@ -251,17 +251,20 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	rawResult := result.Result
 	var displayResult, contextResult, errorText string
 	var isError bool
+	var toolNote string
 	var composed *composedToolResultTexts
 	if composed = result.composed; composed != nil {
 		// The execution goroutine already composed the texts and ran the sync
 		// append hook off the SubAgent event loop.
 		displayResult, contextResult, errorText, isError = composed.Display, composed.Context, composed.ErrorText, composed.IsError
+		toolNote = composed.ToolNote
 	} else {
 		// Promoted speculative results and synthetic results finalize here;
 		// without user hooks this is a fast path.
 		displayResult, contextResult, errorText, isError = composeToolResultTexts(rawResult, result.Error)
 		contextResult = applyToolArgsAuditToContextResult(contextResult, result.Audit)
-		contextResult = appendModelContextNote(contextResult, s.turn.efficiencyNoteForToolResult(result.CallID, result.Name, result.ArgsJSON, rawResult, isError))
+		efficiencyNote := s.turn.efficiencyNoteForToolResult(result.CallID, result.Name, result.ArgsJSON, rawResult, result.Audit, isError)
+		contextResult = appendModelContextNote(contextResult, efficiencyNote)
 		contextResult = appendExternalOutcomeNote(contextResult, result.Error)
 
 		hookResult, hookErr := s.fireHook(s.turn.Ctx, hook.OnBeforeToolResultAppend, s.turn.ID, buildBeforeToolResultAppendData(
@@ -284,6 +287,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 				displayResult, contextResult = applyBeforeToolResultAppendHook(displayResult, contextResult, hookResult)
 			}
 		}
+		toolNote = jobListToolNote(result.Name, efficiencyNote, contextResult)
 	}
 	toolChangedPaths, fileAttributionIncomplete := s.recordTaskToolChanges(result, isError)
 
@@ -345,6 +349,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	}
 
 	s.turn.markToolCallCompleted(result.CallID)
+	notes := appendToolNote(result.Notes, toolNote)
 	event := ToolResultEvent{
 		CallID:         result.CallID,
 		Name:           result.Name,
@@ -352,7 +357,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 		Audit:          result.Audit.Clone(),
 		Result:         displayResult,
 		Payload:        result.Payload,
-		Notes:          append([]string(nil), result.Notes...),
+		Notes:          notes,
 		Status:         toolResultStatus(isError),
 		AgentID:        s.instanceID,
 		Parts:          parts,
@@ -371,7 +376,13 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 		s.parent.emitToTUI(event)
 	}
 
-	toolMsg := s.buildToolResultMessage(result, contextResult, parts, isError, toolChangedPaths, fileAttributionIncomplete)
+	messageResult := result
+	if toolNote != "" {
+		resultCopy := *result
+		resultCopy.Notes = notes
+		messageResult = &resultCopy
+	}
+	toolMsg := s.buildToolResultMessage(messageResult, contextResult, parts, isError, toolChangedPaths, fileAttributionIncomplete)
 	if result.deliveryCommit != nil && result.deliveryCommit.Err == nil {
 		toolMsg = result.deliveryCommit.Message.Clone()
 	}

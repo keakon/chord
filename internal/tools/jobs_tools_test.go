@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"sync"
@@ -642,6 +643,79 @@ func TestJobListHidesFinishedJobsUnlessRequested(t *testing.T) {
 	for _, want := range []string{id, "completed", "finished job"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("include_finished job_list = %q, want %q", out, want)
+		}
+	}
+}
+
+func TestJobListDescriptionPointsPollingToMailboxAndJobOutput(t *testing.T) {
+	desc := (JobListTool{}).Description()
+	for _, want := range []string{
+		"snapshot of the background shell jobs",
+		"the main agent sees every job; a delegated worker sees its own jobs plus those of the main agent and of its direct owner",
+		"Do not use it to poll or wait for delegated tasks: subagent results are delivered through the mailbox automatically",
+		"For a known shell job, use job_output",
+		"Only active jobs are listed by default",
+		"include_finished:true",
+		"deadline",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("job_list description missing %q: %q", want, desc)
+		}
+	}
+}
+
+func TestJobListShowsNoActiveJobsPredicate(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+
+	noJobs, err := (JobListTool{}).Execute(jobTestCtx(), nil)
+	if err != nil {
+		t.Fatalf("JobListTool.Execute(no jobs): %v", err)
+	}
+	if !JobListShowsNoActiveJobs(nil, noJobs) {
+		t.Fatalf("no-jobs sentinel not recognized: %q", noJobs)
+	}
+
+	id, err := ExecuteJobForTest(jobTestCtx(), "printf done", "finished job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest: %v", err)
+	}
+	if out := runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"}); !strings.Contains(out, "completed") {
+		t.Fatalf("wait:exit = %q, want the job to have finished", out)
+	}
+	hidden, err := (JobListTool{}).Execute(jobTestCtx(), nil)
+	if err != nil {
+		t.Fatalf("JobListTool.Execute(hidden): %v", err)
+	}
+	if !strings.Contains(hidden, "no active background jobs") || !JobListShowsNoActiveJobs(nil, hidden) {
+		t.Fatalf("hidden-finished sentinel not recognized: %q", hidden)
+	}
+
+	defaultArgs := mustMarshal(t, map[string]any{"include_finished": false})
+	trueArgs := mustMarshal(t, map[string]any{"include_finished": true})
+	withFinished, err := (JobListTool{}).Execute(jobTestCtx(), trueArgs)
+	if err != nil {
+		t.Fatalf("JobListTool.Execute(include_finished): %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		args   json.RawMessage
+		result string
+		want   bool
+	}{
+		{"no jobs", nil, noJobs, true},
+		{"finished hidden", nil, hidden, true},
+		{"explicit default view", defaultArgs, noJobs, true},
+		{"wrapped default view", mustMarshal(t, string(defaultArgs)), noJobs, true},
+		{"include_finished with no jobs", trueArgs, noJobs, false},
+		{"include_finished listing", trueArgs, withFinished, false},
+		{"wrapped include_finished", mustMarshal(t, string(trueArgs)), noJobs, false},
+		{"job row", nil, "job-1  running  1s  quiet  sample command", false},
+		{"unrecognized output", nil, "unrecognized result", false},
+		{"invalid arguments", []byte("{"), noJobs, false},
+	} {
+		if got := JobListShowsNoActiveJobs(tc.args, tc.result); got != tc.want {
+			t.Fatalf("%s: JobListShowsNoActiveJobs(%s, %q) = %v, want %v", tc.name, tc.args, tc.result, got, tc.want)
 		}
 	}
 }

@@ -14,9 +14,10 @@ import (
 // Efficiency notes are one-shot runtime hints appended to a tool result's
 // model-facing content when the turn's tool usage falls into a known slow
 // pattern: long streaks of responses that each issue exactly one read-only
-// lookup, or repeated small-window reads of a file that fits in a single read.
-// Static prompt guidance covers both, but long turns drift away from it; the
-// note re-surfaces the guidance at the moment the pattern is happening.
+// lookup, repeated small-window reads of a file that fits in a single read, or
+// consecutive default-view job_list snapshots that find no active jobs. Static
+// prompt guidance covers these, but long turns drift away from it; the note
+// re-surfaces the guidance at the moment the pattern is happening.
 //
 // Notes ride inside the tool result rather than a turn
 // overlay: appended tail content keeps provider prefix caches and Responses
@@ -38,6 +39,15 @@ const (
 	// not worth advising.
 	partialReadMinRemainderLines = 40
 	maxEfficiencyNotesPerTurn    = 4
+	// jobListNoteStreakThreshold is how many consecutive normal rounds must
+	// each issue one default-view job_list call with an empty snapshot before
+	// the polling note fires on the third result.
+	jobListNoteStreakThreshold = 3
+	// runtimeNotePrefix self-attests the note's origin inside the tool result:
+	// the content-trust prompt treats everything in a tool result — including
+	// <system-reminder> tags — as the tool's own output, so the note names its
+	// producer instead of borrowing a harness marker.
+	runtimeNotePrefix = "Runtime note appended by Chord (not part of the tool's own output): "
 )
 
 // ReadObservation is parsed read evidence supplied by the execution adapter.
@@ -71,12 +81,17 @@ type State struct {
 	partialReadsByPath            map[string]int
 	notedReadPaths                map[string]struct{}
 	notesFired                    int
+	pendingJobListCallID          string
+	jobListEmptyResults           int
+	jobListNoteFired              bool
+	jobListSeenCallIDs            map[string]struct{}
 }
 
 // isBatchableLookupTool reports whether independent calls of this tool can run
 // in parallel within one response, making one-per-response streaks wasteful.
+// name must already be normalized.
 func isBatchableLookupTool(name string) bool {
-	switch toolname.Normalize(name) {
+	switch name {
 	case toolname.Read, toolname.Grep, toolname.Glob:
 		return true
 	default:
@@ -96,7 +111,12 @@ func (s *State) Dispatch(calls []message.ToolCall, forcedShape bool) {
 	defer s.mu.Unlock()
 	// A new dispatch invalidates any arm left unconsumed by a cancelled round.
 	s.armedBatchingCallID = ""
-	if len(calls) != 1 || !isBatchableLookupTool(calls[0].Name) {
+	name := ""
+	if len(calls) == 1 {
+		name = toolname.Normalize(calls[0].Name)
+	}
+	s.observeJobListDispatch(calls, name)
+	if len(calls) != 1 || !isBatchableLookupTool(name) {
 		s.consecutiveSingleLookupRounds = 0
 		return
 	}
@@ -109,6 +129,97 @@ func (s *State) Dispatch(calls []message.ToolCall, forcedShape bool) {
 	s.armedBatchingCallID = calls[0].ID
 	s.armedStreakLen = s.consecutiveSingleLookupRounds
 	s.consecutiveSingleLookupRounds = 0
+}
+
+// observeJobListDispatch records the only job_list call of a normal round so
+// its result can continue the run. name is the round's normalized single-call
+// name, or "" for a batch. Any other round, a multi-call batch, or a job_list
+// round whose result never arrived breaks the run; a re-dispatched call ID
+// belongs to the round that already reported and does not advance it.
+func (s *State) observeJobListDispatch(calls []message.ToolCall, name string) {
+	if s.jobListNoteFired || s.notesFired >= maxEfficiencyNotesPerTurn {
+		s.resetJobListRun()
+		return
+	}
+	if s.pendingJobListCallID != "" {
+		// The previous job_list round produced no result (cancelled or
+		// incomplete), so it cannot continue the run.
+		s.resetJobListRun()
+	}
+	if len(calls) != 1 || name != toolname.JobList || calls[0].ID == "" {
+		s.resetJobListRun()
+		return
+	}
+	callID := calls[0].ID
+	if _, seen := s.jobListSeenCallIDs[callID]; seen {
+		return
+	}
+	if s.jobListSeenCallIDs == nil {
+		s.jobListSeenCallIDs = make(map[string]struct{}, jobListNoteStreakThreshold)
+	}
+	s.jobListSeenCallIDs[callID] = struct{}{}
+	s.pendingJobListCallID = callID
+}
+
+// NoteJobListResult records the result of the job_list call dispatched last and
+// returns a one-shot note when its empty default-view snapshot completes the
+// third consecutive round. empty must be true only for a successful
+// default-view listing with no active jobs; failures, include_finished:true,
+// active rows, and unrecognized output pass false and break the run. Results
+// for other or already consumed call IDs are ignored.
+func (s *State) NoteJobListResult(callID string, empty bool) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if callID == "" || callID != s.pendingJobListCallID {
+		return ""
+	}
+	s.pendingJobListCallID = ""
+	if !empty {
+		s.resetJobListRun()
+		return ""
+	}
+	s.jobListEmptyResults++
+	if s.jobListEmptyResults < jobListNoteStreakThreshold {
+		return ""
+	}
+	if s.notesFired >= maxEfficiencyNotesPerTurn {
+		s.resetJobListRun()
+		return ""
+	}
+	s.jobListNoteFired = true
+	s.notesFired++
+	s.resetJobListRun()
+	return runtimeNotePrefix + fmt.Sprintf(
+		"Efficiency note: Stop polling %s. %s only lists background shell jobs; delegated subagent results are delivered through the mailbox automatically. Continue independent work, or end the turn if none remains.",
+		toolname.JobList, toolname.JobList,
+	)
+}
+
+// NoteJobListRound classifies a completed model round for the job_list run.
+// Every completed round must be classified, including rounds that never reach
+// Dispatch: the run continues only when the whole response was one job_list
+// call and that call was actually dispatched. Forced-shape rounds neither
+// count toward nor break the run.
+func (s *State) NoteJobListRound(completeCalls []message.ToolCall, dispatched, forced bool) {
+	if s == nil || forced {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !dispatched || len(completeCalls) != 1 || completeCalls[0].ID == "" ||
+		toolname.Normalize(completeCalls[0].Name) != toolname.JobList {
+		s.resetJobListRun()
+	}
+}
+
+// resetJobListRun drops the run and its dedup IDs; jobListNoteFired persists.
+func (s *State) resetJobListRun() {
+	s.pendingJobListCallID = ""
+	s.jobListEmptyResults = 0
+	s.jobListSeenCallIDs = nil
 }
 
 // NoteResult returns a one-shot efficiency note to append to
@@ -126,11 +237,6 @@ func (s *State) NoteResult(callID string, failed bool, read ReadObservation) str
 		s.armedBatchingCallID = ""
 	}
 	path, count, total, readNoteEligible := s.recordPartialRead(read, failed)
-	// runtimeNotePrefix self-attests the note's origin inside the tool result:
-	// the content-trust prompt treats everything in a tool result — including
-	// <system-reminder> tags — as the tool's own output, so the note names its
-	// producer instead of borrowing a harness marker.
-	const runtimeNotePrefix = "Runtime note appended by Chord (not part of the tool's own output): "
 	if armed && !failed {
 		s.batchingNotesFired++
 		s.notesFired++

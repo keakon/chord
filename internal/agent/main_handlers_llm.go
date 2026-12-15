@@ -287,10 +287,12 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// --- Diagnostic logging (Fix 5) ---
 	if payload.NativeTools != nil && len(malformedCalls) > 0 {
 		payload.NativeTools.OutcomeUnknown = true
+		forcedShape := a.turn.InLengthRecovery
 		if paused {
-			a.settleMainLLMResponse(payload, nil, malformedCalls, false, false)
+			a.settleMainLLMResponse(payload, nil, malformedCalls, payload.ToolCalls, false, forcedShape)
 		} else {
 			a.persistNativeFailure(payload.NativeTools)
+			a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, forcedShape)
 		}
 		a.handleAgentError(Event{Type: EventAgentError, TurnID: evt.TurnID, Payload: &llm.NativeToolError{Cause: fmt.Errorf("native response contains malformed client tool arguments; inspect the saved receipt")}})
 		return
@@ -310,6 +312,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// This prevents the context from growing with useless malformed entries
 	// that cause further truncation on the next round.
 	if !paused && len(malformedCalls) > 0 && (isTruncated || len(validCalls) == 0) {
+		a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, a.turn.InLengthRecovery)
 		if payload.Content != "" {
 			a.emitToTUI(StreamTextCommitEvent{TurnID: evt.TurnID, RequestSeq: payload.streamRequestSeq})
 		}
@@ -410,6 +413,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 	// turn ends silently and the user is left with a thinking card and no reply.
 	// Recovery is bounded by the same counter as the malformed path.
 	if !paused && isTruncated && len(validCalls) == 0 && strings.TrimSpace(payload.Content) == "" {
+		a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, a.turn.InLengthRecovery)
 		outputTokens := 0
 		if payload.Usage != nil {
 			outputTokens = payload.Usage.OutputTokens
@@ -465,6 +469,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 		payload.ThinkingToolcallMarkerHit &&
 		len(validCalls) == 0 &&
 		payload.StopReason == "stop"
+	completeCalls := payload.ToolCalls
 
 	// Detect provider drift: pseudo tool-call templates in thinking, but no
 	// structured tool_calls returned. Try to parse them from reasoning text.
@@ -475,6 +480,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 			// Replace validCalls with parsed pseudo calls so they proceed
 			// through the normal execution path below.
 			validCalls = parsed
+			completeCalls = parsed
 			a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "provider_drift")
 
 			// Emit ToolCallStartEvent for each parsed tool call to update the TUI.
@@ -499,6 +505,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 				a.emitToTUI(InfoEvent{
 					Message: "Detected provider thinking pseudo tool-call templates but could not parse them. Please retry or switch model.",
 				})
+				a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, wasLengthRecovery)
 				a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "provider_drift")
 				a.applyPendingModelPoolSwitchesAtRequestBoundary()
 				a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkFailed)
@@ -512,7 +519,9 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 		log.Warnf("rejecting oversized tool-call response count=%v limit=%v", len(validCalls), maxToolCallsPerResponse)
 		a.discardSpeculativeStreamToolsAndClearToolTrace(a.turn, "tool_call_limit")
 		if paused {
-			a.settleMainLLMResponse(payload, nil, validCalls, isTruncated, wasLengthRecovery)
+			a.settleMainLLMResponse(payload, nil, validCalls, payload.ToolCalls, isTruncated, wasLengthRecovery)
+		} else {
+			a.turn.Efficiency.NoteJobListRound(payload.ToolCalls, false, wasLengthRecovery)
 		}
 		a.emitToTUI(ErrorEvent{Err: err})
 		a.stopLoopAsBlocked(err.Error())
@@ -521,7 +530,7 @@ func (a *MainAgent) handleLLMResponse(evt Event) {
 		return
 	}
 
-	a.settleMainLLMResponse(payload, validCalls, malformedCalls, isTruncated, wasLengthRecovery)
+	a.settleMainLLMResponse(payload, validCalls, malformedCalls, completeCalls, isTruncated, wasLengthRecovery)
 }
 
 // failIntentBarrier handles an intent-barrier failure after the assistant

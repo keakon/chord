@@ -500,6 +500,9 @@ type composedToolResultTexts struct {
 	Context   string
 	ErrorText string
 	IsError   bool
+	// ToolNote is the model-only job_list efficiency note actually present in
+	// Context; recording it in ToolNotes lets a restored card strip it.
+	ToolNote string
 }
 
 // finalizeToolResultTexts composes the model/display-facing texts of a tool
@@ -513,7 +516,8 @@ type composedToolResultTexts struct {
 func finalizeToolResultTexts(ctx context.Context, turn *Turn, fireHook func(context.Context, string, uint64, map[string]any) (*hook.Result, error), callID, name, argsJSON, rawResult string, resultErr error, audit *message.ToolArgsAudit, fileState *message.ToolFileState) *composedToolResultTexts {
 	displayResult, contextResult, errorText, isError := composeToolResultTexts(rawResult, resultErr)
 	contextResult = applyToolArgsAuditToContextResult(contextResult, audit)
-	contextResult = appendModelContextNote(contextResult, turn.efficiencyNoteForToolResult(callID, name, argsJSON, rawResult, isError))
+	efficiencyNote := turn.efficiencyNoteForToolResult(callID, name, argsJSON, rawResult, audit, isError)
+	contextResult = appendModelContextNote(contextResult, efficiencyNote)
 	contextResult = appendExternalOutcomeNote(contextResult, resultErr)
 
 	hookResult, hookErr := fireHook(ctx, hook.OnBeforeToolResultAppend, turn.ID, buildBeforeToolResultAppendData(
@@ -539,7 +543,10 @@ func finalizeToolResultTexts(ctx context.Context, turn *Turn, fireHook func(cont
 			displayResult, contextResult = applyBeforeToolResultAppendHook(displayResult, contextResult, hookResult)
 		}
 	}
-	return &composedToolResultTexts{Display: displayResult, Context: contextResult, ErrorText: errorText, IsError: isError}
+	return &composedToolResultTexts{
+		Display: displayResult, Context: contextResult, ErrorText: errorText, IsError: isError,
+		ToolNote: jobListToolNote(name, efficiencyNote, contextResult),
+	}
 }
 
 // composeToolResultTextsOffLoop runs the composition pipeline (including the
@@ -620,10 +627,12 @@ func (a *MainAgent) handleToolResult(evt Event) {
 	rawResult := payload.Result
 	var displayResult, contextResult, errorText string
 	var isError bool
+	var toolNote string
 	if composed := payload.composedTexts; composed != nil {
 		// The execution goroutine already composed the texts and ran the sync
 		// append hook off the event loop.
 		displayResult, contextResult, errorText, isError = composed.Display, composed.Context, composed.ErrorText, composed.IsError
+		toolNote = composed.ToolNote
 	} else {
 		// Promoted speculative results and synthetic results finalize here.
 		// Without user hooks this is a fast path; hook-configured runs have no
@@ -631,7 +640,8 @@ func (a *MainAgent) handleToolResult(evt Event) {
 		// blocking hook only ever runs off the event loop.
 		displayResult, contextResult, errorText, isError = composeToolResultTexts(rawResult, payload.Error)
 		contextResult = applyToolArgsAuditToContextResult(contextResult, payload.Audit)
-		contextResult = appendModelContextNote(contextResult, a.turn.efficiencyNoteForToolResult(payload.CallID, payload.Name, payload.ArgsJSON, rawResult, isError))
+		efficiencyNote := a.turn.efficiencyNoteForToolResult(payload.CallID, payload.Name, payload.ArgsJSON, rawResult, payload.Audit, isError)
+		contextResult = appendModelContextNote(contextResult, efficiencyNote)
 		contextResult = appendExternalOutcomeNote(contextResult, payload.Error)
 
 		hookResult, hookErr := a.fireHook(a.turn.Ctx, hook.OnBeforeToolResultAppend, a.turn.ID, buildBeforeToolResultAppendData(
@@ -654,6 +664,7 @@ func (a *MainAgent) handleToolResult(evt Event) {
 				displayResult, contextResult = applyBeforeToolResultAppendHook(displayResult, contextResult, hookResult)
 			}
 		}
+		toolNote = jobListToolNote(payload.Name, efficiencyNote, contextResult)
 	}
 
 	a.fireHookBackground(a.turn.Ctx, hook.OnToolResult, a.turn.ID, buildToolResultHookData(
@@ -724,6 +735,7 @@ func (a *MainAgent) handleToolResult(evt Event) {
 
 	a.turn.markToolCallCompleted(payload.CallID)
 
+	notes := appendToolNote(payload.Notes, toolNote)
 	// A compact_context acceptance result is durable before the batch barrier;
 	// only done and handoff defer their results to their respective barriers.
 	deferToolResultEmission := payload.Error == nil && (payload.Name == tools.NameDone || payload.Name == tools.NameHandoff)
@@ -737,7 +749,7 @@ func (a *MainAgent) handleToolResult(evt Event) {
 			Audit:          payload.Audit.Clone(),
 			Result:         displayResult,
 			Payload:        payload.Payload,
-			Notes:          append([]string(nil), payload.Notes...),
+			Notes:          notes,
 			Status:         toolResultStatus(isError),
 			Parts:          parts,
 			Diff:           payload.Diff,
@@ -759,7 +771,13 @@ func (a *MainAgent) handleToolResult(evt Event) {
 
 	a.queueLSPDiagnosticOverlayFromContext(payload)
 	if !deferToolResultEmission {
-		toolMsg := a.buildToolResultMessage(payload, contextResult, parts, isError, toolProvenanceFromContext(a.ctxMgr, payload.CallID))
+		messagePayload := payload
+		if toolNote != "" {
+			payloadCopy := *payload
+			payloadCopy.Notes = notes
+			messagePayload = &payloadCopy
+		}
+		toolMsg := a.buildToolResultMessage(messagePayload, contextResult, parts, isError, toolProvenanceFromContext(a.ctxMgr, payload.CallID))
 		if payload.deliveryCommit != nil && payload.deliveryCommit.Err == nil {
 			toolMsg = payload.deliveryCommit.Message.Clone()
 		}

@@ -315,11 +315,43 @@ func (JobListTool) ConcurrencyPolicy(json.RawMessage) ConcurrencyPolicy {
 }
 
 func (JobListTool) Description() string {
-	return "List the background jobs you can read or stop (id, status, elapsed, quiet duration, label): the main agent sees every job; a delegated worker sees its own jobs plus those of the main agent and of its direct owner. Use it to see what is still running before deciding to wait, to do other work, or to end your turn. Only active jobs are listed by default; set include_finished:true to also list the retained terminal ones. A job row with a deadline shows how much of it is left."
+	return "Show a snapshot of the background shell jobs you can read or stop (id, status, elapsed, quiet duration, label): the main agent sees every job; a delegated worker sees its own jobs plus those of the main agent and of its direct owner. Do not use it to poll or wait for delegated tasks: subagent results are delivered through the mailbox automatically. For a known shell job, use job_output to read its output or wait for it. Only active jobs are listed by default; set include_finished:true to also list the retained terminal ones. A job row with a deadline shows how much of it is left."
 }
 
 type jobListArgs struct {
 	IncludeFinished bool `json:"include_finished,omitzero"`
+}
+
+// The two empty renderings are job_list's domain sentinels: Execute returns
+// exactly one of them when there is no job row to show, and the efficiency
+// adapter matches them without parsing rows or consulting the registry again.
+const (
+	jobListNoJobsResult   = "no background jobs"
+	jobListNoActivePrefix = "no active background jobs ("
+	jobListNoActiveSuffix = "recently finished hidden; pass include_finished:true to list them)"
+)
+
+func parseJobListArgs(raw json.RawMessage) (jobListArgs, error) {
+	var a jobListArgs
+	if len(raw) == 0 {
+		return a, nil
+	}
+	if err := json.Unmarshal(unwrapToolArgs(raw), &a); err != nil {
+		return a, fmt.Errorf("invalid arguments: %w", err)
+	}
+	return a, nil
+}
+
+// JobListShowsNoActiveJobs reports whether a successful job_list call used the
+// default view and found no active jobs. Invalid arguments,
+// include_finished:true, active job rows, and unrecognized output are false.
+func JobListShowsNoActiveJobs(raw json.RawMessage, result string) bool {
+	a, err := parseJobListArgs(raw)
+	if err != nil || a.IncludeFinished {
+		return false
+	}
+	return result == jobListNoJobsResult ||
+		strings.HasPrefix(result, jobListNoActivePrefix) && strings.HasSuffix(result, jobListNoActiveSuffix)
 }
 
 func (JobListTool) Parameters() map[string]any {
@@ -336,11 +368,9 @@ func (JobListTool) Parameters() map[string]any {
 }
 
 func (JobListTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
-	var a jobListArgs
-	if len(raw) > 0 {
-		if err := json.Unmarshal(unwrapToolArgs(raw), &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
+	a, err := parseJobListArgs(raw)
+	if err != nil {
+		return "", err
 	}
 	states := SnapshotJobs()
 	now := time.Now()
@@ -380,9 +410,9 @@ func (JobListTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	}
 	if shown == 0 {
 		if hiddenFinished > 0 {
-			return fmt.Sprintf("no active background jobs (%d recently finished hidden; pass include_finished:true to list them)", hiddenFinished), nil
+			return fmt.Sprintf("%s%d %s", jobListNoActivePrefix, hiddenFinished, jobListNoActiveSuffix), nil
 		}
-		return "no background jobs", nil
+		return jobListNoJobsResult, nil
 	}
 	return sb.String(), nil
 }

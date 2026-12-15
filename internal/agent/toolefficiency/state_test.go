@@ -35,6 +35,14 @@ func dispatchSingleLookups(t *testing.T, turn *State, n int, idPrefix string) st
 	return note
 }
 
+// dispatchJobListResult simulates one dispatched round with exactly one
+// job_list call and consumes its result evidence like the advisor does.
+func dispatchJobListResult(turn *State, id string, empty bool) string {
+	call := lookupCall(id, toolname.JobList)
+	turn.Dispatch([]message.ToolCall{call}, false)
+	return turn.NoteJobListResult(call.ID, empty)
+}
+
 func TestBatchingNoteFiresAfterStreak(t *testing.T) {
 	turn := &State{}
 	if note := dispatchSingleLookups(t, turn, batchingNoteStreakThreshold-1, "warm"); note != "" {
@@ -81,6 +89,171 @@ func TestForcedShapeRoundLeavesStreakUntouched(t *testing.T) {
 	if note := dispatchSingleLookups(t, turn, 1, "arm"); !strings.Contains(note, "Efficiency note") {
 		t.Fatalf("expected note on next organic single round, got %q", note)
 	}
+}
+
+func TestJobListNoteFiresOnThirdEmptySnapshot(t *testing.T) {
+	turn := &State{}
+	for i := 1; i < jobListNoteStreakThreshold; i++ {
+		if note := dispatchJobListResult(turn, fmt.Sprintf("job-list-%d", i), true); note != "" {
+			t.Fatalf("round %d fired early: %q", i, note)
+		}
+	}
+	note := dispatchJobListResult(turn, "job-list-final", true)
+	for _, want := range []string{
+		"Runtime note appended by Chord",
+		"Stop polling job_list",
+		"only lists background shell jobs",
+		"delivered through the mailbox automatically",
+		"Continue independent work, or end the turn if none remains.",
+	} {
+		if !strings.Contains(note, want) {
+			t.Fatalf("job_list note missing %q: %q", want, note)
+		}
+	}
+	if turn.notesFired != 1 || !turn.jobListNoteFired {
+		t.Fatalf("notes=%d fired=%v, want one consumed note", turn.notesFired, turn.jobListNoteFired)
+	}
+	if turn.jobListSeenCallIDs != nil {
+		t.Fatalf("fired run kept dedup IDs: %v", turn.jobListSeenCallIDs)
+	}
+
+	// A fresh empty-query run in the same turn stays silent.
+	for i := range jobListNoteStreakThreshold {
+		if note := dispatchJobListResult(turn, fmt.Sprintf("again-%d", i), true); note != "" {
+			t.Fatalf("job_list note fired twice: %q", note)
+		}
+	}
+	if turn.jobListSeenCallIDs != nil {
+		t.Fatalf("silent run recorded dedup IDs after the note: %v", turn.jobListSeenCallIDs)
+	}
+}
+
+func TestJobListNoteStreakBreaksOnInterruption(t *testing.T) {
+	interruptions := []struct {
+		name      string
+		interrupt func(*State)
+	}{
+		{"other tool", func(s *State) {
+			s.Dispatch([]message.ToolCall{lookupCall("shell", toolname.Shell)}, false)
+		}},
+		{"multi-call batch", func(s *State) {
+			s.Dispatch([]message.ToolCall{lookupCall("batch-list", toolname.JobList), lookupCall("batch-grep", toolname.Grep)}, false)
+		}},
+		{"non-empty result", func(s *State) {
+			dispatchJobListResult(s, "busy", false)
+		}},
+		{"missing result", func(s *State) {
+			// Dispatched but never reported, so the next dispatch restarts.
+			s.Dispatch([]message.ToolCall{lookupCall("lost", toolname.JobList)}, false)
+		}},
+	}
+	for _, tc := range interruptions {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := &State{}
+			for i := range jobListNoteStreakThreshold - 1 {
+				dispatchJobListResult(turn, fmt.Sprintf("warm-%d", i), true)
+			}
+			tc.interrupt(turn)
+			for i := range jobListNoteStreakThreshold - 1 {
+				if note := dispatchJobListResult(turn, fmt.Sprintf("after-%d", i), true); note != "" {
+					t.Fatalf("fired too early after %s: %q", tc.name, note)
+				}
+			}
+			if note := dispatchJobListResult(turn, "after-final", true); !strings.Contains(note, "Stop polling job_list") {
+				t.Fatalf("expected a note after a fresh run following %s, got %q", tc.name, note)
+			}
+		})
+	}
+}
+
+func TestJobListNoteForcedShapeRoundDoesNotCount(t *testing.T) {
+	turn := &State{}
+	dispatchJobListResult(turn, "one", true)
+	forced := lookupCall("forced", toolname.JobList)
+	turn.Dispatch([]message.ToolCall{forced}, true)
+	if note := turn.NoteJobListResult(forced.ID, true); note != "" {
+		t.Fatalf("forced round produced a note: %q", note)
+	}
+	dispatchJobListResult(turn, "two", true)
+	if note := dispatchJobListResult(turn, "three", true); !strings.Contains(note, "Stop polling job_list") {
+		t.Fatalf("forced round must not count toward the three normal rounds, got %q", note)
+	}
+}
+
+func TestJobListNoteCallIDFiltersStaleAndDuplicateResults(t *testing.T) {
+	turn := &State{}
+	dispatchJobListResult(turn, "one", true)
+	if note := turn.NoteJobListResult("one", true); note != "" {
+		t.Fatalf("duplicate result fired a note: %q", note)
+	}
+
+	// A re-dispatched call ID is the same round and must not advance the run.
+	dispatchJobListResult(turn, "one", true)
+	if note := dispatchJobListResult(turn, "two", true); note != "" {
+		t.Fatalf("re-dispatched call ID inflated the run: %q", note)
+	}
+
+	three := lookupCall("three", toolname.JobList)
+	turn.Dispatch([]message.ToolCall{three}, false)
+	if note := turn.NoteJobListResult("stale", false); note != "" {
+		t.Fatalf("stale result produced a note: %q", note)
+	}
+	if note := turn.NoteJobListResult("two", true); note != "" {
+		t.Fatalf("duplicate second result produced a note: %q", note)
+	}
+	if note := turn.NoteJobListResult(three.ID, true); !strings.Contains(note, "Stop polling job_list") {
+		t.Fatalf("matching third result did not fire the note: %q", note)
+	}
+	if note := turn.NoteJobListResult(three.ID, true); note != "" {
+		t.Fatalf("duplicate third result fired twice: %q", note)
+	}
+}
+
+func TestJobListNoteSharesPerTurnBudget(t *testing.T) {
+	fillPartialReads := func(turn *State, notes int) {
+		for p := range notes {
+			path := fmt.Sprintf("pkg/file%d.go", p)
+			for i := range partialReadNoteThreshold {
+				turn.NoteResult(fmt.Sprintf("p%d-%d", p, i), false, partialRead(path, 1, 200, 940))
+			}
+		}
+	}
+
+	t.Run("job list uses the last slot", func(t *testing.T) {
+		turn := &State{}
+		fillPartialReads(turn, maxEfficiencyNotesPerTurn-1)
+		for i := range jobListNoteStreakThreshold {
+			note := dispatchJobListResult(turn, fmt.Sprintf("job-list-%d", i), true)
+			if i < jobListNoteStreakThreshold-1 && note != "" {
+				t.Fatalf("round %d fired early: %q", i, note)
+			}
+			if i == jobListNoteStreakThreshold-1 && !strings.Contains(note, "Stop polling job_list") {
+				t.Fatalf("job_list should use the remaining note slot, got %q", note)
+			}
+		}
+		if turn.notesFired != maxEfficiencyNotesPerTurn {
+			t.Fatalf("notes=%d, want %d", turn.notesFired, maxEfficiencyNotesPerTurn)
+		}
+		path := "pkg/overflow.go"
+		for i := range partialReadNoteThreshold {
+			if note := turn.NoteResult(fmt.Sprintf("overflow-%d", i), false, partialRead(path, 1, 200, 940)); note != "" {
+				t.Fatalf("exhausted budget still produced a note: %q", note)
+			}
+		}
+	})
+
+	t.Run("exhausted budget blocks the job list note", func(t *testing.T) {
+		turn := &State{}
+		fillPartialReads(turn, maxEfficiencyNotesPerTurn)
+		for i := range jobListNoteStreakThreshold {
+			if note := dispatchJobListResult(turn, fmt.Sprintf("job-list-%d", i), true); note != "" {
+				t.Fatalf("exhausted budget produced a note: %q", note)
+			}
+		}
+		if turn.jobListSeenCallIDs != nil {
+			t.Fatalf("exhausted budget kept dedup IDs: %v", turn.jobListSeenCallIDs)
+		}
+	})
 }
 
 func TestBatchingNoteConsumedOnceAndCapped(t *testing.T) {
@@ -229,6 +402,129 @@ func TestPartialReadObservationsDoNotCountIneligibleWindows(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNoteJobListRoundPreservesBatchingState(t *testing.T) {
+	turn := &State{}
+	for i := range batchingNoteStreakThreshold - 1 {
+		call := lookupCall(fmt.Sprintf("lookup-%d", i), toolname.Read)
+		turn.Dispatch([]message.ToolCall{call}, false)
+		if note := turn.NoteResult(call.ID, false, ReadObservation{}); note != "" {
+			t.Fatalf("lookup round %d fired early: %q", i, note)
+		}
+	}
+	turn.NoteJobListRound(nil, false, false)
+	call := lookupCall("lookup-final", toolname.Read)
+	turn.Dispatch([]message.ToolCall{call}, false)
+	if note := turn.NoteResult(call.ID, false, ReadObservation{}); !strings.Contains(note, "read-only lookup") {
+		t.Fatalf("NoteJobListRound broke the batching streak: %q", note)
+	}
+
+	partial := &State{}
+	for i := range partialReadNoteThreshold - 1 {
+		if note := partial.NoteResult(fmt.Sprintf("p%d", i), false, partialRead("pkg/sample.go", 1, 200, 940)); note != "" {
+			t.Fatalf("partial read %d fired early: %q", i, note)
+		}
+	}
+	partial.NoteJobListRound(nil, false, false)
+	if note := partial.NoteResult("p-final", false, partialRead("pkg/sample.go", 201, 400, 940)); !strings.Contains(note, "partial read #") {
+		t.Fatalf("NoteJobListRound broke the partial-read state: %q", note)
+	}
+}
+
+func TestNoteJobListRoundClassification(t *testing.T) {
+	assertFreshRun := func(t *testing.T, turn *State) {
+		t.Helper()
+		for i := range jobListNoteStreakThreshold - 1 {
+			if note := dispatchJobListResult(turn, fmt.Sprintf("fresh-%d", i), true); note != "" {
+				t.Fatalf("fresh round %d fired early: %q", i, note)
+			}
+		}
+		if note := dispatchJobListResult(turn, "fresh-final", true); !strings.Contains(note, "Stop polling job_list") {
+			t.Fatalf("expected note after a fresh run, got %q", note)
+		}
+	}
+	warmTwo := func(t *testing.T) *State {
+		t.Helper()
+		turn := &State{}
+		for i := range jobListNoteStreakThreshold - 1 {
+			if note := dispatchJobListResult(turn, fmt.Sprintf("warm-%d", i), true); note != "" {
+				t.Fatalf("warm round %d fired early: %q", i, note)
+			}
+		}
+		return turn
+	}
+
+	t.Run("single dispatched job_list continues", func(t *testing.T) {
+		turn := warmTwo(t)
+		turn.NoteJobListRound([]message.ToolCall{lookupCall("next", toolname.JobList)}, true, false)
+		if note := dispatchJobListResult(turn, "third", true); !strings.Contains(note, "Stop polling job_list") {
+			t.Fatalf("dispatched job_list round broke the run: %q", note)
+		}
+	})
+
+	for _, tc := range []struct {
+		name       string
+		calls      []message.ToolCall
+		dispatched bool
+	}{
+		{"empty calls", nil, true},
+		{"mixed batch", []message.ToolCall{lookupCall("a", toolname.JobList), lookupCall("b", toolname.Grep)}, true},
+		{"other tool", []message.ToolCall{lookupCall("a", toolname.Read)}, true},
+		{"missing call ID", []message.ToolCall{{Name: toolname.JobList}}, true},
+		{"not dispatched", []message.ToolCall{lookupCall("a", toolname.JobList)}, false},
+	} {
+		t.Run(tc.name+" breaks run", func(t *testing.T) {
+			turn := warmTwo(t)
+			turn.NoteJobListRound(tc.calls, tc.dispatched, false)
+			assertFreshRun(t, turn)
+		})
+	}
+
+	t.Run("forced round leaves run untouched", func(t *testing.T) {
+		turn := warmTwo(t)
+		turn.NoteJobListRound([]message.ToolCall{lookupCall("a", toolname.Read)}, false, true)
+		if note := dispatchJobListResult(turn, "third", true); !strings.Contains(note, "Stop polling job_list") {
+			t.Fatalf("forced round broke the run: %q", note)
+		}
+	})
+
+	t.Run("forced round does not count", func(t *testing.T) {
+		turn := &State{}
+		if note := dispatchJobListResult(turn, "one", true); note != "" {
+			t.Fatalf("first round fired early: %q", note)
+		}
+		turn.NoteJobListRound([]message.ToolCall{lookupCall("forced", toolname.JobList)}, true, true)
+		if note := dispatchJobListResult(turn, "two", true); note != "" {
+			t.Fatalf("forced round counted toward the run: %q", note)
+		}
+		if note := dispatchJobListResult(turn, "three", true); !strings.Contains(note, "Stop polling job_list") {
+			t.Fatalf("expected third organic round to fire, got %q", note)
+		}
+	})
+
+	t.Run("interruption does not reset fired flag", func(t *testing.T) {
+		turn := warmTwo(t)
+		turn.NoteJobListRound(nil, false, false)
+		for i := range jobListNoteStreakThreshold - 1 {
+			dispatchJobListResult(turn, fmt.Sprintf("silent-%d", i), true)
+		}
+		if note := dispatchJobListResult(turn, "silent-final", true); !strings.Contains(note, "Stop polling job_list") {
+			t.Fatalf("expected first fired note, got %q", note)
+		}
+		turn.NoteJobListRound(nil, false, false)
+		for i := range jobListNoteStreakThreshold {
+			if note := dispatchJobListResult(turn, fmt.Sprintf("again-%d", i), true); note != "" {
+				t.Fatalf("fired note repeated after interruption: %q", note)
+			}
+		}
+	})
+
+	t.Run("nil receiver", func(t *testing.T) {
+		var state *State
+		state.NoteJobListRound(nil, false, false)
+		state.NoteJobListRound(nil, true, true)
+	})
 }
 
 func TestConcurrentResultsShareTurnNoteBudget(t *testing.T) {

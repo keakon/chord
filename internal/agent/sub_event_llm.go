@@ -50,6 +50,9 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		}
 	}
 	if result.err != nil && !executiongate.IsPaused(result.err) {
+		// A failed request round that recovers and restarts in this turn is not
+		// a completed job_list round; it breaks the run.
+		s.turn.Efficiency.NoteJobListRound(nil, false, false)
 		if llm.IsNativeToolError(result.err) {
 			s.sendEvent(Event{Type: EventAgentError, Payload: result.err})
 			return
@@ -100,6 +103,14 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	s.turn.drainPartialResponsesOutput()
 
 	resp := result.resp
+	turn := s.turn
+	completeCalls := resp.ToolCalls
+	jobListRoundSettled := false
+	defer func() {
+		if !jobListRoundSettled {
+			turn.Efficiency.NoteJobListRound(completeCalls, false, false)
+		}
+	}()
 	paused := s.sessionExecutionPaused()
 	if orphans := countOrphanVariationSelectors(resp); len(orphans) > 0 {
 		log.Warnf("SubAgent: orphan variation selectors in response (kept verbatim, report-only): agent=%v turn_id=%v fields=%v", s.instanceID, s.turn.ID, formatInvisibleCounts(orphans))
@@ -201,6 +212,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		if len(parsed) > 0 {
 			log.Warnf("SubAgent: thinking-toolcall format drift detected; parsed pseudo tool calls from reasoning agent=%v compat_thinking_toolcall_enabled=%v thinking_toolcall_marker_hit=%v parsed_tool_calls=%v", s.instanceID, compatEnabled, resp.ThinkingToolcallMarkerHit, len(parsed))
 			validCalls = parsed
+			completeCalls = parsed
 			s.parent.discardSpeculativeStreamToolsAndClearToolTrace(s.turn, "provider_drift")
 
 			// Emit ToolCallStartEvent for each parsed tool call to update the TUI.
@@ -576,10 +588,11 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	s.markActivity()
 
 	// Dispatch concurrency-safe finalize-time batches.
-	turn := s.turn
 	batches := s.toolExecutionPipeline().buildToolExecutionBatches(regularToolCalls)
 
 	turn.Efficiency.Dispatch(regularToolCalls, false)
+	turn.Efficiency.NoteJobListRound(completeCalls, true, false)
+	jobListRoundSettled = true
 	turn.toolExecutionBatches = batches
 	turn.nextToolBatch = 0
 	turn.activeToolBatchCancel = nil

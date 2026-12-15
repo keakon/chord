@@ -188,6 +188,9 @@ func (a *MainAgent) resumeTurnAfterRoutingInvalidation(turnID uint64) bool {
 	if a.turn == nil || turnID == 0 || a.turn.ID != turnID {
 		return false
 	}
+	// Restarting after an interrupted request round breaks the job_list run;
+	// forced-shape length-recovery rounds neither count nor break it.
+	a.turn.Efficiency.NoteJobListRound(nil, false, a.turn.InLengthRecovery)
 	// The routing-invalidation resume is a dispatch boundary too: stage any
 	// mailbox that arrived while the turn was paused so its next request carries
 	// it alongside the queued user input.

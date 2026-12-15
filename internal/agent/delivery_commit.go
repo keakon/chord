@@ -65,7 +65,13 @@ func (a *MainAgent) beginDeliveryCommit(p *ToolResultPayload) bool {
 		p.DeliveredFiles = nil
 		return false
 	}
-	msg := a.buildToolResultMessage(p, p.composedTexts.Context, nil, false, toolProvenanceFromContext(a.ctxMgr, p.CallID))
+	messagePayload := p
+	if note := p.composedTexts.ToolNote; note != "" {
+		payloadCopy := *p
+		payloadCopy.Notes = appendToolNote(p.Notes, note)
+		messagePayload = &payloadCopy
+	}
+	msg := a.buildToolResultMessage(messagePayload, p.composedTexts.Context, nil, false, toolProvenanceFromContext(a.ctxMgr, p.CallID))
 	turn := a.turn
 	turn.deliveryPending.Store(true)
 	turn.pendingToolMu.Lock()
@@ -114,7 +120,11 @@ func (s *SubAgent) beginDeliveryCommit(p *toolResult) bool {
 		p.DeliveredFiles = nil
 		return false
 	}
-	msg := message.Message{Role: message.RoleTool, ToolCallID: p.CallID, Content: p.composed.Context, ToolPayload: p.Payload, ToolNotes: append([]string(nil), p.Notes...), ToolDurationMs: p.Duration.Milliseconds(), ToolStatus: message.ToolStatusSuccess, Audit: p.Audit.Clone(), Provenance: toolProvenanceFromContext(s.ctxMgr, p.CallID), DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles)}
+	notes := p.Notes
+	if note := p.composed.ToolNote; note != "" {
+		notes = appendToolNote(p.Notes, note)
+	}
+	msg := message.Message{Role: message.RoleTool, ToolCallID: p.CallID, Content: p.composed.Context, ToolPayload: p.Payload, ToolNotes: append([]string(nil), notes...), ToolDurationMs: p.Duration.Milliseconds(), ToolStatus: message.ToolStatusSuccess, Audit: p.Audit.Clone(), Provenance: toolProvenanceFromContext(s.ctxMgr, p.CallID), DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles)}
 	turn := s.turn
 	turn.deliveryPending.Store(true)
 	turn.pendingToolMu.Lock()
