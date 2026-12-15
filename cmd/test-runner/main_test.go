@@ -32,7 +32,9 @@ func TestMain(m *testing.M) {
 		case "runner-fixture":
 			signals := make(chan os.Signal, 2)
 			signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+			stopSIGPIPE := watchSIGPIPE()
 			code, _, _ := runCommand(os.Args[2], filepath.Join(os.Args[2], "cache"), "", os.Args[3:], signals, os.Stdout, os.Stderr)
+			stopSIGPIPE()
 			os.Exit(code)
 		case "trap-term-fixture":
 			terms := make(chan os.Signal, 1)
@@ -81,6 +83,24 @@ func childFixture(args []string) int {
 		return 0
 	case "failure":
 		return 7
+	case "stderr":
+		code, err := strconv.Atoi(args[2])
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println("sample output")
+		// Keep the default SIGPIPE disposition: if the runner stops draining,
+		// these writes kill the child before it marks completion.
+		chunk := bytes.Repeat([]byte("e"), 32<<10)
+		for range 32 {
+			if n, err := os.Stderr.Write(chunk); err != nil || n != len(chunk) {
+				panic("stderr write did not complete")
+			}
+		}
+		if err := os.WriteFile(args[1], []byte("completed"), 0o600); err != nil {
+			panic(err)
+		}
+		return code
 	case "panic":
 		panic("sample panic")
 	case "hold":
@@ -219,6 +239,7 @@ func TestTemporaryDiskReleaseRequiresCreationAndCleanup(t *testing.T) {
 		owned        bool
 		blockRun     bool
 		failRelease  bool
+		brokenStderr bool
 		wantRelease  bool
 		wantExitCode int
 	}{
@@ -226,6 +247,7 @@ func TestTemporaryDiskReleaseRequiresCreationAndCleanup(t *testing.T) {
 		{name: "created-and-cleaned", mode: "success", owned: true, wantRelease: true},
 		{name: "child-failed-but-cleaned", mode: "failure", owned: true, failRelease: true, wantRelease: true, wantExitCode: 7},
 		{name: "release-failure", mode: "success", owned: true, failRelease: true, wantRelease: true, wantExitCode: 1},
+		{name: "broken-stderr-release-failure", mode: "failure", owned: true, failRelease: true, brokenStderr: true, wantRelease: true, wantExitCode: 7},
 		{name: "workspace-unverified", mode: "success", owned: true, blockRun: true, wantExitCode: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,7 +306,14 @@ esac
 			cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
 				"TEST_BASE="+base, "TEST_IDENTITY="+identity, "TEST_RELEASE_LOG="+log, "TEST_RELEASE_FAIL="+failRelease)
 			cmd.WaitDelay = cleanupGrace
-			output, err := cmd.CombinedOutput()
+			var output []byte
+			var err error
+			if tc.brokenStderr {
+				cmd.Stderr = brokenPipeWriter(t)
+				output, err = cmd.Output()
+			} else {
+				output, err = cmd.CombinedOutput()
+			}
 			if got := commandCode(err); got != tc.wantExitCode {
 				t.Fatalf("exit = %d, want %d: %s", got, tc.wantExitCode, output)
 			}
@@ -994,6 +1023,141 @@ func TestSignalsCleanDirectory(t *testing.T) {
 	}
 }
 
+// A broken stdout during the startup banner is a preparation failure: the
+// command must not start, and the run directory plus cache record must be
+// released instead of leaving a SIGPIPE-terminated runner behind.
+func TestStartupBrokenStdoutAbortsBeforeCommand(t *testing.T) {
+	base := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	cmd := runnerCommand(t, base, os.Args[0], "child-fixture", "hold", marker)
+	cmd.Stdout = brokenPipeWriter(t)
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	startCommand(t, cmd)
+	err := waitCommand(t, cmd)
+	if got := commandCode(err); got != signalCode(syscall.SIGPIPE) {
+		t.Fatalf("exit = %d, want %d: %s", got, signalCode(syscall.SIGPIPE), diagnostics.String())
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("command ran despite broken startup stdout: %v", statErr)
+	}
+	assertNoRuns(t, base)
+}
+
+// Setup diagnostics share stderr with command output. A broken stderr while
+// reporting a previous run with no cleanup receipt must abort before the
+// command starts, but the previous run and shared work it mentions stay put.
+func TestStartupBrokenStderrRetainsPreviousRun(t *testing.T) {
+	base := t.TempDir()
+	stale, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(stale.work, "historical-payload")
+	if err := os.WriteFile(shared, []byte("shared"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	marker := filepath.Join(t.TempDir(), "started")
+	cmd := runnerCommand(t, base, os.Args[0], "child-fixture", "hold", marker)
+	cmd.Stderr = brokenPipeWriter(t)
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	startCommand(t, cmd)
+	err = waitCommand(t, cmd)
+	if got := commandCode(err); got != signalCode(syscall.SIGPIPE) {
+		t.Fatalf("exit = %d, want %d: %s", got, signalCode(syscall.SIGPIPE), output.String())
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("command ran despite broken startup stderr: %v", statErr)
+	}
+	for _, path := range []string{stale.dir, filepath.Join(stale.dir, activeLock), shared} {
+		if _, statErr := os.Stat(path); statErr != nil {
+			t.Fatalf("startup failure removed %s: %v", path, statErr)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(base, runsDirectory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == registryLock || entry.Name() == workDirectory || entry.Name() == filepath.Base(stale.dir) {
+			continue
+		}
+		t.Errorf("leftover after startup failure: %s", entry.Name())
+	}
+	if users, err := os.ReadDir(filepath.Join(base, "cache", "users")); err == nil {
+		if len(users) != 0 {
+			t.Fatalf("cache usage records retained after startup failure: %v", users)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+// Once the command is running, a broken stderr must only fail output
+// delivery: copyOutput keeps draining so the child can finish with its own
+// exit code, and cleanup still succeeds.
+func TestBrokenStderrAfterStartDrainsAndCleans(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{name: "success", code: 0},
+		{name: "failure", code: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			marker := filepath.Join(t.TempDir(), "completed")
+			cmd := runnerCommand(t, base, os.Args[0], "child-fixture", "stderr", marker, strconv.Itoa(tc.code))
+			cmd.Stderr = brokenPipeWriter(t)
+			var output bytes.Buffer
+			cmd.Stdout = &output
+			startCommand(t, cmd)
+			err := waitCommand(t, cmd)
+			got := commandCode(err)
+			if tc.code == 0 {
+				if got == 0 || got == -1 {
+					t.Fatalf("successful command exited with code %d after its stderr broke: %s", got, output.String())
+				}
+			} else if got != tc.code {
+				t.Fatalf("exit = %d, want %d: %s", got, tc.code, output.String())
+			}
+			if data, readErr := os.ReadFile(marker); readErr != nil || string(data) != "completed" {
+				t.Fatalf("command did not finish after broken stderr: %v (%q)", readErr, data)
+			}
+			if !bytes.Contains(output.Bytes(), []byte("sample output")) {
+				t.Fatalf("command output was lost: %s", output.String())
+			}
+			assertNoRuns(t, base)
+		})
+	}
+}
+
+// The managed child must keep the default SIGPIPE disposition even though the
+// runner listens for SIGPIPE to drain broken output. A child that signals
+// itself must die from SIGPIPE before it creates its marker.
+func TestManagedChildKeepsSIGPIPEDisposition(t *testing.T) {
+	base := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "survived")
+	cmd := runnerCommand(t, base, "/bin/sh", "-c", `kill -s PIPE "$$"
+printf survived > "$1"`, "sample-child", marker)
+	var output, diagnostics bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &diagnostics
+	startCommand(t, cmd)
+	err := waitCommand(t, cmd)
+	if got := commandCode(err); got != signalCode(syscall.SIGPIPE) {
+		t.Fatalf("exit = %d, want %d: %s", got, signalCode(syscall.SIGPIPE), diagnostics.String())
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("child survived SIGPIPE: %v: %s", statErr, diagnostics.String())
+	}
+	assertNoRuns(t, base)
+}
+
 func TestKilledRunnerReclaimsWorkspaceWithoutTouchingActiveRun(t *testing.T) {
 	base := t.TempDir()
 	markers := t.TempDir()
@@ -1126,6 +1290,21 @@ func startCommand(t *testing.T, cmd *exec.Cmd) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
+}
+
+// brokenPipeWriter returns a pipe write end whose reader is already closed,
+// matching a consumer that exited before the runner wrote to it.
+func brokenPipeWriter(t *testing.T) *os.File {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	return writer
 }
 
 func waitCommand(t *testing.T, cmd *exec.Cmd) error {

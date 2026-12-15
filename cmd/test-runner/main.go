@@ -37,6 +37,8 @@ func main() {
 }
 
 func runMain(args []string, executable string) (code int) {
+	stopSIGPIPE := watchSIGPIPE()
+	defer stopSIGPIPE()
 	if len(args) > 0 && args[0] == reclaimWorkCommand {
 		if len(args) != 2 || !filepath.IsAbs(args[1]) {
 			fmt.Fprintf(os.Stderr, "usage: test-runner %s <absolute-test-temp-root>\n", reclaimWorkCommand)
@@ -153,12 +155,16 @@ func runMain(args []string, executable string) (code int) {
 }
 
 func runCommand(base, cacheRoot, executable string, args []string, signals <-chan os.Signal, stdout, stderr io.Writer) (code int, cleaned, interrupted bool) {
-	run, err := newRun(base, stderr)
+	diagnostics := &epipeRecorder{writer: stderr}
+	run, err := newRun(base, diagnostics)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, false, false
 	}
 	defer run.lock.Close()
+	if diagnostics.broken {
+		return signalCode(syscall.SIGPIPE), run.remove() == nil, false
+	}
 	work := run.work
 	cache, err := buildcache.Open(cacheRoot)
 	if err != nil {
@@ -167,7 +173,10 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 	}
 	result, err := cache.TrimAtStartupWithOwnerProbe(reclaimableOwner(base))
 	if err != nil || result.Scanned || result.Reaped > 0 {
-		reportCacheTrimResult(result, err, stderr)
+		reportCacheTrimResult(result, err, diagnostics)
+	}
+	if diagnostics.broken {
+		return signalCode(syscall.SIGPIPE), run.remove() == nil, false
 	}
 	if err := cache.Begin(run.id); err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
@@ -206,7 +215,9 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 			return 1, remove(), false
 		}
 	}
-	fmt.Fprintf(stdout, "test-runner: TMPDIR=%s\n", work)
+	if _, err := fmt.Fprintf(stdout, "test-runner: TMPDIR=%s\n", work); err != nil && errors.Is(err, syscall.EPIPE) {
+		return signalCode(syscall.SIGPIPE), remove(), false
+	}
 	sup, err := externalsupervisor.Start(externalsupervisor.Config{
 		Command: []string{executable, externalsupervisor.CommandName, run.dir, run.id, cacheRoot},
 		RunID:   run.id, ReceiptDir: run.dir, KillGrace: cleanupGrace,
@@ -289,6 +300,30 @@ finished:
 		code = 1
 	}
 	return code, cleaned, interrupted
+}
+
+// watchSIGPIPE keeps a broken output consumer from terminating the runner
+// before it releases the current run. The subscription covers the whole
+// caller, including deferred cleanup, and leaves managed children with the
+// default SIGPIPE disposition.
+func watchSIGPIPE() func() {
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	return func() { signal.Stop(sigpipe) }
+}
+
+// epipeRecorder marks an EPIPE from synchronous startup diagnostics.
+type epipeRecorder struct {
+	writer io.Writer
+	broken bool
+}
+
+func (w *epipeRecorder) Write(p []byte) (int, error) {
+	n, err := w.writer.Write(p)
+	if errors.Is(err, syscall.EPIPE) {
+		w.broken = true
+	}
+	return n, err
 }
 
 func copyOutput(dst io.Writer, src io.ReadCloser, done chan<- error) {
