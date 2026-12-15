@@ -29,6 +29,8 @@ func TestMain(m *testing.M) {
 			os.Exit(supervise(os.Args[2:]))
 		case "runner-main-fixture":
 			os.Exit(runMain(os.Args[2:], ""))
+		case cacheRunnerFlag:
+			os.Exit(runCached(os.Args[2:]))
 		case "runner-fixture":
 			signals := make(chan os.Signal, 2)
 			signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -301,16 +303,21 @@ esac
 			log := filepath.Join(dir, "release.log")
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "runner-main-fixture", os.Args[0], "child-fixture", tc.mode)
+			args := []string{"runner-main-fixture", os.Args[0], "child-fixture", tc.mode}
+			var gate *startGate
+			if tc.brokenStderr {
+				gate = newStartGate(t)
+				args = append([]string{"runner-main-fixture"}, gate.wrap(os.Args[0], "child-fixture", tc.mode)...)
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], args...)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
 				"TEST_BASE="+base, "TEST_IDENTITY="+identity, "TEST_RELEASE_LOG="+log, "TEST_RELEASE_FAIL="+failRelease)
 			cmd.WaitDelay = cleanupGrace
 			var output []byte
 			var err error
-			if tc.brokenStderr {
-				cmd.Stderr = brokenPipeWriter(t)
-				output, err = cmd.Output()
+			if gate != nil {
+				output, err = gate.runBrokenStderr(t, cmd, nil)
 			} else {
 				output, err = cmd.CombinedOutput()
 			}
@@ -1112,25 +1119,22 @@ func TestBrokenStderrAfterStartDrainsAndCleans(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
 			marker := filepath.Join(t.TempDir(), "completed")
-			cmd := runnerCommand(t, base, os.Args[0], "child-fixture", "stderr", marker, strconv.Itoa(tc.code))
-			cmd.Stderr = brokenPipeWriter(t)
-			var output bytes.Buffer
-			cmd.Stdout = &output
-			startCommand(t, cmd)
-			err := waitCommand(t, cmd)
+			gate := newStartGate(t)
+			cmd := runnerCommand(t, base, gate.wrap(os.Args[0], "child-fixture", "stderr", marker, strconv.Itoa(tc.code))...)
+			output, err := gate.runBrokenStderr(t, cmd, nil)
 			got := commandCode(err)
 			if tc.code == 0 {
 				if got == 0 || got == -1 {
-					t.Fatalf("successful command exited with code %d after its stderr broke: %s", got, output.String())
+					t.Fatalf("successful command exited with code %d after its stderr broke: %s", got, output)
 				}
 			} else if got != tc.code {
-				t.Fatalf("exit = %d, want %d: %s", got, tc.code, output.String())
+				t.Fatalf("exit = %d, want %d: %s", got, tc.code, output)
 			}
 			if data, readErr := os.ReadFile(marker); readErr != nil || string(data) != "completed" {
 				t.Fatalf("command did not finish after broken stderr: %v (%q)", readErr, data)
 			}
-			if !bytes.Contains(output.Bytes(), []byte("sample output")) {
-				t.Fatalf("command output was lost: %s", output.String())
+			if !bytes.Contains(output, []byte("sample output")) {
+				t.Fatalf("command output was lost: %s", output)
 			}
 			assertNoRuns(t, base)
 		})
@@ -1156,6 +1160,91 @@ printf survived > "$1"`, "sample-child", marker)
 		t.Fatalf("child survived SIGPIPE: %v: %s", statErr, diagnostics.String())
 	}
 	assertNoRuns(t, base)
+}
+
+// The cached runner releases its build after runMain has stopped its SIGPIPE
+// watcher. A broken stderr while reporting a failed release must not replace
+// the child's status with SIGPIPE.
+func TestCachedRunnerKeepsChildStatusAfterBrokenReleaseDiagnostic(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission failure requires a non-root user")
+	}
+	dir := t.TempDir()
+	runBase := filepath.Join(dir, "run-base")
+	if err := os.Mkdir(runBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(dir, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	cacheBase, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheRoot := filepath.Join(cacheBase, "chord", "build-cache")
+
+	runnerRoot := filepath.Join(dir, "gocache", "chord-test-runner", "sample-host")
+	if err := os.MkdirAll(runnerRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	buildDir, err := os.MkdirTemp(runnerRoot, ".build.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedExecutable := filepath.Join(buildDir, runnerBinary)
+	copyExecutable(t, executable, cachedExecutable)
+
+	gate := newStartGate(t)
+	cmd := exec.CommandContext(t.Context(), cachedExecutable, append([]string{cacheRunnerFlag, runnerRoot, "sample", "--default-temp"}, gate.wrap("/bin/sh", "-c", "exit 7")...)...)
+	cmd.Env = append(os.Environ(), "TMPDIR="+runBase)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.WaitDelay = 10 * time.Second
+	oldBuild := filepath.Join(runnerRoot, "old")
+	output, err := gate.runBrokenStderr(t, cmd, func() {
+		// A successful release would prune this older unused build. Its survival
+		// proves releaseRunner failed at the inaccessible registry lock.
+		if err := os.Mkdir(oldBuild, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(oldBuild, runnerBinary), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		oldTime := time.Now().Add(-24 * time.Hour)
+		if err := os.Chtimes(oldBuild, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+
+		lockPath := filepath.Join(runnerRoot, registryLock)
+		if err := os.Chmod(lockPath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lockPath, 0o600) })
+		if lock, err := os.Open(lockPath); err == nil {
+			_ = lock.Close()
+			t.Fatalf("runner registry lock remains accessible after chmod")
+		}
+	})
+	if got := commandCode(err); got != 7 {
+		t.Fatalf("cached runner exit = %d, want child status 7; release diagnostic must not kill the runner: %s", got, output)
+	}
+	if _, err := os.Stat(oldBuild); err != nil {
+		t.Fatalf("release unexpectedly pruned an unused build after its lock failed: %v", err)
+	}
+	if users, err := os.ReadDir(filepath.Join(cacheRoot, "users")); err == nil {
+		if len(users) != 0 {
+			t.Fatalf("cache usage records retained: %v", users)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	assertNoRunFiles(t, runBase)
 }
 
 func TestKilledRunnerReclaimsWorkspaceWithoutTouchingActiveRun(t *testing.T) {
@@ -1275,6 +1364,26 @@ func TestTimeoutFixture(t *testing.T) {
 	}
 }
 
+func copyExecutable(t *testing.T, source, target string) {
+	t.Helper()
+	src, err := os.Open(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func runnerCommand(t *testing.T, base string, args ...string) *exec.Cmd {
 	t.Helper()
 	argv := append([]string{"runner-fixture", base}, args...)
@@ -1305,6 +1414,126 @@ func brokenPipeWriter(t *testing.T) *os.File {
 	}
 	t.Cleanup(func() { _ = writer.Close() })
 	return writer
+}
+
+// gatedCommand marks the child as started, waits for the gate release, then
+// execs the command arguments that follow the marker and FIFO paths.
+const gatedCommand = `set -eu
+printf 'started\n' > "$1"
+read -r _ < "$2"
+shift 2
+exec "$@"`
+
+// startGate synchronizes a broken stderr with a running child: the child
+// reports the start marker and then blocks until the test releases the FIFO,
+// so the test can break stderr only after startup diagnostics are done.
+type startGate struct {
+	started string
+	fifo    string
+	writer  *os.File
+}
+
+func newStartGate(t *testing.T) *startGate {
+	t.Helper()
+	dir := t.TempDir()
+	gate := &startGate{started: filepath.Join(dir, "started"), fifo: filepath.Join(dir, "release")}
+	if err := syscall.Mkfifo(gate.fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Hold both FIFO ends so neither the child's read open nor the test's
+	// write open can block, even if the child exits before the handshake.
+	reader, err := os.OpenFile(gate.fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate.writer, err = os.OpenFile(gate.fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		_ = reader.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = gate.writer.Close()
+	})
+	return gate
+}
+
+// wrap substitutes a command with one that reports the start marker, waits
+// for the release, then execs the original command.
+func (g *startGate) wrap(args ...string) []string {
+	return append([]string{"/bin/sh", "-c", gatedCommand, "gated", g.started, g.fifo}, args...)
+}
+
+func (g *startGate) awaitStarted(t *testing.T) {
+	t.Helper()
+	if data := awaitFile(t, g.started); string(data) != "started\n" {
+		t.Fatalf("start marker = %q", data)
+	}
+}
+
+func (g *startGate) release(t *testing.T) {
+	t.Helper()
+	if _, err := g.writer.WriteString("release\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runBrokenStderr starts cmd with an open stderr pipe, breaks the pipe once
+// the gated child runs, releases the child, and returns its stdout. Every
+// path after a successful start reaps the command exactly once: failures run
+// the deferred kill and bounded wait, so no unreaped runner is left behind.
+func (g *startGate) runBrokenStderr(t *testing.T, cmd *exec.Cmd, afterStarted func()) ([]byte, error) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = writer
+	startCommand(t, cmd)
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	waitHandled := false
+	defer func() {
+		if waitHandled {
+			return
+		}
+		_ = cmd.Process.Kill()
+		select {
+		case <-waited:
+		case <-time.After(15 * time.Second):
+		}
+	}()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g.awaitStarted(t)
+	if afterStarted != nil {
+		afterStarted()
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g.release(t)
+	select {
+	case err := <-waited:
+		waitHandled = true
+		return output.Bytes(), err
+	case <-time.After(15 * time.Second):
+		waitHandled = true
+		_ = cmd.Process.Kill()
+		select {
+		case <-waited:
+		case <-time.After(15 * time.Second):
+		}
+		t.Fatal("runner did not finish")
+		return nil, nil
+	}
 }
 
 func waitCommand(t *testing.T, cmd *exec.Cmd) error {

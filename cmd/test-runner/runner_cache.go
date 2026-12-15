@@ -21,6 +21,8 @@ const (
 )
 
 func runCached(args []string) int {
+	stopSIGPIPE := watchSIGPIPE()
+	defer stopSIGPIPE()
 	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, "test-runner: missing cache arguments")
 		return 2
