@@ -927,12 +927,12 @@ func toolSummarySuppressesErrors(name string) bool {
 
 // jobResultIDMaxWidth caps the ID shown in the collapsed summary so a
 // malformed result cannot push the one-line summary past the card width. Real
-// IDs are short opaque tokens (e.g. "job-64"). It bounds display columns, not
+// IDs are short decimal strings (e.g. "64"). It bounds display columns, not
 // rune count, so a wide-glyph ID is capped by what it actually occupies.
 const jobResultIDMaxWidth = 24
 
 // parseJobResultID extracts the background job ID from a shell result, e.g.
-// "[background job job-64] ...". The job id is the handle for every later
+// "[background job 64] ...". The job id is the handle for every later
 // job_output / job_kill call, so the collapsed card can name it without being
 // expanded. Returns "" when the result is not in that shape.
 func parseJobResultID(result string) string {
@@ -966,7 +966,7 @@ func parseJobResultID(result string) string {
 // card's header. job_list never renders the list when collapsed, so without a
 // count the folded card would only say "job_list" and hide whether anything is
 // running. The result is either the "no background jobs" sentinel or one line
-// per job, each starting with the job id and a two-space separator.
+// per job, each starting with its ID and a two-space separator.
 func jobListSummaryLine(result string) string {
 	count := 0
 	for line := range strings.SplitSeq(result, "\n") {
@@ -980,23 +980,29 @@ func jobListSummaryLine(result string) string {
 	return fmt.Sprintf("%d %s", count, pluralizeToolCount("job", count))
 }
 
-// isJobListRow reports whether a line is a job_list row. Only the leading
-// "<id>  " shape counts: a multi-line label continues on an unindented line,
-// and the truncation layer's appended guidance does not start with a job id
-// either, so neither inflates the count.
+// isJobListRow reports whether a line is a job_list row. The row begins with
+// an ID, a known status, and a formatted duration, separated by double spaces;
+// a multi-line label must not be counted as another row.
 func isJobListRow(line string) bool {
-	rest, ok := strings.CutPrefix(line, "job-")
+	id, rest, ok := strings.Cut(line, "  ")
+	if !ok || id == "" || strings.ContainsFunc(id, unicode.IsSpace) {
+		return false
+	}
+	status, rest, ok := strings.Cut(rest, "  ")
 	if !ok {
 		return false
 	}
-	digits := 0
-	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
-		digits++
-	}
-	if digits == 0 {
+	switch status {
+	case jobStatusRunning, jobStatusStopping, jobStatusCompleted, jobStatusKilled, jobStatusFailed:
+	default:
 		return false
 	}
-	return digits == len(rest) || rest[digits] == ' ' || rest[digits] == '\t'
+	elapsed, rest, ok := strings.Cut(rest, "  ")
+	if !ok || strings.TrimSpace(rest) == "" {
+		return false
+	}
+	duration, err := time.ParseDuration(elapsed)
+	return err == nil && duration >= 0
 }
 
 // jobOutputSummaryLine summarizes one job_output read for the card's header.

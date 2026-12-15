@@ -55,6 +55,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 - The `AGENTS` sidebar now lists sibling tasks in the same status group from oldest to newest. `Shift+Tab` follows the same order.
 - `job_output` now shows shorter timeout and polling notices. You can see the job status and what to do next without scrolling through the wait options.
+- Background job IDs now use digits only and continue across restarts. Pass the ID shown by `shell` or `job_list` as a string, such as `{"job_id":"35"}`.
 - Chord now retries unclassified provider errors and upstream stream failures with backoff by default. Tasks can resume after an outage without user intervention.
 - Model-pool retries now follow the configured pool order, skip targets that are cooling down, and do not retry a key that already failed in the same round.
 - Memory promotion drafts include applicability, regression risks, proposed checks, and attributed supporting information to help you review them. The drafts explicitly distinguish reported outcomes from independent verification.

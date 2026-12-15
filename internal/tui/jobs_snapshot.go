@@ -20,8 +20,11 @@ import (
 // stay for the TUI's own rendering checks: whether a row still carries the stop
 // affordance, and whether a stop dialog may target the job.
 const (
-	jobStatusRunning  = "running"
-	jobStatusStopping = "stopping"
+	jobStatusRunning   = "running"
+	jobStatusStopping  = "stopping"
+	jobStatusCompleted = "completed"
+	jobStatusKilled    = "killed"
+	jobStatusFailed    = "failed"
 )
 
 const (

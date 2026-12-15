@@ -710,7 +710,7 @@ func TestJobListShowsNoActiveJobsPredicate(t *testing.T) {
 		{"include_finished with no jobs", trueArgs, noJobs, false},
 		{"include_finished listing", trueArgs, withFinished, false},
 		{"wrapped include_finished", mustMarshal(t, string(trueArgs)), noJobs, false},
-		{"job row", nil, "job-1  running  1s  quiet  sample command", false},
+		{"job row", nil, "35  running  1s  quiet  sample command", false},
 		{"unrecognized output", nil, "unrecognized result", false},
 		{"invalid arguments", []byte("{"), noJobs, false},
 	} {

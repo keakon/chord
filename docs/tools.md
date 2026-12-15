@@ -67,6 +67,8 @@ For foreground commands that take several seconds and contain such a pipeline, C
 
 ### Reading background output
 
+If `shell` or `job_list` shows job `35`, pass `{"job_id":"35"}` to `job_output` or `job_kill`. IDs are decimal strings. Chord processes that share a configuration directory use the same sequence across restarts. Foreground commands also take a number, so the IDs in `job_list` can have gaps.
+
 Read a background job's output since the previous read, then its `[status: ...]` line. `wait` selects whether the call blocks: `none` (default) returns what is available now, `output` waits for the next output, and `exit` waits for the job to finish, each capped at 30s by the runtime. A wait that expires is not an error: the job keeps running and the reply reports it as running, plus a `[notice]` line that says whether the `exit` wait timed out or was cancelled and how long the job has been quiet. Repeated non-blocking reads that find no new output are reported as polling and then rejected, so keep reading only while there is a reason to. Terminal escape sequences are stripped from what the model sees.
 
 ## Web

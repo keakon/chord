@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mattn/go-runewidth"
 
@@ -266,13 +267,18 @@ func isBackgroundResultHeader(line string) bool {
 }
 
 func backgroundResultIDFromHeader(line string) string {
-	for field := range strings.FieldsSeq(strings.Trim(strings.TrimSpace(line), "[]")) {
-		candidate := strings.Trim(field, " :,;")
-		if strings.HasPrefix(candidate, "job-") {
-			return candidate
-		}
+	line = strings.TrimSpace(line)
+	line = strings.TrimSuffix(line, "]")
+	line, ok := strings.CutPrefix(line, "[Background job ")
+	if !ok {
+		return ""
 	}
-	return ""
+	id, ok := strings.CutSuffix(line, " finished")
+	id = strings.TrimSpace(id)
+	if !ok || id == "" || strings.ContainsFunc(id, unicode.IsSpace) {
+		return ""
+	}
+	return id
 }
 
 func backgroundResultStatusLine(status string) (string, string) {

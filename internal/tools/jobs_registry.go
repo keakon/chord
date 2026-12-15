@@ -2,8 +2,6 @@ package tools
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/keakon/golog/log"
@@ -214,7 +211,6 @@ type jobReaderState struct {
 type JobRegistry struct {
 	mu   sync.RWMutex
 	jobs map[string]*job
-	seq  atomic.Uint64
 
 	// claimed remembers ids whose result was already surfaced *and* whose job
 	// entry has since been evicted (see evictFinishedLocked). While the entry
@@ -274,18 +270,6 @@ func (r *JobRegistry) maybePruneJobLogs(dir string) {
 	pruneJobLogs(dir)
 }
 
-// nextJobID returns an id that stays unique across process restarts and
-// concurrent registries. The previous job-%d counter restarted at 1 and could
-// reuse an id, which would collide with a durable result outbox entry.
-func (r *JobRegistry) nextJobID() string {
-	seq := r.seq.Add(1)
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err == nil {
-		return fmt.Sprintf("job-%d-%s-%d", time.Now().UnixNano(), hex.EncodeToString(suffix[:]), seq)
-	}
-	return fmt.Sprintf("job-%d-%d-%d", os.Getpid(), time.Now().UnixNano(), seq)
-}
-
 // commandWaitDelay bounds how long cmd.Wait keeps draining a command's I/O
 // after the command's own process has exited (see cmd.WaitDelay in
 // RunLocalShellCapture). Jobs do not use it: the job registry owns the command's
@@ -329,12 +313,12 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	if jobSessionDir == "" && req.LogDir != "" {
 		jobSessionDir = filepath.Dir(req.LogDir)
 	}
-	// The id comes from an atomic counter, so the diagnostic log can be opened
-	// outside r.mu as well: file creation is real I/O and the registry lock
-	// must not serialize behind a slow filesystem. A capacity rejection below
-	// merely skips one id and leaves an empty log file for the retention sweep
-	// to reclaim.
-	id := r.nextJobID()
+	// Keep file I/O outside r.mu so a lock wait cannot block job_output or
+	// job_list. A cancelled or rejected start can leave a gap in the sequence.
+	id, err := allocateJobID(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("allocate background job id: %w", err)
+	}
 	var (
 		logWriter *rotatingJobLog
 		logPath   string

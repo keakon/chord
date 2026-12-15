@@ -14,7 +14,7 @@ import (
 )
 
 func TestParseBackgroundResultKeepsElapsedAndQuietOutOfResidual(t *testing.T) {
-	raw := "[Background job job-1 finished]\n\n" +
+	raw := "[Background job 1 finished]\n\n" +
 		"Status: completed (exit code 0)\n" +
 		"Elapsed: 1m35s\n" +
 		"Quiet: 5s\n" +
@@ -41,6 +41,12 @@ func TestParseBackgroundResultKeepsElapsedAndQuietOutOfResidual(t *testing.T) {
 	// never sees it.
 	if strings.Contains(formatted.content, "quiet") {
 		t.Fatalf("formatted card kept the quiet field:\n%s", formatted.content)
+	}
+}
+
+func TestBackgroundResultIDParsesNumericJobID(t *testing.T) {
+	if got := backgroundResultIDFromHeader("[Background job 123 finished]"); got != "123" {
+		t.Fatalf("backgroundResultIDFromHeader() = %q, want 123", got)
 	}
 }
 
@@ -123,13 +129,13 @@ func TestRenderBackgroundResultSanitizesControlSequences(t *testing.T) {
 // lines are the section starts: line 0 and, after section one's body plus the
 // blank join line, the offset of the next section's first line.
 func TestFormatBackgroundResultCardRecordsMultiJobHeadlineLines(t *testing.T) {
-	raw := "[Background job job-1 finished]\n\n" +
+	raw := "[Background job 1 finished]\n\n" +
 		"Status: completed (exit code 0)\n" +
 		"Purpose: first\n\n" +
 		"Relevant output:\n" +
 		"line one\n" +
 		"line two\n" +
-		"[Background job job-2 finished]\n\n" +
+		"[Background job 2 finished]\n\n" +
 		"Status: failed (exit status 7)\n" +
 		"Purpose: second"
 	formatted := formatBackgroundResultCard(raw)
@@ -153,7 +159,7 @@ func TestFormatBackgroundResultCardRecordsMultiJobHeadlineLines(t *testing.T) {
 // of the output.
 func TestBackgroundResultFoldedKeepsOutputCheckmarksOutOfTheHeadlines(t *testing.T) {
 	m := NewModelWithSize(nil, 120, 30)
-	raw := "[Background job job-25 finished]\n\n" +
+	raw := "[Background job 25 finished]\n\n" +
 		"Status: completed (exit code 0)\n" +
 		"Elapsed: 5s\n" +
 		"Purpose: build the bilingual docs\n" +
@@ -176,7 +182,7 @@ func TestBackgroundResultFoldedKeepsOutputCheckmarksOutOfTheHeadlines(t *testing
 	if len(rows) != 1 {
 		t.Fatalf("folded rows = %d (%v), want the job headline alone", len(rows), rows)
 	}
-	if !strings.Contains(rows[0], "✓ ▸ job-25 · build the bilingual docs") {
+	if !strings.Contains(rows[0], "✓ ▸ 25 · build the bilingual docs") {
 		t.Fatalf("folded headline = %q, want the job headline", rows[0])
 	}
 }
@@ -186,7 +192,7 @@ func TestBackgroundResultFoldedKeepsOutputCheckmarksOutOfTheHeadlines(t *testing
 // disclosure marker (the expanded ▾; the folded ▸ belongs to the folded row).
 func TestBackgroundResultExpandedRendersOutputCheckmarksVerbatim(t *testing.T) {
 	m := NewModelWithSize(nil, 120, 30)
-	raw := "[Background job job-25 finished]\n\n" +
+	raw := "[Background job 25 finished]\n\n" +
 		"Status: completed (exit code 0)\n" +
 		"Elapsed: 5s\n" +
 		"Purpose: build the bilingual docs\n\n" +

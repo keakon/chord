@@ -112,13 +112,13 @@ func TestParseJobResultID(t *testing.T) {
 	}{
 		{
 			name:   "background handle",
-			result: "[background job job-64] promoted after the foreground budget",
-			want:   "job-64",
+			result: "[background job 64] promoted after the foreground budget",
+			want:   "64",
 		},
 		{
 			name:   "leading blank lines are skipped",
-			result: "\n  [background job job-2] promoted  \n",
-			want:   "job-2",
+			result: "\n  [background job 2] promoted  \n",
+			want:   "2",
 		},
 		{
 			name:   "empty",
@@ -132,7 +132,7 @@ func TestParseJobResultID(t *testing.T) {
 		},
 		{
 			name:   "handle is not the first line",
-			result: "output line\n[background job job-9] promoted",
+			result: "output line\n[background job 9] promoted",
 			want:   "",
 		},
 		{
@@ -142,12 +142,12 @@ func TestParseJobResultID(t *testing.T) {
 		},
 		{
 			name:   "multi-word id",
-			result: "[background job job-64 extra] promoted",
+			result: "[background job 64 extra] promoted",
 			want:   "",
 		},
 		{
 			name:   "missing closing bracket",
-			result: "[background job job-64",
+			result: "[background job 64",
 			want:   "",
 		},
 	}
@@ -188,10 +188,13 @@ func TestJobListSummaryLine(t *testing.T) {
 	tests := []struct{ name, result, want string }{
 		{"empty", "", "No jobs"},
 		{"sentinel", "no background jobs", "No jobs"},
-		{"single", "job-1  running  5s  build", "1 job"},
-		{"three", "job-1  running  5s  build\njob-2  done  1s  test\njob-12  done  2s  lint", "3 jobs"},
-		{"label continuation ignored", "job-1  running  5s  line one\nline two\nline three", "1 job"},
-		{"guidance line ignored", "job-1  running  5s  build\n\nResult truncated to fit; full output saved to artifact", "1 job"},
+		{"legacy id", "job-1  running  5s  build", "1 job"},
+		{"full legacy id", "job-1797357669600254000-732f2426263d39e2-35  running  2m58s  quiet 2m56s  build", "1 job"},
+		{"single", "35  running  5s  build", "1 job"},
+		{"three", "35  running  5s  no output 1s  build\n36  completed  1s  no output 0s  test\n42  completed  2s  no output 1s  lint", "3 jobs"},
+		{"label continuation ignored", "35  running  5s  line one\nline two\nline three", "1 job"},
+		{"label continuation with double spaces ignored", "35  running  5s  no output 1s  line one\necho  second", "1 job"},
+		{"guidance line ignored", "35  running  5s  build\n\nResult truncated to fit; full output saved to artifact", "1 job"},
 		{"non-job rows ignored", "a\nb\nc", "No jobs"},
 	}
 	for _, tt := range tests {
@@ -232,7 +235,7 @@ func TestJobOutputSummaryLine(t *testing.T) {
 // the reader with a bare tool name.
 func TestCollapsedJobListCardCountsItsJobs(t *testing.T) {
 	ApplyTheme(uitheme.Default())
-	const three = "job-1  running  5s  build\njob-2  completed  3s  test\njob-3  completed  1s  lint"
+	const three = "35  running  5s  build\n36  completed  3s  test\n42  completed  1s  lint"
 	tests := []struct {
 		name     string
 		result   string
@@ -240,7 +243,7 @@ func TestCollapsedJobListCardCountsItsJobs(t *testing.T) {
 		want     string
 	}{
 		{name: "three jobs collapsed", result: three, want: "✓ ▸ job_list · 3 jobs"},
-		{name: "one job collapsed", result: "job-1  running  5s  build", want: "✓ ▸ job_list · 1 job"},
+		{name: "one job collapsed", result: "35  running  5s  build", want: "✓ ▸ job_list · 1 job"},
 		{name: "no jobs collapsed", result: "no background jobs", want: "✓ ▸ job_list · No jobs"},
 		{name: "three jobs expanded", result: three, expanded: true, want: "✓ ▾ job_list · 3 jobs"},
 	}
@@ -427,18 +430,18 @@ func TestCollapsedShellCardNamesItsJobID(t *testing.T) {
 		ToolName:               tools.NameShell,
 		Collapsed:              true,
 		Content:                `{"command":".venv/bin/python -u step1_local_run.py","description":"batch run"}`,
-		ResultContent:          "[background job job-64] promoted after the foreground budget",
+		ResultContent:          "[background job 64] promoted after the foreground budget",
 		ResultDone:             true,
 		ResultStatus:           message.ToolStatusSuccess,
 		ToolCallDetailExpanded: false,
 	}
 	plain := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
-	if !strings.Contains(plain, "batch run · job-64") {
+	if !strings.Contains(plain, "batch run · 64") {
 		t.Fatalf("collapsed shell card should name its job id on the header; got:\n%s", plain)
 	}
 	// The handle is an argument-level fact on the header line, not a body row
 	// that re-labels itself as a status.
-	if strings.Contains(plain, "Status") || strings.Contains(plain, "↳ job-64") {
+	if strings.Contains(plain, "Status") || strings.Contains(plain, "↳ 64") {
 		t.Fatalf("collapsed shell card should keep the bare job handle on its header; got:\n%s", plain)
 	}
 	// The rest of the result body stays behind the disclosure toggle.
@@ -506,13 +509,13 @@ func TestExpandedShellCardShowsFullResultBody(t *testing.T) {
 		ToolName:               tools.NameShell,
 		Collapsed:              false,
 		Content:                `{"command":".venv/bin/python -u step1_local_run.py","description":"batch run"}`,
-		ResultContent:          "[background job job-64] promoted after the foreground budget",
+		ResultContent:          "[background job 64] promoted after the foreground budget",
 		ResultDone:             true,
 		ResultStatus:           message.ToolStatusSuccess,
 		ToolCallDetailExpanded: true,
 	}
 	plain := terminaltext.StripANSI(strings.Join(block.Render(100, ""), "\n"))
-	for _, want := range []string{"Command", "step1_local_run.py", "Output", "[background job job-64]", "Exit: 0"} {
+	for _, want := range []string{"Command", "step1_local_run.py", "Output", "[background job 64]", "Exit: 0"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expanded shell card missing %q; got:\n%s", want, plain)
 		}

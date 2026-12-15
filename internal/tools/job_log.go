@@ -48,12 +48,8 @@ func openRotatingJobLog(sessionDir, path string) (*rotatingJobLog, error) {
 	return &rotatingJobLog{sessionDir: sessionDir, path: path, file: f}, nil
 }
 
-// jobLogFilePath returns the log path for a job. The id sequence restarts
-// whenever a new JobRegistry replaces the old one (a process restart resuming
-// the same session, or a test reset), so the first candidate must not clobber
-// the log a previous run left in the same session directory — the file is
-// opened with O_TRUNC and the rotation backup is removed on rotate. Probing
-// for a free suffix keeps every run's diagnostics distinct; a session
+// jobLogFilePath probes for a free suffix so a previous log is not truncated
+// if the persistent ID counter is restored from an older backup. A session
 // directory is owned by one live Chord process, so no other writer races the
 // probe.
 func jobLogFilePath(dir, id string) string {
