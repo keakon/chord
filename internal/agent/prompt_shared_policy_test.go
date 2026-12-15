@@ -115,9 +115,8 @@ func TestSharedReasoningDisciplinePrompt_ContentAndBoundary(t *testing.T) {
 	}
 }
 
-// The guidelines audience only changes who receives surfaced decisions and
-// necessary questions: main talks to the user, sub reaches the owner agent
-// through its coordination tools.
+// Main agents ask users directly; SubAgents defer blocking choices to the
+// capability-specific authorization route.
 func TestCodingGuidelinesPrompt_RoutesDecisionsByAudience(t *testing.T) {
 	main := sharedCodingGuidelinesPrompt
 	sub := subAgentCodingGuidelinesPrompt
@@ -130,8 +129,8 @@ func TestCodingGuidelinesPrompt_RoutesDecisionsByAudience(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"surface the open product decisions to the owner agent (through the coordination tools available in this role)",
-		"Ask before implementing only when missing information is genuinely blocking, the owner agent or user must choose between materially different outcomes",
+		"surface unresolved product choices before implementing",
+		"Do not implement a blocking product choice until it is resolved through the route in the Authorization & Decisions section",
 	} {
 		if !strings.Contains(sub, want) {
 			t.Fatalf("sub guidelines missing owner-agent routing %q in %q", want, sub)

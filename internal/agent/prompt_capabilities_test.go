@@ -802,7 +802,7 @@ shell: allow
 	s.setRuleset(ruleset)
 
 	got := s.buildSystemPrompt()
-	for _, want := range []string{subAgentIdentityPrompt, sharedAgentValuesPrompt, "## Guidelines", "## Reasoning Discipline", "## SubAgent Coordination", "## SubAgent Task Closure", "## Custom SubAgent Role", "## Tool Selection", "Prefer the smallest safe number of tool calls. If one tool call can complete the task clearly and safely, do not split it into multiple steps.", "Use `read` for file contents when the target path is already known or has been verified.", "surface the open product decisions to the owner agent (through the coordination tools available in this role)"} {
+	for _, want := range []string{subAgentIdentityPrompt, sharedAgentValuesPrompt, "## Guidelines", "## Reasoning Discipline", "## SubAgent Coordination", "## SubAgent Task Closure", "## Custom SubAgent Role", "## Tool Selection", "Prefer the smallest safe number of tool calls. If one tool call can complete the task clearly and safely, do not split it into multiple steps.", "Use `read` for file contents when the target path is already known or has been verified.", "surface unresolved product choices before implementing", "Do not implement a blocking product choice until it is resolved through the route in the Authorization & Decisions section"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("buildSystemPrompt() missing %q in %q", want, got)
 		}
@@ -817,10 +817,11 @@ shell: allow
 		"`notify` is unavailable in this role; do not assume you can send non-blocking progress updates to the owner agent",
 		"`escalate` and `notify` are unavailable in this role and plain assistant text does not reach the owner agent; if you cannot proceed independently, close the task with `complete` and set `blocked_reason`",
 		"Call `complete` when the task is done",
+		"include only non-blocking caveats or unverified checks in `remaining_limitations`",
+		"Report true blockers through the coordination channels above when available, or set `blocked_reason`",
 		"Focus on finishing the assigned task or reaching a real blocker; do not stop at a partial summary when in-scope work still remains",
 		"continue instead of presenting routine next steps as optional follow-up for the owner agent",
-		"Deliver the final task report through `complete`: the key result and verification status in `summary`, the changed files in `files_changed`",
-		"progress and blockers go through the coordination channels above",
+		"If blocked, use the control path named in the SubAgent Coordination section rather than implying the task is complete",
 		"do not compose the report a second time there",
 	} {
 		if !strings.Contains(got, want) {
@@ -923,8 +924,8 @@ edit:
 	if strings.Contains(mainBlock, "## Authorization & Decisions") {
 		t.Fatalf("main capability block should leave authorization to the confirmation section: %q", mainBlock)
 	}
-	if !strings.Contains(subBlock, "Use `question` only for product choices the end user must make; owner-agent decisions — permissions, scope, or next steps — cannot be sent through coordination tools in this role; close the task with `complete` and set `blocked_reason` instead") {
-		t.Fatalf("sub capability block missing Question guidance without control tools: %q", subBlock)
+	if !strings.Contains(subBlock, "Use `question` only when the user must choose between materially different product outcomes. For owner-agent decisions, use the route in your SubAgent Coordination section") {
+		t.Fatalf("sub capability block missing Question routing guidance: %q", subBlock)
 	}
 	if !strings.Contains(subBlock, "close the task with `complete` and set `blocked_reason`") || !strings.Contains(subBlock, "`escalate` and `notify` are unavailable in this role") {
 		t.Fatalf("sub capability block should route blockers through complete when control tools are missing, got %q", subBlock)
@@ -943,7 +944,7 @@ notify: allow
 	visible := s.visibleToolNames()
 	subBlock = s.capabilityPromptBlock(visible)
 	_, authBlock, _ := strings.Cut(subBlock, "## Authorization & Decisions")
-	if strings.TrimSpace(authBlock) != executionAuthorizationLine {
+	if strings.TrimSpace(authBlock) != executionAuthorizationLine+"\n- Do not ask the user directly in this role. For owner-agent decisions, use the route in your SubAgent Coordination section." {
 		t.Fatalf("without question the authorization block must leave decision routing to the coordination section, got %q", authBlock)
 	}
 	if coordination := subAgentCoordinationPromptText(visible); !strings.Contains(coordination, "use `notify` to surface blockers or owner-agent decisions") {
@@ -966,7 +967,7 @@ escalate: allow
 	visible = s.visibleToolNames()
 	_, authBlock, _ = strings.Cut(s.capabilityPromptBlock(visible), "## Authorization & Decisions")
 	authBlock, _, _ = strings.Cut(authBlock, "\n## ")
-	if strings.Contains(authBlock, "`escalate`") || !strings.Contains(authBlock, "go through the coordination tools named in your SubAgent Coordination section") {
+	if strings.Contains(authBlock, "`escalate`") || !strings.Contains(authBlock, "For owner-agent decisions, use the route in your SubAgent Coordination section.") {
 		t.Fatalf("authorization block must defer escalate routing to the coordination section, got %q", authBlock)
 	}
 	if coordination := subAgentCoordinationPromptText(visible); !strings.Contains(coordination, "`escalate`") {
@@ -975,39 +976,23 @@ escalate: allow
 }
 
 func TestSubAgentAuthorizationDecisionsRoutesQuestionByControlToolVisibility(t *testing.T) {
-	const coordinationRoute = "owner-agent decisions — permissions, scope, or next steps — go through the coordination tools named in your SubAgent Coordination section instead"
-	const completeRoute = "owner-agent decisions — permissions, scope, or next steps — cannot be sent through coordination tools in this role; close the task with `complete` and set `blocked_reason` instead"
-	tests := []struct {
-		name    string
+	const questionRoute = "Use `question` only when the user must choose between materially different product outcomes. For owner-agent decisions, use the route in your SubAgent Coordination section."
+	const noQuestionRoute = "Do not ask the user directly in this role. For owner-agent decisions, use the route in your SubAgent Coordination section."
+	for _, tt := range []struct {
 		visible map[string]struct{}
 		want    string
 	}{
-		{
-			name:    "question only",
-			visible: map[string]struct{}{tools.NameQuestion: {}},
-			want:    completeRoute,
-		},
-		{
-			name:    "question and notify",
-			visible: map[string]struct{}{tools.NameQuestion: {}, tools.NameNotify: {}},
-			want:    coordinationRoute,
-		},
-		{
-			name:    "question and escalate",
-			visible: map[string]struct{}{tools.NameQuestion: {}, tools.NameEscalate: {}},
-			want:    coordinationRoute,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := authorizationAndDecisionsPromptBlock(tt.visible, capabilityPromptAudienceSub)
-			if !strings.Contains(got, tt.want) {
-				t.Fatalf("authorization block missing route %q in %q", tt.want, got)
-			}
-		})
+		{visible: map[string]struct{}{tools.NameQuestion: {}}, want: questionRoute},
+		{visible: map[string]struct{}{tools.NameQuestion: {}, tools.NameNotify: {}}, want: questionRoute},
+		{visible: map[string]struct{}{tools.NameQuestion: {}, tools.NameEscalate: {}}, want: questionRoute},
+		{visible: map[string]struct{}{tools.NameNotify: {}}, want: noQuestionRoute},
+	} {
+		if got := authorizationAndDecisionsPromptBlock(tt.visible, capabilityPromptAudienceSub); !strings.Contains(got, tt.want) {
+			t.Fatalf("authorization block missing routing guidance %q in %q", tt.want, got)
+		}
 	}
 	withoutQuestion := authorizationAndDecisionsPromptBlock(map[string]struct{}{tools.NameNotify: {}}, capabilityPromptAudienceSub)
-	if strings.TrimSpace(withoutQuestion) != "## Authorization & Decisions\n"+executionAuthorizationLine {
+	if strings.TrimSpace(withoutQuestion) != "## Authorization & Decisions\n"+executionAuthorizationLine+"\n- "+noQuestionRoute {
 		t.Fatalf("without question the authorization block must leave decision routing to the coordination section, got %q", withoutQuestion)
 	}
 	if got := authorizationAndDecisionsPromptBlock(map[string]struct{}{tools.NameQuestion: {}}, capabilityPromptAudienceMain); got != "" {

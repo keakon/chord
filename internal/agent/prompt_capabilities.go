@@ -257,9 +257,8 @@ const executionAuthorizationLine = "- Execution authorization is decided by the 
 // execution authorization and when to ask the user directly. The main agent's
 // equivalent lives in its user-confirmation section, which already owns the
 // question-versus-text choice, so no separate block is rendered for it.
-// Routing blockers and owner-agent decisions through escalate, notify, or
-// assistant text is owned by the SubAgent Coordination section; this block
-// only adds the question-versus-owner choice when question is visible.
+// Routing blockers and owner-agent decisions are owned by the SubAgent
+// Coordination section; this block defines when question may be used.
 // Conservative handling of destructive actions and verification reporting
 // live in the shared Guidelines section, not here.
 func authorizationAndDecisionsPromptBlock(visible map[string]struct{}, audience capabilityPromptAudience) string {
@@ -268,17 +267,9 @@ func authorizationAndDecisionsPromptBlock(visible map[string]struct{}, audience 
 	}
 	lines := []string{executionAuthorizationLine}
 	if hasVisibleTool(visible, tools.NameQuestion) {
-		// The audience split: question reaches the end user directly, while the
-		// coordination tools reach the owner agent. Saying which decisions
-		// belong to whom keeps permission/scope/next-step requests from being
-		// pushed onto the end user and product tradeoffs from being surfaced
-		// through escalate or notify. With neither control tool registered,
-		// complete(blocked_reason) is the only route that closes the task.
-		route := "go through the coordination tools named in your SubAgent Coordination section instead"
-		if !hasVisibleTool(visible, tools.NameNotify) && !hasVisibleTool(visible, tools.NameEscalate) {
-			route = "cannot be sent through coordination tools in this role; close the task with " + toolPromptName(tools.NameComplete) + " and set `blocked_reason` instead"
-		}
-		lines = append(lines, "- Use "+toolPromptName(tools.NameQuestion)+" only for product choices the end user must make; owner-agent decisions — permissions, scope, or next steps — "+route+".")
+		lines = append(lines, "- Use "+toolPromptName(tools.NameQuestion)+" only when the user must choose between materially different product outcomes. For owner-agent decisions, use the route in your SubAgent Coordination section.")
+	} else {
+		lines = append(lines, "- Do not ask the user directly in this role. For owner-agent decisions, use the route in your SubAgent Coordination section.")
 	}
 	return "## Authorization & Decisions\n" + strings.Join(lines, "\n")
 }

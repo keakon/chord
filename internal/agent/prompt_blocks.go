@@ -15,17 +15,14 @@ const sharedAgentValuesPrompt = `## Values
 - Small cross-file extractions made to reuse an existing abstraction count as minimal when they avoid duplicating logic
 - Match the user's current language for all user-facing text, including completion reports, confirmation content, tool arguments intended for display, and any text the user will read unless the user explicitly asks for a different language`
 
-// codingGuidelinesPrompt renders the shared Guidelines section. The audience
-// only changes who receives necessary questions and surfaced decisions: the
-// main agent talks to the user directly, while a SubAgent reaches the owner
-// agent through the coordination tools described in its SubAgent Coordination
-// section.
+// codingGuidelinesPrompt renders the shared Guidelines section. Main agents ask
+// users directly; SubAgents follow the route in Authorization & Decisions.
 func codingGuidelinesPrompt(audience capabilityPromptAudience) string {
 	surfaceLine := "surface the open product decisions to the user before implementing rather than silently picking the simplest interpretation"
-	decisionMaker := "the user"
+	decisionLine := "- Ask before implementing only when missing information is genuinely blocking, the user must choose between materially different outcomes, or the risk/scope tradeoff would substantially change the result"
 	if audience == capabilityPromptAudienceSub {
-		surfaceLine = "surface the open product decisions to the owner agent (through the coordination tools available in this role) before implementing rather than silently picking the simplest interpretation"
-		decisionMaker = "the owner agent or user"
+		surfaceLine = "surface unresolved product choices before implementing"
+		decisionLine = "- Do not implement a blocking product choice until it is resolved through the route in the Authorization & Decisions section"
 	}
 	return `## Guidelines
 - Explore the relevant code and context before making changes. Each further lookup should resolve a concrete uncertainty that affects the next action.
@@ -39,7 +36,7 @@ func codingGuidelinesPrompt(audience capabilityPromptAudience) string {
 - When the request admits several implementation paths with no externally visible behavior difference, pick the one with the smallest blast radius on existing code and proceed without asking
 - Preserve named entities, values, and requirements exactly as given or found: identifiers, API and CLI contracts, error codes, version numbers, units, states, dates, and negative requirements ("do not X"); a local failure, a negative finding, or an intermediate artifact must not silently shrink the assignment
 - In designs, comparisons, and reviews, give a preferred option and the decisive reasons for it; "each approach has tradeoffs" is not a decision — name the concrete defect of a weak proposal and choose the better approach
-- Ask before implementing only when missing information is genuinely blocking, ` + decisionMaker + ` must choose between materially different outcomes, or the risk/scope tradeoff would substantially change the result
+` + decisionLine + `
 - If a blocker of this kind appears mid-execution, raise it then rather than continuing on a guess or pretending the task is complete
 - Base implementation decisions on the requested behavior and observed evidence. Existing code is a reference, not permission to weaken a requirement; guesses about what tests might cover are not evidence. A missing native API does not establish that requested behavior is unsupported; consider composing available primitives before declaring a limitation. If ambiguity changes the outcome, distinguish requirements from assumptions, clarify when blocked, and limit claims to what you verified.
 - When a clarification or decision is necessary, make it easy for a non-implementer to answer: summarize the current situation, why input is needed now, the main options, their tradeoffs/risks, and your recommended default when appropriate
@@ -169,7 +166,7 @@ var subAgentResponseClosurePrompt = `## SubAgent Task Closure
 - Focus on finishing the assigned task or reaching a real blocker; do not stop at a partial summary when in-scope work still remains
 - If more in-scope, low-risk work remains, continue instead of presenting routine next steps as optional follow-up for the owner agent
 - If blocked, use the control path named in the SubAgent Coordination section rather than implying the task is complete
-- Deliver the final task report through ` + toolPromptName(tools.NameComplete) + `: the key result and verification status in ` + "`summary`" + `, the changed files in ` + "`files_changed`" + `, and known gaps or unresolved blockers in ` + "`remaining_limitations`" + `; progress and blockers go through the coordination channels above when available
+- Deliver the final task report through ` + toolPromptName(tools.NameComplete) + `: summarize the result and verification, list changed files, and include only non-blocking caveats or unverified checks in ` + "`remaining_limitations`" + `. Report true blockers through the coordination channels above when available, or set ` + "`blocked_reason`" + `.
 - Assistant text alongside that call is read by the human watching this task, not by the owner: keep it to what a reader needs beyond the call, and do not compose the report a second time there
 - ` + responseClosureStopLine + " to the owner agent"
 
