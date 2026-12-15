@@ -37,6 +37,15 @@ type DirectoryInstructionFact struct {
 type DirectoryInstructions struct {
 	Facts []DirectoryInstructionFact `json:"facts"`
 }
+
+// Clone returns an ownership-isolated copy of the directory instructions.
+func (d *DirectoryInstructions) Clone() *DirectoryInstructions {
+	if d == nil {
+		return nil
+	}
+	return &DirectoryInstructions{Facts: append([]DirectoryInstructionFact(nil), d.Facts...)}
+}
+
 type DirectoryInstructionRef struct{ CheckoutRoot, Scope, SourcePath, BodyHash string }
 
 func DirectoryInstructionBodyHash(body string) string {

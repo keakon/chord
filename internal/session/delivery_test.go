@@ -15,10 +15,7 @@ import (
 func TestDeliveryExportImportPreservesMissingArtifact(t *testing.T) {
 	file := message.DeliveredFile{ID: "delivery", Source: message.DeliverySource{SessionID: "source", TaskID: "task"}, Locator: message.FileLocator{Kind: message.FileLocatorArtifact, Artifact: &message.ArtifactFileLocator{RelPath: "artifacts/report.txt"}}, SHA256: "a", DisplayName: "report.txt"}
 	msgs := []message.Message{{Role: message.RoleUser, Content: "summary", IsCompactionSummary: true, CompactionDeliveredFiles: []message.DeliveredFile{file}}, {Role: message.RoleAssistant, Content: "[report](report.txt)", FileLinkBaseDir: t.TempDir()}, {Role: message.RoleTool, ToolCallID: "call", DeliveredFiles: []message.DeliveredFile{file}}}
-	exported, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exported := Export(msgs, nil, nil)
 	path := filepath.Join(t.TempDir(), "session.json")
 	if err := ExportToFile(exported, path); err != nil {
 		t.Fatal(err)

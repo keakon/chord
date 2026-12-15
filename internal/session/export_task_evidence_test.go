@@ -14,12 +14,9 @@ func TestExportTaskEvidenceRoundTripAndIsolation(t *testing.T) {
 		ChangedPaths:              []string{"observed.go"},
 		FileAttributionIncomplete: true,
 	}
-	exported, err := Export([]message.Message{{
+	exported := Export([]message.Message{{
 		Role: message.RoleUser, IsCompactionSummary: true, CompactionTaskEvidence: original,
 	}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	data, err := json.Marshal(exported)
 	if err != nil {
 		t.Fatal(err)
@@ -37,10 +34,7 @@ func TestExportTaskEvidenceRoundTripAndIsolation(t *testing.T) {
 		t.Fatal("shared task evidence slice on export/import")
 	}
 
-	plain, err := Export([]message.Message{{Role: message.RoleUser, Content: "sample"}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plain := Export([]message.Message{{Role: message.RoleUser, Content: "sample"}}, nil, nil)
 	if plain.Messages[0].CompactionTaskEvidence != nil {
 		t.Fatalf("absent task evidence invented: %#v", plain.Messages[0].CompactionTaskEvidence)
 	}

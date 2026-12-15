@@ -75,12 +75,9 @@ func newSessionsProjectCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			exported, err := chordsession.Export(msgs, nil, map[string]string{
+			exported := chordsession.Export(msgs, nil, map[string]string{
 				chordsession.MetadataKeySessionID: sid,
 			})
-			if err != nil {
-				return err
-			}
 			limits := chordsession.DefaultProjectionLimits()
 			if maxBytes > 0 {
 				limits.MaxTotalBytes = maxBytes

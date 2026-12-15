@@ -20,10 +20,7 @@ func projectionFixtureMetadata() map[string]string {
 
 func mustExportForProjection(t *testing.T, msgs []message.Message) *ExportedSession {
 	t.Helper()
-	exported, err := Export(msgs, nil, projectionFixtureMetadata())
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
+	exported := Export(msgs, nil, projectionFixtureMetadata())
 	return exported
 }
 
@@ -572,10 +569,7 @@ func TestExportNewFieldsRoundTrip(t *testing.T) {
 		FileAttributionIncomplete: true,
 		ToolChangedPaths:          []string{"sample.go"},
 	}}
-	exported, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
+	exported := Export(msgs, nil, nil)
 	if exported.Messages[0].Kind != "custom-kind" {
 		t.Fatalf("kind not exported: %#v", exported.Messages[0])
 	}
@@ -622,15 +616,12 @@ func TestProjectReadsV1FixtureWithoutNewFields(t *testing.T) {
 }
 
 func TestLegacyReaderIgnoresNewExportFields(t *testing.T) {
-	exported, err := Export([]message.Message{{
+	exported := Export([]message.Message{{
 		Role:      message.RoleTool,
 		Content:   "edited",
 		Kind:      "custom-kind",
 		FileState: &message.ToolFileState{Changes: []message.ToolFileChange{{Path: "sample.go"}}},
 	}}, nil, nil)
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
 	data, err := json.Marshal(exported.Messages[0])
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

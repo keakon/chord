@@ -9,10 +9,7 @@ import (
 )
 
 func TestExportOmitsInputDeliveryIdentity(t *testing.T) {
-	exported, err := Export([]message.Message{{Role: message.RoleUser, Content: "sample", InputID: "input-1", InputRequestID: "request-1"}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exported := Export([]message.Message{{Role: message.RoleUser, Content: "sample", InputID: "input-1", InputRequestID: "request-1"}}, nil, nil)
 	data, err := json.Marshal(exported)
 	if err != nil {
 		t.Fatal(err)

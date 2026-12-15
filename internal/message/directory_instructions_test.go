@@ -39,6 +39,22 @@ func TestRenderDirectoryInstructionFactsAbsentContentsStayEmpty(t *testing.T) {
 	}
 }
 
+func TestDirectoryInstructionsCloneIsNilSafeAndIsolated(t *testing.T) {
+	var absent *DirectoryInstructions
+	if absent.Clone() != nil {
+		t.Fatal("nil clone invented instructions")
+	}
+	original := &DirectoryInstructions{Facts: []DirectoryInstructionFact{{Scope: ".", Body: "original"}}}
+	cloned := original.Clone()
+	if cloned.Facts[0] != original.Facts[0] {
+		t.Fatal("clone changed facts")
+	}
+	cloned.Facts[0].Body = "changed"
+	if original.Facts[0].Body != "original" {
+		t.Fatal("clone aliases fact storage")
+	}
+}
+
 func TestDirectoryInstructionFactsAreTypedAndIsolated(t *testing.T) {
 	f := DirectoryInstructionFact{CheckoutRoot: "/repo", Scope: "pkg", SourcePath: "/repo/pkg/AGENTS.md", Operation: DirectoryInstructionUpsert, Body: "Use scoped conventions."}
 	f.BodyHash = DirectoryInstructionBodyHash(f.Body)

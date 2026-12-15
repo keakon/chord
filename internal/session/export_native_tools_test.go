@@ -21,10 +21,7 @@ func exportNativeReceipt() *message.NativeToolHistory {
 
 func TestExportNativeReceiptRoundTripAndIsolation(t *testing.T) {
 	original := exportNativeReceipt()
-	exported, err := Export([]message.Message{{Role: message.RoleAssistant, NativeTools: original}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exported := Export([]message.Message{{Role: message.RoleAssistant, NativeTools: original}}, nil, nil)
 	data, err := json.Marshal(exported)
 	if err != nil {
 		t.Fatal(err)
@@ -55,10 +52,7 @@ func TestMarkdownExportIncludesNativeEvidence(t *testing.T) {
 		native := exportNativeReceipt()
 		native.OutcomeUnknown = unknown
 		native.Calls = append(native.Calls, message.HostedCall{ID: "search-2", Error: "search limit reached"}, message.HostedCall{ID: "search-3", Input: json.RawMessage(`{"query":"pending"}`)})
-		exported, err := Export([]message.Message{{Role: message.RoleAssistant, Content: "Sample fact", NativeTools: native}}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		exported := Export([]message.Message{{Role: message.RoleAssistant, Content: "Sample fact", NativeTools: native}}, nil, nil)
 		markdown := ExportToMarkdown(exported)
 		for _, want := range []string{"sample", "https://example.invalid/a", "Sample", "search limit reached"} {
 			if !strings.Contains(markdown, want) {

@@ -13,9 +13,7 @@ func (m Message) Clone() Message {
 	cloned := m
 	cloned.DeliveredFiles = CloneDeliveredFiles(m.DeliveredFiles)
 	cloned.CompactionDeliveredFiles = CloneDeliveredFiles(m.CompactionDeliveredFiles)
-	if m.DirectoryInstructions != nil {
-		cloned.DirectoryInstructions = &DirectoryInstructions{Facts: append([]DirectoryInstructionFact(nil), m.DirectoryInstructions.Facts...)}
-	}
+	cloned.DirectoryInstructions = m.DirectoryInstructions.Clone()
 	cloned.DirectoryInstructionRefs = append([]DirectoryInstructionRef(nil), m.DirectoryInstructionRefs...)
 	cloned.SkillActivation = m.SkillActivation.Clone()
 	cloned.SkillDiscovery = m.SkillDiscovery.Clone()

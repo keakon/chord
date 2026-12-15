@@ -75,15 +75,9 @@ func (a *MainAgent) handleExportCommand(content string, busy bool) {
 		session.MetadataKeyInstanceID:  a.instanceID,
 	}
 
-	exported, err := session.Export(messages, stats, metadata)
-	if err != nil {
-		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("export failed: %w", err)})
-		if !busy {
-			a.setIdleAndDrainPending()
-		}
-		return
-	}
+	exported := session.Export(messages, stats, metadata)
 
+	var err error
 	if useJSON {
 		err = session.ExportToFile(exported, pathArg)
 	} else {

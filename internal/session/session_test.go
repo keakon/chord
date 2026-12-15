@@ -89,10 +89,7 @@ func TestExportCreatesValidSession(t *testing.T) {
 	stats := sampleStats()
 	meta := sampleMetadata()
 
-	session, err := Export(msgs, stats, meta)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, stats, meta)
 
 	if session.Version != CurrentVersion {
 		t.Errorf("Version = %q, want %q", session.Version, CurrentVersion)
@@ -115,10 +112,7 @@ func TestExportCreatesValidSession(t *testing.T) {
 }
 
 func TestExportWithNilMessages(t *testing.T) {
-	session, err := Export(nil, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(nil, nil, nil)
 	if session.Messages == nil {
 		t.Error("Messages should be non-nil empty slice")
 	}
@@ -129,10 +123,7 @@ func TestExportWithNilMessages(t *testing.T) {
 
 func TestExportPreservesToolCalls(t *testing.T) {
 	msgs := sampleMessages()
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	// The second message (assistant) has a tool call.
 	assistantMsg := session.Messages[1]
@@ -159,10 +150,7 @@ func TestExportPreservesCompactionFileRevisions(t *testing.T) {
 		CompactionFileRevisions:  map[string]string{"key.go": "abc123"},
 		CompactionRequestSources: map[string]string{"original_request": "source-1"},
 	}}
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 	restored := session.ToMessages()
 	if len(restored) != 1 || !restored[0].IsCompactionSummary || restored[0].CompactionFileRevisions["key.go"] != "abc123" || restored[0].CompactionRequestSources["original_request"] != "source-1" {
 		t.Fatalf("restored checkpoint = %#v", restored)
@@ -195,10 +183,7 @@ func TestExportFileRoundTrip(t *testing.T) {
 	meta := sampleMetadata()
 
 	// Export.
-	session, err := Export(msgs, stats, meta)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, stats, meta)
 
 	// Write to temp file.
 	tmpDir := t.TempDir()
@@ -305,10 +290,7 @@ func TestToMessagesPreservesAudit(t *testing.T) {
 func TestRoundTripToMessages(t *testing.T) {
 	msgs := sampleMessages()
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	// Convert back to internal messages.
 	restored := session.ToMessages()
@@ -369,10 +351,7 @@ func TestRoundTripPreservesProviderReasoningState(t *testing.T) {
 		Provenance:       &message.MessageProvenance{Source: "chord", ProviderID: "provider", ModelID: "model", WireFamily: "gemini"},
 	}
 
-	session, err := Export([]message.Message{original}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := Export([]message.Message{original}, nil, nil)
 	restored := session.ToMessages()
 	if len(restored) != 1 {
 		t.Fatalf("len(restored) = %d, want 1", len(restored))
@@ -399,10 +378,7 @@ func TestExportImagePartsNotIncludedInExportedMessages(t *testing.T) {
 		},
 	}}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 	if len(session.Messages) != 1 {
 		t.Fatalf("len(Messages) = %d, want 1", len(session.Messages))
 	}
@@ -463,10 +439,7 @@ func TestToMessagesEmptyMessages(t *testing.T) {
 }
 
 func TestRoundTripEmptySession(t *testing.T) {
-	session, err := Export([]message.Message{}, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export([]message.Message{}, nil, nil)
 
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "empty.json")
@@ -494,10 +467,7 @@ func TestRoundTripEmptySession(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestExportToMarkdownHeader(t *testing.T) {
-	session, err := Export(sampleMessages(), sampleStats(), sampleMetadata())
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), sampleStats(), sampleMetadata())
 
 	md := ExportToMarkdown(session)
 
@@ -521,10 +491,7 @@ func TestExportToMarkdownSessionIDPrefersSessionIDKey(t *testing.T) {
 		"session_id":  "1730000000000",
 		"instance_id": "main-1",
 	}
-	session, err := Export(sampleMessages(), nil, meta)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), nil, meta)
 	md := ExportToMarkdown(session)
 	if !strings.Contains(md, "Session ID: 1730000000000") {
 		t.Errorf("want Session ID from session_id metadata, got:\n%s", md)
@@ -536,10 +503,7 @@ func TestExportToMarkdownSessionIDPrefersSessionIDKey(t *testing.T) {
 
 func TestExportToMarkdownSessionIDFallsBackToInstanceID(t *testing.T) {
 	meta := map[string]string{"instance_id": "main-1"}
-	session, err := Export(sampleMessages(), nil, meta)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), nil, meta)
 	md := ExportToMarkdown(session)
 	if !strings.Contains(md, "Session ID: main-1") {
 		t.Errorf("want Session ID fallback from instance_id, got:\n%s", md)
@@ -547,10 +511,7 @@ func TestExportToMarkdownSessionIDFallsBackToInstanceID(t *testing.T) {
 }
 
 func TestExportToMarkdownUserMessage(t *testing.T) {
-	session, err := Export(sampleMessages(), nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -584,10 +545,7 @@ func TestExportToMarkdownConvertsPersistedLocalShell(t *testing.T) {
 }
 
 func TestExportToMarkdownAssistantMessage(t *testing.T) {
-	session, err := Export(sampleMessages(), nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -600,10 +558,7 @@ func TestExportToMarkdownAssistantMessage(t *testing.T) {
 }
 
 func TestExportToMarkdownToolCall(t *testing.T) {
-	session, err := Export(sampleMessages(), nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -635,10 +590,7 @@ func TestExportToMarkdownToolCallKeepsIgnoredArgs(t *testing.T) {
 			}},
 		}},
 	}
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 	argumentsAt := strings.Index(md, "## Arguments")
@@ -653,10 +605,7 @@ func TestExportToMarkdownToolCallKeepsIgnoredArgs(t *testing.T) {
 }
 
 func TestExportToMarkdownToolResult(t *testing.T) {
-	session, err := Export(sampleMessages(), nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -675,10 +624,7 @@ func TestExportToMarkdownToolRecoveryState(t *testing.T) {
 		{Role: "tool", ToolCallID: "call-1", Content: "session restored after the tool started", ToolStatus: "error", ToolRecoveryState: message.ToolRecoveryStateOutcomeUnknown},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 	if !strings.Contains(md, "side effects may be partially or fully applied") {
@@ -686,10 +632,7 @@ func TestExportToMarkdownToolRecoveryState(t *testing.T) {
 	}
 
 	msgs[2].ToolRecoveryState = message.ToolRecoveryStateNotStarted
-	session, err = Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session = Export(msgs, nil, nil)
 	md = ExportToMarkdown(session)
 	if !strings.Contains(md, "no result was produced") {
 		t.Error("not_started note missing from markdown export")
@@ -703,10 +646,7 @@ func TestExportFileRoundTripPreservesToolRecoveryState(t *testing.T) {
 		{Role: "tool", ToolCallID: "call-1", Content: "session restored after the tool started", ToolStatus: "error", ToolRecoveryState: message.ToolRecoveryStateOutcomeUnknown},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 	restored := session.ToMessages()
 	if len(restored) != 3 {
 		t.Fatalf("len(ToMessages) = %d, want 3", len(restored))
@@ -744,10 +684,7 @@ func TestExportToMarkdownThinkingBlock(t *testing.T) {
 		},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -766,10 +703,7 @@ func TestExportToMarkdownSkipsSystemMessages(t *testing.T) {
 		{Role: "assistant", Content: "Hello!"},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -782,10 +716,7 @@ func TestExportToMarkdownSkipsSystemMessages(t *testing.T) {
 }
 
 func TestExportToMarkdownStats(t *testing.T) {
-	session, err := Export(sampleMessages(), sampleStats(), nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), sampleStats(), nil)
 
 	md := ExportToMarkdown(session)
 
@@ -811,10 +742,7 @@ func TestExportToMarkdownNilSession(t *testing.T) {
 }
 
 func TestExportToMarkdownEmptySession(t *testing.T) {
-	session, err := Export([]message.Message{}, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export([]message.Message{}, nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -824,10 +752,7 @@ func TestExportToMarkdownEmptySession(t *testing.T) {
 }
 
 func TestExportMarkdownToFile(t *testing.T) {
-	session, err := Export(sampleMessages(), sampleStats(), sampleMetadata())
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(sampleMessages(), sampleStats(), sampleMetadata())
 
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "session-test.md")
@@ -882,10 +807,7 @@ func TestExportToMarkdownToolResultUnknownTool(t *testing.T) {
 		},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -912,10 +834,7 @@ func TestExportToMarkdownShortToolResult(t *testing.T) {
 		},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 
@@ -945,10 +864,7 @@ func TestExportToMarkdownMultilineToolResult(t *testing.T) {
 		},
 	}
 
-	session, err := Export(msgs, nil, nil)
-	if err != nil {
-		t.Fatalf("Export() error: %v", err)
-	}
+	session := Export(msgs, nil, nil)
 
 	md := ExportToMarkdown(session)
 

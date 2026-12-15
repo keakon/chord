@@ -72,10 +72,7 @@ func (a *MainAgent) exportCompactionHistory(archivedHead, sourcePrefix []message
 		session.MetadataKeySessionID:   meta.persistentSessionID,
 		session.MetadataKeyInstanceID:  meta.instanceID,
 	}
-	exported, err := session.Export(archivedHead, nil, metadata)
-	if err != nil {
-		return "", nil, "", err
-	}
+	exported := session.Export(archivedHead, nil, metadata)
 	// history-N.md is the model's archive: prepend a message-segment index so
 	// the checkpoint wrapper can tell the model to read the index first and
 	// then only the line ranges it needs (whole-file reads truncate and

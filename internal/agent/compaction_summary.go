@@ -237,10 +237,7 @@ func (a *MainAgent) buildCompactionInputWithOptions(head []message.Message, cont
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("compaction input too large even after truncation")
 	}
-	exported, err := session.Export(trimmed, nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build compaction transcript: %w", err)
-	}
+	exported := session.Export(trimmed, nil, nil)
 	if len(evidenceItems) == 0 {
 		evidenceItems = selectEvidenceItems(pruned, contextLimit)
 	}
@@ -320,10 +317,7 @@ func (a *MainAgent) fitCompactionInputToContextLimit(head []message.Message, inp
 		if len(trimmed) == 0 {
 			continue
 		}
-		exported, err := session.Export(trimmed, nil, nil)
-		if err != nil {
-			return nil, nil, fmt.Errorf("build compaction transcript during fit: %w", err)
-		}
+		exported := session.Export(trimmed, nil, nil)
 		candidate := *input
 		candidate.Transcript = session.ExportToMarkdown(exported)
 		candidate.OmittedMessages = omittedMessages

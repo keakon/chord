@@ -11,10 +11,7 @@ import (
 func TestExportContinuationUsageRoundTripAndIsolation(t *testing.T) {
 	for _, known := range []bool{false, true} {
 		original := &message.TokenUsage{InputTokens: 40200, OutputTokens: 70000, Context: &message.ContextTokenUsage{Known: known, PromptTokens: 100, OutputTokens: 70000}}
-		exported, err := Export([]message.Message{{Role: message.RoleAssistant, Content: "sample", Usage: original}}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		exported := Export([]message.Message{{Role: message.RoleAssistant, Content: "sample", Usage: original}}, nil, nil)
 		data, err := json.Marshal(exported)
 		if err != nil {
 			t.Fatal(err)

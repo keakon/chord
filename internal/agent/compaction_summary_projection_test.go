@@ -76,10 +76,7 @@ func TestProjectMessagesForCompactionSummaryStripsReasoning(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, again) {
 				t.Fatal("projection is not idempotent", err)
 			}
-			exported, err := session.Export(normalizeMessagesForSummary(got), nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			exported := session.Export(normalizeMessagesForSummary(got), nil, nil)
 			markdown := session.ExportToMarkdown(exported)
 			if strings.Contains(markdown, summaryReasoningSentinel) || strings.Contains(markdown, "stale replay text") {
 				t.Fatal("replay leaked into Markdown")
@@ -206,10 +203,7 @@ func TestCompactionSummaryReasoningDoesNotConsumeTranscriptBudget(t *testing.T) 
 	if oldOmitted <= projected.OmittedMessages {
 		t.Fatal("fixture does not expose old reasoning budget cost")
 	}
-	oldExport, err := session.Export(oldTrimmed, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	oldExport := session.Export(oldTrimmed, nil, nil)
 	oldInput := *projected
 	oldInput.Transcript = session.ExportToMarkdown(oldExport)
 	oldInput.OmittedMessages = oldOmitted

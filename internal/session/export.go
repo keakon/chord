@@ -116,7 +116,7 @@ func Export(
 	messages []message.Message,
 	stats *SessionStats,
 	metadata map[string]string,
-) (*ExportedSession, error) {
+) *ExportedSession {
 	if messages == nil {
 		messages = []message.Message{}
 	}
@@ -165,7 +165,7 @@ func Export(
 			CompactionRequestSources:  cloneStringMap(msg.CompactionRequestSources),
 			Provenance:                provenance,
 			ToolRecoveryState:         msg.ToolRecoveryState,
-			DirectoryInstructions:     msg.Clone().DirectoryInstructions,
+			DirectoryInstructions:     msg.DirectoryInstructions.Clone(),
 			SkillActivation:           msg.SkillActivation.Clone(),
 			SkillDiscovery:            msg.SkillDiscovery.Clone(),
 			CompactionSkillActivation: msg.CompactionSkillActivation.Clone(),
@@ -188,7 +188,7 @@ func Export(
 		exported.Messages = append(exported.Messages, em)
 	}
 
-	return exported, nil
+	return exported
 }
 
 func cloneResponsesOutput(items []message.ResponsesOutputItem) []message.ResponsesOutputItem {
@@ -427,7 +427,7 @@ func (es *ExportedSession) ToMessages() []message.Message {
 			CompactionRequestSources:  cloneStringMap(em.CompactionRequestSources),
 			Provenance:                provenance,
 			ToolRecoveryState:         em.ToolRecoveryState,
-			DirectoryInstructions:     (message.Message{DirectoryInstructions: em.DirectoryInstructions}).Clone().DirectoryInstructions,
+			DirectoryInstructions:     em.DirectoryInstructions.Clone(),
 			SkillActivation:           em.SkillActivation.Clone(),
 			SkillDiscovery:            em.SkillDiscovery.Clone(),
 			CompactionSkillActivation: em.CompactionSkillActivation.Clone(),
