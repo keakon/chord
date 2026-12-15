@@ -162,7 +162,7 @@ func ensureRuntimeLSP(ac *AppContext) {
 		return
 	}
 
-	ac.LSPManager = lsp.NewManager(ac.Cfg, ac.WorkDir, nil)
+	ac.LSPManager = lsp.NewManager(ac.Cfg, ac.WorkDir, nil, ac.PathLocator)
 	ac.Registry.Register(tools.ReadTool{LSP: ac.LSPManager, BaseDir: ac.WorkDir})
 	ac.Registry.Register(tools.WriteTool{LSP: ac.LSPManager, BaseDir: ac.WorkDir})
 	ac.Registry.Register(tools.ApplyPatchTool{LSP: ac.LSPManager, BaseDir: ac.WorkDir})

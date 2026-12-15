@@ -2103,19 +2103,29 @@ After the wait or background synchronization completes, Chord keeps a 15-second 
 
 `diagnostics.lsp.wait_timeout_ms` is a global-only key: it is read from the global config and ignored in project config. It accepts any positive value; `0` is rejected, so a write that should effectively not wait configures a small value such as `100`–`500`.
 
-Cold workspace starts get cheaper when the server has less to load. For gopls, two config levers help large checkouts:
+Cold workspace starts get cheaper when the server has less to load. For gopls, this config suits large checkouts:
 
 ```yaml
 lsp:
   gopls:
     command: gopls
-    args: ["-remote=auto"]          # share one daemon across sessions
+    args: ["-remote=auto", "-remote.listen.timeout=5m"]  # reuse one daemon across sessions
+    env:
+      GOGC: "50"                                       # collect at 1.5x the live heap instead of 2x
     file_types: [".go"]
-    init_options:
-      directoryFilters: ["-vendor", "-testdata"]  # skip directories gopls need not analyze
+    options:
+      gopls:
+        directoryFilters: ["-**/node_modules", "-vendor", "-**/testdata"]  # skip trees without Go code
+        memoryLimit: 2500000000  # soft cap; start above the in-flight live heap
 ```
 
-`-remote=auto` runs gopls as a daemon so later sessions reuse a warm process; it does not shrink the first workspace load. `directoryFilters` does, by keeping directories out of the analysis. Both are gopls features documented upstream; Chord only forwards them.
+All of these are gopls features documented upstream; Chord only forwards them. `-remote=auto` runs gopls as a daemon so later sessions can reuse a warm process; it does not shrink the first workspace load. `directoryFilters` does, by keeping directories out of the analysis (vendor is exempted by gopls itself, so excluding it is safe). A daemon is shared only when its binary build ID, socket directory, and user name match. Chord gives gopls a stable socket directory by default (`<state_dir>/run`, created on demand; override it with `lsp.gopls.env.XDG_RUNTIME_DIR`) — see [LSP configuration](customization.md#lsp) for how to choose `memoryLimit`, why `GOGC` pulls down the cold-start peak, and how the socket directory is resolved.
+
+To check how many daemons exist and how much memory they hold, count `gopls serve` processes rather than the small `-remote=auto` forwarders:
+
+```sh
+ps -Ao pid,rss,command | grep '[g]opls serve'
+```
 
 Diagnostics appended to the tool result cover the edited files' own problems, plus cached problems from *other* files in the same directory as an edited file (Go packages are compiled per directory, and workspace diagnostics cover every file in a diagnosed package). Each other-file diagnostic is attached only once per session: the same problem is not repeated in later tool results until that diagnostic disappears from the server's published set, after which a reappearing problem is reported again.
 

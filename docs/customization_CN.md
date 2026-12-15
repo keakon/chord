@@ -249,7 +249,7 @@ gopls 还会把分析结果持久化到磁盘缓存，使用同一份 gopls 二�
 
 常驻内存由另一条设置管：`memoryLimit` 给 gopls 进程设软内存上限（`runtime/debug.SetMemoryLimit`），大范围失效让堆短暂冲过稳态工作集时，GC 会更勤快地守住这条线，代价是 CPU。它压的是超出存活对象之外的那部分增长，压不掉存活对象本身——gopls 还在用的东西回收不了。它只接受字节数，不认 `500MB` 这类后缀。反过来，调小 `maxFileCacheBytes` 省不了内存——gopls 在内存里另有一层独立的小缓存，不受那个上限约束，它只决定磁盘上留多少条目。
 
-取值之前先量存活堆，而且要量对时刻：`gopls remote debug` 会给正在运行的 daemon 起一个 pprof 端口，`/debug/pprof/heap?gc=1` 读到的就是 GC 之后的存活堆（这条命令读的是 daemon socket 所在目录，若你会话的 `TMPDIR` 各不相同，先在同一个 shell 里导出你配置的那个 `XDG_RUNTIME_DIR`）。别只取长时间空闲之后的那个数字——冷启动首轮分析刚跑完时再量一次，分析期的瞬时存活往往是稳态的好几倍（一次实测稳态 443 MB，而分析期按 `NextGC/2` 反推有 1.9 GB）。软上限压不过这个瞬时值就只是把内存换成 GC 空转：活对象回收不掉，GC 反而在最忙的窗口反复动手——打字基准把上限压到工作集加球囊之下，每次按键 CPU 时间涨到 3.7 倍；对一个开着完整分析的大仓库设 1 GiB，每次编辑的 CPU 从 13.9 秒涨到 34.9 秒。三档够用了：
+取值之前先量存活堆，而且要量对时刻：`gopls remote debug` 会给正在运行的 daemon 起一个 pprof 端口，`/debug/pprof/heap?gc=1` 读到的就是 GC 之后的存活堆（这条命令读的是 daemon socket 所在目录：在同一个 shell 里先导出与 Chord 相同的 `XDG_RUNTIME_DIR`——Chord 默认给 gopls 设为 `<state_dir>/run`，如 `~/.local/state/chord/run`，手动覆盖过则用覆盖值）。别只取长时间空闲之后的那个数字——冷启动首轮分析刚跑完时再量一次，分析期的瞬时存活往往是稳态的好几倍（一次实测稳态 443 MB，而分析期按 `NextGC/2` 反推有 1.9 GB）。软上限压不过这个瞬时值就只是把内存换成 GC 空转：活对象回收不掉，GC 反而在最忙的窗口反复动手——打字基准把上限压到工作集加球囊之下，每次按键 CPU 时间涨到 3.7 倍；对一个开着完整分析的大仓库设 1 GiB，每次编辑的 CPU 从 13.9 秒涨到 34.9 秒。三档够用了：
 
 - 内存宽裕：两条都不设，用 gopls 默认。
 - 长期有内存压力：只设 `memoryLimit`，取分析期瞬时存活的 1.3 倍以上。上限要明显高于稳态工作集，这是 gopls 文档自己的要求；压到瞬时值之下等于给 GC 加负担，内存一点没省。
@@ -262,13 +262,13 @@ lsp:
     file_types: [".go"]
     env:
       GOGC: "50"
-      XDG_RUNTIME_DIR: /home/you/.local/state/chord/run
+      # XDG_RUNTIME_DIR: /run/user/1000  # 可选覆盖；默认是 <state_dir>/run
     options:
       gopls:
         memoryLimit: 2500000000
 ```
 
-`env` 里的条目会附加到语言服务器进程继承的环境上。其中一项与 gopls daemon 共享有关：`-remote=auto` 模式下，gopls 通过 `XDG_RUNTIME_DIR` 定位 daemon socket，未设置时回退到会话的临时目录——用不同 `TMPDIR` 启动的会话会各自起一个 daemon，临时目录被销毁重建后，运行中的 daemon 就找不到了。给 gopls 配置 `XDG_RUNTIME_DIR` 指向一个已存在的用户级目录即可跨会话共用同一个 daemon：Linux 上用 `/run/user/<uid>`；macOS 没有这个目录，用自己的状态目录（如 `~/.local/state/chord/run`，先建好，Chord 不展开 `~`，这里要写绝对路径）。目录里残留过期 socket 不用手工清理：拨号失败后 gopls 会删掉它再重新拉起 daemon。Windows 不读这个变量，自动启动的 daemon 使用 TCP 回环地址。
+`env` 里的条目会附加到语言服务器进程继承的环境上。对 gopls，Chord 会自动补一条：`-remote=auto` 模式下，gopls 通过 `XDG_RUNTIME_DIR` 定位 daemon socket，未设置时回退到会话的临时目录——用不同 `TMPDIR` 启动的会话会各自起一个 daemon，临时目录被销毁重建后，运行中的 daemon 就找不到了。当 `lsp.gopls.env` 和 Chord 自身环境都没有设置 `XDG_RUNTIME_DIR` 时，Chord 会用 `<state_dir>/run` 启动 gopls（`<state_dir>` 即 `paths.state_dir`，默认为 `$XDG_STATE_HOME/chord` 或 `~/.local/state/chord`；目录按需创建，权限 `0700`），这样不同 `TMPDIR` 的会话也复用同一个 daemon。进程环境已有的值（例如 Linux 的 `/run/user/<uid>`）会保留；在 `lsp.gopls.env` 里写的值优先于默认值，且 Chord 不展开 `~`，需要写绝对路径。Windows 不读这个变量，自动启动的 daemon 使用 TCP 回环地址。目录里残留过期 socket 不用手工清理：拨号失败后 gopls 会删掉它再重新拉起 daemon。
 
 两类配置的生效时机不同：`env` 只作用于之后新起的语言服务器进程，已在运行的 gopls daemon 会带着旧环境继续跑，直到空闲退出；`memoryLimit`、`maxFileCacheBytes` 是进程级设置，随会话初始化发给 daemon，当时正在跑的那个进程也会接受。两者都要重启 Chord 才从配置文件读到新值——Chord 只在启动时读一次 LSP 配置。
 

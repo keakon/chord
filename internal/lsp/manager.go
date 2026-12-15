@@ -125,6 +125,10 @@ type Manager struct {
 	clients     map[clientKey]*Client
 	clientsMu   sync.RWMutex
 
+	// stateDir is Chord's resolved state directory. gopls clients default
+	// XDG_RUNTIME_DIR to <stateDir>/run so -remote=auto shares one daemon.
+	stateDir string
+
 	// starting marks servers whose launch goroutine is still in flight; it is
 	// a pure presence predicate (guarded by clientsMu) used for start
 	// deduplication and the pending-start check.
@@ -252,8 +256,10 @@ type diagnosticPathState struct {
 }
 
 // NewManager creates a manager. broadcast is called when diagnostics are received.
-// If cfg.LSP is nil or empty, no LSPs are started.
-func NewManager(cfg *config.Config, projectRoot string, broadcast BroadcastFunc) *Manager {
+// If cfg.LSP is nil or empty, no LSPs are started. The optional locator supplies
+// the resolved path layout; its StateDir is the base for gopls's default
+// XDG_RUNTIME_DIR (<StateDir>/run).
+func NewManager(cfg *config.Config, projectRoot string, broadcast BroadcastFunc, locator ...*config.PathLocator) *Manager {
 	projectRoot = normalizeWaiterPath(projectRoot)
 	if broadcast == nil {
 		broadcast = func(string, any) {}
@@ -278,6 +284,9 @@ func NewManager(cfg *config.Config, projectRoot string, broadcast BroadcastFunc)
 	}
 	m.defaultRoots = map[string]struct{}{projectRoot: {}}
 	m.projectRoot.Store(&projectRoot)
+	if len(locator) > 0 && locator[0] != nil {
+		m.stateDir = locator[0].StateDir
+	}
 	return m
 }
 
@@ -586,6 +595,9 @@ func (m *Manager) startServer(ctx context.Context, key clientKey, srvCfg config.
 	delete(m.startFail, key)
 	m.startFailMu.Unlock()
 
+	// srvCfg is a per-launch copy, so replacing Env never mutates the shared
+	// config map.
+	srvCfg.Env = serverLaunchEnv(key.name, srvCfg, m.stateDir)
 	client, err := newClient(ctx, key.name, srvCfg, key.root, m.settingsBoundary(key.root), false)
 	if err != nil {
 		log.Errorf("lsp: create client name=%v root=%v error=%v", key.name, key.root, err)

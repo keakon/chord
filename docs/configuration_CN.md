@@ -1708,19 +1708,29 @@ Python 之外的文件类型，只要配置了对应的语言服务，Chord 都�
 
 `diagnostics.lsp.wait_timeout_ms` 只接受全局配置，Chord 会忽略项目配置中的同名键。值必须为正数；想基本不等诊断，可配 `100`–`500`。
 
-冷启动的负担可以靠减少服务要加载的内容来降低。对 gopls，大仓库有两个配置杠杆：
+冷启动的负担可以靠减少服务要加载的内容来降低。对 gopls，大仓库可以这么配：
 
 ```yaml
 lsp:
   gopls:
     command: gopls
-    args: ["-remote=auto"]          # 跨会话共享一个 daemon 进程
+    args: ["-remote=auto", "-remote.listen.timeout=5m"]  # 跨会话复用一个 daemon
+    env:
+      GOGC: "50"                                       # 存活堆涨到 1.5 倍即 GC，而非默认的 2 倍
     file_types: [".go"]
-    init_options:
-      directoryFilters: ["-vendor", "-testdata"]  # 让 gopls 跳过无需分析的目录
+    options:
+      gopls:
+        directoryFilters: ["-**/node_modules", "-vendor", "-**/testdata"]  # 跳过不含 Go 代码的目录
+        memoryLimit: 2500000000  # 软上限；取分析期瞬时存活之上
 ```
 
-`-remote=auto` 让 gopls 以 daemon 方式常驻，后续会话复用热进程；它不会缩短首次 workspace 加载。`directoryFilters` 才能缩短它——把目录排除出分析范围。两者都是 gopls 的上游功能，Chord 只负责透传。
+这些都是 gopls 的上游功能，Chord 只负责透传。`-remote=auto` 让 gopls 以 daemon 方式常驻，后续会话可复用热进程；它不会缩短首次 workspace 加载。`directoryFilters` 才能缩短它——把目录排除出分析范围（vendor 由 gopls 自己豁免，排除它是安全的）。daemon 只有在二进制 build ID、socket 目录和用户名都相同时才共享。Chord 默认给 gopls 一个固定的 socket 目录（`<state_dir>/run`，按需创建；可用 `lsp.gopls.env.XDG_RUNTIME_DIR` 覆盖）——如何选 `memoryLimit`、为什么 `GOGC` 能压低冷启动峰值、socket 目录的解析规则，见 [LSP 配置](customization_CN.md#lsp)。
+
+要查看 daemon 数量及内存占用，应数 `gopls serve` 进程，而不是那些轻量的 `-remote=auto` 转发进程：
+
+```sh
+ps -Ao pid,rss,command | grep '[g]opls serve'
+```
 
 工具结果里追加的诊断包含编辑文件自身的问题，以及与任一编辑文件同目录的其他文件缓存问题（Go 按目录编译包，workspace 诊断会覆盖被诊断包里的所有文件）。同一个其他文件诊断每个会话只附加一次：该诊断从服务器发布集合中消失后，问题再次出现才会重新报告。
 
