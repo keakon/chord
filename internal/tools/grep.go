@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -372,6 +373,7 @@ func (t GrepTool) Execute(ctx context.Context, raw json.RawMessage) (string, err
 	literalNote := grepLiteralFallbackNote(a.LiteralPatterns)
 
 	var matches []string
+	var contextFiles []grepContextFile
 	var matchCount int
 	var outputBytes int
 	var scannedFiles int64
@@ -400,13 +402,7 @@ func (t GrepTool) Execute(ctx context.Context, raw json.RawMessage) (string, err
 		if len(matches) > 0 {
 			remainingBytes--
 		}
-		// Once an earlier root ran out of room for context, later roots list
-		// bare matches, the same as later files within one root.
-		contextLines := a.ContextLines
-		if contextOmitted {
-			contextLines = 0
-		}
-		root, err := grepSearchRoot(ctx, searchPath, resolvedSearchPath, info, re, includes, t.BaseDir, maxGrepMatches-matchCount, remainingBytes, contextLines, skipDir)
+		root, err := grepSearchRoot(ctx, searchPath, resolvedSearchPath, info, re, includes, t.BaseDir, maxGrepMatches-matchCount, remainingBytes, a.ContextLines, skipDir)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", ctxErr
@@ -418,10 +414,10 @@ func (t GrepTool) Execute(ctx context.Context, raw json.RawMessage) (string, err
 			outputBytes++
 		}
 		matches = append(matches, root.lines...)
+		contextFiles = append(contextFiles, root.contextFiles...)
 		matchCount += root.hits
 		outputBytes += root.bytes
 		scannedFiles += root.scanned
-		contextOmitted = contextOmitted || root.contextOmitted
 		if root.truncated || matchCount >= maxGrepMatches || outputBytes >= maxGrepOutputBytes {
 			truncated = true
 			break
@@ -436,6 +432,9 @@ func (t GrepTool) Execute(ctx context.Context, raw json.RawMessage) (string, err
 	// empty search plus one failed path would be misreported as all-failed.
 	if len(pathErrors) > 0 && len(pathErrors) == len(paths) {
 		return "", fmt.Errorf("all search paths failed: %s. The path may be stale or relative to a different working directory. Verify the current working directory or use a discovery tool (glob/grep from the repo root) to locate the target before retrying. Do not guess a similar-looking path", strings.Join(pathErrors, "; "))
+	}
+	if a.ContextLines > 0 && len(matches) > 0 {
+		matches, contextOmitted = renderGrepContext(matches, contextFiles, maxGrepOutputBytes, outputBytes)
 	}
 
 	filter := strings.Join(includes, ",")
@@ -558,19 +557,16 @@ func DecodeStringOrList(raw json.RawMessage) ([]string, bool, error) {
 	return []string{single}, true, nil
 }
 
-// grepRootResult is the outcome of searching one root: the formatted output
-// lines, the number of real hits among them (context lines are excluded), the
-// output bytes consumed, the number of files scanned, whether matches were
-// cut by the budgets, and whether surrounding lines were omitted. The hit
-// count is reported separately from len(lines) because a context_lines search
-// emits surrounding lines that share the byte budget without being hits.
+// grepRootResult is the outcome of searching one root: the formatted hit
+// lines, their output bytes, context candidates, the number of files scanned,
+// and whether matches were cut by the budgets.
 type grepRootResult struct {
-	lines          []string
-	hits           int
-	bytes          int
-	scanned        int64
-	truncated      bool
-	contextOmitted bool
+	lines        []string
+	contextFiles []grepContextFile
+	hits         int
+	bytes        int
+	scanned      int64
+	truncated    bool
 }
 
 // grepSearchRoot searches one root within the remaining match and byte
@@ -593,17 +589,18 @@ func grepSearchRoot(ctx context.Context, searchPath, resolvedSearchPath string, 
 		if scan.err != nil {
 			return grepRootResult{}, scan.err
 		}
-		lines, appended := appendBudgetedGrepMatches(nil, scan, maxMatches, maxBytes, false)
+		lines, appended := appendBudgetedGrepMatches(nil, scan, maxMatches, maxBytes)
+		contextFiles := grepContextFilesFromScan(scan, appended.hits, lines)
 		reportToolProgress(ctx, ToolProgressSnapshot{Label: "files", Current: 1})
 		// A scan that stopped at its own caps is truncated even when the last
 		// entry happened to fit: the file still has hits the budget dropped.
 		return grepRootResult{
-			lines:          lines,
-			hits:           appended.hits,
-			bytes:          appended.bytes,
-			scanned:        1,
-			truncated:      appended.truncated || scan.hitCaps,
-			contextOmitted: appended.contextOff,
+			lines:        lines,
+			contextFiles: contextFiles,
+			hits:         appended.hits,
+			bytes:        appended.bytes,
+			scanned:      1,
+			truncated:    appended.truncated || scan.hitCaps,
 		}, nil
 	}
 
@@ -642,9 +639,11 @@ func grepSearchRoot(ctx context.Context, searchPath, resolvedSearchPath string, 
 			}
 			prevLen := len(res.lines)
 			var appended grepAppendResult
-			res.lines, appended = appendBudgetedGrepMatches(res.lines, scan, remainingMatches, remainingBytes, res.contextOmitted)
+			res.lines, appended = appendBudgetedGrepMatches(res.lines, scan, remainingMatches, remainingBytes)
+			if contextLines > 0 {
+				res.contextFiles = append(res.contextFiles, grepContextFilesFromScan(scan, appended.hits, res.lines[prevLen:])...)
+			}
 			res.hits += appended.hits
-			res.contextOmitted = appended.contextOff
 			if prevLen > 0 && len(res.lines) > prevLen {
 				res.bytes++
 			}
@@ -705,10 +704,14 @@ func grepWalkRoot(ctx context.Context, resolvedSearchPath string, re *regexp.Reg
 	scanFile := func(ctx context.Context, path, baseDir string, re *regexp.Regexp, capMatches, capBytes int) grepFileScan {
 		return scanGrepFile(ctx, path, baseDir, re, capMatches, capBytes, contextLines)
 	}
-	return grepWalkRootWithScanner(ctx, resolvedSearchPath, re, includes, baseDir, maxMatches, maxBytes, skipDir, scanFile)
+	return grepWalkRootWithScannerMode(ctx, resolvedSearchPath, re, includes, baseDir, maxMatches, maxBytes, skipDir, scanFile, contextLines > 0)
 }
 
 func grepWalkRootWithScanner(ctx context.Context, resolvedSearchPath string, re *regexp.Regexp, includes []string, baseDir string, maxMatches, maxBytes int, skipDir string, scanFile grepFileScanner) (grepRootResult, error) {
+	return grepWalkRootWithScannerMode(ctx, resolvedSearchPath, re, includes, baseDir, maxMatches, maxBytes, skipDir, scanFile, false)
+}
+
+func grepWalkRootWithScannerMode(ctx context.Context, resolvedSearchPath string, re *regexp.Regexp, includes []string, baseDir string, maxMatches, maxBytes int, skipDir string, scanFile grepFileScanner, collectContext bool) (grepRootResult, error) {
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
@@ -820,9 +823,11 @@ func grepWalkRootWithScanner(ctx context.Context, resolvedSearchPath string, re 
 		}
 		prevLen := len(res.lines)
 		var appended grepAppendResult
-		res.lines, appended = appendBudgetedGrepMatches(res.lines, scan, remainingMatches, remainingBytes, res.contextOmitted)
+		res.lines, appended = appendBudgetedGrepMatches(res.lines, scan, remainingMatches, remainingBytes)
+		if collectContext {
+			res.contextFiles = append(res.contextFiles, grepContextFilesFromScan(scan, appended.hits, res.lines[prevLen:])...)
+		}
 		res.hits += appended.hits
-		res.contextOmitted = appended.contextOff
 		if prevLen > 0 && len(res.lines) > prevLen {
 			res.bytes++
 		}
@@ -926,19 +931,32 @@ type grepLineMatch struct {
 
 func (m grepLineMatch) isContext() bool { return m.kind != grepLineHit }
 
-// grepFileScan is the outcome of scanning one file: the display path, the
-// output lines in file order, whether the scan stopped at its caps, where it
-// stopped keeping context, and any open/read error. A scan that stopped at
-// caps includes the first match that overflowed the byte cap so the budget
-// layer can apply the same head-truncation rule a direct scan would.
-type grepFileScan struct {
+type grepContextWindow struct {
+	leading  []grepLineMatch
+	trailing []grepLineMatch
+}
+
+type grepContextHit struct {
+	line   string
+	num    int
+	window grepContextWindow
+}
+
+type grepContextFile struct {
 	displayPath string
-	matches     []grepLineMatch
-	hitCaps     bool
-	// contextOmitted reports that the scan's own byte cap ran out for
-	// surrounding lines; entries from index contextCut on carry no context.
-	contextOmitted bool
-	contextCut     int
+	hits        []grepContextHit
+}
+
+// grepFileScan is the outcome of scanning one file: the display path, the
+// baseline hits in file order, finite context candidates when requested,
+// whether the scan stopped at its caps, and any open/read error. A scan that
+// stopped at the byte cap includes the first overflowing match so the budget
+// layer can apply the same head-truncation rule as a direct scan.
+type grepFileScan struct {
+	displayPath    string
+	matches        []grepLineMatch
+	hitCaps        bool
+	contextWindows []grepContextWindow
 	err            error
 }
 
@@ -1026,18 +1044,14 @@ func grepContextText(raw []byte) string {
 	return sanitizeGrepLine(string(raw[:cut])) + "..."
 }
 
-// grepOutputBudget applies the match and byte limits to output lines in file
-// order, counting one separator byte before every line but the first. Context
-// is admitted only while it fits; once a surrounding line (or a hit's leading
-// window) does not, contextOff stops all further context, so the windows
-// already emitted stay intact and the remaining budget goes to bare matches.
+// grepOutputBudget applies the match and byte limits to ordered output lines,
+// counting one separator byte before every line but the first.
 type grepOutputBudget struct {
-	maxHits    int // <= 0 means unlimited
-	maxBytes   int // <= 0 means unlimited
-	bytes      int
-	lines      int
-	hits       int
-	contextOff bool
+	maxHits  int // <= 0 means unlimited
+	maxBytes int // <= 0 means unlimited
+	bytes    int
+	lines    int
+	hits     int
 }
 
 func (b *grepOutputBudget) cost(lineLen int) int {
@@ -1049,12 +1063,6 @@ func (b *grepOutputBudget) cost(lineLen int) int {
 
 func (b *grepOutputBudget) fits(cost int) bool {
 	return b.maxBytes <= 0 || b.bytes+cost <= b.maxBytes
-}
-
-// windowFits reports whether a hit fits together with its leadingCount
-// leading lines of leadingBytes formatted bytes.
-func (b *grepOutputBudget) windowFits(leadingBytes, leadingCount, hitLen int) bool {
-	return b.fits(b.cost(leadingBytes) + leadingCount + hitLen)
 }
 
 func (b *grepOutputBudget) add(lineLen int) {
@@ -1082,6 +1090,105 @@ func grepMatchLine(displayPath string, m grepLineMatch) string {
 		line = GrepContextLinePrefix + line
 	}
 	return line
+}
+
+func grepContextFilesFromScan(scan grepFileScan, hitCount int, lines []string) []grepContextFile {
+	hitCount = min(hitCount, len(lines), len(scan.matches), len(scan.contextWindows))
+	if hitCount == 0 {
+		return nil
+	}
+	file := grepContextFile{displayPath: scan.displayPath, hits: make([]grepContextHit, 0, hitCount)}
+	for i := range hitCount {
+		file.hits = append(file.hits, grepContextHit{
+			line:   lines[i],
+			num:    scan.matches[i].num,
+			window: scan.contextWindows[i],
+		})
+	}
+	return []grepContextFile{file}
+}
+
+func renderGrepContext(matches []string, files []grepContextFile, maxBytes, usedBytes int) ([]string, bool) {
+	if len(matches) == 0 || len(files) == 0 {
+		return matches, false
+	}
+	budget := grepOutputBudget{maxBytes: maxBytes, bytes: usedBytes, lines: len(matches)}
+	rendered := make([]string, 0, len(matches))
+	renderedHits := 0
+	contextOmitted := false
+	contextOff := false
+	for _, file := range files {
+		contextLines := make(map[int]grepLineMatch)
+		for _, hit := range file.hits {
+			if contextOff {
+				break
+			}
+			addLeading := func(lines []grepLineMatch) bool {
+				var cost int
+				for _, line := range lines {
+					if _, exists := contextLines[line.num]; exists {
+						continue
+					}
+					cost += grepMatchLineLen(file.displayPath, line) + 1
+				}
+				if !budget.fits(cost) {
+					return false
+				}
+				for _, line := range lines {
+					if _, exists := contextLines[line.num]; exists {
+						continue
+					}
+					contextLines[line.num] = line
+					budget.add(grepMatchLineLen(file.displayPath, line))
+				}
+				return true
+			}
+			addTrailing := func(lines []grepLineMatch) bool {
+				for _, line := range lines {
+					if _, exists := contextLines[line.num]; exists {
+						continue
+					}
+					lineLen := grepMatchLineLen(file.displayPath, line)
+					if !budget.fits(budget.cost(lineLen)) {
+						return false
+					}
+					contextLines[line.num] = line
+					budget.add(lineLen)
+				}
+				return true
+			}
+			if !addLeading(hit.window.leading) {
+				contextOff = true
+				contextOmitted = true
+				break
+			}
+			if !addTrailing(hit.window.trailing) {
+				contextOff = true
+				contextOmitted = true
+				break
+			}
+		}
+		type outputLine struct {
+			num  int
+			line string
+		}
+		events := make([]outputLine, 0, len(file.hits)+len(contextLines))
+		for _, hit := range file.hits {
+			events = append(events, outputLine{num: hit.num, line: hit.line})
+			renderedHits++
+		}
+		for num, line := range contextLines {
+			events = append(events, outputLine{num: num, line: grepMatchLine(file.displayPath, line)})
+		}
+		sort.Slice(events, func(i, j int) bool { return events[i].num < events[j].num })
+		for _, event := range events {
+			rendered = append(rendered, event.line)
+		}
+	}
+	if renderedHits != len(matches) {
+		return matches, false
+	}
+	return rendered, contextOmitted
 }
 
 // GrepContextLinePrefix distinguishes excerpts from hits even when file text
@@ -1192,15 +1299,12 @@ func grepMatchLineLen(displayPath string, m grepLineMatch) int {
 	return size
 }
 
-// scanGrepFile reads a file and collects matching lines in
-// "path:linenum:content" component form, plus up to contextLines surrounding
-// lines per hit when requested. Binary files yield an empty scan with no
-// error (they still count as scanned). Lines are matched as bytes, so
-// non-matching lines allocate nothing while contextLines is 0, and only lines
-// that are actually emitted as context are converted when it is positive.
-// capMatches/capBytes bound the scan under the same grepOutputBudget rules
-// appendBudgetedGrepMatches applies, so when the caps equal the caller's
-// remaining output budget the merge keeps the scan's output unchanged.
+// scanGrepFile reads a file and collects baseline hits in
+// "path:linenum:content" component form, plus finite surrounding-line
+// candidates when contextLines is positive. Binary files yield an empty scan
+// with no error (they still count as scanned). Lines are matched as bytes;
+// capMatches/capBytes bound the baseline hits only, leaving context selection
+// to the global renderer after all roots have been merged.
 func scanGrepFile(ctx context.Context, path, baseDir string, re *regexp.Regexp, capMatches, capBytes, contextLines int) grepFileScan {
 	if err := ctx.Err(); err != nil {
 		return grepFileScan{err: err}
@@ -1225,35 +1329,81 @@ func scanGrepFile(ctx context.Context, path, baseDir string, re *regexp.Regexp, 
 		return grepFileScan{err: err}
 	}
 
-	scan := grepFileScan{}
-	budget := grepOutputBudget{maxHits: capMatches, maxBytes: capBytes, contextOff: contextLines <= 0}
-	var ring grepContextRing
-	if contextLines > 0 {
-		ring = newGrepContextRing(bufs, contextLines)
-	}
-	omitContext := func() {
-		budget.contextOff = true
-		scan.contextOmitted = true
-		scan.contextCut = len(scan.matches)
-	}
 	scanner := bufio.NewScanner(f)
 	// Reuse the pooled initial buffer; long lines may still grow up to 1 MiB.
 	scanner.Buffer(bufs.scan[:0], 1024*1024)
+	if contextLines > 0 {
+		return scanGrepFileContextCandidates(ctx, scanner, path, baseDir, re, capMatches, capBytes, contextLines, bufs)
+	}
+	return scanGrepFileMatches(ctx, scanner, path, baseDir, re, capMatches, capBytes)
+}
+
+func scanGrepFileMatches(ctx context.Context, scanner *bufio.Scanner, path, baseDir string, re *regexp.Regexp, capMatches, capBytes int) grepFileScan {
+	scan := grepFileScan{}
+	budget := grepOutputBudget{maxHits: capMatches, maxBytes: capBytes}
 	lineNum := 0
-	// trailing counts how many following lines still belong to the window of
-	// the hit just emitted. Those lines are emitted directly and never enter
-	// the ring, which is reset at every hit; that is what merges adjacent
-	// windows: a line a previous hit already emitted as trailing context is
-	// never emitted again as the next hit's leading context. finishing is set
-	// once the hit cap is reached: the last hit's trailing window is still
-	// completed, then the scan stops.
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			scan.err = err
+			scan.matches = nil
+			scan.contextWindows = nil
+			scan.displayPath = ""
+			return scan
+		}
+		lineNum++
+		line := scanner.Bytes()
+		if re.Match(line) {
+			if scan.displayPath == "" {
+				scan.displayPath = displayPathForBaseDir(path, baseDir)
+				if strings.TrimSpace(scan.displayPath) == "" {
+					scan.displayPath = path
+				}
+				scan.displayPath = grepDisplayPath(scan.displayPath)
+			}
+			hit := grepLineMatch{num: lineNum, text: sanitizeGrepLine(string(line))}
+			hitLen := grepMatchLineLen(scan.displayPath, hit)
+			scan.matches = append(scan.matches, hit)
+			if !budget.fits(budget.cost(hitLen)) {
+				// Keep the overflowing match so the budget layer can apply
+				// the first-match head-truncation rule, then stop.
+				scan.hitCaps = true
+				return scan
+			}
+			budget.add(hitLen)
+			budget.hits++
+			if budget.full() {
+				scan.hitCaps = true
+				return scan
+			}
+			if budget.hitCapReached() {
+				scan.hitCaps = true
+				return scan
+			}
+		}
+	}
+	scan.err = scanner.Err()
+	if scan.err != nil {
+		scan.matches = nil
+		scan.contextWindows = nil
+		scan.displayPath = ""
+	}
+	return scan
+}
+
+func scanGrepFileContextCandidates(ctx context.Context, scanner *bufio.Scanner, path, baseDir string, re *regexp.Regexp, capMatches, capBytes, contextLines int, bufs *grepScanBuffers) grepFileScan {
+	scan := grepFileScan{}
+	budget := grepOutputBudget{maxHits: capMatches, maxBytes: capBytes}
+	ring := newGrepContextRing(bufs, contextLines)
+	lineNum := 0
 	trailing := 0
+	trailingWindow := -1
 	finishing := false
 
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			scan.err = err
 			scan.matches = nil
+			scan.contextWindows = nil
 			scan.displayPath = ""
 			return scan
 		}
@@ -1270,26 +1420,15 @@ func scanGrepFile(ctx context.Context, path, baseDir string, re *regexp.Regexp, 
 				}
 				scan.displayPath = grepDisplayPath(scan.displayPath)
 			}
-			hit := grepLineMatch{num: lineNum, text: sanitizeGrepLine(string(line))}
-			hitLen := grepMatchLineLen(scan.displayPath, hit)
-			if !budget.contextOff && ring.n > 0 {
-				mark := len(scan.matches)
-				var leadingBytes int
-				scan.matches, leadingBytes = ring.appendTo(scan.matches, scan.displayPath)
-				if budget.windowFits(leadingBytes, len(scan.matches)-mark, hitLen) {
-					for _, m := range scan.matches[mark:] {
-						budget.add(grepMatchLineLen(scan.displayPath, m))
-					}
-				} else {
-					scan.matches = scan.matches[:mark]
-					omitContext()
-				}
-			}
+			var leading []grepLineMatch
+			leading, _ = ring.appendTo(leading, scan.displayPath)
 			ring.reset()
+			hit := grepLineMatch{num: lineNum, text: sanitizeGrepLine(string(line))}
+			windowIndex := len(scan.contextWindows)
 			scan.matches = append(scan.matches, hit)
+			scan.contextWindows = append(scan.contextWindows, grepContextWindow{leading: leading})
+			hitLen := grepMatchLineLen(scan.displayPath, hit)
 			if !budget.fits(budget.cost(hitLen)) {
-				// Keep the overflowing match so the budget layer can apply
-				// the first-match head-truncation rule, then stop.
 				scan.hitCaps = true
 				return scan
 			}
@@ -1301,43 +1440,30 @@ func scanGrepFile(ctx context.Context, path, baseDir string, re *regexp.Regexp, 
 			}
 			if budget.hitCapReached() {
 				scan.hitCaps = true
-				if budget.contextOff {
-					return scan
-				}
 				finishing = true
 			}
 			trailing = contextLines
+			trailingWindow = windowIndex
 			continue
 		}
-		if budget.contextOff {
-			if finishing {
+		if trailing > 0 {
+			entry := grepLineMatch{num: lineNum, text: grepContextText(line), kind: grepLineTrailing}
+			scan.contextWindows[trailingWindow].trailing = append(scan.contextWindows[trailingWindow].trailing, entry)
+			trailing--
+			if finishing && trailing == 0 {
 				return scan
 			}
 			continue
 		}
-		if trailing == 0 {
-			if finishing {
-				return scan
-			}
-			ring.push(lineNum, line)
-			continue
+		if finishing {
+			return scan
 		}
-		trailing--
-		entry := grepLineMatch{num: lineNum, text: grepContextText(line), kind: grepLineTrailing}
-		entryLen := grepMatchLineLen(scan.displayPath, entry)
-		if !budget.fits(budget.cost(entryLen)) {
-			omitContext()
-			if finishing {
-				return scan
-			}
-			continue
-		}
-		scan.matches = append(scan.matches, entry)
-		budget.add(entryLen)
+		ring.push(lineNum, line)
 	}
 	scan.err = scanner.Err()
 	if scan.err != nil {
 		scan.matches = nil
+		scan.contextWindows = nil
 		scan.displayPath = ""
 	}
 	return scan
@@ -1345,86 +1471,23 @@ func scanGrepFile(ctx context.Context, path, baseDir string, re *regexp.Regexp, 
 
 // grepAppendResult reports what appendBudgetedGrepMatches consumed: hits and
 // bytes (file-internal separators included), whether matches were cut by the
-// budgets, and whether context is off from here on. contextOff is sticky
-// across files: the caller passes it back in for the next file so the output
-// never resumes context after omitting it.
+// baseline budgets.
 type grepAppendResult struct {
-	hits       int
-	bytes      int
-	truncated  bool
-	contextOff bool
+	hits      int
+	bytes     int
+	truncated bool
 }
 
-// appendBudgetedGrepMatches formats scan's lines onto dst under the remaining
-// match-count and byte budgets with the grepOutputBudget rules: a separator
-// byte per additional line within the file, leading context admitted only
-// together with its hit, context switched off at the first line that does not
-// fit, the overflowing match dropped when earlier file lines exist, and the
-// file's first line head-truncated with "..." when that match alone
-// overflows the byte budget.
-func appendBudgetedGrepMatches(dst []string, scan grepFileScan, remainingMatches, remainingBytes int, contextOff bool) ([]string, grepAppendResult) {
-	budget := grepOutputBudget{maxHits: remainingMatches, maxBytes: remainingBytes, contextOff: contextOff}
+// appendBudgetedGrepMatches formats the match-only baseline under the
+// remaining hit and byte budgets. The first hit is head-truncated when it
+// alone exceeds the byte budget; otherwise an overflowing hit is dropped.
+func appendBudgetedGrepMatches(dst []string, scan grepFileScan, remainingMatches, remainingBytes int) ([]string, grepAppendResult) {
+	budget := grepOutputBudget{maxHits: remainingMatches, maxBytes: remainingBytes}
 	result := func(truncated bool) grepAppendResult {
-		return grepAppendResult{hits: budget.hits, bytes: budget.bytes, truncated: truncated, contextOff: budget.contextOff}
+		return grepAppendResult{hits: budget.hits, bytes: budget.bytes, truncated: truncated}
 	}
-	// finishing mirrors the scan: after the hit cap, only the last hit's
-	// trailing window is still emitted.
-	finishing := false
-	leadingStart := -1
-	for i, m := range scan.matches {
-		if scan.contextOmitted && i == scan.contextCut {
-			budget.contextOff = true
-		}
-		switch m.kind {
-		case grepLineLeading:
-			if finishing {
-				return dst, result(true)
-			}
-			if leadingStart < 0 {
-				leadingStart = i
-			}
-			continue
-		case grepLineTrailing:
-			if budget.contextOff {
-				if finishing {
-					return dst, result(true)
-				}
-				continue
-			}
-			lineLen := grepMatchLineLen(scan.displayPath, m)
-			if !budget.fits(budget.cost(lineLen)) {
-				budget.contextOff = true
-				if finishing {
-					return dst, result(true)
-				}
-				continue
-			}
-			dst = append(dst, grepMatchLine(scan.displayPath, m))
-			budget.add(lineLen)
-			continue
-		}
-		if finishing {
-			return dst, result(true)
-		}
+	for _, m := range scan.matches {
 		hitLen := grepMatchLineLen(scan.displayPath, m)
-		if leadingStart >= 0 {
-			leading := scan.matches[leadingStart:i]
-			leadingStart = -1
-			if !budget.contextOff {
-				leadingBytes := 0
-				for _, l := range leading {
-					leadingBytes += grepMatchLineLen(scan.displayPath, l)
-				}
-				if budget.windowFits(leadingBytes, len(leading), hitLen) {
-					for _, l := range leading {
-						dst = append(dst, grepMatchLine(scan.displayPath, l))
-						budget.add(grepMatchLineLen(scan.displayPath, l))
-					}
-				} else {
-					budget.contextOff = true
-				}
-			}
-		}
 		if !budget.fits(budget.cost(hitLen)) {
 			if budget.lines > 0 {
 				return dst, result(true)
@@ -1445,20 +1508,11 @@ func appendBudgetedGrepMatches(dst []string, scan grepFileScan, remainingMatches
 		dst = append(dst, grepMatchLine(scan.displayPath, m))
 		budget.add(hitLen)
 		budget.hits++
-		if budget.full() {
+		if budget.full() || budget.hitCapReached() {
 			return dst, result(true)
 		}
-		if budget.hitCapReached() {
-			if budget.contextOff {
-				return dst, result(true)
-			}
-			finishing = true
-		}
 	}
-	if scan.contextOmitted && scan.contextCut >= len(scan.matches) {
-		budget.contextOff = true
-	}
-	return dst, result(finishing)
+	return dst, result(false)
 }
 
 // sanitizeGrepLine strips C0 control characters (except tab) and replaces

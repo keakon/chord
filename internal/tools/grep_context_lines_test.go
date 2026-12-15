@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // writeGrepContextFixture writes a 12-line file whose hits sit at lines 4 and
@@ -51,6 +52,14 @@ func grepExec(t *testing.T, args map[string]any) string {
 		t.Fatalf("Execute: %v", err)
 	}
 	return out
+}
+
+func renderGrepScan(t *testing.T, scan grepFileScan, maxMatches, maxBytes int) ([]string, grepAppendResult, bool) {
+	t.Helper()
+	lines, appended := appendBudgetedGrepMatches(nil, scan, maxMatches, maxBytes)
+	files := grepContextFilesFromScan(scan, appended.hits, lines)
+	rendered, omitted := renderGrepContext(lines, files, maxBytes, appended.bytes)
+	return rendered, appended, omitted
 }
 
 func TestGrepContextLinesDefaultKeepsMatchOnlyOutput(t *testing.T) {
@@ -232,23 +241,14 @@ func TestGrepContextLinesDoNotConsumeTheMatchCap(t *testing.T) {
 	if scan.err != nil {
 		t.Fatalf("scanGrepFile: %v", scan.err)
 	}
-	hits := 0
-	for _, m := range scan.matches {
-		if !m.isContext() {
-			hits++
-		}
+	if len(scan.matches) != 4 || len(scan.contextWindows) != 4 {
+		t.Fatalf("baseline hits = %d, context windows = %d; want 4 each", len(scan.matches), len(scan.contextWindows))
 	}
-	if hits != 4 {
-		t.Fatalf("hits = %d, want 4 (the hit cap); entries = %d", hits, len(scan.matches))
-	}
-	if len(scan.matches) <= hits {
-		t.Fatalf("scan should carry context entries beyond the hits; entries = %d", len(scan.matches))
-	}
-	formatted, appended := appendBudgetedGrepMatches(nil, scan, 4, capBytes, false)
+	formatted, appended, omitted := renderGrepScan(t, scan, 4, capBytes)
 	if appended.hits != 4 {
 		t.Fatalf("budgeted hits = %d, want 4", appended.hits)
 	}
-	if len(formatted) <= appended.hits {
+	if omitted || len(formatted) <= appended.hits {
 		t.Fatalf("budgeted output should include context lines; got %d lines", len(formatted))
 	}
 }
@@ -266,15 +266,15 @@ func TestGrepContextLinesHitCapCompletesLastWindow(t *testing.T) {
 	if !scan.hitCaps {
 		t.Fatal("hit cap must be reported")
 	}
-	lines, appended := appendBudgetedGrepMatches(nil, scan, 1, 1<<20, false)
+	lines, appended, omitted := renderGrepScan(t, scan, 1, 1<<20)
 	want := []string{"| ctx.txt-2-l2 alpha", "| ctx.txt-3-l3 alpha", "ctx.txt:4:l4 needle one", "| ctx.txt-5-l5 alpha", "| ctx.txt-6-l6 alpha"}
-	if strings.Join(lines, "\n") != strings.Join(want, "\n") || !appended.truncated || appended.hits != 1 {
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") || omitted || !appended.truncated || appended.hits != 1 {
 		t.Fatalf("lines=%q appended=%+v, want %q", lines, appended, want)
 	}
 	// A merge budget smaller than the scan's applies the same rule.
 	full := scanGrepFile(context.Background(), path, dir, re, 120, 1<<20, 2)
-	merged, mergedAppend := appendBudgetedGrepMatches(nil, full, 1, 1<<20, false)
-	if strings.Join(merged, "\n") != strings.Join(want, "\n") || !mergedAppend.truncated {
+	merged, mergedAppend, mergedOmitted := renderGrepScan(t, full, 1, 1<<20)
+	if strings.Join(merged, "\n") != strings.Join(want, "\n") || mergedOmitted || !mergedAppend.truncated {
 		t.Fatalf("merge under a smaller hit cap = %q (%+v), want %q", merged, mergedAppend, want)
 	}
 }
@@ -301,89 +301,35 @@ func writeGrepWindowFixture(t *testing.T, hits int) string {
 	return path
 }
 
-// assertCompleteGrepWindows checks that every hit in lines is either bare or
-// carries its full leading and trailing window, that no context line is
-// orphaned from its hit, and that once a hit is bare every later hit is too.
-// Only the last window with context may end early: its trailing lines are
-// where the budget ran out.
-func assertCompleteGrepWindows(t *testing.T, lines []string, contextLines int) (withContext, bare int) {
-	t.Helper()
-	type entry struct {
-		num       int
-		isContext bool
-	}
-	entries := make([]entry, 0, len(lines))
-	for _, line := range lines {
-		_, isContext, ok := ParseGrepOutputLine(line)
-		if !ok {
-			t.Fatalf("unexpected output line %q", line)
-		}
-		nums := grepLineNumbers(t, line)
-		entries = append(entries, entry{num: nums[0], isContext: isContext})
-	}
-	cutShort := false
-	for i, e := range entries {
-		if e.isContext {
-			continue
-		}
-		before, after := 0, 0
-		for j := i - 1; j >= 0 && entries[j].isContext && entries[j].num == e.num-(i-j); j-- {
-			before++
-		}
-		for j := i + 1; j < len(entries) && entries[j].isContext && entries[j].num == e.num+(j-i); j++ {
-			after++
-		}
-		if before > 0 && (bare > 0 || cutShort) {
-			t.Fatalf("hit at line %d carries context after context stopped: %q", e.num, lines)
-		}
-		switch {
-		case before == 0 && after == 0:
-			bare++
-		case before == contextLines && after == contextLines:
-			withContext++
-		case before == contextLines && after < contextLines:
-			cutShort = true
-			withContext++
-		default:
-			t.Fatalf("hit at line %d has a partial window (%d before, %d after): %q", e.num, before, after, lines)
-		}
-	}
-	return withContext, bare
-}
-
-// When the byte budget runs out for context, windows already emitted stay
-// whole, the hit that no longer fits with its leading lines is listed bare,
-// and every later hit is listed bare too instead of context being dropped
-// from earlier windows.
-func TestGrepContextBudgetOverflowKeepsEarlierWindowsWhole(t *testing.T) {
+// The output byte budget first chooses the same baseline hits for a
+// match-only and context search; context may use only bytes left after them.
+func TestGrepContextBudgetNeverReducesBaselineHits(t *testing.T) {
 	path := writeGrepWindowFixture(t, 40)
 	dir := filepath.Dir(path)
 	re := regexp.MustCompile("needle")
-	totalBare := 0
 	for budget := 400; budget <= 1600; budget += 50 {
+		plainScan := scanGrepFile(context.Background(), path, dir, re, 120, budget, 0)
+		plain, plainAppend := appendBudgetedGrepMatches(nil, plainScan, 120, budget)
 		scan := scanGrepFile(context.Background(), path, dir, re, 120, budget, 2)
-		lines, appended := appendBudgetedGrepMatches(nil, scan, 120, budget, false)
-		withContext, bare := assertCompleteGrepWindows(t, lines, 2)
-		if withContext == 0 {
-			t.Fatalf("budget %d: earlier windows must keep their context: %q", budget, lines)
+		lines, appended, _ := renderGrepScan(t, scan, 120, budget)
+		if strings.Join(grepHits(strings.Join(lines, "\n")), "\n") != strings.Join(plain, "\n") {
+			t.Fatalf("budget %d: context changed baseline hits:\ncontext=%q\nmatch-only=%q", budget, grepHits(strings.Join(lines, "\n")), plain)
 		}
-		totalBare += bare
-		if !appended.contextOff {
-			t.Fatalf("budget %d: omitted context must be reported", budget)
+		if appended.hits != plainAppend.hits {
+			t.Fatalf("budget %d: context hits=%d, match-only hits=%d", budget, appended.hits, plainAppend.hits)
 		}
-		if body := strings.Join(lines, "\n"); appended.bytes != len(body) || appended.bytes > budget {
-			t.Fatalf("budget %d: reported=%d actual=%d", budget, appended.bytes, len(body))
+		if body := strings.Join(lines, "\n"); len(body) > budget {
+			t.Fatalf("budget %d: output length=%d exceeds budget", budget, len(body))
 		}
 		// The merge layer, given a smaller budget than the worker scanned
 		// with, must produce exactly what a scan under that budget yields.
 		wide := scanGrepFile(context.Background(), path, dir, re, 120, 1<<20, 2)
-		merged, mergedAppend := appendBudgetedGrepMatches(nil, wide, 120, budget, false)
-		if strings.Join(merged, "\n") != strings.Join(lines, "\n") || mergedAppend != appended {
+		merged, mergedAppend, mergedOmitted := renderGrepScan(t, wide, 120, budget)
+		scanOmitted := false
+		_, _, scanOmitted = renderGrepScan(t, scan, 120, budget)
+		if strings.Join(merged, "\n") != strings.Join(lines, "\n") || mergedAppend != appended || mergedOmitted != scanOmitted {
 			t.Fatalf("budget %d: merge of a wider scan diverged:\n%q\n%+v\nvs\n%q\n%+v", budget, merged, mergedAppend, lines, appended)
 		}
-	}
-	if totalBare == 0 {
-		t.Fatal("hits after the context cutoff must still be listed bare")
 	}
 }
 
@@ -452,6 +398,262 @@ func grepExecIn(t *testing.T, dir string, args map[string]any) string {
 	return out
 }
 
+func grepHits(out string) []string {
+	var hits []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if _, _, _, ok := ParseGrepMatchLine(line); ok {
+			hits = append(hits, line)
+		}
+	}
+	return hits
+}
+
+func writeGrepHitFixture(t *testing.T, path string, hits int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for i := range hits {
+		fmt.Fprintf(&b, "needle %03d\nfiller %03d\n", i, i)
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGrepContextHitSetMatchesMatchOnlyAcrossSearchLayouts(t *testing.T) {
+	base := t.TempDir()
+	single := filepath.Join(base, "single.txt")
+	writeGrepHitFixture(t, single, 150)
+
+	walkRoot := filepath.Join(base, "walk")
+	writeGrepHitFixture(t, filepath.Join(walkRoot, "a.txt"), 70)
+	writeGrepHitFixture(t, filepath.Join(walkRoot, "b.txt"), 70)
+
+	rootA := filepath.Join(base, "root-a")
+	rootB := filepath.Join(base, "root-b")
+	writeGrepHitFixture(t, filepath.Join(rootA, "a.txt"), 70)
+	writeGrepHitFixture(t, filepath.Join(rootB, "b.txt"), 70)
+	exec := func(args map[string]any) string {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := (GrepTool{BaseDir: base}).Execute(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name  string
+		paths []string
+	}{
+		{name: "single file", paths: []string{single}},
+		{name: "directory walk", paths: []string{walkRoot}},
+		{name: "multiple roots", paths: []string{rootA, rootB}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plainArgs := map[string]any{"pattern": "needle", "paths": tc.paths}
+			plainOutput := exec(plainArgs)
+			want := grepHits(plainOutput)
+			explicitZero := exec(map[string]any{"pattern": "needle", "paths": tc.paths, "context_lines": 0})
+			if explicitZero != plainOutput {
+				t.Fatalf("explicit context_lines=0 changed default output:\ndefault=%q\nexplicit=%q", plainOutput, explicitZero)
+			}
+			if len(want) != maxGrepMatches {
+				t.Fatalf("match-only hit count = %d, want cap %d", len(want), maxGrepMatches)
+			}
+			for _, contextLines := range []int{2, 5, 10, 20} {
+				got := grepHits(exec(map[string]any{
+					"pattern":       "needle",
+					"paths":         tc.paths,
+					"context_lines": contextLines,
+				}))
+				if strings.Join(got, "\n") != strings.Join(want, "\n") {
+					t.Fatalf("context_lines=%d changed baseline hit set: got %d hits, want %d", contextLines, len(got), len(want))
+				}
+			}
+		})
+	}
+}
+
+func TestGrepContextExhaustionDoesNotHideLaterHits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dense.txt")
+	var b strings.Builder
+	for i := range maxGrepMatches {
+		fmt.Fprintf(&b, "needle %03d\n", i)
+		for range 24 {
+			b.WriteString(strings.Repeat("x", maxGrepContextLineBytes))
+			b.WriteByte('\n')
+		}
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	plain := grepExecIn(t, dir, map[string]any{"pattern": "needle", "paths": []string{path}})
+	withContext := grepExecIn(t, dir, map[string]any{"pattern": "needle", "paths": []string{path}, "context_lines": 20})
+	want := grepHits(plain)
+	got := grepHits(withContext)
+	if len(want) != maxGrepMatches || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("context exhaustion changed baseline hit set: got %d hits, want %d", len(got), len(want))
+	}
+	if !strings.Contains(withContext, GrepContextOmittedFooterPrefix) {
+		t.Fatalf("context exhaustion must be disclosed:\n%s", withContext[len(withContext)-min(len(withContext), 400):])
+	}
+	var lastContextLine, laterBareHit int
+	for line := range strings.SplitSeq(withContext, "\n") {
+		_, isContext, ok := ParseGrepOutputLine(line)
+		if !ok {
+			continue
+		}
+		lineNum := grepLineNumbers(t, line)[0]
+		if isContext {
+			lastContextLine = max(lastContextLine, lineNum)
+		} else if lastContextLine > 0 && lineNum > lastContextLine {
+			laterBareHit = max(laterBareHit, lineNum)
+		}
+	}
+	if laterBareHit <= lastContextLine {
+		t.Fatalf("hits after context exhaustion must continue bare: last context=%d later hit=%d", lastContextLine, laterBareHit)
+	}
+}
+
+func TestGrepContextBudgetAcrossRootsKeepsLaterBareHits(t *testing.T) {
+	base := t.TempDir()
+	rootA := filepath.Join(base, "root-a")
+	rootB := filepath.Join(base, "root-b")
+	if err := os.MkdirAll(rootA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rootB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var first strings.Builder
+	filler := strings.Repeat("x", maxGrepContextLineBytes)
+	for range maxGrepContextLines {
+		first.WriteString(filler)
+		first.WriteByte('\n')
+	}
+	first.WriteString("needle first-root\n")
+	for range maxGrepContextLines {
+		first.WriteString(filler)
+		first.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(rootA, "a.txt"), []byte(first.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var later strings.Builder
+	later.WriteString("before one\nbefore two\nneedle first-later-root\n")
+	for range 100 {
+		later.WriteString(filler)
+		later.WriteByte('\n')
+	}
+	later.WriteString("needle later-bare\n")
+	if err := os.WriteFile(filepath.Join(rootB, "b.txt"), []byte(later.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := func(contextLines int, includeContext bool) string {
+		t.Helper()
+		args := map[string]any{"pattern": "needle", "paths": []string{rootA, rootB}}
+		if includeContext {
+			args["context_lines"] = contextLines
+		}
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := (GrepTool{BaseDir: base}).Execute(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		return out
+	}
+
+	plain := exec(0, false)
+	withContext := exec(20, true)
+	wantHits := grepHits(plain)
+	gotHits := grepHits(withContext)
+	if strings.Join(gotHits, "\n") != strings.Join(wantHits, "\n") || len(gotHits) != 3 {
+		t.Fatalf("context changed ordered cross-root hits:\ncontext=%q\nmatch-only=%q", gotHits, wantHits)
+	}
+	if !strings.Contains(withContext, GrepContextOmittedFooterPrefix) {
+		t.Fatalf("cross-root context exhaustion must be disclosed:\n%s", withContext[len(withContext)-min(len(withContext), 400):])
+	}
+	if len(withContext) < maxGrepOutputBytes-1024 {
+		t.Fatalf("expected the real output budget to be nearly exhausted, got %d bytes", len(withContext))
+	}
+	laterHit := "root-b/b.txt:104:needle later-bare"
+	foundLater := false
+	for _, hit := range gotHits {
+		foundLater = foundLater || hit == laterHit
+	}
+	if !foundLater {
+		t.Fatalf("later root bare hit missing: %q", gotHits)
+	}
+	for line := range strings.SplitSeq(withContext, "\n") {
+		if !strings.HasPrefix(line, GrepContextLinePrefix+"root-b/b.txt-") {
+			continue
+		}
+		lineNum := grepLineNumbers(t, line)[0]
+		if lineNum >= 84 && lineNum <= 124 {
+			t.Fatalf("later hit has context after the budget was exhausted: %q", line)
+		}
+	}
+}
+
+func TestGrepContextLongHitMatchesMatchOnlyOutput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "long-hit.txt")
+	line := "needle " + strings.Repeat("x", maxGrepOutputBytes)
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain := grepExecIn(t, dir, map[string]any{"pattern": "needle", "paths": []string{path}})
+	withContext := grepExecIn(t, dir, map[string]any{"pattern": "needle", "paths": []string{path}, "context_lines": 20})
+	if strings.Join(grepHits(plain), "\n") != strings.Join(grepHits(withContext), "\n") {
+		t.Fatalf("long hit changed under context mode:\nplain=%q\ncontext=%q", grepHits(plain), grepHits(withContext))
+	}
+}
+
+func TestGrepContextNonFirstLongHitMatchesTruncationSemantics(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "long-hit.txt")
+	longHit := "needle " + strings.Repeat("x", maxGrepOutputBytes)
+	if err := os.WriteFile(path, []byte("needle first\n"+longHit+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain := grepExecIn(t, dir, map[string]any{"pattern": "needle", "paths": []string{path}})
+	withContext := grepExecIn(t, dir, map[string]any{
+		"pattern":       "needle",
+		"paths":         []string{path},
+		"context_lines": 20,
+	})
+	if strings.Join(grepHits(plain), "\n") != strings.Join(grepHits(withContext), "\n") {
+		t.Fatalf("non-first oversized hit changed baseline hit set:\nplain=%q\ncontext=%q", grepHits(plain), grepHits(withContext))
+	}
+	footer := func(out string) string {
+		_, after, ok := strings.Cut(out, "\n\n(showing first ")
+		if !ok {
+			return ""
+		}
+		return "\n\n(showing first " + after
+	}
+	if plainFooter, contextFooter := footer(plain), footer(withContext); plainFooter == "" || contextFooter != plainFooter {
+		t.Fatalf("truncation footer differs: match-only=%q context=%q", plainFooter, contextFooter)
+	}
+	if strings.Contains(plain, GrepContextOmittedFooterPrefix) || strings.Contains(withContext, GrepContextOmittedFooterPrefix) {
+		t.Fatalf("oversized hit truncation must not be reported as context omission:\nplain=%q\ncontext=%q", footer(plain), footer(withContext))
+	}
+}
+
 func TestGrepContextLinesClampsWithNotice(t *testing.T) {
 	path := writeGrepContextFixture(t)
 	for _, value := range []int{8, 20, 50} {
@@ -516,7 +718,7 @@ func TestGrepContextBudgetPreservesHits(t *testing.T) {
 			if scan.err != nil {
 				t.Fatal(scan.err)
 			}
-			lines, appended := appendBudgetedGrepMatches(nil, scan, 120, 64, false)
+			lines, appended, omitted := renderGrepScan(t, scan, 120, 64)
 			body := strings.Join(lines, "\n")
 			if appended.hits == 0 || !strings.Contains(body, "needle") {
 				t.Fatalf("context hid hit: %q", body)
@@ -524,7 +726,7 @@ func TestGrepContextBudgetPreservesHits(t *testing.T) {
 			if appended.bytes != len(body) || appended.bytes > 64 {
 				t.Fatalf("budget mismatch: reported=%d actual=%d", appended.bytes, len(body))
 			}
-			if !appended.contextOff && !appended.truncated {
+			if !omitted && !appended.truncated {
 				t.Fatalf("omitted context must be disclosed: %q", body)
 			}
 			if strings.Count(content, "needle") == 2 && appended.hits != 2 {
@@ -578,17 +780,65 @@ func TestGrepContextLongLinesAreShortened(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan := scanGrepFile(context.Background(), path, dir, regexp.MustCompile("needle"), 120, 1<<20, 1)
-	if len(scan.matches) != 3 {
-		t.Fatalf("entries = %+v, want leading, hit, trailing", scan.matches)
+	if len(scan.matches) != 1 || len(scan.contextWindows) != 1 {
+		t.Fatalf("hits=%+v windows=%d, want one hit and one window", scan.matches, len(scan.contextWindows))
 	}
-	for _, m := range scan.matches {
-		if !m.isContext() {
-			continue
-		}
+	window := scan.contextWindows[0]
+	for _, m := range append(window.leading, window.trailing...) {
 		if want := long[:maxGrepContextLineBytes] + "..."; m.text != want {
 			t.Fatalf("context line %d = %d bytes, want %d-byte prefix plus marker", m.num, len(m.text), maxGrepContextLineBytes)
 		}
 	}
+}
+
+func TestGrepContextUTF8TruncationAndFileEdges(t *testing.T) {
+	t.Run("truncation backs up to a rune boundary", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "utf8.txt")
+		line := strings.Repeat("a", maxGrepContextLineBytes-1) + "界after"
+		if err := os.WriteFile(path, []byte(line+"\nneedle\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scan := scanGrepFile(context.Background(), path, dir, regexp.MustCompile("needle"), 120, 1<<20, 1)
+		if scan.err != nil {
+			t.Fatalf("scanGrepFile: %v", scan.err)
+		}
+		if len(scan.contextWindows) != 1 || len(scan.contextWindows[0].leading) != 1 {
+			t.Fatalf("context windows = %+v, want one leading context line", scan.contextWindows)
+		}
+		got := scan.contextWindows[0].leading[0].text
+		want := strings.Repeat("a", maxGrepContextLineBytes-1) + "..."
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncated context is invalid UTF-8: %q", got)
+		}
+		if got != want {
+			t.Fatalf("truncated context = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("first and last hits respect file boundaries", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "edges.txt")
+		content := "needle-first\nbetween\nbefore-last\nneedle-last"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := grepExecIn(t, dir, map[string]any{
+			"pattern":       "needle",
+			"paths":         []string{path},
+			"context_lines": 1,
+		})
+		got := strings.Split(strings.TrimSpace(out), "\n")
+		want := []string{
+			"edges.txt:1:needle-first",
+			"| edges.txt-2-between",
+			"| edges.txt-3-before-last",
+			"edges.txt:4:needle-last",
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("boundary output = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestGrepContextMultipleFilesKeepSharedBudget(t *testing.T) {
@@ -613,10 +863,9 @@ func TestGrepContextMultipleFilesKeepSharedBudget(t *testing.T) {
 		if root.hits != 2 || root.bytes != len(body) || root.bytes > 60 {
 			t.Fatalf("hits=%d bytes=%d output=%q", root.hits, root.bytes, body)
 		}
-		// Once the first file's window used the room, the second file is
-		// listed bare rather than resuming context.
-		if !root.contextOmitted || strings.Contains(body, "b.txt-") {
-			t.Fatalf("context must stay off across files: omitted=%v output=%q", root.contextOmitted, body)
+		rendered, omitted := renderGrepContext(root.lines, root.contextFiles, 60, root.bytes)
+		if !omitted || strings.Contains(strings.Join(rendered, "\n"), "b.txt-") {
+			t.Fatalf("context must stay off after shared budget exhaustion: omitted=%v output=%q", omitted, strings.Join(rendered, "\n"))
 		}
 	}
 }

@@ -588,15 +588,27 @@ func TestGrepParallelScanBoundsOutOfOrderResults(t *testing.T) {
 		if filepath.Base(path) == "0000.txt" {
 			<-releaseFirst
 		}
-		return grepFileScan{}
+		name := filepath.Base(path)
+		index, err := strconv.Atoi(strings.TrimSuffix(name, ".txt"))
+		if err != nil {
+			return grepFileScan{err: err}
+		}
+		return grepFileScan{
+			displayPath: name,
+			matches:     []grepLineMatch{{num: 2, text: fmt.Sprintf("needle %04d", index)}},
+			contextWindows: []grepContextWindow{{
+				leading: []grepLineMatch{{num: 1, text: "before", kind: grepLineLeading}},
+			}},
+		}
 	}
 	type result struct {
-		err error
+		root grepRootResult
+		err  error
 	}
 	done := make(chan result, 1)
 	go func() {
-		_, err := grepWalkRootWithScanner(context.Background(), dir, regexp.MustCompile("missing"), nil, dir, maxGrepMatches, maxGrepOutputBytes, "", scanFile)
-		done <- result{err: err}
+		root, err := grepWalkRootWithScannerMode(context.Background(), dir, regexp.MustCompile("needle"), nil, dir, maxGrepMatches, maxGrepOutputBytes, "", scanFile, true)
+		done <- result{root: root, err: err}
 	}()
 
 	deadline := time.Now().Add(time.Second)
@@ -618,6 +630,15 @@ func TestGrepParallelScanBoundsOutOfOrderResults(t *testing.T) {
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
+		if len(got.root.lines) != window+8 || len(got.root.contextFiles) != window+8 {
+			t.Fatalf("lines=%d context files=%d, want %d", len(got.root.lines), len(got.root.contextFiles), window+8)
+		}
+		for i := range got.root.lines {
+			want := fmt.Sprintf("%04d.txt:2:needle %04d", i, i)
+			if got.root.lines[i] != want || got.root.contextFiles[i].displayPath != fmt.Sprintf("%04d.txt", i) {
+				t.Fatalf("result %d = %q / %q, want ordered hit %q", i, got.root.lines[i], got.root.contextFiles[i].displayPath, want)
+			}
+		}
 	case <-time.After(time.Second):
 		t.Fatal("bounded parallel scan did not finish")
 	}
@@ -636,7 +657,7 @@ func TestGrepExecuteReturnsExternalCancellation(t *testing.T) {
 	}{
 		{name: "file", args: map[string]any{"pattern": "needle", "paths": []string{file}}},
 		{name: "exact_include", args: map[string]any{"pattern": "needle", "paths": []string{dir}, "includes": []string{"a.txt"}}},
-		{name: "walk", args: map[string]any{"pattern": "needle", "paths": []string{dir}}},
+		{name: "walk with context", args: map[string]any{"pattern": "needle", "paths": []string{dir}, "context_lines": 2}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -662,7 +683,7 @@ func TestGrepWalkRootReturnsCancellationDuringScan(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	scanFile := func(ctx context.Context, path, baseDir string, re *regexp.Regexp, capMatches, capBytes int) grepFileScan {
 		cancel()
-		return scanGrepFile(ctx, path, baseDir, re, capMatches, capBytes, 0)
+		return scanGrepFile(ctx, path, baseDir, re, capMatches, capBytes, 2)
 	}
 	_, err := grepWalkRootWithScanner(ctx, dir, regexp.MustCompile("needle"), nil, dir, maxGrepMatches, maxGrepOutputBytes, "", scanFile)
 	if !errors.Is(err, context.Canceled) {
@@ -682,7 +703,7 @@ func TestGrepFirstLongLineIsBoundedByBytes(t *testing.T) {
 	if scan.err != nil {
 		t.Fatalf("scanGrepFile: %v", scan.err)
 	}
-	matches, appended := appendBudgetedGrepMatches(nil, scan, maxGrepMatches, maxGrepOutputBytes, false)
+	matches, appended := appendBudgetedGrepMatches(nil, scan, maxGrepMatches, maxGrepOutputBytes)
 	bytesUsed := appended.bytes
 	if !appended.truncated {
 		t.Fatal("budget application should report byte truncation for first long match")
@@ -726,7 +747,7 @@ func TestScanGrepFileResolvesDisplayPathLazily(t *testing.T) {
 	if scan.displayPath != "notes.txt" {
 		t.Fatalf("display path = %q, want %q", scan.displayPath, "notes.txt")
 	}
-	matches, appended := appendBudgetedGrepMatches(nil, scan, maxGrepMatches, maxGrepOutputBytes, false)
+	matches, appended := appendBudgetedGrepMatches(nil, scan, maxGrepMatches, maxGrepOutputBytes)
 	if appended.truncated || len(matches) != 2 {
 		t.Fatalf("budgeted matches = %v truncated=%v", matches, appended.truncated)
 	}
