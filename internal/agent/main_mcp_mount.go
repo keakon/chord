@@ -142,6 +142,26 @@ func splitVisibleLLMTools(all []toolpkg.Tool) (stable, manual []toolpkg.Tool) {
 }
 
 func (a *MainAgent) stableVisibleLLMTools() []toolpkg.Tool {
+	return a.stableVisibleLLMToolsMode(true)
+}
+
+// peekStableVisibleLLMTools is the read-only projection of the session's
+// stable tool surface for diagnostics, prompt construction, and token
+// estimation. It must not seal the top-level manual baseline: before the first
+// request of a session run registers its pending MCP tools (a resumed session
+// with async MCP), a diagnostic read would otherwise record an empty baseline,
+// making the first request treat every enabled manual tool as undeclared and
+// fall back through the historical-call guard with a spurious cache warning.
+func (a *MainAgent) peekStableVisibleLLMTools() []toolpkg.Tool {
+	return a.stableVisibleLLMToolsMode(false)
+}
+
+// stableVisibleLLMToolsMode builds the stable tool surface. The surface-build
+// callers pass seal=true to commit the session run's top-level manual baseline
+// from the manual tools visible at that build; without a sealed baseline every
+// visible manual tool is projected top-level, which is what the first build
+// will seal.
+func (a *MainAgent) stableVisibleLLMToolsMode(sealBaseline bool) []toolpkg.Tool {
 	all := a.mainVisibleLLMTools()
 	mode := a.mcpToolMountMode()
 	if !mode.cacheFriendly() || a.mcpToolMountFellBack(mode) {
@@ -149,8 +169,16 @@ func (a *MainAgent) stableVisibleLLMTools() []toolpkg.Tool {
 	}
 	stable, manual := splitVisibleLLMTools(all)
 	a.mcpMountState.mu.Lock()
-	baseline := a.mcpMountState.topLevelManualLocked(manual)
+	var baseline map[string]struct{}
+	if sealBaseline {
+		baseline = a.mcpMountState.topLevelManualLocked(manual)
+	} else {
+		baseline = a.mcpMountState.topLevelManual
+	}
 	a.mcpMountState.mu.Unlock()
+	if baseline == nil {
+		return all
+	}
 	if len(baseline) == 0 {
 		return stable
 	}
@@ -166,8 +194,11 @@ func (a *MainAgent) stableVisibleLLMTools() []toolpkg.Tool {
 // tools array for this session run, initializing the set on the first surface
 // build. Before the first request there is no prompt cache to protect, so
 // every manual tool enabled by then rides in the plain tools array; only tools
-// enabled afterwards use the incremental declarations. The returned map is
-// never mutated after initialization, so callers may read it outside the lock.
+// enabled afterwards use the incremental declarations. Only the surface-build
+// path may seal this baseline: read-only callers (diagnostics, prompt
+// construction, token estimation) must not freeze it before the run's pending
+// MCP tools are registered. The returned map is never mutated after
+// initialization, so callers may read it outside the lock.
 func (s *mcpToolMountState) topLevelManualLocked(manual []toolpkg.Tool) map[string]struct{} {
 	if s.topLevelManual == nil {
 		baseline := make(map[string]struct{}, len(manual))
@@ -189,8 +220,15 @@ func (s *mcpToolMountState) topLevelManualLocked(manual []toolpkg.Tool) map[stri
 // doneDefs must be computed before taking that mutex, because its conditions
 // read the frozen tool surface, which falls back to this state under the lock.
 func (a *MainAgent) declaredRuntimeMCPToolDefsLocked(doneDefs []message.ToolDefinition) []message.ToolDefinition {
+	baseline := a.mcpMountState.topLevelManual
+	if baseline == nil {
+		// The session run's first surface build has not sealed its baseline
+		// yet: every currently visible manual tool is expected to ride
+		// top-level, so no manual tool is declared incrementally. Do not seal
+		// it from a read-only caller such as a directory-instruction budget.
+		return doneDefs
+	}
 	_, manual := splitVisibleLLMTools(a.mainVisibleLLMTools())
-	baseline := a.mcpMountState.topLevelManualLocked(manual)
 	if len(baseline) > 0 {
 		declared := manual[:0]
 		for _, tool := range manual {

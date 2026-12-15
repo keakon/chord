@@ -277,7 +277,7 @@ func (a *MainAgent) mainLLMToolDefinitionTextBytes() int {
 	if frozen := a.frozenToolDefs.Load(); frozen != nil {
 		return toolDefinitionBytes(*frozen)
 	}
-	return llmToolDefinitionTextBytesFromVisibleTools(a.stableVisibleLLMTools())
+	return llmToolDefinitionTextBytesFromVisibleTools(a.peekStableVisibleLLMTools())
 }
 
 // GetResidentMemoryBreakdown attributes the focused agent's resident heap bytes

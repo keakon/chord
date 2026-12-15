@@ -371,6 +371,52 @@ func TestRuntimeMCPMountResumeWithHistoricalCallUsesTopLevelTools(t *testing.T) 
 	}
 }
 
+// Diagnostic and estimation reads that happen between a session-resume reset
+// and the first request must not seal the top-level manual-MCP baseline. With
+// async MCP the resumed session's manual tools are only registered when the
+// first surface builds, so sealing an empty baseline from a read-only caller
+// makes that request treat every enabled manual tool as undeclared and fall
+// back through the historical-call guard with a spurious cache warning.
+func TestResumeDiagnosticReadsDoNotSealMCPBaseline(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.tools = tools.NewRegistry()
+	a.llmClient = newResponsesAdditionalToolsClient("model-a")
+	a.SetProviderModelRef("sample/model-a")
+	a.resetSessionBuildState()
+
+	// Reads before the first request: context-size accounting (info panel),
+	// prompt/estimation tool definitions, and the directory-instruction budget.
+	_ = a.GetContextBytes()
+	_ = a.mainLLMToolDefinitions()
+	if defs := a.effectiveRuntimeMCPDeclarations(); len(defs) != 0 {
+		t.Fatalf("pre-build declarations = %#v, want none", defs)
+	}
+
+	// The resumed session's manual MCP tools arrive with the first surface
+	// build.
+	a.tools.Register(anchoredManualMCPTool{name: "mcp_sample_lookup", description: "lookup"})
+	if defs := a.effectiveRuntimeMCPDeclarations(); len(defs) != 0 {
+		t.Fatalf("declarations before the baseline is sealed = %#v, want none", defs)
+	}
+	a.freezeToolSurface()
+	if !hasToolDefinition(a.mainLLMToolDefinitions(), "mcp_sample_lookup") {
+		t.Fatal("the first surface build should re-baseline enabled manual MCP tools at top level")
+	}
+
+	messages := []message.Message{
+		{Role: message.RoleUser, Content: "first"},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "call-1", Name: "mcp_sample_lookup"}}},
+	}
+	got, fallback, fellBack := runMCPMount(a, messages, mcpMountResponsesAdditionalTools)
+	if fellBack || len(fallback) != 0 {
+		t.Fatalf("resume after diagnostic reads fell back = %v, defs = %#v", fellBack, fallback)
+	}
+	if countMCPMounts(got) != 0 {
+		t.Fatalf("re-baselined manual tool must not be declared incrementally: %#v", got)
+	}
+}
+
 // A reset run (model switch, restore, compaction) keeps the history that
 // called tools declared by the previous run. Once the new run has declared
 // something of its own, a re-enabled tool with historical calls must still fall

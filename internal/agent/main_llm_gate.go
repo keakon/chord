@@ -300,7 +300,7 @@ func (a *MainAgent) mainLLMToolDefinitions() []message.ToolDefinition {
 	if frozen := a.frozenToolDefs.Load(); frozen != nil {
 		return *frozen
 	}
-	visibleTools := a.stableVisibleLLMTools()
+	visibleTools := a.peekStableVisibleLLMTools()
 	return llmToolDefinitionsFromVisibleTools(visibleTools)
 }
 
