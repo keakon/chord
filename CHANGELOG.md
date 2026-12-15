@@ -88,6 +88,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Resuming a SubAgent task after context compaction no longer replays the pre-compaction history from earlier runtime instances, while durable response receipts remain available for idempotent delivery.
 - When an external worker's start request has been fully received but its process has not started yet, a shutdown signal now records the launch as not started, so a missing cleanup receipt no longer blocks task recovery.
 - SubAgents that receive a `view_image` result from early tool execution now keep the image in the tool result, so the model receives the image instead of only the text result.
 - Sub-agent mailbox messages now omit a repeated summary at the start of the payload, keeping the handoff artifact path visible even with long summaries. The TUI shows the same message body as the model without adding `From` and `Kind` rows.

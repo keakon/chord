@@ -197,7 +197,14 @@ func TestRespondedAgentRequestUsesDurableTranscriptEvidence(t *testing.T) {
 	if err := a.recoveryManager().PersistMessage(sub.instanceID, message.Message{Role: "user", Content: "option A", Kind: message.KindSubAgentMailbox, Mailbox: mailbox}); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.recoveryManager().PersistMessage("worker-2", message.Message{Role: message.RoleUser, IsCompactionSummary: true, Content: "checkpoint"}); err != nil {
+		t.Fatal(err)
+	}
+	record := cloneDurableTaskRecord(a.taskRecordByTaskID(sub.taskID))
+	record.LatestInstanceID = "worker-2"
+	record.InstanceHistory = append(record.InstanceHistory, record.LatestInstanceID)
 	a.subs.mu.Lock()
+	a.subs.taskRecords[sub.taskID] = record
 	delete(a.subs.subAgents, sub.instanceID)
 	a.subs.mu.Unlock()
 

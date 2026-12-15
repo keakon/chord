@@ -15,6 +15,7 @@ import (
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -47,6 +48,83 @@ func TestRehydrateRestoresPersistedContextReading(t *testing.T) {
 	}
 	if state := restored.GetContextUsageState(); state != ctxmgr.ContextUsageRestored {
 		t.Fatalf("rehydrated context usage state = %q, want restored display-only reading", state)
+	}
+}
+
+func TestRehydrateTaskUsesLatestCompactionSnapshot(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 2)
+	record := &DurableTaskRecord{
+		TaskID: "adhoc-compacted", AgentDefName: "worker", TaskDesc: "review changes",
+		State: string(SubAgentStateIdle), RuntimeParked: true, ResumePolicy: taskResumePolicyNotify,
+		LatestInstanceID: "worker-5", InstanceHistory: []string{"worker-5", "worker-1", "worker-2", "worker-3", "worker-4"},
+	}
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
+	older := message.Message{Role: message.RoleUser, IsCompactionSummary: true, Content: "earlier checkpoint"}
+	call := message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "call-1", Name: tools.NameRead, Args: []byte(`{"path":"a.go"}`)}}}
+	result := message.Message{Role: message.RoleTool, ToolCallID: "call-1", Content: "retained result"}
+	snapshot := []message.Message{
+		{Role: message.RoleUser, IsCompactionSummary: true, CompactionSummaryMode: compactionSummaryModeModelDriven, Content: "current checkpoint"},
+		{Role: message.RoleAssistant, Content: "retained reply"},
+		older, call, result,
+	}
+	followup := message.Message{Role: message.RoleUser, Content: "continue"}
+	reply := message.Message{Role: message.RoleAssistant, Content: "finished"}
+	for id, msgs := range map[string][]message.Message{
+		"worker-1": {{Role: message.RoleUser, Content: record.TaskDesc}},
+		"worker-2": {older, call, result},
+		"worker-3": snapshot,
+		"worker-4": {followup},
+		"worker-5": {reply},
+	} {
+		if err := a.recoveryManager().RewriteLog(id, msgs); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sub, _, err := a.rehydrateTask(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(snapshot, followup, reply)
+	got := sub.GetMessages()
+	if len(got) != len(want) {
+		t.Fatalf("rehydrated %d messages, want %d from the latest snapshot and subsequent instances", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].Role != want[i].Role || got[i].Content != want[i].Content || got[i].ToolCallID != want[i].ToolCallID ||
+			got[i].IsCompactionSummary != want[i].IsCompactionSummary || got[i].CompactionSummaryMode != want[i].CompactionSummaryMode {
+			t.Fatalf("rehydrated message %d = %#v, want %#v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLoadTaskHistoryMessagesKeepsLatestInstanceCompactionTail(t *testing.T) {
+	rm := recovery.NewRecoveryManager(t.TempDir())
+	defer rm.Close()
+
+	old := message.Message{Role: message.RoleUser, Content: "pre-compaction history"}
+	checkpoint := message.Message{Role: message.RoleUser, IsCompactionSummary: true, Content: "current checkpoint"}
+	tail := message.Message{Role: message.RoleAssistant, Content: "retained tail"}
+	for id, msgs := range map[string][]message.Message{
+		"worker-1": {old},
+		"worker-2": {checkpoint, tail},
+	} {
+		if err := rm.RewriteLog(id, msgs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := &DurableTaskRecord{
+		TaskID: "adhoc-latest-checkpoint", LatestInstanceID: "worker-2",
+		InstanceHistory: []string{"worker-1", "worker-2"},
+	}
+
+	got, err := loadTaskHistoryMessages(rm, record, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[0].IsCompactionSummary || got[0].Content != checkpoint.Content || got[1].Content != tail.Content {
+		t.Fatalf("restored history = %#v, want latest checkpoint and its retained tail", got)
 	}
 }
 

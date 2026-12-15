@@ -432,14 +432,18 @@ func (a *MainAgent) agentResponseDeliveryRecorded(request *DurableAgentRequest) 
 	if record == nil || manager == nil {
 		return false
 	}
-	messages, err := loadTaskHistoryMessages(manager, record, loadToolActivityStarted(manager))
-	if err != nil {
-		log.Warnf("failed to inspect durable agent response delivery response_id=%v task_id=%v error=%v", responseID, request.SourceTaskID, err)
-		return false
-	}
-	for _, msg := range messages {
-		if msg.Mailbox != nil && msg.Mailbox.MessageType == string(AgentMessageTypeResponse) && strings.TrimSpace(msg.Mailbox.MessageID) == responseID {
-			return true
+	// A response remains delivered even when a later instance compacts it
+	// out of the task's active context.
+	for _, id := range taskInstanceHistoryIDs(record) {
+		messages, err := manager.LoadMessages(id)
+		if err != nil {
+			log.Warnf("failed to inspect durable agent response delivery response_id=%v task_id=%v agent_id=%v error=%v", responseID, request.SourceTaskID, id, err)
+			continue
+		}
+		for _, msg := range messages {
+			if msg.Mailbox != nil && msg.Mailbox.MessageType == string(AgentMessageTypeResponse) && strings.TrimSpace(msg.Mailbox.MessageID) == responseID {
+				return true
+			}
 		}
 	}
 	return false

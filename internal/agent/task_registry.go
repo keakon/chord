@@ -1053,18 +1053,24 @@ func loadTaskHistoryMessages(rm *recovery.RecoveryManager, rec *DurableTaskRecor
 		return nil, nil
 	}
 	historyIDs := taskInstanceHistoryIDs(rec)
-	var out []message.Message
-	for _, id := range historyIDs {
+	parts := make([][]message.Message, len(historyIDs))
+	for i, id := range slices.Backward(historyIDs) {
 		msgs, err := rm.LoadMessages(id)
 		if err != nil {
 			return nil, err
 		}
-		// Repair orphan tool calls per historical instance so the (agent_id,
-		// call_id) journal scope stays correct before the transcripts are
-		// concatenated.
-		msgs = normalizeRestoredMessages(msgs, started, id)
-		out = append(out, msgs...)
+		// Tool activity is journaled by (agent_id, call_id), so repair each
+		// instance before joining its messages in allocation order.
+		parts[i] = normalizeRestoredMessages(msgs, started, id)
+		// Compaction rewrites the whole task into one instance log. Keep that
+		// log intact, including any earlier checkpoints in its retained tail.
+		if slices.ContainsFunc(parts[i], func(m message.Message) bool {
+			return m.Role == message.RoleUser && m.IsCompactionSummary
+		}) {
+			break
+		}
 	}
+	out := slices.Concat(parts...)
 	if len(out) == 0 && strings.TrimSpace(rec.TaskDesc) != "" {
 		out = append(out, message.Message{Role: "user", Content: rec.TaskDesc})
 	}
