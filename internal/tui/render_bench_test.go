@@ -134,11 +134,16 @@ func BenchmarkViewportAppendBlockLargeTranscript(b *testing.B) {
 	}
 }
 
+// benchmarkViewWorkDir keeps the fixture checkout independent of the process
+// working directory, which would otherwise leak into the status bar and make
+// frame allocation counts depend on where the tests run.
+const benchmarkViewWorkDir = "/workspace/sample-project"
+
 // benchmarkModelForView returns a model that the caller must close.
 // Iteration-scoped callers must release it before constructing the next model.
 func benchmarkModelForView(tb testing.TB) Model {
 	tb.Helper()
-	m := NewModel(&sessionControlAgent{providerModelRef: "anthropic/claude-opus-4.7"})
+	m := NewModel(&sessionControlAgent{providerModelRef: "anthropic/claude-opus-4.7", workDir: benchmarkViewWorkDir})
 	m.width = 120
 	m.height = 40
 	m.layout = m.generateLayout(m.width, m.height)
@@ -1087,6 +1092,10 @@ func TestModelViewCachedAllocsGuard(t *testing.T) {
 	m := benchmarkModelForView(t)
 	t.Cleanup(func() { _ = m.Close() })
 	_ = m.View()
+	wantPath := displayWorkingDir(benchmarkViewWorkDir)
+	if m.workingDir != benchmarkViewWorkDir || m.statusPath.value != wantPath {
+		t.Fatalf("benchmark frame follows the process checkout: workingDir=%q statusPath=%q, want %q", m.workingDir, m.statusPath.value, wantPath)
+	}
 	allocs := testing.AllocsPerRun(10, func() {
 		_ = m.View()
 	})
