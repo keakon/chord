@@ -163,9 +163,6 @@ func (m *Model) maybeRevealSearchMatchBlock(match MatchPosition) {
 	var block *Block
 	if m.viewport != nil && match.BlockID >= 0 {
 		block = m.rehydrateStartupDeferredViewportBlock(match.BlockID)
-		if block == nil {
-			block = m.viewport.MaterializeBlockByID(match.BlockID)
-		}
 	}
 	if block == nil {
 		return
@@ -195,54 +192,36 @@ func (m *Model) maybeScrollToSearchMatch(match MatchPosition, trigger string) bo
 		m.viewport.clampOffset()
 		m.viewport.sticky = m.viewport.atBottom()
 	}
-	if m.hasDeferredStartupTranscript() && match.BlockID >= 0 {
+	deferred := m.hasDeferredStartupTranscript() && match.BlockID >= 0
+	startOffset := match.LineOffset
+	if deferred {
 		if !m.locateDeferredStartupTranscriptBlock(match.BlockID, trigger) {
 			return false
 		}
-		if lineOffset, ok := m.viewport.LineOffsetForBlockID(match.BlockID); ok {
-			applyMatchOffset(lineOffset)
-			m.maybeRevealSearchMatchBlock(match)
-			block := m.rehydrateStartupDeferredViewportBlock(match.BlockID)
-			if block == nil {
-				block = m.viewport.MaterializeBlockByID(match.BlockID)
-			}
-			if block != nil {
-				m.viewport.noteBlockLineCountMayChange()
-				m.updateViewportBlock(block)
-				match.InnerOffset = searchMatchInnerOffset(block, match.Query, m.viewport.width)
-			}
-			if block != nil && !blockVisibleForSearch(block, m.viewport.width) {
-				m.recordTUIDiagnostic("search-match-skip", "trigger=%s deferred=true block=%d invisible=true", strings.TrimSpace(trigger), match.BlockID)
-				return false
-			}
-			if lineOffset, ok = m.viewport.LineOffsetForBlockID(match.BlockID); ok {
-				applyMatchOffset(lineOffset)
-				m.recordTUIDiagnostic("search-match-scroll", "trigger=%s deferred=true block=%d line_offset=%d inner_offset=%d viewport_offset=%d", strings.TrimSpace(trigger), match.BlockID, lineOffset, match.InnerOffset, m.viewport.offset)
-			}
-			return true
-		}
-		return false
-	}
-	applyMatchOffset(match.LineOffset)
-	m.maybeRevealSearchMatchBlock(match)
-	if match.BlockID >= 0 {
-		block := m.rehydrateStartupDeferredViewportBlock(match.BlockID)
-		if block == nil {
-			block = m.viewport.MaterializeBlockByID(match.BlockID)
-		}
-		if block != nil {
-			m.viewport.noteBlockLineCountMayChange()
-			m.updateViewportBlock(block)
-			match.InnerOffset = searchMatchInnerOffset(block, match.Query, m.viewport.width)
-		}
-		if block != nil && !blockVisibleForSearch(block, m.viewport.width) {
-			m.recordTUIDiagnostic("search-match-skip", "trigger=%s deferred=false block=%d invisible=true", strings.TrimSpace(trigger), match.BlockID)
+		lineOffset, ok := m.viewport.LineOffsetForBlockID(match.BlockID)
+		if !ok {
 			return false
 		}
-		if lineOffset, ok := m.viewport.LineOffsetForBlockID(match.BlockID); ok {
-			applyMatchOffset(lineOffset)
-			m.recordTUIDiagnostic("search-match-scroll", "trigger=%s deferred=false block=%d line_offset=%d inner_offset=%d viewport_offset=%d", strings.TrimSpace(trigger), match.BlockID, lineOffset, match.InnerOffset, m.viewport.offset)
-		}
+		startOffset = lineOffset
+	}
+	applyMatchOffset(startOffset)
+	m.maybeRevealSearchMatchBlock(match)
+	if match.BlockID < 0 {
+		return true
+	}
+	block := m.rehydrateStartupDeferredViewportBlock(match.BlockID)
+	if block != nil {
+		m.viewport.noteBlockLineCountMayChange()
+		m.updateViewportBlock(block)
+		match.InnerOffset = searchMatchInnerOffset(block, match.Query, m.viewport.width)
+	}
+	if block != nil && !blockVisibleForSearch(block, m.viewport.width) {
+		m.recordTUIDiagnostic("search-match-skip", "trigger=%s deferred=%t block=%d invisible=true", strings.TrimSpace(trigger), deferred, match.BlockID)
+		return false
+	}
+	if lineOffset, ok := m.viewport.LineOffsetForBlockID(match.BlockID); ok {
+		applyMatchOffset(lineOffset)
+		m.recordTUIDiagnostic("search-match-scroll", "trigger=%s deferred=%t block=%d line_offset=%d inner_offset=%d viewport_offset=%d", strings.TrimSpace(trigger), deferred, match.BlockID, lineOffset, match.InnerOffset, m.viewport.offset)
 	}
 	return true
 }

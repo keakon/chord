@@ -560,3 +560,73 @@ func TestDeferredStartupTranscriptSearchAndDirectorySurviveViewportResize(t *tes
 		t.Fatalf("focused block after resize directory jump = %#v, want message-150", focused)
 	}
 }
+
+func TestMaybeScrollToSearchMatchNormalAndNegativeBlockID(t *testing.T) {
+	newSearchBlock := func(id int) *Block {
+		lines := make([]string, 0, 120)
+		for i := range 120 {
+			lines = append(lines, fmt.Sprintf("line-%03d", i))
+		}
+		lines[90] = "needle line"
+		content := strings.Join(lines, "\n")
+		return &Block{ID: id, Type: BlockToolResult, ToolName: tools.NameShell, Content: content, ResultContent: content, ResultDone: true}
+	}
+
+	t.Run("normal transcript recomputes inner offset", func(t *testing.T) {
+		m := NewModelWithSize(nil, 80, 24)
+		t.Cleanup(func() { _ = m.Close() })
+		block := newSearchBlock(5)
+		block.Collapsed = true
+		m.viewport.AppendBlock(block)
+		match := MatchPosition{BlockID: block.ID, BlockIndex: 0, LineOffset: 0, InnerOffset: 0, Query: "needle line"}
+
+		if !m.maybeScrollToSearchMatch(match, "search_enter") {
+			t.Fatal("maybeScrollToSearchMatch should succeed for a materialized block")
+		}
+		revealed := m.viewport.GetFocusedBlock(block.ID)
+		if revealed == nil {
+			t.Fatal("expected matched block after search scroll")
+		}
+		if revealed.Collapsed {
+			t.Fatal("search scroll should expand the matched block")
+		}
+		start, ok := m.viewport.LineOffsetForBlockID(block.ID)
+		if !ok {
+			t.Fatal("expected matched block line offset")
+		}
+		inner := searchMatchInnerOffset(revealed, match.Query, m.viewport.width)
+		if inner <= 0 {
+			t.Fatalf("searchMatchInnerOffset() = %d, want offset inside the matched block", inner)
+		}
+		want := start + inner - min(inner, max(0, m.viewport.height/3))
+		if m.viewport.offset != want {
+			t.Fatalf("viewport offset = %d, want %d for block start %d and inner offset %d", m.viewport.offset, want, start, inner)
+		}
+		if m.focusedBlockID != block.ID {
+			t.Fatalf("focusedBlockID = %d, want %d", m.focusedBlockID, block.ID)
+		}
+	})
+
+	t.Run("negative block id applies original line offset", func(t *testing.T) {
+		m := NewModelWithSize(nil, 80, 24)
+		t.Cleanup(func() { _ = m.Close() })
+		block := newSearchBlock(7)
+		m.viewport.AppendBlock(block)
+		m.focusedBlockID = block.ID
+		m.startupDeferredTranscript = &startupDeferredTranscriptState{
+			allBlocks: []*Block{block},
+			blockMeta: buildStartupDeferredBlockMeta([]*Block{block}, m.viewport.width),
+		}
+		match := MatchPosition{BlockID: -1, LineOffset: 5, InnerOffset: 0, Query: "needle line"}
+
+		if !m.maybeScrollToSearchMatch(match, "search_enter") {
+			t.Fatal("maybeScrollToSearchMatch should succeed for a negative block ID")
+		}
+		if m.viewport.offset != match.LineOffset {
+			t.Fatalf("viewport offset = %d, want original line offset %d", m.viewport.offset, match.LineOffset)
+		}
+		if m.focusedBlockID != block.ID {
+			t.Fatalf("focusedBlockID = %d, want unchanged %d for a negative block ID", m.focusedBlockID, block.ID)
+		}
+	})
+}
