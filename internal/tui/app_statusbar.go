@@ -113,6 +113,9 @@ type statusBarInputs struct {
 	WorkDirRepoName     string
 	WorkDirCheckoutName string
 	PendingQuitFP       string
+	// TakeoverText is sampled once per frame; the activity lane and its
+	// per-second repaint key must consume this same value.
+	TakeoverText        string
 	ChordDisplay        string
 	SearchFP            string
 	NextEscHint         string
@@ -191,6 +194,7 @@ func (m *Model) statusBarInputs(now time.Time) statusBarInputs {
 		WorkDirRepoName:     m.workDirRepoShortName(),
 		WorkDirCheckoutName: m.workingDirID,
 		PendingQuitFP:       strings.TrimSpace(m.pendingQuitFingerprint(now)),
+		TakeoverText:        m.takeoverStatusTextAt(now),
 		ChordDisplay:        m.chord.display(),
 		SearchFP:            m.statusBarSearchFingerprint(),
 		NextEscHint:         nextEscHint,
@@ -494,13 +498,13 @@ func (m *Model) statusBarSearchFingerprint() string {
 	return fmt.Sprintf("%s|%d|%d", m.search.State.Query, len(m.search.State.Matches), m.search.State.Current)
 }
 
-// statusBarFingerprint must include every mutable state read by renderStatusBar.
-// New footer pills or transient hints must either be added here or explicitly
-// invalidate the draw caches when they change.
-func (m *Model) statusBarFingerprint(now time.Time) string {
+// statusBarFingerprintFromInputs must include every mutable state read by
+// renderStatusBarFromInputs. New footer pills or transient hints must either be
+// added to statusBarInputs here or explicitly invalidate the draw caches when
+// they change.
+func (m *Model) statusBarFingerprintFromInputs(inputs statusBarInputs) string {
 	var b strings.Builder
 	b.Grow(256)
-	inputs := m.statusBarInputs(now)
 	snap := inputs.Snapshot
 	statusActivity := inputs.StatusActivity
 	usage := snap.tokenUsage
@@ -570,17 +574,17 @@ func (m *Model) statusBarFingerprint(now time.Time) string {
 	b.WriteByte('|')
 	b.WriteString(inputs.WorkDirCheckoutName)
 	b.WriteByte('|')
-	b.WriteString(compactionBackgroundStatusKey(m.statusBarSampledCompactionAt(now)))
-	if compactionBackgroundStatusVisibleAt(m.compactionBgStatus, now) {
+	b.WriteString(compactionBackgroundStatusKey(m.statusBarSampledCompactionAt(inputs.Now)))
+	if compactionBackgroundStatusVisibleAt(m.compactionBgStatus, inputs.Now) {
 		b.WriteByte('|')
-		b.WriteString(compactionBackgroundStatusFrameKey(now))
+		b.WriteString(compactionBackgroundStatusFrameKey(inputs.Now))
 	}
 	// The takeover lane carries its own elapsed seconds, so it doubles as its
 	// per-second repaint key while a transfer is active and contributes nothing
 	// when idle. Nothing else here may read m.takeover, or the lane would stay
 	// frozen behind a cache hit.
 	b.WriteByte('|')
-	b.WriteString(m.takeoverStatusTextAt(now))
+	b.WriteString(inputs.TakeoverText)
 	if m.compactionHistoryActive() {
 		b.WriteByte('|')
 		b.WriteString(m.compactionHistoryStatusText())
@@ -605,21 +609,19 @@ func (m *Model) resetStatusBarCopyRegions() {
 	m.statusJobs.endX = 0
 }
 
-// renderStatusBar builds the bottom status line using pill-styled components.
-func (m *Model) renderStatusBar() string {
+// renderStatusBarFromInputs builds the bottom status line using pill-styled
+// components from one frame's sampled inputs.
+func (m *Model) renderStatusBarFromInputs(inputs statusBarInputs) string {
 	var pills []string
 	quitHint := ""
-	inputs := m.statusBarInputs(time.Now())
 	snap := inputs.Snapshot
 	m.resetStatusBarCopyRegions()
 
 	// Exit confirmation hint: "press same key again to quit"
-	if m.quit.by != "" && !m.quit.at.IsZero() && time.Since(m.quit.at) < pendingQuitWindow {
-		hint := "Press q again to quit"
-		if m.quit.by == "ctrl+c" {
-			hint = "Press Ctrl+C again to quit"
-		}
-		quitHint = hint
+	if inputs.PendingQuitFP == "ctrl+c" {
+		quitHint = "Press Ctrl+C again to quit"
+	} else if inputs.PendingQuitFP != "" {
+		quitHint = "Press q again to quit"
 	}
 
 	pills = m.buildStatusBarLeadingPills(inputs)
@@ -656,12 +658,12 @@ func (m *Model) renderStatusBar() string {
 		m.cachedStatusBarLeftSide = leftSide
 		m.cachedStatusBarLeftW = leftWidth
 	}
-	if !m.compactionHistoryActive() && m.chord.active() {
+	if !m.compactionHistoryActive() && inputs.ChordDisplay != "" {
 		leftSide = lipgloss.JoinHorizontal(
 			lipgloss.Center,
 			leftSide,
 			currentStyles.DimStyle.Render(statusBarActivityPathGap),
-			currentStyles.StatusHintStyle.Render(m.chord.display()),
+			currentStyles.StatusHintStyle.Render(inputs.ChordDisplay),
 		)
 		leftWidth = lipgloss.Width(leftSide)
 	}
@@ -815,9 +817,9 @@ func (m *Model) renderStatusBarActivityLane(inputs statusBarInputs, effectiveWid
 	cacheActivity := false
 	rawActivity := agent.AgentActivityEvent{}
 	switch {
-	case m.takeoverStatusText() != "":
+	case inputs.TakeoverText != "":
 		m.statusBarSyntheticConnectingLogKey = ""
-		activityText = currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(m.takeoverStatusText(), availableCenter))
+		activityText = currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(inputs.TakeoverText, availableCenter))
 	case m.sessionSwitch.active():
 		m.statusBarSyntheticConnectingLogKey = ""
 		activityText = m.sessionSwitchStatusText(availableCenter)
@@ -844,9 +846,9 @@ func (m *Model) renderStatusBarActivityLane(inputs statusBarInputs, effectiveWid
 			m.statusBarSyntheticConnectingLogKey = ""
 		}
 		rawActivity = sa
-	case m.viewport != nil && m.viewport.HasUserLocalShellPending():
+	case inputs.LocalShellPending:
 		m.statusBarSyntheticConnectingLogKey = ""
-		activityText = m.renderStatusBarLocalShell(availableCenter)
+		activityText = m.renderStatusBarLocalShellAt(inputs.Now, availableCenter)
 	case (statusActivity.Type == "" || statusActivity.Type == agent.ActivityIdle) && m.focusedAgentCanShowIdleSince():
 		m.statusBarSyntheticConnectingLogKey = ""
 		cacheActivity = true

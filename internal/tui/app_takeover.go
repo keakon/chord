@@ -483,10 +483,6 @@ func (m *Model) takeoverStatusTextAt(now time.Time) string {
 	}
 }
 
-func (m *Model) takeoverStatusText() string {
-	return m.takeoverStatusTextAt(time.Now())
-}
-
 // pollTakeoverObservation rides on the status bar tick. While a transfer is
 // observed past its wait budget, it queries the source at a slower pace than
 // the repaint it shares the tick with, and returns nothing at all once the

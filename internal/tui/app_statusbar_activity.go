@@ -197,11 +197,11 @@ func latestVisiblePendingUserLocalShellStartedWall(v *Viewport) (time.Time, bool
 	return v.LatestVisiblePendingUserLocalShellStartedAt()
 }
 
-func (m *Model) renderStatusBarLocalShell(maxWidth int) string {
+func (m *Model) renderStatusBarLocalShellAt(now time.Time, maxWidth int) string {
 	startedAt, _ := latestVisiblePendingUserLocalShellStartedWall(m.viewport)
 	elapsed := ""
 	if !startedAt.IsZero() {
-		elapsed = formatStatusBarElapsed(max(time.Now().Truncate(time.Second).Sub(startedAt), 0))
+		elapsed = formatStatusBarElapsed(max(now.Truncate(time.Second).Sub(startedAt), 0))
 	}
 	text := "Terminal" + elapsed
 	started := ""

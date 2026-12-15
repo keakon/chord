@@ -386,13 +386,15 @@ func (m *Model) drawFooterLayers(scr uv.Screen, layout tuiLayout) {
 		m.drawCachedRenderable(scr, layout.toast, &m.cachedToastRender)
 	}
 
-	// Status bar always at the bottom row.
+	// Status bar always at the bottom row. One sample feeds both the cache key
+	// and a miss's render, so the row and the key that guards it describe the
+	// same instant. A hit keeps the clickable regions from the frame that drew
+	// them; a hidden footer samples nothing.
 	if layout.status.Dy() > 0 {
-		now := time.Now()
-		statusKey := m.statusBarFingerprint(now)
-		needStatusRender := m.cachedStatusKey != statusKey
-		if needStatusRender {
-			statusView := m.renderStatusBar()
+		inputs := m.statusBarInputs(time.Now())
+		statusKey := m.statusBarFingerprintFromInputs(inputs)
+		if m.cachedStatusKey != statusKey {
+			statusView := m.renderStatusBarFromInputs(inputs)
 			m.cachedStatusKey = statusKey
 			m.renderToCache(&m.cachedStatusRender, statusView)
 		}
