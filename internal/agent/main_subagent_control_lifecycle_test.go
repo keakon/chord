@@ -231,8 +231,8 @@ func TestFocusedCompletedWorkerDirectInputResumesSameWorker(t *testing.T) {
 	}
 	select {
 	case msg := <-sub.inputCh:
-		if got := pendingUserMessageText(msg); got != "[follow_up] follow up on edge cases" {
-			t.Fatalf("queued message = %q, want %q", got, "[follow_up] follow up on edge cases")
+		if got := pendingUserMessageText(msg); got != "follow up on edge cases" {
+			t.Fatalf("queued message = %q, want %q", got, "follow up on edge cases")
 		}
 	default:
 		t.Fatal("expected focused completed worker to receive direct follow-up input")

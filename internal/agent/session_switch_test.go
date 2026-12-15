@@ -349,8 +349,8 @@ func TestFocusedCompletedSubAgentDirectInputContinuesTask(t *testing.T) {
 	}
 	select {
 	case got := <-sub.inputCh:
-		if text := pendingUserMessageText(got); text != "[follow_up] should continue" {
-			t.Fatalf("queued message = %q, want %q", text, "[follow_up] should continue")
+		if text := pendingUserMessageText(got); text != "should continue" {
+			t.Fatalf("queued message = %q, want %q", text, "should continue")
 		}
 	default:
 		t.Fatal("expected completed focused subagent to receive follow-up input")

@@ -622,6 +622,9 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 		trackReply:      trackReply,
 	}
 	payload := normalizeSubAgentMessage(kind, message)
+	if manual {
+		payload = message
+	}
 
 	if prep.needsResume {
 		if err := a.acquireSubAgentSlot(sub); err != nil {
@@ -653,7 +656,7 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 
 	if targetMailboxID != "" {
 		prep.replyRecord, prep.replyArtifact = a.prepareSubAgentMailboxReply(sub.instanceID, targetMailboxID, 0, message, prep.replyKind)
-		if prep.replyArtifact.RelPath != "" {
+		if prep.replyArtifact.RelPath != "" && !manual {
 			payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction artifact: %s", prep.replyKind, truncateMailboxReplySummary(message), prep.replyArtifact.RelPath)
 		}
 	} else if trackReply {
@@ -664,7 +667,9 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 			artifactID, artifactRelPath, _, _, err := persistSubAgentArtifact(a.sessionDir, sub.instanceID, prep.replyMessageID, artifactType, "MainAgent follow-up", message)
 			if err == nil && artifactRelPath != "" {
 				prep.replyArtifact = tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Path: artifactRelPath, Type: artifactType}
-				payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction artifact: %s", prep.replyKind, truncateMailboxReplySummary(message), artifactRelPath)
+				if !manual {
+					payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction artifact: %s", prep.replyKind, truncateMailboxReplySummary(message), artifactRelPath)
+				}
 			}
 		}
 	}
@@ -1583,10 +1588,17 @@ func (a *MainAgent) handleSubAgentSendMessageEvent(evt Event) {
 				return
 			}
 		}
-	} else if len(payload.Parts) > 0 && payload.Reply == nil && payload.CallerAgentID == "" && payload.CallerTaskID == "" {
+	} else if payload.Reply == nil && payload.CallerAgentID == "" && payload.CallerTaskID == "" &&
+		(len(payload.Parts) > 0 || strings.TrimSpace(payload.Message) != "") {
 		// A paused follow-up may reach the owner loop after admission reopens.
-		// Keep its parts and receipt instead of falling through to text delivery.
-		a.SendUserMessageWithPartsToTarget(ConversationTarget{TaskID: payload.TaskID}, payload.Parts, payload.RequestID)
+		// Keep its text, parts, and receipt as manual TUI input instead of
+		// falling through to agent-notification formatting.
+		target := ConversationTarget{TaskID: payload.TaskID}
+		if len(payload.Parts) > 0 {
+			a.SendUserMessageWithPartsToTarget(target, payload.Parts, payload.RequestID)
+		} else {
+			a.SendUserMessageToTarget(target, payload.Message)
+		}
 		return
 	}
 	handle, err := a.sendMessageToSubAgentNow(payload.CallerAgentID, payload.CallerTaskID, payload.TaskID, payload.Message, payload.Kind)

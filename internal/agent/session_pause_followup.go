@@ -16,14 +16,15 @@ import (
 // the same input again after the task has restored it from that checkpoint.
 func (a *MainAgent) queuePausedFollowup(payload *SubAgentSendMessagePayload) {
 	taskID := strings.TrimSpace(payload.TaskID)
-	text := strings.TrimSpace(payload.Message)
-	if text == "" && len(payload.Parts) == 0 {
+	trimmed := strings.TrimSpace(payload.Message)
+	if trimmed == "" && len(payload.Parts) == 0 {
 		a.respondPausedFollowup(payload, tools.TaskHandle{}, fmt.Errorf("message is required"))
 		return
 	}
 	var record *DurableTaskRecord
 	var err error
-	if payload.Reply == nil && payload.CallerAgentID == "" && payload.CallerTaskID == "" {
+	isUserInput := payload.Reply == nil && payload.CallerAgentID == "" && payload.CallerTaskID == ""
+	if isUserInput {
 		// Focused TUI input is an explicit user action, including input to a
 		// nested task. Agent-originated notify still requires direct ownership.
 		record = a.taskRecordByTaskID(taskID)
@@ -71,12 +72,15 @@ func (a *MainAgent) queuePausedFollowup(payload *SubAgentSendMessagePayload) {
 	}
 	input := pendingUserMessage{
 		InputID: inputID, RequestID: payload.RequestID, AcceptedOrder: sequence, Revision: 1,
-		Content:  normalizeSubAgentMessage(payload.Kind, text),
-		FromUser: payload.CallerAgentID == "", Stage: recovery.PendingInputStageQueued,
+		Content:  normalizeSubAgentMessage(payload.Kind, payload.Message),
+		FromUser: isUserInput, Stage: recovery.PendingInputStageQueued,
 		Mailbox: &message.MailboxMetadata{AgentID: controlPlaneAgentID(payload.CallerAgentID), TaskID: payload.CallerTaskID, Kind: payload.Kind},
 	}
+	if isUserInput {
+		input.Content = payload.Message
+		input.Mailbox = nil
+	}
 	if len(payload.Parts) > 0 {
-		input.Content = text
 		input.Parts = cloneContentParts(payload.Parts)
 	}
 	if a.pause.parkedInputs == nil {

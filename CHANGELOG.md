@@ -89,6 +89,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- When you send a message from a focused built-in SubAgent's view, Chord now preserves your text without adding `[follow_up]` or `[reply]`. Long messages stay intact and `/skill` commands work as expected.
 - Resuming a SubAgent task after context compaction no longer replays the pre-compaction history from earlier runtime instances, while durable response receipts remain available for idempotent delivery.
 - When a model keeps rejecting a request as larger than its context window, Chord now runs context compaction recovery after a few retry rounds instead of retrying the same oversized request indefinitely; other models that are cooling down or out of quota no longer block that recovery.
 - When an external worker's start request has been fully received but its process has not started yet, a shutdown signal now records the launch as not started, so a missing cleanup receipt no longer blocks task recovery.

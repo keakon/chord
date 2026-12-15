@@ -72,8 +72,8 @@ func TestSendUserMessageToCancelledLiveWorkerStartsNewAttempt(t *testing.T) {
 	}
 	select {
 	case msg := <-sub.inputCh:
-		if text := pendingUserMessageText(msg); text != "[follow_up] continue the cancelled work" {
-			t.Fatalf("queued message = %q, want %q", text, "[follow_up] continue the cancelled work")
+		if text := pendingUserMessageText(msg); text != "continue the cancelled work" {
+			t.Fatalf("queued message = %q, want %q", text, "continue the cancelled work")
 		}
 	default:
 		t.Fatal("expected the new attempt to receive the follow-up input")
@@ -107,8 +107,8 @@ func TestFocusedMessageToLiveCompletedWorkerStartsNewAttempt(t *testing.T) {
 	}
 	select {
 	case msg := <-sub.inputCh:
-		if text := pendingUserMessageText(msg); text != "[follow_up] redo the edge cases" {
-			t.Fatalf("queued message = %q, want %q", text, "[follow_up] redo the edge cases")
+		if text := pendingUserMessageText(msg); text != "redo the edge cases" {
+			t.Fatalf("queued message = %q, want %q", text, "redo the edge cases")
 		}
 	default:
 		t.Fatal("expected the new attempt to receive the follow-up input")
