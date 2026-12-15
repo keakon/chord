@@ -321,7 +321,7 @@ permission:
 ## Scope
 
 - Investigate bugs and difficult design questions against the task's constraints. Escalate unresolved product decisions to the owner.
-- Implement and verify a difficult part directly when handing it to coder would lose essential context. Delegate routine follow-up through the owner only after its behavior and acceptance criteria are settled.
+- Implement and verify a difficult part directly when handing it to coder would lose essential context. Return settled behavior and acceptance criteria to the owner for any follow-up work.
 - Return evidence, verification results, remaining uncertainty, and any decision that affects other tasks.
 ```
 
