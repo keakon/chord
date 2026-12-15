@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/keakon/chord/internal/agent/checkpointfmt"
 	"github.com/keakon/chord/internal/message"
@@ -224,7 +225,7 @@ func TestTypedStateCarriedOpenIssuesRoundTrip(t *testing.T) {
 	}
 	// Over-long text is bounded with an explicit truncation marker.
 	if !strings.HasSuffix(parsed.CarriedOpenIssues[1], typedStateItemTruncatedSuffix) {
-		t.Fatalf("over-long carried text must be truncated: %d runes", runeLen(parsed.CarriedOpenIssues[1]))
+		t.Fatalf("over-long carried text must be truncated: %d runes", utf8.RuneCountInString(parsed.CarriedOpenIssues[1]))
 	}
 
 	// An empty historical bucket must not render the field at all, so a

@@ -154,8 +154,8 @@ func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 		t.Fatalf("omitted = %d, want 0", omitted)
 	}
 	for _, item := range merged.Decisions {
-		if runeLen(item) > typedStateCarryMaxItemRunes+len(typedStateItemTruncatedSuffix) {
-			t.Fatalf("merged decision not item-bounded: %d runes", runeLen(item))
+		if utf8.RuneCountInString(item) > typedStateCarryMaxItemRunes+len(typedStateItemTruncatedSuffix) {
+			t.Fatalf("merged decision not item-bounded: %d runes", utf8.RuneCountInString(item))
 		}
 	}
 }
@@ -185,7 +185,7 @@ func TestRenderTypedStateBoundsOversizedCarriedItem(t *testing.T) {
 	if !ok || !utf8.ValidString(parsed.Decisions[0]) {
 		t.Fatalf("truncated multibyte item must stay valid UTF-8: %+v ok=%v", parsed, ok)
 	}
-	if runeLen(parsed.Decisions[0]) >= runeLen(multi.Decisions[0]) {
+	if utf8.RuneCountInString(parsed.Decisions[0]) >= utf8.RuneCountInString(multi.Decisions[0]) {
 		t.Fatalf("truncated item did not shrink: %q", parsed.Decisions[0])
 	}
 }

@@ -151,7 +151,7 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	if s.compactionDropsPendingPauseInputs(messages, compactionMessages) {
 		return nil, false, subModelDrivenSkipDropsPauseInput
 	}
-	compressed := s.ctxMgr.CompressForTarget(compactionMessages, target)
+	compressed := ctxmgr.CompressForTarget(compactionMessages, target)
 	if len(compressed) == 0 || len(compressed) >= len(compactionMessages) {
 		return nil, false, subModelDrivenSkipCompression
 	}

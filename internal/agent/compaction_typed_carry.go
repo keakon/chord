@@ -8,6 +8,7 @@ import (
 	"github.com/keakon/chord/internal/agent/checkpointfmt"
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/texttruncate"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -324,46 +325,13 @@ func boundTypedStateItems(items []string) []string {
 		if item == "" {
 			continue
 		}
-		if runeLen(item) > typedStateCarryMaxItemRunes {
-			item = truncateRunes(item, typedStateCarryMaxItemRunes) + typedStateItemTruncatedSuffix
-		}
+		item = texttruncate.Runes(item, typedStateCarryMaxItemRunes, typedStateItemTruncatedSuffix)
 		out = append(out, item)
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
-}
-
-func runeLen(s string) int {
-	n := 0
-	for range s {
-		n++
-	}
-	return n
-}
-
-// truncateRunes returns the longest prefix of s with at most n runes. When
-// n is large enough the whole string is returned unchanged, so truncating an
-// already-fitting item never allocates.
-func truncateRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if runeLen(s) <= n {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(n)
-	count := 0
-	for _, r := range s {
-		if count >= n {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	return b.String()
 }
 
 // mergeCheckpointTypedStates merges the carried state of the previous

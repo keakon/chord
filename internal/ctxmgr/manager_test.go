@@ -274,36 +274,34 @@ func TestSafeKeepBoundaryProtectsEarliestInWindowOnly(t *testing.T) {
 }
 
 func TestCompressForTarget(t *testing.T) {
-	m := NewManager(1000, 0)
 	msgs := []message.Message{
 		{Role: "system", Content: "system"},
 		{Role: "user", Content: "older message that should be dropped"},
 		{Role: "assistant", Content: "recent assistant"},
 		{Role: "user", Content: "recent user"},
 	}
-	got := m.CompressForTarget(msgs, 15)
+	got := CompressForTarget(msgs, 15)
 	if len(got) != 4 {
 		t.Fatalf("compressed len = %d, want 4: %+v", len(got), got)
 	}
 	if got[0].Role != "system" || got[1].Role != "user" || !strings.Contains(got[1].Content, "Context was compressed") || got[3].Content != "recent user" {
 		t.Fatalf("unexpected compressed messages: %+v", got)
 	}
-	if got := m.CompressForTarget(msgs[:2], 15); got != nil {
+	if got := CompressForTarget(msgs[:2], 15); got != nil {
 		t.Fatalf("CompressForTarget short history = %+v, want nil", got)
 	}
-	if got := m.CompressForTarget(msgs, 0); got != nil {
+	if got := CompressForTarget(msgs, 0); got != nil {
 		t.Fatalf("CompressForTarget zero target = %+v, want nil", got)
 	}
 }
 
 func TestCompressForTargetCountsMultipartPayload(t *testing.T) {
-	m := NewManager(1000, 0)
 	msgs := []message.Message{
 		{Role: message.RoleUser, Content: "task"},
 		{Role: message.RoleUser, Parts: []message.ContentPart{{Type: message.ContentPartText, Text: strings.Repeat("large ", 1000)}}},
 		{Role: message.RoleAssistant, Content: "recent"},
 	}
-	got := m.CompressForTarget(msgs, 100)
+	got := CompressForTarget(msgs, 100)
 	if len(got) != 3 {
 		t.Fatalf("compressed len = %d, want first + checkpoint + recent: %+v", len(got), got)
 	}

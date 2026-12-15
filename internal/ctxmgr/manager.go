@@ -1231,9 +1231,9 @@ func (m *Manager) ShouldAutoCompact() bool {
 // the budget). The returned slice is a new allocation; the input is not
 // modified.
 //
-// This method is safe to call from any goroutine; it does not access Manager
-// state (it operates only on the supplied messages).
-func (m *Manager) CompressForTarget(messages []message.Message, targetTokens int) []message.Message {
+// It is a pure function: it operates only on the supplied messages and is safe
+// to call from any goroutine.
+func CompressForTarget(messages []message.Message, targetTokens int) []message.Message {
 	if len(messages) <= 2 || targetTokens <= 0 {
 		return nil
 	}
