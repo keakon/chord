@@ -179,6 +179,19 @@ func TestDelegationPromptsRouteOnlyToVisibleControls(t *testing.T) {
 				if !strings.Contains(prompt, "substantial, independent sub-work") {
 					t.Fatalf("delegation strategy missing: %s", prompt)
 				}
+				for _, want := range []string{
+					"state only facts the owner verified and could see before dispatch",
+					"exact paths, line numbers, stable symbols, call relationships, attempted actions, and observed results",
+					"label unknowns and assumptions instead of guessing",
+					"Use a worker result as starting context only when it was actually received and verified before this dispatch, and identify its source and inspectable evidence",
+					"Do not present results that were not received or verified before this dispatch, or results produced after this dispatch or merely predicted, as starting context",
+					"this boundary does not restrict relaying an actually received result after checking it against the current artifact and evidence",
+					"Workers must still read and verify the context themselves and may broaden the search",
+				} {
+					if !strings.Contains(prompt, want) {
+						t.Errorf("delegation boundary missing %q: %s", want, prompt)
+					}
+				}
 				for _, name := range []string{tools.NameNotify, tools.NameCancel} {
 					if got := strings.Contains(prompt, toolPromptName(name)); got != controls {
 						t.Errorf("%s reference = %v, want %v: %s", name, got, controls, prompt)
@@ -189,6 +202,34 @@ func TestDelegationPromptsRouteOnlyToVisibleControls(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDelegationPromptsHideUnavailableDelegate(t *testing.T) {
+	reg := tools.NewRegistry()
+	reg.Register(tools.NewDelegateTool(taskCreatorStub{agents: []tools.AgentInfo{{Name: "worker", Description: "Inspect source"}}}))
+	reg.Register(tools.NewNotifyTool(nil, nil, true, true))
+	reg.Register(tools.NewCancelTool(nil))
+	rules := permission.Ruleset{{Permission: "*", Pattern: "*", Action: permission.ActionDeny}}
+	a := &MainAgent{
+		tools: reg, ruleset: rules,
+		agentConfigs: map[string]*config.AgentConfig{
+			"worker": {Name: "worker", Mode: config.AgentModeSubAgent},
+		},
+	}
+	a.rebuildCachedSubAgents()
+	s := &SubAgent{tools: reg, parent: a}
+	s.setRuleset(rules)
+
+	for _, prompt := range []string{a.subAgentWorkflowPromptBlock(), s.delegationPromptBlock(s.visibleToolNames())} {
+		if prompt != "" {
+			t.Fatalf("delegation prompt should be absent without delegate permission: %s", prompt)
+		}
+		for _, name := range []string{tools.NameDelegate, tools.NameNotify, tools.NameCancel} {
+			if strings.Contains(prompt, toolPromptName(name)) {
+				t.Errorf("unavailable %s leaked into delegation prompt: %s", name, prompt)
+			}
+		}
 	}
 }
 
