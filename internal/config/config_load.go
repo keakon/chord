@@ -159,7 +159,7 @@ func loadConfigData(path string, data []byte, withDefaults bool, diagnostics *[]
 			cfg.Maintenance.Cleanup.Sessions = MaintenanceRetainConfig{}
 		}
 		if invalidDumps {
-			cfg.Maintenance.Cleanup.LLMDumps = MaintenanceRetainConfig{}
+			cfg.Maintenance.Cleanup.LLMDumps = MaintenanceDumpConfig{}
 		}
 		for _, message := range messages {
 			log.Warnf("config %s: disabling maintenance cleanup: %s", path, message)

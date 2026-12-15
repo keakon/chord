@@ -1777,6 +1777,7 @@ maintenance:
     llm_dumps:
       enabled: false
       retain_days: 1
+      max_files: 0
 ```
 
 `size_check_on_startup` 在启动时把 state/cache 体积写进日志，超过 `warn_state_bytes` / `warn_cache_bytes` 时告警，不做任何删除。
@@ -1786,6 +1787,7 @@ maintenance:
 - `sessions` 删除最近活动时间早于 `retain_days` 的会话目录。活动时间与会话列表、`--continue` 使用同一个口径。会话目录是对话的唯一本地副本，所以该策略默认关闭。
 - `llm_dumps` 删除会话 `dumps/llm/` 下早于 `retain_days`、已写完的 `.json` 转储文件，保留临时文件和空目录。转储只在 `log_level` 为 `debug` 时产生，属于调试产物。两条策略都会跳过正在使用的会话，包括执行清理的进程自己打开的会话。
 - `retain_days` 省略时 sessions 用 30、llm_dumps 用 1；取值范围 1 到 36500。
+- `max_files` 限制单个会话 `dumps/llm/` 目录最多保留多少个转储文件：每次写入转储后，超出上限的最旧文件会被删掉。省略或为 0 表示不限制。它在写入转储时生效，因此 `enabled` 为 false 时同样生效，并且只接受全局配置。
 - 只接受全局配置：清理覆盖配置的会话根目录下全部项目，项目配置不能开启它。
 
 策略内出现未知键、类型错误或越界值时，Chord 禁用该策略并告警；`cleanup` 层出现未知键时，两条策略都会禁用。YAML 别名和合并也遵守这些校验。无法检查活动文件的会话会跳过，删除动作写入日志。用 `chord cleanup sessions|dumps --older-than <duration>` 预览候选；手动清理默认只预览。

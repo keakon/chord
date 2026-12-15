@@ -123,12 +123,29 @@ type MaintenanceRetainConfig struct {
 	RetainDays int `json:"retain_days,omitzero" yaml:"retain_days,omitempty"`
 }
 
+// MaintenanceDumpConfig is the LLM dump retention policy: the age-based
+// startup sweep plus a per-directory file-count cap.
+type MaintenanceDumpConfig struct {
+	// Enabled turns the age-based sweep on. Defaults to false.
+	Enabled bool `json:"enabled,omitzero" yaml:"enabled,omitempty"`
+	// RetainDays keeps dumps from the last N days, within [1,
+	// MaxMaintenanceRetainDays]; outside that range the whole policy is
+	// disabled instead of guessing.
+	RetainDays int `json:"retain_days,omitzero" yaml:"retain_days,omitempty"`
+	// MaxFiles caps how many dump files one session's dump directory keeps.
+	// Unset or 0 means unlimited. Unlike the sweep, the cap is enforced on
+	// every dump write in the running process, so a retry storm cannot fill
+	// the disk between startups. Only the global config is honored, matching
+	// the sweep's global-only rule.
+	MaxFiles int `json:"max_files,omitzero" yaml:"max_files,omitempty"`
+}
+
 // MaintenanceCleanupConfig groups the retention policies. Explicit errors
 // inside the section (unknown keys, wrong types) disable the affected policy
 // and warn rather than falling back to defaults and deleting.
 type MaintenanceCleanupConfig struct {
 	Sessions MaintenanceRetainConfig `json:"sessions,omitzero" yaml:"sessions,omitempty"`
-	LLMDumps MaintenanceRetainConfig `json:"llm_dumps,omitzero" yaml:"llm_dumps,omitempty"`
+	LLMDumps MaintenanceDumpConfig   `json:"llm_dumps,omitzero" yaml:"llm_dumps,omitempty"`
 }
 
 const (
@@ -188,7 +205,7 @@ func DefaultConfig() *Config {
 			WarnCacheBytes:     5 * 1024 * 1024 * 1024,
 			Cleanup: MaintenanceCleanupConfig{
 				Sessions: MaintenanceRetainConfig{RetainDays: DefaultSessionsRetainDays},
-				LLMDumps: MaintenanceRetainConfig{RetainDays: DefaultLLMDumpsRetainDays},
+				LLMDumps: MaintenanceDumpConfig{RetainDays: DefaultLLMDumpsRetainDays},
 			},
 		},
 	}

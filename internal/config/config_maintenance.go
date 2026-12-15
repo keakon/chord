@@ -15,7 +15,7 @@ func collectMaintenanceCleanupIssues(cfg *Config) []string {
 	if issue := normalizeRetainPolicy(&c.Sessions, "sessions"); issue != "" {
 		issues = append(issues, issue)
 	}
-	if issue := normalizeRetainPolicy(&c.LLMDumps, "llm_dumps"); issue != "" {
+	if issue := normalizeDumpPolicy(&c.LLMDumps, "llm_dumps"); issue != "" {
 		issues = append(issues, issue)
 	}
 	return issues
@@ -28,6 +28,26 @@ func normalizeRetainPolicy(p *MaintenanceRetainConfig, name string) string {
 	if p.RetainDays < 1 || p.RetainDays > MaxMaintenanceRetainDays {
 		issue := fmt.Sprintf("maintenance.cleanup.%s.retain_days must be within [1, %d]; disabling the policy", name, MaxMaintenanceRetainDays)
 		*p = MaintenanceRetainConfig{}
+		return issue
+	}
+	return ""
+}
+
+// normalizeDumpPolicy validates the dump policy: a negative max_files or an
+// out-of-range retain_days disables the whole policy, so an invalid value
+// never rides through into dump deletion.
+func normalizeDumpPolicy(p *MaintenanceDumpConfig, name string) string {
+	if p.MaxFiles < 0 {
+		issue := fmt.Sprintf("maintenance.cleanup.%s.max_files must be non-negative; disabling the policy", name)
+		*p = MaintenanceDumpConfig{}
+		return issue
+	}
+	if !p.Enabled && p.RetainDays == 0 {
+		return ""
+	}
+	if p.RetainDays < 1 || p.RetainDays > MaxMaintenanceRetainDays {
+		issue := fmt.Sprintf("maintenance.cleanup.%s.retain_days must be within [1, %d]; disabling the policy", name, MaxMaintenanceRetainDays)
+		*p = MaintenanceDumpConfig{}
 		return issue
 	}
 	return ""
@@ -81,6 +101,16 @@ func cleanupDecodeIssues(data []byte) (invalidSessions, invalidDumps bool, messa
 					err = field.Val.Decode(&value)
 					if err == nil && (value < 1 || value > MaxMaintenanceRetainDays) {
 						err = fmt.Errorf("retain_days must be within [1, %d]", MaxMaintenanceRetainDays)
+					}
+				case "max_files":
+					if policy.Key != "llm_dumps" {
+						err = fmt.Errorf("unknown field %q", field.Key)
+						break
+					}
+					var value int
+					err = field.Val.Decode(&value)
+					if err == nil && value < 0 {
+						err = fmt.Errorf("max_files must be non-negative")
 					}
 				default:
 					err = fmt.Errorf("unknown field %q", field.Key)

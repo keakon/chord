@@ -84,7 +84,7 @@ maintenance:
 func TestCollectMaintenanceCleanupIssuesReportsAndResets(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Maintenance.Cleanup.Sessions = MaintenanceRetainConfig{Enabled: true, RetainDays: -1}
-	cfg.Maintenance.Cleanup.LLMDumps = MaintenanceRetainConfig{Enabled: true, RetainDays: MaxMaintenanceRetainDays + 1}
+	cfg.Maintenance.Cleanup.LLMDumps = MaintenanceDumpConfig{Enabled: true, RetainDays: MaxMaintenanceRetainDays + 1}
 	issues := collectMaintenanceCleanupIssues(cfg)
 	if len(issues) != 2 {
 		t.Fatalf("issues = %q, want two", issues)
@@ -158,5 +158,90 @@ maintenance:
 	}
 	if !cfg.Maintenance.SizeCheckOnStartup {
 		t.Fatal("size_check_on_startup must survive")
+	}
+}
+
+func TestMaintenanceCleanupMaxFilesDefaultsUnlimited(t *testing.T) {
+	cfg := loadTestConfig(t, "providers: {}\n")
+	if got := cfg.Maintenance.Cleanup.LLMDumps.MaxFiles; got != 0 {
+		t.Fatalf("max_files = %d, want 0 (unlimited)", got)
+	}
+}
+
+func TestMaintenanceCleanupMaxFilesRoundTrip(t *testing.T) {
+	cfg := loadTestConfig(t, `
+maintenance:
+  cleanup:
+    llm_dumps:
+      enabled: true
+      max_files: 100
+`)
+	c := cfg.Maintenance.Cleanup.LLMDumps
+	if !c.Enabled || c.MaxFiles != 100 {
+		t.Fatalf("llm_dumps policy = %#v, want enabled with max_files=100", c)
+	}
+	if c.RetainDays != DefaultLLMDumpsRetainDays {
+		t.Fatalf("retain days = %d, want default %d", c.RetainDays, DefaultLLMDumpsRetainDays)
+	}
+}
+
+func TestMaintenanceCleanupMaxFilesWithoutEnabledKeepsCap(t *testing.T) {
+	cfg := loadTestConfig(t, `
+maintenance:
+  cleanup:
+    llm_dumps:
+      max_files: 50
+`)
+	c := cfg.Maintenance.Cleanup.LLMDumps
+	if c.Enabled || c.MaxFiles != 50 {
+		t.Fatalf("llm_dumps policy = %#v, want disabled sweep with max_files=50", c)
+	}
+}
+
+func TestMaintenanceCleanupNegativeMaxFilesDisablesPolicy(t *testing.T) {
+	cfg := loadTestConfig(t, `
+maintenance:
+  cleanup:
+    llm_dumps:
+      enabled: true
+      max_files: -1
+`)
+	if cfg.Maintenance.Cleanup.LLMDumps.Enabled || cfg.Maintenance.Cleanup.LLMDumps.MaxFiles != 0 {
+		t.Fatalf("negative max_files must disable the policy: %#v", cfg.Maintenance.Cleanup.LLMDumps)
+	}
+	issues := collectMaintenanceCleanupIssues(cfg)
+	if len(issues) != 0 {
+		t.Fatalf("issues after reset = %q, want none", issues)
+	}
+}
+
+func TestMaintenanceCleanupMaxFilesUnderSessionsDisablesSessions(t *testing.T) {
+	cfg := loadTestConfig(t, `
+maintenance:
+  cleanup:
+    sessions:
+      enabled: true
+      max_files: 10
+    llm_dumps:
+      enabled: true
+`)
+	if cfg.Maintenance.Cleanup.Sessions.Enabled {
+		t.Fatalf("max_files must be rejected under sessions: %#v", cfg.Maintenance.Cleanup.Sessions)
+	}
+	if !cfg.Maintenance.Cleanup.LLMDumps.Enabled || cfg.Maintenance.Cleanup.LLMDumps.MaxFiles != 0 {
+		t.Fatalf("llm_dumps policy must survive: %#v", cfg.Maintenance.Cleanup.LLMDumps)
+	}
+}
+
+func TestMaintenanceCleanupMaxFilesWrongTypeDisablesPolicy(t *testing.T) {
+	cfg := loadTestConfig(t, `
+maintenance:
+  cleanup:
+    llm_dumps:
+      enabled: true
+      max_files: "100"
+`)
+	if cfg.Maintenance.Cleanup.LLMDumps.Enabled || cfg.Maintenance.Cleanup.LLMDumps.MaxFiles != 0 {
+		t.Fatalf("wrong-type max_files must disable the dumps policy: %#v", cfg.Maintenance.Cleanup.LLMDumps)
 	}
 }

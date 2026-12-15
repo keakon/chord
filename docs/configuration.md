@@ -2188,6 +2188,7 @@ maintenance:
     llm_dumps:
       enabled: false
       retain_days: 1
+      max_files: 0
 ```
 
 `size_check_on_startup` reports state/cache sizes in the log at startup and warns against `warn_state_bytes` / `warn_cache_bytes`. It never deletes anything.
@@ -2197,6 +2198,7 @@ maintenance:
 - `sessions` removes session directories whose last activity (the same signal the session picker and `--continue` use) is older than `retain_days`. Session directories are the only local copy of a conversation, so this policy is off by default.
 - `llm_dumps` removes completed `.json` dump files under a session's `dumps/llm/` older than `retain_days`. Temporary files and empty directories are kept. Dumps only exist when `log_level` is `debug` and are debug artifacts. Locked sessions (open in another process, including the one running the sweep) are skipped by both policies.
 - `retain_days` defaults to 30 for sessions and 1 for dumps when omitted; it must be between 1 and 36500.
+- `max_files` caps how many dump files one session's `dumps/llm/` directory keeps: after each dump write, the oldest files beyond the cap are removed. Unset or 0 means unlimited. It is enforced while writing dumps, so it also applies when `enabled` is false, and only the global config is honored.
 - Only the global config is honored: the sweep covers every project under the configured sessions root, so project configs cannot enable it.
 
 Unknown keys, wrong types, and out-of-range values in a policy disable that policy with a warning. Unknown keys at the `cleanup` level disable both policies. YAML aliases and merges follow the same validation. Sessions whose activity files cannot be checked are skipped. Deletions are logged. Preview candidates with `chord cleanup sessions|dumps --older-than <duration>`; manual cleanup defaults to a dry run.

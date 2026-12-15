@@ -711,6 +711,9 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		} else {
 			dumpWriter = llm.NewDumpWriter(dumpDir)
 		}
+		// The count cap follows the cleanup sweep's global-only rule: only
+		// the global config may delete dump files.
+		dumpWriter.SetMaxFiles(ac.GlobalCfg.Maintenance.Cleanup.LLMDumps.MaxFiles)
 		ac.ProviderCache.setDumpWriter(dumpWriter)
 		log.Debugf("LLM dump enabled dir=%v", dumpDir)
 	}

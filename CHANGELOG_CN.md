@@ -49,6 +49,7 @@
 - stdio MCP server 可在恢复时懒连接：设置 `startup: deferred`（默认 `eager`）后，空闲回收或会话切换恢复时 Chord 不再立即拉起进程，而是让其带着进程内缓存的工具目录休眠——缓存工具保持注册可用，首次实际调用才连接 server（并发首调共用一次连接）后执行。缓存有效期 30 分钟，且仅在 `command`、`args`、`env`、`allowed_tools` 完全一致时有效；缓存缺失、过期或不一致、冷启动、手动启用以及非 stdio server 始终立即连接。唤醒失败时该工具调用按「请求未发送」收口。休眠期间真实目录发生变化时，唤醒后会刷新 schema，基于过期 schema 的调用会以可恢复的目录变更错误失败。`chord doctor mcp` 显示每个 server 的实际 startup 模式。
 - 全屏图片查看器新增复制功能：按 `y`（或在支持转发该按键的终端中按 `Cmd+C`）可将当前图片按原始分辨率以 PNG 格式复制到系统剪贴板，复制后保持查看器打开。
 - 使用 API key 鉴权的 Responses provider 可设置 `responses_websocket: true`，通过 WebSocket 向同一端点发送流式请求。直连 OpenAI 时，如果输入延续上一个响应，只发送新增条目；确认中转支持续链时，可设 `compat.responses.websocket_incremental: true` 启用同样的行为。其他中转接收完整输入，API-key 连接默认不预热。
+- `maintenance.cleanup.llm_dumps.max_files` 可限制单个会话 `dumps/llm/` 目录最多保留多少个调试转储：每次写入后会删掉超出上限的最旧文件，反复失败的请求不再能把单个会话的转储无限撑大。省略或为 0 表示不限制。该上限在写入转储时生效，即使基于保留期的 `enabled` 清理关闭也同样生效，且只接受全局配置。
 
 ### 改进
 

@@ -3,6 +3,7 @@ package llm
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,7 +79,11 @@ type DumpWriter struct {
 	dir  string
 	seq  uint64
 	dirs map[string]*dumpDirState
-	mu   sync.Mutex // serialise directory updates/creation and sequence allocation
+	// maxFiles caps how many published dumps the target directory keeps.
+	// 0 means unlimited. Guarded by mu because SetMaxFiles can run while a
+	// write is in flight.
+	maxFiles int
+	mu       sync.Mutex // serialise directory updates/creation and sequence allocation
 }
 
 // dumpDirState tracks the sequence high-water mark for one dump directory.
@@ -116,6 +122,21 @@ func (w *DumpWriter) SetDir(dir string) {
 			delete(w.dirs, oldDir)
 		}
 	}
+	w.mu.Unlock()
+}
+
+// SetMaxFiles caps how many dump files the target directory keeps: after each
+// write the oldest published dumps beyond the cap are removed. 0 (the default)
+// means unlimited; a negative value is treated as unlimited.
+func (w *DumpWriter) SetMaxFiles(n int) {
+	if w == nil {
+		return
+	}
+	if n < 0 {
+		n = 0
+	}
+	w.mu.Lock()
+	w.maxFiles = n
 	w.mu.Unlock()
 }
 
@@ -247,9 +268,64 @@ func (w *DumpWriter) Write(dump *LLMDump) error {
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("publish dump file: %w", err)
 	}
+	w.pruneToMaxFiles(dir)
 
 	log.Debugf("LLM dump written path=%v size=%v provider=%v model=%v", path, size, dump.Provider, dump.Model)
 	return nil
+}
+
+// pruneToMaxFiles removes the oldest published dumps beyond the configured
+// cap so a retry storm cannot grow one dump directory without bound. It is
+// best effort: the dump just published stays even when pruning fails, because
+// a cleanup problem must not fail the request path. Only the dump writer's own
+// session directory is touched, and the session lock keeps a second writer
+// out of it.
+func (w *DumpWriter) pruneToMaxFiles(dir string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.maxFiles <= 0 || dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		log.Debugf("LLM dump prune skipped dir=%v error=%v", dir, err)
+		return
+	}
+	type dumpFile struct {
+		name    string
+		modTime time.Time
+	}
+	var files []dumpFile
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".tmp-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, dumpFile{name: name, modTime: info.ModTime()})
+	}
+	if len(files) <= w.maxFiles {
+		return
+	}
+	// Oldest first: publish time orders dumps the same way the sequence
+	// prefix does, and the name breaks ties within one filesystem timestamp.
+	slices.SortFunc(files, func(a, b dumpFile) int {
+		if c := a.modTime.Compare(b.modTime); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.name, b.name)
+	})
+	for _, f := range files[:len(files)-w.maxFiles] {
+		if err := os.Remove(filepath.Join(dir, f.name)); err != nil && !os.IsNotExist(err) {
+			log.Debugf("LLM dump prune failed path=%v error=%v", f.name, err)
+		}
+	}
 }
 
 type dumpCountingWriter struct {

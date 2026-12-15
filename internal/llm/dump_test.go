@@ -526,3 +526,46 @@ func dumpEntryNames(entries []os.DirEntry) []string {
 	}
 	return names
 }
+
+func TestDumpWriterMaxFilesPrunesOldest(t *testing.T) {
+	dir := t.TempDir()
+	writer := NewDumpWriter(dir)
+	writer.SetMaxFiles(3)
+	for i := range 5 {
+		if err := writer.Write(&LLMDump{Provider: "openai", Model: "gpt-5.5"}); err != nil {
+			t.Fatalf("Write(#%d) error = %v", i+1, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	}
+	entries = visibleDumpEntries(entries)
+	if len(entries) != 3 {
+		t.Fatalf("len(entries) = %d, want 3", len(entries))
+	}
+	names := dumpEntryNames(entries)
+	for i, want := range []string{"0003_", "0004_", "0005_"} {
+		if !strings.HasPrefix(names[i], want) {
+			t.Fatalf("entry %d = %q, want prefix %q (kept %v)", i, names[i], want, names)
+		}
+	}
+}
+
+func TestDumpWriterMaxFilesZeroKeepsAll(t *testing.T) {
+	dir := t.TempDir()
+	writer := NewDumpWriter(dir)
+	writer.SetMaxFiles(0)
+	for i := range 5 {
+		if err := writer.Write(&LLMDump{Provider: "openai", Model: "gpt-5.5"}); err != nil {
+			t.Fatalf("Write(#%d) error = %v", i+1, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	}
+	if got := len(visibleDumpEntries(entries)); got != 5 {
+		t.Fatalf("len(entries) = %d, want 5 (unlimited)", got)
+	}
+}

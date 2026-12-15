@@ -593,7 +593,7 @@ func TestRunAutoCleanupAppliesEnabledPolicies(t *testing.T) {
 	}
 
 	// Sessions policy disabled, dumps enabled: session survives, dump goes.
-	cfg := config.MaintenanceCleanupConfig{LLMDumps: config.MaintenanceRetainConfig{Enabled: true, RetainDays: 1}}
+	cfg := config.MaintenanceCleanupConfig{LLMDumps: config.MaintenanceDumpConfig{Enabled: true, RetainDays: 1}}
 	res, err := RunAutoCleanup(t.Context(), loc, cfg, now)
 	if err != nil {
 		t.Fatal(err)
