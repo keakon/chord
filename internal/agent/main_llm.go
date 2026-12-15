@@ -69,7 +69,8 @@ func maxRequestBatch(messages []message.Message) uint64 {
 }
 
 // contextLengthExceededPendingCompactionError indicates that an LLM request
-// must wait for event-loop-owned context compaction before retrying.
+// requires context-length recovery and must wait for event-loop-owned context
+// compaction before retrying.
 type contextLengthExceededPendingCompactionError struct {
 	inner            error
 	selectedModelRef string
@@ -79,7 +80,7 @@ type contextLengthExceededPendingCompactionError struct {
 const requestProgressEmitMinInterval = 100 * time.Millisecond
 
 func (e *contextLengthExceededPendingCompactionError) Error() string {
-	return fmt.Sprintf("context length exceeded (compaction pending): %v", e.inner)
+	return fmt.Sprintf("context length recovery required (compaction pending): %v", e.inner)
 }
 
 func (e *contextLengthExceededPendingCompactionError) Unwrap() error {
@@ -96,8 +97,8 @@ func shouldEmitRequestProgress(now, lastEmitAt time.Time, bytes, events, lastByt
 	return now.Sub(lastEmitAt) >= requestProgressEmitMinInterval
 }
 
-// IsContextLengthExceededPendingCompaction reports whether err is a
-// context-length-exceeded error that should be suspended pending compaction.
+// IsContextLengthExceededPendingCompaction reports whether err requires
+// context-length recovery that should be suspended pending compaction.
 func IsContextLengthExceededPendingCompaction(err error) bool {
 	_, ok := errors.AsType[*contextLengthExceededPendingCompactionError](err)
 	return ok
@@ -932,15 +933,15 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 			return nil, err
 		}
 		// Terminal failure realigns the budget identity to the next cursor head.
-		// An oversize suspension keeps its committed target because the resumed
-		// request must be rebuilt against that same window and compaction line.
-		// Both gate flags are read once: the classification here and the oversize
-		// branch below must not disagree when a compaction starts or finishes
-		// between the two reads.
+		// A context-length recovery suspension keeps its committed target because
+		// the resumed request must be rebuilt against that same window and
+		// compaction line. Both gate flags are read once: the classification here
+		// and the recovery branch below must not disagree when a compaction starts
+		// or finishes between the two reads.
 		compactionRunning := a.IsCompactionRunning()
 		autoCompactEnabled := a.ctxMgr.IsAutoCompactEnabled()
-		oversize := llm.IsAllAttemptedCandidatesContextLengthExceeded(err)
-		resumesPendingCompaction := oversize && (compactionRunning || autoCompactEnabled)
+		recoveryRequired := llm.IsContextLengthRecoveryRequired(err)
+		resumesPendingCompaction := recoveryRequired && (compactionRunning || autoCompactEnabled)
 		if !resumesPendingCompaction {
 			a.syncRunningModelRefToCursorHead(llmClient)
 		}
@@ -962,11 +963,12 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 			a.llmMu.Unlock()
 			a.modelUpdateMu.Unlock()
 		}
-		// If the context is oversized, suspend behind an in-flight compaction or
-		// proactively start oversize-driven compaction when auto compact is enabled.
-		if oversize {
+		// If context-length recovery is required, suspend behind an in-flight
+		// compaction or proactively start oversize-driven compaction when auto
+		// compact is enabled.
+		if recoveryRequired {
 			if compactionRunning {
-				log.Infof("LLM context length exceeded while compaction running; suspending LLM call error=%v", err)
+				log.Infof("LLM context length recovery required while compaction running; suspending LLM call error=%v", err)
 				return nil, &contextLengthExceededPendingCompactionError{
 					inner:            err,
 					selectedModelRef: selectedRef,
@@ -974,14 +976,18 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 				}
 			}
 			if autoCompactEnabled {
-				log.Infof("LLM context length exceeded; requesting oversize-driven compaction on the event loop error=%v", err)
+				log.Infof("LLM context length recovery required; requesting oversize-driven compaction on the event loop error=%v", err)
 				return nil, &contextLengthExceededPendingCompactionError{
 					inner:            err,
 					selectedModelRef: selectedRef,
 					runningModelRef:  callStatus.RunningModelRef,
 				}
 			}
-			return nil, fmt.Errorf("LLM stream failed: all attempted candidate models exceeded the current context and automatic context compaction is not enabled; run /compact, reduce the active context, or enable automatic context compaction: %w", err)
+			detail := "context length recovery is still required after mixed candidate failures"
+			if llm.IsAllAttemptedCandidatesContextLengthExceeded(err) {
+				detail = "all attempted candidate models exceeded the current context"
+			}
+			return nil, fmt.Errorf("LLM stream failed: %s and automatic context compaction is not enabled; run /compact, reduce the active context, or enable automatic context compaction: %w", detail, err)
 		}
 		if callStatus.FallbackTriggered && callStatus.FallbackExhausted {
 			a.emitToTUI(ToastEvent{

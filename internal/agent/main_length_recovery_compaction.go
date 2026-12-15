@@ -36,7 +36,7 @@ func (a *MainAgent) ensureOversizeDrivenCompaction() bool {
 		return false
 	}
 	if a.turn.OversizeRecoveryCount >= maxOversizeRecoveryAttempts {
-		log.Warnf("oversize-driven compaction attempt limit reached turn_id=%v attempts=%v", a.turn.ID, a.turn.OversizeRecoveryCount)
+		log.Warnf("context-length recovery compaction attempt limit reached turn_id=%v attempts=%v", a.turn.ID, a.turn.OversizeRecoveryCount)
 		return false
 	}
 	a.turn.OversizeRecoveryCount++
@@ -52,6 +52,6 @@ func (a *MainAgent) ensureOversizeDrivenCompaction() bool {
 		turnEpoch:        a.turn.Epoch,
 		agentErrSourceID: "",
 	}, false, "")
-	a.emitToTUI(ToastEvent{Message: "Current context exceeds all available models; compacting context before retry", Level: "warn"})
+	a.emitToTUI(ToastEvent{Message: "Context length recovery required; compacting context before retry", Level: "warn"})
 	return true
 }

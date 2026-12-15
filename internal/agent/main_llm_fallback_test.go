@@ -168,12 +168,16 @@ func TestCallLLMOversizeRequestsEventLoopCompaction(t *testing.T) {
 		case evt := <-a.Events():
 			switch e := evt.(type) {
 			case InfoEvent:
-				if strings.Contains(e.Message, "compacting context before retry") {
-					foundInfo = true
+				if e.Message != "Context length recovery required; compacting context before retry" {
+					t.Fatalf("InfoEvent = %+v, want precise context-length recovery message", e)
 				}
+				foundInfo = true
 			case ToastEvent:
 				if strings.Contains(e.Message, "Fallback chain exhausted") {
 					t.Fatalf("unexpected fallback exhausted toast during oversize recovery: %+v", e)
+				}
+				if strings.Contains(e.Message, "all available models") || strings.Contains(e.Message, "All attempted candidate models") {
+					t.Fatalf("toast = %+v, must not claim all candidates exceeded", e)
 				}
 			}
 			if foundInfo {
@@ -212,6 +216,19 @@ func TestOversizeCompactionRequestHonorsRetryLimitOnEventLoop(t *testing.T) {
 	}
 	if a.mainLLMRequestInFlight.Load() {
 		t.Fatal("retry-limited oversize request left request in flight")
+	}
+	sawError := false
+	for len(a.Events()) > 0 {
+		if errEvt, ok := (<-a.Events()).(ErrorEvent); ok {
+			msg := errEvt.Err.Error()
+			if !strings.Contains(msg, "context length recovery is still required") || strings.Contains(msg, "all available models") {
+				t.Fatalf("retry-limit ErrorEvent = %q, want precise context-length recovery wording", msg)
+			}
+			sawError = true
+		}
+	}
+	if !sawError {
+		t.Fatal("retry-limited oversize request did not emit ErrorEvent")
 	}
 }
 
@@ -252,10 +269,13 @@ func TestCallLLMOversizeStopsWhenAutoCompactionDisabled(t *testing.T) {
 		t.Fatal("callLLM err = nil, want context-length error")
 	}
 	msg := err.Error()
-	for _, want := range []string{"automatic context compaction is not enabled", "/compact", "reduce the active context"} {
+	for _, want := range []string{"all attempted candidate models exceeded the current context", "automatic context compaction is not enabled", "/compact", "reduce the active context"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q does not contain %q", msg, want)
 		}
+	}
+	if strings.Contains(msg, "mixed candidate failures") {
+		t.Fatalf("error %q misreports all-attempted failures as mixed", msg)
 	}
 	if a.IsCompactionRunning() {
 		t.Fatal("did not expect compaction to start when automatic compaction is disabled")
@@ -307,11 +327,20 @@ func TestCallLLMMixedFallbackErrorsDoNotStartOversizeCompaction(t *testing.T) {
 	if err == nil {
 		t.Fatal("callLLM err = nil, want mixed fallback error")
 	}
+	if llm.IsContextLengthRecoveryRequired(err) {
+		t.Fatalf("err = %v, want ordinary fallback failure before the mixed recovery streak", err)
+	}
+	if llm.IsAllAttemptedCandidatesContextLengthExceeded(err) {
+		t.Fatalf("err = %v, must not be classified as all-attempted context failure", err)
+	}
 	if IsContextLengthExceededPendingCompaction(err) {
 		t.Fatalf("err = %v, did not expect pending compaction for mixed fallback errors", err)
 	}
 	if a.IsCompactionRunning() {
 		t.Fatal("did not expect oversize compaction to start for mixed fallback errors")
+	}
+	if got, want := a.RunningModelRef(), client.NextRequestModelRef(); got != want {
+		t.Fatalf("RunningModelRef after ordinary fallback failure = %q, want cursor head %q", got, want)
 	}
 	foundToast := false
 	for len(a.Events()) > 0 {
@@ -321,6 +350,145 @@ func TestCallLLMMixedFallbackErrorsDoNotStartOversizeCompaction(t *testing.T) {
 	}
 	if !foundToast {
 		t.Fatal("expected ordinary fallback exhausted toast for mixed fallback errors")
+	}
+}
+
+func newMixedContextLengthFallbackClient(t *testing.T) (*llm.Client, *blockingStreamProvider, *blockingStreamProvider) {
+	t.Helper()
+	primaryCfg := llm.NewProviderConfig("primary-prov", config.ProviderConfig{
+		Type:         config.ProviderTypeChatCompletions,
+		RetryBackoff: config.RetryBackoffNone,
+		Models: map[string]config.ModelConfig{
+			"primary-model": {Limit: config.ModelLimit{Context: 400000, Input: 272000, Output: 4096}},
+		},
+	}, []string{"primary-key"})
+	fallbackCfg := llm.NewProviderConfig("fallback-prov", config.ProviderConfig{
+		Type:         config.ProviderTypeChatCompletions,
+		RetryBackoff: config.RetryBackoffNone,
+		Models: map[string]config.ModelConfig{
+			"fallback-model": {Limit: config.ModelLimit{Context: 400000, Input: 272000, Output: 4096}},
+		},
+	}, []string{"fallback-key"})
+	primaryCalls := make([]scriptedStreamCall, 3)
+	fallbackCalls := make([]scriptedStreamCall, 3)
+	for i := range primaryCalls {
+		primaryCalls[i] = scriptedStreamCall{err: &llm.APIError{StatusCode: 503, Message: "temporary overload"}}
+		fallbackCalls[i] = scriptedStreamCall{err: &llm.APIError{StatusCode: 400, Code: "context_length_exceeded", Message: "input is too long"}}
+	}
+	primaryImpl := &blockingStreamProvider{calls: primaryCalls}
+	fallbackImpl := &blockingStreamProvider{calls: fallbackCalls}
+	client := llm.NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
+	client.SetFallbackModels([]llm.FallbackModel{{
+		ProviderConfig: fallbackCfg,
+		ProviderImpl:   fallbackImpl,
+		ModelID:        "fallback-model",
+		MaxTokens:      4096,
+		ContextLimit:   400000,
+		InputLimit:     272000,
+	}})
+	return client, primaryImpl, fallbackImpl
+}
+
+func TestCallLLMMixedCandidatesRecoveryRequestsEventLoopCompaction(t *testing.T) {
+	t.Parallel()
+	a := newReadyTestMainAgent(t)
+	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{Reserved: 16000}}}
+	a.newTurn("")
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(400000, 272000, 272000, 16000, 0.8)
+	client, primaryImpl, fallbackImpl := newMixedContextLengthFallbackClient(t)
+	a.swapLLMClientWithRef(client, "primary-model", 400000, "primary-prov/primary-model")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := a.callLLMForRequest(ctx, llmRequestInput{Messages: []message.Message{{Role: "user", Content: "hi"}}}, 0)
+	if err == nil || !IsContextLengthExceededPendingCompaction(err) {
+		t.Fatalf("callLLM err = %v, want pending context-length recovery error", err)
+	}
+	if !llm.IsContextLengthRecoveryRequired(err) {
+		t.Fatalf("err = %v, want context-length recovery signal", err)
+	}
+	if llm.IsAllAttemptedCandidatesContextLengthExceeded(err) {
+		t.Fatalf("err = %v, want mixed candidate signal, not all-attempted", err)
+	}
+	primarySeen, _ := primaryImpl.snapshot()
+	fallbackSeen, _ := fallbackImpl.snapshot()
+	if len(primarySeen) != 3 || len(fallbackSeen) != 3 {
+		t.Fatalf("provider calls = (%d, %d), want one attempt per target across three streak rounds", len(primarySeen), len(fallbackSeen))
+	}
+	if a.IsCompactionRunning() {
+		t.Fatal("provider goroutine must not mutate compaction state")
+	}
+	a.handleCompactionOversizeSuspend(Event{
+		Type:   EventCompactionOversizeSuspend,
+		TurnID: a.turn.ID,
+		Payload: &pendingMainLLMCall{
+			turnID:            a.turn.ID,
+			turnEpoch:         a.turn.Epoch,
+			sessionEpoch:      a.sessionEpoch,
+			continuation:      compactionResumeMainLLM,
+			oversizeSuspended: true,
+		},
+	})
+	if !a.IsCompactionRunning() || a.compactionState.trigger != compactionTriggerOversize {
+		t.Fatalf("event loop did not start oversize compaction for mixed recovery: %+v", a.compactionState)
+	}
+	deadline := time.After(2 * time.Second)
+	foundInfo := false
+	for {
+		select {
+		case evt := <-a.Events():
+			switch e := evt.(type) {
+			case InfoEvent:
+				if strings.Contains(e.Message, "all available models") || strings.Contains(e.Message, "All attempted candidate models") {
+					t.Fatalf("InfoEvent = %+v, must not claim all candidates exceeded", e)
+				}
+				if e.Message == "Context length recovery required; compacting context before retry" {
+					foundInfo = true
+				}
+			case ToastEvent:
+				if strings.Contains(e.Message, "all available models") || strings.Contains(e.Message, "All attempted candidate models") {
+					t.Fatalf("toast = %+v, must not claim all candidates exceeded", e)
+				}
+			}
+			if foundInfo {
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for mixed recovery compaction info event")
+		}
+	}
+}
+
+func TestCallLLMMixedCandidatesRecoveryStopsWhenAutoCompactionDisabled(t *testing.T) {
+	t.Parallel()
+	a := newReadyTestMainAgent(t)
+	a.newTurn("")
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(400000, 272000, 272000, 16000, 0)
+	client, _, _ := newMixedContextLengthFallbackClient(t)
+	a.swapLLMClientWithRef(client, "primary-model", 400000, "primary-prov/primary-model")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := a.callLLMForRequest(ctx, llmRequestInput{Messages: []message.Message{{Role: "user", Content: "hi"}}}, 0)
+	if err == nil {
+		t.Fatal("callLLM err = nil, want context-length recovery error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"mixed candidate failures", "automatic context compaction is not enabled", "/compact", "reduce the active context"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "all attempted candidate models exceeded") {
+		t.Fatalf("error %q misreports mixed candidate failures as all-attempted", msg)
+	}
+	if a.IsCompactionRunning() {
+		t.Fatal("did not expect compaction to start when automatic compaction is disabled")
+	}
+	for len(a.Events()) > 0 {
+		if toast, ok := (<-a.Events()).(ToastEvent); ok && strings.Contains(toast.Message, "Fallback chain exhausted") {
+			t.Fatalf("unexpected fallback exhausted toast: %+v", toast)
+		}
 	}
 }
 

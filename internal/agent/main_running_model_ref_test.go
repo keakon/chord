@@ -233,6 +233,32 @@ func TestMainLLMFailedModelPoolKeepsBudgetOnCursorHead(t *testing.T) {
 	}
 }
 
+func TestCallLLMContextLengthRecoveryKeepsCommittedRunningModelRef(t *testing.T) {
+	t.Parallel()
+	a := newReadyTestMainAgent(t)
+	a.globalConfig = &config.Config{Context: config.ContextConfig{Compaction: config.CompactionConfig{Threshold: 0.8}}}
+	a.newTurn("")
+	a.ctxMgr = ctxmgr.NewManagerWithTokenBudgets(128000, 100000, 100000, 0, 0.8)
+	client, _, _ := newMixedContextLengthFallbackClient(t)
+	a.swapLLMClientWithRef(client, "primary-model", 128000, "primary-prov/primary-model")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := a.callLLMForRequest(ctx, llmRequestInput{Messages: []message.Message{{Role: "user", Content: "hi"}}}, 0)
+	if err == nil || !IsContextLengthExceededPendingCompaction(err) {
+		t.Fatalf("callLLM err = %v, want pending context-length recovery error", err)
+	}
+	if got := client.NextRequestModelRef(); got != "fallback-prov/fallback-model" {
+		t.Fatalf("precondition: cursor head = %q, want fallback-prov/fallback-model", got)
+	}
+	if got := a.RunningModelRef(); got != "primary-prov/primary-model" {
+		t.Fatalf("RunningModelRef during context-length recovery = %q, want committed primary-prov/primary-model", got)
+	}
+	if got := a.ctxMgr.GetMaxTokens(); got != 128000 {
+		t.Fatalf("context window during context-length recovery = %d, want committed 128000", got)
+	}
+}
+
 // TestMainLLMFallbackDownshiftKeepsCommittedFallbackRef covers the fallback
 // identity contract: a fallback that narrows the request budget commits its
 // reference and budgets at the boundary before the request runs on it, and once

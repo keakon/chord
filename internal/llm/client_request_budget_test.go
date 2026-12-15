@@ -2,6 +2,9 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -275,8 +278,11 @@ func TestClientContextLengthEscapesPersistentSiblingChurnAfterStreak(t *testing.
 	if err == nil {
 		t.Fatal("CompleteStream err = nil, want context length escalation")
 	}
-	if !IsAllAttemptedCandidatesContextLengthExceeded(err) {
-		t.Fatalf("err = %v, want all-attempted-candidates context length exceeded after the streak", err)
+	if IsAllAttemptedCandidatesContextLengthExceeded(err) {
+		t.Fatalf("err = %v, want mixed candidate context length exceeded, not all-attempted", err)
+	}
+	if !IsContextLengthRecoveryRequired(err) {
+		t.Fatalf("err = %v, want context length recovery signal after the streak", err)
 	}
 	if !IsContextLengthExceeded(err) {
 		t.Fatalf("err = %v, want context length exceeded", err)
@@ -691,6 +697,369 @@ func TestClientCompleteReusesContextClampedOutputBudgetAcrossKeyRetries(t *testi
 	for i, got := range impl.maxTokens {
 		if got != 18000 {
 			t.Fatalf("provider maxTokens[%d] = %d, want 18000", i, got)
+		}
+	}
+}
+
+func TestClampEffectiveMaxTokensFloorsEstimatedShrink(t *testing.T) {
+	cases := []struct {
+		name               string
+		contextLimit       int
+		modelOutput        int
+		effectiveMaxTokens int
+		outputCapSetting   int
+		inputTokens        int
+		lastInputTokens    int
+		want               int
+		wantInputEstimate  int
+		wantFits           bool
+	}{
+		{
+			name:               "overestimated input keeps body-token floor",
+			contextLimit:       200000,
+			modelOutput:        64000,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        300000,
+			want:               1024,
+			wantInputEstimate:  300000,
+			wantFits:           true,
+		},
+		{
+			name:               "one-token estimated remainder keeps body-token floor",
+			contextLimit:       200000,
+			modelOutput:        64000,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        197999,
+			want:               1024,
+			wantInputEstimate:  197999,
+			wantFits:           true,
+		},
+		{
+			name:               "available measurement leaves body-token floor intact",
+			contextLimit:       200000,
+			modelOutput:        64000,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        300000,
+			lastInputTokens:    10000,
+			want:               1024,
+			wantInputEstimate:  300000,
+			wantFits:           true,
+		},
+		{
+			name:               "measured remaining window bounds body-token floor",
+			contextLimit:       2000,
+			modelOutput:        4096,
+			effectiveMaxTokens: 4096,
+			outputCapSetting:   4096,
+			inputTokens:        3000,
+			lastInputTokens:    1500,
+			want:               244,
+			wantInputEstimate:  3000,
+			wantFits:           true,
+		},
+		{
+			name:               "measured input filling window keeps refusal and original return",
+			contextLimit:       2000,
+			modelOutput:        4096,
+			effectiveMaxTokens: 4096,
+			outputCapSetting:   4096,
+			inputTokens:        100,
+			lastInputTokens:    1744,
+			want:               1,
+			wantInputEstimate:  1744,
+			wantFits:           false,
+		},
+		{
+			name:               "unknown context leaves configured budget unchanged",
+			contextLimit:       0,
+			modelOutput:        64000,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        300000,
+			want:               64000,
+			wantInputEstimate:  300000,
+			wantFits:           true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := config.ModelConfig{Limit: config.ModelLimit{Context: tc.contextLimit, Output: tc.modelOutput}}
+			messages := []message.Message{{Role: "user", Content: strings.Repeat("x", tc.inputTokens*3)}}
+			got, inputEstimate, fits := clampEffectiveMaxTokens(model, tc.effectiveMaxTokens, tc.outputCapSetting, RequestTuning{}, "", messages, nil, tc.lastInputTokens)
+			if got != tc.want || inputEstimate != tc.wantInputEstimate || fits != tc.wantFits {
+				t.Fatalf("clampEffectiveMaxTokens() = (%d, %d, %v), want (%d, %d, %v)", got, inputEstimate, fits, tc.want, tc.wantInputEstimate, tc.wantFits)
+			}
+		})
+	}
+}
+
+func TestClampEffectiveMaxTokensThinkingFloor(t *testing.T) {
+	cases := []struct {
+		name               string
+		contextLimit       int
+		modelOutput        int
+		effectiveMaxTokens int
+		outputCapSetting   int
+		inputTokens        int
+		lastInputTokens    int
+		thinkingBudget     int
+		want               int
+	}{
+		{
+			name:               "thinking budget extends body floor",
+			contextLimit:       200000,
+			modelOutput:        64000,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        300000,
+			thinkingBudget:     2048,
+			want:               3072,
+		},
+		{
+			name:               "negative thinking budget does not lower body floor",
+			contextLimit:       200000,
+			modelOutput:        64000,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        300000,
+			thinkingBudget:     -100,
+			want:               1024,
+		},
+		{
+			name:               "configured output cap bounds thinking floor",
+			contextLimit:       200000,
+			modelOutput:        2048,
+			effectiveMaxTokens: 64000,
+			outputCapSetting:   64000,
+			inputTokens:        300000,
+			thinkingBudget:     2048,
+			want:               2048,
+		},
+		{
+			name:               "measured remaining window bounds thinking floor",
+			contextLimit:       2000,
+			modelOutput:        4096,
+			effectiveMaxTokens: 4096,
+			outputCapSetting:   4096,
+			inputTokens:        3000,
+			lastInputTokens:    1000,
+			thinkingBudget:     2048,
+			want:               744,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := config.ModelConfig{Limit: config.ModelLimit{Context: tc.contextLimit, Output: tc.modelOutput}}
+			messages := []message.Message{{Role: "user", Content: strings.Repeat("x", tc.inputTokens*3)}}
+			tuning := RequestTuning{Anthropic: AnthropicTuning{ThinkingBudget: tc.thinkingBudget}}
+			got, _, fits := clampEffectiveMaxTokens(model, tc.effectiveMaxTokens, tc.outputCapSetting, tuning, "", messages, nil, tc.lastInputTokens)
+			if got != tc.want || !fits {
+				t.Fatalf("clampEffectiveMaxTokens() = (%d, %v), want (%d, true)", got, fits, tc.want)
+			}
+		})
+	}
+}
+
+func TestClampEffectiveMaxTokensPreservesSmallOutputCaps(t *testing.T) {
+	cases := []struct {
+		name               string
+		modelOutput        int
+		effectiveMaxTokens int
+		outputCapSetting   int
+		want               int
+	}{
+		{name: "model output cap of one", modelOutput: 1, effectiveMaxTokens: 64000, outputCapSetting: 64000, want: 1},
+		{name: "global output cap of one", modelOutput: 64000, effectiveMaxTokens: 64000, outputCapSetting: 1, want: 1},
+		{name: "per-call output cap of one", modelOutput: 64000, effectiveMaxTokens: 1, outputCapSetting: 64000, want: 1},
+		{name: "model output cap below body floor", modelOutput: 256, effectiveMaxTokens: 64000, outputCapSetting: 64000, want: 256},
+		{name: "global output cap below body floor", modelOutput: 64000, effectiveMaxTokens: 64000, outputCapSetting: 100, want: 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := config.ModelConfig{Limit: config.ModelLimit{Context: 200000, Output: tc.modelOutput}}
+			messages := []message.Message{{Role: "user", Content: strings.Repeat("x", 900000)}}
+			got, _, fits := clampEffectiveMaxTokens(model, tc.effectiveMaxTokens, tc.outputCapSetting, RequestTuning{}, "", messages, nil, 0)
+			if got != tc.want || !fits {
+				t.Fatalf("clampEffectiveMaxTokens() = (%d, %v), want (%d, true)", got, fits, tc.want)
+			}
+		})
+	}
+}
+
+func TestClientFallbackAfterContextLengthRecomputesEstimatedOutputBudget(t *testing.T) {
+	primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
+		Type: config.ProviderTypeChatCompletions,
+		Models: map[string]config.ModelConfig{
+			"primary-model": {Limit: config.ModelLimit{Context: 400000, Output: 64000}},
+		},
+	}, []string{"k1"})
+	fallbackCfg := NewProviderConfig("fallback-prov", config.ProviderConfig{
+		Type: config.ProviderTypeChatCompletions,
+		Models: map[string]config.ModelConfig{
+			"fallback-model": {Limit: config.ModelLimit{Context: 200000, Output: 64000}},
+		},
+	}, []string{"k2"})
+
+	primaryImpl := &scriptedProvider{calls: []scriptedCall{{err: &APIError{StatusCode: 400, Code: "context_length_exceeded", Message: "input is too long"}}}}
+	fallbackImpl := &recordingProvider{calls: []scriptedCall{{resp: &message.Response{Content: "ok from fallback"}}}}
+
+	c := NewClient(primaryCfg, primaryImpl, "primary-model", 64000, "sys")
+	c.SetFallbackModels([]FallbackModel{{
+		ProviderConfig: fallbackCfg,
+		ProviderImpl:   fallbackImpl,
+		ModelID:        "fallback-model",
+		MaxTokens:      64000,
+		ContextLimit:   200000,
+		InputLimit:     200000,
+	}})
+
+	messages := []message.Message{{Role: "user", Content: strings.Repeat("x", 600000)}} // ~200k tokens
+	resp, err := c.CompleteStream(context.Background(), messages, nil, nil)
+	if err != nil {
+		t.Fatalf("CompleteStream: %v", err)
+	}
+	if resp == nil || resp.Content != "ok from fallback" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if got := primaryImpl.CallCount(); got != 1 {
+		t.Fatalf("primary calls = %d, want 1", got)
+	}
+	if got := fallbackImpl.CallCount(); got != 1 {
+		t.Fatalf("fallback calls = %d, want 1", got)
+	}
+	if len(fallbackImpl.maxTokens) != 1 || fallbackImpl.maxTokens[0] != 1024 {
+		t.Fatalf("fallback maxTokens = %#v, want [1024] after recomputing for the fallback context", fallbackImpl.maxTokens)
+	}
+	status := c.LastCallStatus()
+	if status.RunningModelRef != "fallback-prov/fallback-model" {
+		t.Fatalf("RunningModelRef = %q, want fallback-prov/fallback-model", status.RunningModelRef)
+	}
+	if status.FallbackReason != "context_length_exceeded" {
+		t.Fatalf("FallbackReason = %q, want context_length_exceeded", status.FallbackReason)
+	}
+}
+
+func TestClientCompleteStreamGlobalOutputCapWithExplicitThinking(t *testing.T) {
+	cases := []struct {
+		name            string
+		globalMaxTokens int
+		inputTokens     int
+		wantMaxTokens   int
+	}{
+		{name: "estimated input respects global cap", globalMaxTokens: 2500, inputTokens: 300000, wantMaxTokens: 2500},
+		{name: "ample context respects global cap", globalMaxTokens: 2500, wantMaxTokens: 2500},
+		{name: "estimated input respects global cap below thinking budget", globalMaxTokens: 1024, inputTokens: 300000, wantMaxTokens: 1024},
+		{name: "ample context respects global cap below thinking budget", globalMaxTokens: 1024, wantMaxTokens: 1024},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewProviderConfig("sample", config.ProviderConfig{
+				Type: config.ProviderTypeMessages,
+				Models: map[string]config.ModelConfig{
+					"test-model": {
+						Limit:    config.ModelLimit{Context: 200000, Output: 64000},
+						Thinking: &config.ThinkingConfig{Type: config.ThinkingTypeEnabled, Budget: 2048},
+					},
+				},
+			}, []string{"test-key"})
+			impl := &recordingProvider{calls: []scriptedCall{{resp: &message.Response{Content: "ok"}}}}
+			c := NewClient(cfg, impl, "test-model", 64000, "")
+			defer c.Close()
+			c.SetOutputTokenMax(tc.globalMaxTokens)
+
+			content := "hi"
+			if tc.inputTokens > 0 {
+				content = strings.Repeat("x", tc.inputTokens*3)
+			}
+			_, err := c.CompleteStream(context.Background(), []message.Message{{Role: message.RoleUser, Content: content}}, nil, nil)
+			if err != nil {
+				t.Fatalf("CompleteStream: %v", err)
+			}
+			if len(impl.maxTokens) != 1 || impl.maxTokens[0] != tc.wantMaxTokens {
+				t.Fatalf("provider maxTokens = %v, want [%d]", impl.maxTokens, tc.wantMaxTokens)
+			}
+		})
+	}
+}
+
+func TestClientMessagesOutputCapWithExplicitThinkingWire(t *testing.T) {
+	type capturedRequest struct {
+		Model     string `json:"model"`
+		MaxTokens int    `json:"max_tokens"`
+		Thinking  struct {
+			Type         string `json:"type"`
+			BudgetTokens int    `json:"budget_tokens"`
+		} `json:"thinking"`
+		Header http.Header `json:"-"`
+	}
+	captured := make(chan capturedRequest, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var req capturedRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request body: %v", err)
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		req.Header = r.Header.Clone()
+		select {
+		case captured <- req:
+		default:
+			t.Errorf("unexpected extra request: max_tokens=%d thinking=%+v", req.MaxTokens, req.Thinking)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_sample","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer srv.Close()
+
+	cfg := NewProviderConfig("sample", config.ProviderConfig{
+		Type:   config.ProviderTypeMessages,
+		APIURL: srv.URL,
+		Stream: new(false),
+		Models: map[string]config.ModelConfig{
+			"test-model": {
+				Limit:    config.ModelLimit{Context: 200000, Output: 64000},
+				Thinking: &config.ThinkingConfig{Type: config.ThinkingTypeEnabled, Budget: 2048},
+			},
+		},
+	}, []string{"test-key"})
+	impl, err := NewAnthropicProvider(cfg, "")
+	if err != nil {
+		t.Fatalf("NewAnthropicProvider: %v", err)
+	}
+	client := NewClient(cfg, impl, "test-model", 64000, "")
+	t.Cleanup(client.Close)
+	client.SetStreamRetryRounds(1)
+
+	for _, globalMaxTokens := range []int{2500, 1024} {
+		client.SetOutputTokenMax(globalMaxTokens)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		resp, err := client.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hello"}}, nil, nil)
+		cancel()
+		if err != nil {
+			t.Fatalf("CompleteStream with global max_tokens=%d: %v", globalMaxTokens, err)
+		}
+		if resp == nil || resp.Content != "ok" {
+			t.Fatalf("CompleteStream response = %#v, want accepted local API response", resp)
+		}
+
+		var req capturedRequest
+		select {
+		case req = <-captured:
+		default:
+			t.Fatal("request did not reach the local Messages endpoint")
+		}
+		if req.Model != "test-model" || req.MaxTokens != globalMaxTokens {
+			t.Fatalf("wire model/max_tokens = %q/%d, want test-model/%d", req.Model, req.MaxTokens, globalMaxTokens)
+		}
+		if req.Thinking.Type != config.ThinkingTypeEnabled || req.Thinking.BudgetTokens != 2048 {
+			t.Fatalf("wire thinking = %+v, want enabled with budget_tokens=2048", req.Thinking)
+		}
+		if got := req.Header.Get("anthropic-beta"); !strings.Contains(got, "interleaved-thinking-2025-05-14") {
+			t.Fatalf("anthropic-beta = %q, want interleaved-thinking beta", got)
 		}
 	}
 }

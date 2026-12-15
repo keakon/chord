@@ -47,7 +47,7 @@ is unaffected and always holds the full, untrimmed original.
 
 Compaction summaries are based on user requests, visible replies, and execution records; independent thinking is excluded from the summary input. Analysis and decision rationale already written in assistant replies remain included. Summaries may omit details; consult the history archive when you need to verify them.
 
-Automatic compaction uses only input usage reported by the provider. A response without usage can leave the last reading visible or show a byte-calibrated estimate from that model's most recent usage, marked `≈`; estimates never trigger threshold compaction. After actual usage reaches the threshold, compaction normally starts before the next model request, not merely because a response ended. A real provider context-length error also starts oversize-recovery compaction when automatic compaction is enabled. With `threshold: 0`, Chord stops and reports the error instead. Compaction already in progress can finish and apply its result safely.
+Automatic compaction uses only input usage reported by the provider. A response without usage can leave the last reading visible or show a byte-calibrated estimate from that model's most recent usage, marked `≈`; estimates never trigger threshold compaction. After actual usage reaches the threshold, compaction normally starts before the next model request, not merely because a response ended. When a provider reports a context-length error, Chord tries other available models in the pool and starts oversize-recovery compaction only if recovery is still needed (see [Manual compaction and oversize recovery](#manual-compaction-and-oversize-recovery)). With `threshold: 0`, Chord stops and reports the error instead. Compaction already in progress can finish and apply its result safely.
 
 ## Context compaction
 
@@ -179,8 +179,9 @@ compaction stays on.
 When the automatic-compaction threshold is crossed, Chord starts the
 usage-driven compaction right away: it runs asynchronously in the background
 and applies at the next continuation barrier, so the request that crosses the
-line keeps running in parallel with it. Provider rejections (oversize) still
-force compaction immediately.
+line keeps running in parallel with it. A provider context-length rejection
+follows the model-pool recovery rules under [Manual compaction and oversize
+recovery](#manual-compaction-and-oversize-recovery).
 
 While model-driven compaction is enabled (`compact_context` visible), the first crossing in a compaction window instead defers the start across two main-model requests: the first request after the crossing and one more run before the summary-based compaction takes over, giving the model room to wrap up the phase and request a model-driven checkpoint or externalize state. The deferral assumes the model had an early warning: when usage jumps past the threshold without the pressure reminder ever being delivered in the window (including when the reminder is disabled or its line sits at or above the threshold), the crossing counts as abrupt and compaction starts immediately with a single warning. A SubAgent grants the same two-request grace only after delivering the approaching notice in that window; an abrupt crossing warns and starts deterministic compaction immediately. Its deterministic compaction is synchronous, so the deferral skips pre-request compaction while the grace lasts.
 
@@ -363,7 +364,7 @@ Chord uses a **fixed compaction budget** as the baseline. A documented independe
 
 The effective trigger is `(fixed compaction budget - reserved) × threshold`. The TUI `Context` percentage and pressure reminders use the same baseline after subtracting `reserved`. For a `1050000` window and `128000` maximum output, the fixed baseline is `922000`; a threshold of `0.28` starts compaction at `258160` tokens when `reserved` is zero.
 
-Request sizing remains separate: without an independent input cap, Chord reserves the planned request output (`max_output_tokens`, default `64000`, bounded by the model's output capacity). Context-length recovery and the grace safety ceiling use that request budget. Responses normally omits `max_output_tokens`, so this planning reserve does not assert a server-enforced output limit.
+Request sizing is separate from the compaction budget. Without an independent input cap, Chord reserves the planned request output (`max_output_tokens`, default `64000`, bounded by the model's output capacity). When the estimated input approaches the window limit, Chord tries to leave 1024 tokens for response text, with an explicit Anthropic thinking budget counted separately. The effective output limit or the most recent measured available space caps this when smaller. It is only a planning allowance, not a guarantee, and does not trigger threshold compaction. Context-length recovery and the grace safety ceiling use this request budget. Responses normally omits `max_output_tokens`, so this planning reserve does not assert a server-enforced output limit.
 
 For providers that report prompt-cache writes separately, Chord counts the current prompt-side usage as `input_tokens + cache_write_tokens` so newly cached prompt segments are included in the displayed context burden.
 
@@ -439,11 +440,7 @@ ones keep replaying). The pending request is runtime memory: after a crash or
 restore, an unfinished `/compact` is not resumed, and a leftover notice is
 withdrawn at the next idle boundary.
 
-If every attempted candidate model rejects a request with a context-length error
-and automatic compaction is enabled, Chord starts an oversize-recovery compaction
-and retries after it applies. If automatic compaction is disabled (`threshold: 0`),
-Chord stops the turn and reports a clear error instead of
-continuing to retry the same oversized prompt.
+If one candidate model explicitly rejects a request as exceeding the context window, Chord tries the remaining available pool candidates first. With automatic compaction enabled, Chord starts oversize-recovery compaction and retries after it applies when every attempted candidate rejected the request for context length and no candidate is left for a retry. It also starts recovery after bounded retry rounds when the same request keeps receiving explicit context-length rejections while other candidates repeatedly fail or explicitly run out of quota. A candidate in temporary cooldown or backoff first gets a real retry before recovery starts. An ordinary HTTP 400 does not count as a context-length rejection. With `threshold: 0`, automatic compaction stays off, and Chord stops the turn and reports a clear error instead of retrying the oversized prompt.
 
 ### Split input/output limits
 

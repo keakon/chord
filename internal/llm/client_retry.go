@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/keakon/golog/log"
@@ -24,9 +25,13 @@ type streamRoundAttemptSummary struct {
 	contextLengthExceededTargets int
 	lastContextLengthErr         error
 	retriableTargets             int
-	retryWaitTargets             []roundRetryWaitTarget
-	lastRelayRejectionErr        error
-	lastRelayRejectionProvider   *ProviderConfig
+	// requestRetryPending reports that a target scheduled a request-shape
+	// correction for a later attempt. The corrected request has not run yet, so
+	// oversized evidence must reset instead of escalating.
+	requestRetryPending        bool
+	retryWaitTargets           []roundRetryWaitTarget
+	lastRelayRejectionErr      error
+	lastRelayRejectionProvider *ProviderConfig
 }
 
 type roundRetryWaitTarget struct {
@@ -43,6 +48,17 @@ type roundRetryWaitPlan struct {
 	cooling      bool
 	recovery     time.Duration
 	coolingCause *keyCooldownCause
+}
+
+type contextLengthTargetProgress struct {
+	snapshot              RequestSnapshot
+	attempts              int
+	contextLengthAttempts int
+}
+
+type contextLengthTargetWait struct {
+	recoveryAt time.Time
+	quota      bool
 }
 
 func (s *streamRoundAttemptSummary) record(result streamTargetAttemptResult) (terminalTarget bool) {
@@ -66,6 +82,7 @@ func (s *streamRoundAttemptSummary) record(result streamTargetAttemptResult) (te
 		// replay probe). Keep the pool alive even when the last error alone
 		// classifies as a terminal pool failure.
 		s.retriableTargets++
+		s.requestRetryPending = true
 		return false
 	}
 	if IsContextLengthExceeded(result.lastErr) {
@@ -139,6 +156,130 @@ func (s streamRoundAttemptSummary) allAttemptedTargetsContextLengthExceeded() bo
 		s.contextLengthExceededTargets == s.attemptedTargets &&
 		s.retriableTargets == 0 &&
 		s.lastContextLengthErr != nil
+}
+
+func quotaDeferredResult(result streamTargetAttemptResult) bool {
+	cause := result.coolingCause
+	if cause == nil {
+		if cooling, ok := errors.AsType[*AllKeysCoolingError](result.lastErr); ok && cooling != nil {
+			cause = cooling.cause
+		}
+	}
+	if cause != nil && cause.Err != nil && ClassifyHostedFailure(cause.Err) == HostedFailureQuota {
+		return true
+	}
+	return result.pendingRoundWait.recovery > 0 &&
+		ClassifyHostedFailure(result.lastErr) == HostedFailureQuota
+}
+
+func recordContextLengthTargetProgress(
+	progress map[streamTargetKey]contextLengthTargetProgress,
+	key streamTargetKey,
+	messages []message.Message,
+	mcpDeclarations []message.ToolDefinition,
+	result streamTargetAttemptResult,
+) {
+	if !result.hadRequestAttempt {
+		return
+	}
+	targetProgress, ok := progress[key]
+	if !ok || requestSnapshotContentChanged(
+		targetProgress.snapshot.Messages,
+		targetProgress.snapshot.MCPDeclarations,
+		&RequestSnapshot{Messages: messages, MCPDeclarations: mcpDeclarations},
+	) {
+		targetProgress = contextLengthTargetProgress{
+			snapshot: RequestSnapshot{
+				Messages:        append([]message.Message(nil), messages...),
+				MCPDeclarations: append([]message.ToolDefinition(nil), mcpDeclarations...),
+			},
+		}
+	}
+	targetProgress.attempts++
+	if IsContextLengthExceeded(result.lastErr) {
+		targetProgress.contextLengthAttempts++
+	} else {
+		targetProgress.contextLengthAttempts = 0
+	}
+	progress[key] = targetProgress
+}
+
+func contextLengthTargetProgressComplete(
+	targets []streamRetryTarget,
+	progress map[streamTargetKey]contextLengthTargetProgress,
+	waits map[streamTargetKey]contextLengthTargetWait,
+	exhausted, replayEchoRejected map[streamTargetKey]struct{},
+	skippedProviders map[*ProviderConfig]string,
+	attemptedThisRound map[streamTargetKey]struct{},
+	now time.Time,
+) bool {
+	for _, target := range targets {
+		key := target.key()
+		if _, ok := exhausted[key]; ok {
+			continue
+		}
+		if _, ok := replayEchoRejected[key]; ok {
+			continue
+		}
+		if wait, ok := waits[key]; ok && now.Before(wait.recoveryAt) {
+			if wait.quota {
+				continue
+			}
+			// Ordinary rate-limit cooldowns only defer escalation while this
+			// target still needs another real attempt. Once it has reached the
+			// target-local evidence bound, the cooldown is just the next
+			// round's pacing and must not add an extra recovery round.
+			if progress[key].attempts < contextLengthRecoveryStreakRounds {
+				return false
+			}
+		}
+		if _, skipped := skippedProviders[target.provider]; skipped {
+			if _, attempted := attemptedThisRound[key]; !attempted {
+				continue
+			}
+		}
+		if progress[key].attempts < contextLengthRecoveryStreakRounds {
+			return false
+		}
+	}
+	return true
+}
+
+func contextLengthExceededTargetProgressComplete(progress map[streamTargetKey]contextLengthTargetProgress) bool {
+	for _, targetProgress := range progress {
+		if targetProgress.contextLengthAttempts >= contextLengthRecoveryStreakRounds {
+			return true
+		}
+	}
+	return false
+}
+
+func messageSlicesContentEqual(a, b []message.Message) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func toolDefinitionSlicesContentEqual(a, b []message.ToolDefinition) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func requestSnapshotContentChanged(messages []message.Message, mcpDeclarations []message.ToolDefinition, snapshot *RequestSnapshot) bool {
+	if snapshot == nil {
+		return false
+	}
+	return !messageSlicesContentEqual(messages, snapshot.Messages) ||
+		!toolDefinitionSlicesContentEqual(mcpDeclarations, snapshot.MCPDeclarations)
 }
 
 // completeStreamWithRetry walks the model pool (cursor-start entry + optional
@@ -260,12 +401,17 @@ func (c *Client) completeStreamWithRetry(
 	retriableTargets := 0
 	// Cross-round oversized evidence: a sibling quota/cooling failure keeps the
 	// pool alive, so a single round rarely satisfies the all-attempted check.
-	// The streak escalates once the same request keeps getting rejected as
-	// oversized while no target succeeds.
-	contextLengthRoundStreak := 0
-	var lastContextLengthErr error
-	for round := 0; shouldContinueRetryMode(retryCount, maxAttempts, lastErr, hardCap) ||
+	// Count repeated context-length failures and total attempts against each
+	// target's own request shape. Long-term quota-deferred targets are excluded
+	// so pool recovery stays bounded.
+	contextLengthProgress := make(map[streamTargetKey]contextLengthTargetProgress)
+	contextLengthTargetWaits := make(map[streamTargetKey]contextLengthTargetWait)
+	var previousRoundEndSnapshot *RequestSnapshot
+	staleSnapshotRetry := false
+	for round := 0; staleSnapshotRetry && (!hardCap || retryCount < maxAttempts) ||
+		shouldContinueRetryMode(retryCount, maxAttempts, lastErr, hardCap) ||
 		retriableTargets > 0 && (!hardCap || retryCount < maxAttempts); round++ {
+		staleSnapshotRetry = false
 		// skippedProviders only applies within the current round. Provider-level
 		// connection failures should skip sibling targets on the same provider for
 		// this round, but the next round must probe again.
@@ -353,6 +499,8 @@ func (c *Client) completeStreamWithRetry(
 		roundHadRequestAttempt := false
 		roundHadUsableReply := false
 		roundAttemptSummary := streamRoundAttemptSummary{}
+		roundAttemptedTargets := make(map[streamTargetKey]struct{})
+		var roundFirstAttemptSnapshot *RequestSnapshot
 		roundKeys := newRetryRoundKeyLedger()
 		// A keyless provider has no KeyState for the round ledger, so remember
 		// the target itself after its first real wire failure. Duplicate pool
@@ -401,6 +549,25 @@ func (c *Client) completeStreamWithRetry(
 			if skipReason, ok := skippedProviders[t.provider]; ok {
 				log.Infof("skipping model: provider skipped for current round provider=%v model=%v reason=%v", t.provider.Name(), t.modelID, skipReason)
 				continue
+			}
+			now := time.Now()
+			if wait, ok := contextLengthTargetWaits[replayTarget]; ok {
+				if !now.Before(wait.recoveryAt) {
+					delete(contextLengthTargetWaits, replayTarget)
+				} else if t.provider.KeyCount() == 0 {
+					remaining := wait.recoveryAt.Sub(now)
+					sleep := remaining
+					if waitCap := coolingWaitCap(fallbackEnabled, fallbackModels); waitCap > 0 {
+						sleep = min(sleep, waitCap)
+					}
+					delete(retryAt, ti)
+					roundAttemptSummary.retriableTargets++
+					roundAttemptSummary.retryWaitTargets = append(roundAttemptSummary.retryWaitTargets, roundRetryWaitTarget{
+						index: ti, provider: t.provider, observed: now,
+						coolingWait: roundCoolingWait{sleep: sleep, recovery: remaining},
+					})
+					continue
+				}
 			}
 			if oversizeSeen.seen(t.provider.Name(), t.modelID, t.variant) {
 				log.Infof("skipping model: oversize already confirmed for this provider/model target in this round provider=%v model=%v variant=%v", t.provider.Name(), t.modelID, t.variant)
@@ -507,6 +674,23 @@ func (c *Client) completeStreamWithRetry(
 				if targetResult.requestDispatched {
 					lastAttemptTargetIndex = ti
 				}
+				if targetResult.resp == nil && targetResult.hadRequestAttempt {
+					roundAttemptedTargets[replayTarget] = struct{}{}
+					delete(contextLengthTargetWaits, replayTarget)
+					recordContextLengthTargetProgress(contextLengthProgress, replayTarget, messages, mcpDeclarations, targetResult)
+					if roundFirstAttemptSnapshot == nil {
+						roundFirstAttemptSnapshot = &RequestSnapshot{
+							Messages:        append([]message.Message(nil), messages...),
+							MCPDeclarations: append([]message.ToolDefinition(nil), mcpDeclarations...),
+						}
+					}
+				}
+				if targetResult.pendingRoundWait.recovery > 0 {
+					contextLengthTargetWaits[replayTarget] = contextLengthTargetWait{
+						recoveryAt: time.Now().Add(targetResult.pendingRoundWait.recovery),
+						quota:      quotaDeferredResult(targetResult),
+					}
+				}
 				previous := roundAttemptSummary.retriableTargets
 				terminalTarget := roundAttemptSummary.record(targetResult)
 				if terminalTarget {
@@ -514,7 +698,8 @@ func (c *Client) completeStreamWithRetry(
 				}
 				// A failure that already scheduled a request-shape recovery is
 				// not a request-wide defect yet; the new shape must fail first.
-				if !targetResult.requestRetryPending && requestDefect(targetResult.lastErrProvider, targetResult.lastErr) {
+				if !targetResult.requestRetryPending && !IsContextLengthExceeded(targetResult.lastErr) &&
+					requestDefect(targetResult.lastErrProvider, targetResult.lastErr) {
 					requestDefectErr = targetResult.lastErr
 					requestDefectProvider = targetResult.lastErrProvider
 				}
@@ -545,16 +730,36 @@ func (c *Client) completeStreamWithRetry(
 			}
 		} // end targets loop
 		retriableTargets = roundAttemptSummary.retriableTargets
-		if roundAttemptSummary.lastContextLengthErr != nil {
-			lastContextLengthErr = roundAttemptSummary.lastContextLengthErr
+		if roundFirstAttemptSnapshot != nil {
+			roundEndSnapshot := &RequestSnapshot{
+				Messages:        append([]message.Message(nil), messages...),
+				MCPDeclarations: append([]message.ToolDefinition(nil), mcpDeclarations...),
+			}
+			if roundAttemptSummary.lastContextLengthErr != nil && !roundAttemptSummary.requestRetryPending &&
+				requestSnapshotContentChanged(
+					roundFirstAttemptSnapshot.Messages,
+					roundFirstAttemptSnapshot.MCPDeclarations,
+					roundEndSnapshot,
+				) &&
+				(previousRoundEndSnapshot == nil || requestSnapshotContentChanged(
+					previousRoundEndSnapshot.Messages,
+					previousRoundEndSnapshot.MCPDeclarations,
+					roundEndSnapshot,
+				)) {
+				staleSnapshotRetry = true
+			}
+			previousRoundEndSnapshot = roundEndSnapshot
 		}
-		if roundAttemptSummary.contextLengthExceededTargets > 0 {
-			contextLengthRoundStreak++
-		} else if roundAttemptSummary.attemptedTargets > 0 {
+		if roundAttemptSummary.requestRetryPending {
+			// A request-shape correction (echo continuation, ambiguity retry,
+			// replay probe) is still waiting for its real attempt. Old oversized
+			// evidence belongs to the previous shape and must not block it.
+			contextLengthProgress = make(map[streamTargetKey]contextLengthTargetProgress)
+		} else if roundAttemptSummary.contextLengthExceededTargets == 0 && roundAttemptSummary.attemptedTargets > 0 {
 			// A round that reached the wire without an oversized rejection means
 			// the request shape was not the blocker this time; give a fresh
-			// streak to any later oversized evidence.
-			contextLengthRoundStreak = 0
+			// evidence window to any later oversized rejection.
+			contextLengthProgress = make(map[streamTargetKey]contextLengthTargetProgress)
 		}
 		allExhausted := len(targets) > 0
 		for _, target := range targets {
@@ -586,19 +791,35 @@ func (c *Client) completeStreamWithRetry(
 		if fallbackEnabled && status != nil && status.FallbackTriggered {
 			status.FallbackExhausted = true
 		}
-		contextLengthPoolExhausted := lastContextLengthErr != nil &&
-			(roundAttemptSummary.allAttemptedTargetsContextLengthExceeded() ||
-				contextLengthRoundStreak >= contextLengthRecoveryStreakRounds)
-		if contextLengthPoolExhausted {
+		allAttemptedContextExceeded := roundAttemptSummary.allAttemptedTargetsContextLengthExceeded()
+		mixedContextExhausted := roundAttemptSummary.lastContextLengthErr != nil &&
+			roundAttemptSummary.contextLengthExceededTargets > 0 &&
+			!roundAttemptSummary.requestRetryPending &&
+			!allAttemptedContextExceeded &&
+			contextLengthExceededTargetProgressComplete(contextLengthProgress) &&
+			contextLengthTargetProgressComplete(
+				targets,
+				contextLengthProgress,
+				contextLengthTargetWaits,
+				exhaustedTargets,
+				replayEchoRejectedTargets,
+				skippedProviders,
+				roundAttemptedTargets,
+				time.Now(),
+			)
+		if !staleSnapshotRetry && (allAttemptedContextExceeded || mixedContextExhausted) {
 			if len(targets) > 1 {
-				log.Infof("context length exceeded without pool progress; returning for compaction recovery provider=%v model=%v input_tokens_est=%v streak=%v", startProvider.Name(), startModelID, estimateRequestInputTokens(systemPrompt, messages, tools), contextLengthRoundStreak)
+				log.Infof("context length exceeded without pool progress; returning for compaction recovery provider=%v model=%v input_tokens_est=%v mixed=%v required_attempts=%v", startProvider.Name(), startModelID, estimateRequestInputTokens(systemPrompt, messages, tools), mixedContextExhausted, contextLengthRecoveryStreakRounds)
 			}
 			emitStreamStatusDelta(cb, message.StatusDelta{
 				Type:   message.StatusDeltaRetrying,
 				Detail: "pool exhausted; compacting context",
 				Reason: "context_length_exceeded",
 			})
-			return nil, &AllAttemptedCandidatesContextLengthExceededError{Inner: lastContextLengthErr}
+			if allAttemptedContextExceeded {
+				return nil, &AllAttemptedCandidatesContextLengthExceededError{Inner: roundAttemptSummary.lastContextLengthErr}
+			}
+			return nil, &MixedCandidatesContextLengthExceededError{Inner: roundAttemptSummary.lastContextLengthErr}
 		}
 		if _, ok := errors.AsType[*NoUsableKeysError](lastErr); ok {
 			if !roundHadRequestAttempt && len(targets) <= 1 {
@@ -610,7 +831,7 @@ func (c *Client) completeStreamWithRetry(
 			log.Infof("request defect ended the retry walk after recoverable siblings were exhausted provider=%v error=%v", providerLogName(requestDefectProvider), requestDefectErr)
 			return nil, requestDefectErr
 		}
-		if IsContextLengthExceeded(lastErr) && roundAttemptSummary.retriableTargets == 0 {
+		if !staleSnapshotRetry && IsContextLengthExceeded(lastErr) && roundAttemptSummary.retriableTargets == 0 {
 			return nil, lastErr
 		}
 		if roundAttemptSummary.lastRelayRejectionErr != nil {

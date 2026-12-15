@@ -1123,7 +1123,7 @@ func (a *MainAgent) handleCompactionOversizeSuspend(evt Event) {
 				map[string]string{"trigger": "oversize_driven", "attempts": fmt.Sprintf("%d", a.turn.OversizeRecoveryCount), "action": "abort"},
 			)
 			a.mainLLMRequestInFlight.Store(false)
-			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("LLM stream failed: automatic context compaction already retried %d times and the context still exceeds all available models; try /compact or reduce the active context", a.turn.OversizeRecoveryCount)})
+			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("LLM stream failed: automatic context compaction already retried %d times and context length recovery is still required; try /compact or reduce the active context", a.turn.OversizeRecoveryCount)})
 			if a.turn != nil {
 				a.settleDeliveryWork(a.turn.DeliveryWorkID, recovery.DeliveryWorkFailed)
 			}
@@ -1146,7 +1146,7 @@ func (a *MainAgent) handleCompactionOversizeSuspend(evt Event) {
 			pending.runningModelRef,
 			map[string]string{"trigger": "oversize_driven"},
 		)
-		a.emitToTUI(InfoEvent{Message: "All attempted candidate models exceeded the current context; compacting context before retry"})
+		a.emitToTUI(InfoEvent{Message: "Context length recovery required; compacting context before retry"})
 	}
 	log.Infof("LLM call suspended due to oversize while compaction running turn_id=%v continuation=%v", evt.TurnID, pending.continuation)
 	// Store as the compaction continuation so it will be resumed after apply
@@ -1455,7 +1455,7 @@ func (a *MainAgent) resumePendingMainLLMAfterCompaction(pending *pendingMainLLMC
 		)
 		a.emitToTUI(ErrorEvent{
 			Err: fmt.Errorf(
-				"automatic context compaction failed after all available models exceeded the current context; " +
+				"automatic context compaction failed during context-length recovery; " +
 					"please try /compact or reduce the active context before retrying",
 			),
 		})

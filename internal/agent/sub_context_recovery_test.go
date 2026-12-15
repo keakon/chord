@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,29 @@ import (
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 )
+
+func snapshotSubAgentSessionFiles(t *testing.T, dir string) map[string]struct{} {
+	t.Helper()
+	files := make(map[string]struct{})
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(rel)] = struct{}{}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk session directory %q: %v", dir, err)
+	}
+	return files
+}
 
 func configureSubAgentTestContext(t *testing.T, sub *SubAgent, contextBudget, inputBudget, compactionBudget int) string {
 	t.Helper()
@@ -291,8 +315,97 @@ func TestSubAgentContextLengthRecoveryDisabledThreshold(t *testing.T) {
 	parent.globalConfig = config.DefaultConfig()
 	parent.globalConfig.Context.Compaction.Threshold = 0
 	sub.ctxMgr.SetTokenBudgets(12000, 10000, 10000, 0)
-	if sub.recoverFromContextLength(&llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}) {
-		t.Fatal("disabled automatic compaction must reject context-length recovery")
+	mixed := &llm.MixedCandidatesContextLengthExceededError{Inner: &llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}}
+	if sub.recoverFromContextLength(mixed) {
+		t.Fatal("disabled automatic compaction must reject mixed context-length recovery")
+	}
+}
+
+func TestSubAgentContextLengthRecoveryAcceptsMixedCandidatesSignal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"mixed candidates", &llm.MixedCandidatesContextLengthExceededError{Inner: &llm.APIError{StatusCode: 400, Code: "context_length_exceeded", Message: "input is too long"}}},
+		{"explicit context length exceeded", &llm.APIError{StatusCode: 400, Code: "context_length_exceeded", Message: "input is too long"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			provider := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: &message.Response{Content: "recovered", StopReason: "stop"}}}}
+			providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
+				Type: config.ProviderTypeChatCompletions,
+				Models: map[string]config.ModelConfig{
+					"model": {Limit: config.ModelLimit{Context: 12000, Input: 10000, Output: 1024}},
+				},
+			}, []string{"key"})
+			client := llm.NewClient(providerCfg, provider, "model", 1024, "")
+			parent, sub := newMixedBatchTestSubAgent(t)
+			t.Cleanup(sub.cancel)
+			parent.globalConfig = config.DefaultConfig()
+			parent.globalConfig.Context.Compaction.Threshold = 0.5
+			ctx, cancel := context.WithCancel(sub.parentCtx)
+			defer cancel()
+			sub.turn.Ctx = ctx
+			sub.llmMu.Lock()
+			sub.llmClient = client
+			sub.llmMu.Unlock()
+			messages := []message.Message{{Role: message.RoleUser, Content: "task"}}
+			for i := range 10 {
+				callID := "call-" + string(rune('a'+i))
+				messages = append(messages,
+					message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: callID, Name: "Read"}}},
+					message.Message{Role: message.RoleTool, ToolCallID: callID, Content: strings.Repeat("output ", 600)},
+				)
+			}
+			sub.ctxMgr.RestoreMessages(messages)
+			if !sub.recoverFromContextLength(tc.err) {
+				t.Fatalf("recoverFromContextLength(%T) = false, want true", tc.err)
+			}
+			if sub.turn.SubAgentContextRecoveryCount != 1 {
+				t.Fatalf("context recovery count = %d, want 1", sub.turn.SubAgentContextRecoveryCount)
+			}
+			result := waitForSubAgentLLMResult(t, sub, 2*time.Second)
+			if result == nil || result.err != nil || result.resp == nil || result.resp.Content != "recovered" {
+				t.Fatalf("recovery continuation = %+v, want successful recovered response", result)
+			}
+			got := sub.ctxMgr.Snapshot()
+			if len(got) >= len(messages) {
+				t.Fatalf("recovered message count = %d, want less than %d", len(got), len(messages))
+			}
+			if len(got) == 0 || !got[0].IsCompactionSummary {
+				t.Fatalf("recovered first message = %+v, want compaction checkpoint", got[:min(1, len(got))])
+			}
+			if _, dropped := message.RepairOrphanToolResults(got); dropped != 0 {
+				t.Fatalf("context recovery left %d orphan tool results", dropped)
+			}
+			seen, _ := provider.snapshot()
+			if len(seen) != 1 {
+				t.Fatalf("recovery continuation requests = %d, want 1", len(seen))
+			}
+			if _, dropped := message.RepairOrphanToolResults(seen[0]); dropped != 0 {
+				t.Fatalf("recovery continuation request left %d orphan tool results", dropped)
+			}
+		})
+	}
+}
+
+func TestSubAgentContextLengthRecoveryIgnoresOrdinary400(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	parent.globalConfig = config.DefaultConfig()
+	parent.globalConfig.Context.Compaction.Threshold = 0.5
+	sub.ctxMgr.SetTokenBudgets(12000, 10000, 10000, 0)
+	before := sub.ctxMgr.Snapshot()
+	if sub.recoverFromContextLength(&llm.APIError{StatusCode: 400, Message: "invalid request"}) {
+		t.Fatal("ordinary 400 must be ignored by context-length recovery")
+	}
+	if sub.turn.SubAgentContextRecoveryCount != 0 {
+		t.Fatalf("context recovery count = %d, want 0", sub.turn.SubAgentContextRecoveryCount)
+	}
+	if !reflect.DeepEqual(sub.ctxMgr.Snapshot(), before) {
+		t.Fatal("ordinary 400 changed the in-memory transcript")
 	}
 }
 
@@ -329,7 +442,7 @@ func TestSubAgentContextLengthRecoveryIsBounded(t *testing.T) {
 	parent, sub := newMixedBatchTestSubAgent(t)
 	sub.ctxMgr.SetTokenBudgets(12000, 10000, 10000, 0)
 	sub.turn.SubAgentContextRecoveryCount = 1
-	err := &llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}
+	err := &llm.MixedCandidatesContextLengthExceededError{Inner: &llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}}
 	if sub.recoverFromContextLength(err) {
 		t.Fatal("second context recovery attempt should be rejected")
 	}
@@ -347,36 +460,210 @@ func TestSubAgentContextLengthRecoveryIsBounded(t *testing.T) {
 	}
 }
 
-func TestSubAgentContextLengthRecoveryPreservesToolPairs(t *testing.T) {
+func TestSubAgentCompactionClearsClientInputBaseline(t *testing.T) {
 	t.Parallel()
-	_, sub := newMixedBatchTestSubAgent(t)
-	sub.parent.globalConfig = config.DefaultConfig()
-	sub.parent.globalConfig.Context.Compaction.Threshold = 0.5
-	ctx, cancel := context.WithCancel(sub.parentCtx)
-	defer cancel()
-	sub.turn.Ctx = ctx
-	sub.ctxMgr.SetTokenBudgets(12000, 10000, 10000, 0)
-	messages := []message.Message{{Role: message.RoleUser, Content: "task"}}
-	for i := range 10 {
-		callID := "call-" + string(rune('a'+i))
-		messages = append(messages,
-			message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: callID, Name: "Read"}}},
-			message.Message{Role: message.RoleTool, ToolCallID: callID, Content: strings.Repeat("output ", 600)},
-		)
+	cases := []struct {
+		name        string
+		messages    []message.Message
+		run         func(t *testing.T, sub *SubAgent, messages []message.Message) bool
+		wantApplied bool
+	}{
+		{
+			name:     "applied deterministic compaction",
+			messages: workerCompactionHistory(),
+			run: func(t *testing.T, sub *SubAgent, messages []message.Message) bool {
+				compressed, ok := sub.compactContextForTarget(messages, estimateMessagesTokens(sub.ctxMgr, messages)/2, "provider rejected an oversized request")
+				if !ok || len(compressed) >= len(messages) {
+					t.Fatalf("deterministic compaction = (%d messages, %v), want applied", len(compressed), ok)
+				}
+				return true
+			},
+			wantApplied: true,
+		},
+		{
+			name:     "applied model-driven compaction",
+			messages: workerCompactionHistory(),
+			run: func(t *testing.T, sub *SubAgent, messages []message.Message) bool {
+				raw := workerCompactCallJSON(t, "finish the delegated refactor", "run the package tests", nil)
+				callID := armWorkerCompactCall(t, sub, raw)
+				acceptSubCompactContextAtOpenBatch(sub, callID, raw)
+				if sub.turn.PendingModelDrivenCompaction == nil {
+					t.Fatal("compact_context call must arm pending model-driven compaction")
+				}
+				sub.turn.PendingToolCalls.Store(0)
+				sub.consumePendingModelDrivenCompaction()
+				snapshot := sub.ctxMgr.Snapshot()
+				if len(snapshot) >= len(messages)+2 || !snapshot[0].IsCompactionSummary || snapshot[0].CompactionSummaryMode != message.CompactionSummaryModeModelDriven {
+					t.Fatalf("model-driven compaction did not apply: before=%d after=%d first=%+v", len(messages)+2, len(snapshot), snapshot[0])
+				}
+				return true
+			},
+			wantApplied: true,
+		},
+		{
+			name: "skipped short history",
+			messages: []message.Message{
+				{Role: message.RoleUser, Content: "short task"},
+				{Role: message.RoleAssistant, Content: "short reply"},
+			},
+			run: func(t *testing.T, sub *SubAgent, messages []message.Message) bool {
+				compressed, ok := sub.compactContextForTarget(messages, 100, "context budget protection")
+				if ok || compressed != nil {
+					t.Fatalf("compaction = (%d messages, %v), want skipped for short history", len(compressed), ok)
+				}
+				return false
+			},
+		},
+		{
+			name:     "missing recovery manager",
+			messages: workerCompactionHistory(),
+			run: func(t *testing.T, sub *SubAgent, messages []message.Message) bool {
+				manager := sub.parent.recoveryManager()
+				if manager == nil {
+					t.Fatal("test setup must have a parent recovery manager for durable snapshots")
+				}
+				persistedBefore, err := manager.LoadMessages(sub.instanceID)
+				if err != nil {
+					t.Fatalf("load persisted messages before compaction: %v", err)
+				}
+				sessionFilesBefore := snapshotSubAgentSessionFiles(t, sub.sessionDir)
+				sub.sessionEpoch = recoveryEpochNone
+				if sub.recoveryManager() != nil {
+					t.Fatal("test setup must resolve no recovery manager")
+				}
+				pendingSkill := &message.Message{Role: message.RoleUser, Content: "pending skill discovery", SkillDiscovery: &message.SkillDiscoveryRecord{ID: "pending-skill"}}
+				sub.skillPublisher.candidate = pendingSkill
+				sub.skillPublisher.waiting = true
+				sub.skillPublisher.manager = manager
+				pendingDirectory := &message.Message{Role: message.RoleUser, Kind: message.KindDirectoryInstructions, Content: "pending directory instructions"}
+				directoryPrep := &directoryInstructionPreparation{
+					binding:   directoryInstructionBinding{SessionEpoch: sub.parent.sessionEpoch, AgentID: sub.instanceID},
+					candidate: pendingDirectory,
+				}
+				sub.directoryPreparation = directoryPrep
+				sub.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 321})
+				before := sub.ctxMgr.Snapshot()
+				target := estimateMessagesTokens(sub.ctxMgr, messages) / 2
+				compressed, applied, reason := sub.compactContextForTargetWithCheckpoint(messages, target, "context budget protection", nil)
+				if applied || compressed != nil || reason != subModelDrivenSkipRewriteFailed {
+					t.Fatalf("compaction = (%d messages, %v, %q), want rewrite failure with no recovery manager", len(compressed), applied, reason)
+				}
+				if !reflect.DeepEqual(sub.ctxMgr.Snapshot(), before) {
+					t.Fatal("compaction without a recovery manager changed the in-memory transcript")
+				}
+				if got := sub.ctxMgr.LastInputTokens(); got != 321 {
+					t.Fatalf("LastInputTokens() = %d, want preserved 321", got)
+				}
+				persistedAfter, err := manager.LoadMessages(sub.instanceID)
+				if err != nil {
+					t.Fatalf("load persisted messages after compaction: %v", err)
+				}
+				if !reflect.DeepEqual(persistedAfter, persistedBefore) {
+					t.Fatal("compaction without a recovery manager changed persisted history")
+				}
+				if sessionFilesAfter := snapshotSubAgentSessionFiles(t, sub.sessionDir); !reflect.DeepEqual(sessionFilesAfter, sessionFilesBefore) {
+					t.Fatalf("compaction without a recovery manager changed session artifacts: before=%v after=%v", sessionFilesBefore, sessionFilesAfter)
+				}
+				if sub.skillPublisher.candidate != pendingSkill || !sub.skillPublisher.waiting || sub.skillPublisher.manager != manager {
+					t.Fatal("compaction without a recovery manager consumed pending skill discovery state")
+				}
+				if sub.directoryPreparation != directoryPrep || directoryPrep.adopted || directoryPrep.candidate != pendingDirectory {
+					t.Fatal("compaction without a recovery manager consumed pending directory instruction state")
+				}
+				return false
+			},
+		},
+		{
+			name:     "failed durable rewrite",
+			messages: workerCompactionHistory(),
+			run: func(t *testing.T, sub *SubAgent, messages []message.Message) bool {
+				manager := sub.recoveryManager()
+				if manager == nil {
+					t.Fatal("missing durable recovery manager")
+				}
+				target := estimateMessagesTokens(sub.ctxMgr, messages) * 2 / 3
+				compressed, applied, reason := sub.compactContextForTargetWithCheckpoint(messages, target, "context budget protection", func(removed int, archiveRef string) string {
+					if err := manager.Close(); err != nil {
+						t.Fatalf("close recovery manager: %v", err)
+					}
+					return buildSubAgentStructuredCheckpoint(sub, messages, removed, "context budget protection", archiveRef)
+				})
+				if applied || compressed != nil || reason != subModelDrivenSkipRewriteFailed {
+					t.Fatalf("compaction = (%#v, %v, %q), want rewrite failure", compressed, applied, reason)
+				}
+				return false
+			},
+		},
 	}
-	sub.ctxMgr.RestoreMessages(messages)
-	if !sub.recoverFromContextLength(&llm.APIError{StatusCode: 400, Code: "context_length_exceeded"}) {
-		t.Fatal("recoverFromContextLength() = false, want true")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent, sub := newMixedBatchTestSubAgent(t)
+			parent.modelDrivenCompactionEnabled.Store(true)
+			sub.compactContextRegistered = true
+			sub.taskDesc = "preserve the delegated task"
+			sub.ownerAgentID = "main"
+			provider := &countingCompactionProvider{responses: []*message.Response{
+				{Content: "primed", StopReason: "stop", Usage: &message.TokenUsage{InputTokens: 900, OutputTokens: 1}},
+				{Content: "after compaction", StopReason: "stop"},
+			}}
+			providerCfg := llm.NewProviderConfig("sample", config.ProviderConfig{
+				Type: config.ProviderTypeChatCompletions,
+				Models: map[string]config.ModelConfig{
+					"context-test": {Limit: config.ModelLimit{Context: 1000, Output: 256}},
+				},
+			}, []string{"key"})
+			client := llm.NewClient(providerCfg, provider, "context-test", 256, "")
+			t.Cleanup(client.Close)
+			sub.llmMu.Lock()
+			sub.llmClient = client
+			sub.llmMu.Unlock()
+			sub.ctxMgr.SetTokenBudgets(1000, 1000, 1000, 0)
+			sub.ctxMgr.RestoreMessages(tc.messages)
+
+			send := func() (*message.Response, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				return client.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "next"}}, nil, nil)
+			}
+			if resp, err := send(); err != nil || resp.Content != "primed" {
+				t.Fatalf("prime CompleteStream = (%v, %v), want primed", resp, err)
+			}
+			if _, err := send(); !llm.IsAllAttemptedCandidatesContextLengthExceeded(err) {
+				t.Fatalf("pre-compaction CompleteStream error = %v, want local context-window rejection", err)
+			}
+			if provider.calls != 1 {
+				t.Fatalf("provider calls before compaction = %d, want 1", provider.calls)
+			}
+
+			applied := tc.run(t, sub, tc.messages)
+			if applied != tc.wantApplied {
+				t.Fatalf("compaction applied = %v, want %v", applied, tc.wantApplied)
+			}
+			if !tc.wantApplied {
+				if len(provider.invalidations) != 0 {
+					t.Fatalf("routing invalidations = %#v, want none for not-applied compaction", provider.invalidations)
+				}
+				if _, err := send(); !llm.IsAllAttemptedCandidatesContextLengthExceeded(err) {
+					t.Fatalf("post-compaction CompleteStream error = %v, want preserved local context-window rejection", err)
+				}
+				if provider.calls != 1 {
+					t.Fatalf("provider calls after not-applied compaction = %d, want 1", provider.calls)
+				}
+				return
+			}
+			if len(provider.invalidations) != 1 || provider.invalidations[0] != "context_compacted" {
+				t.Fatalf("routing invalidations = %#v, want [context_compacted]", provider.invalidations)
+			}
+			resp, err := send()
+			if err != nil {
+				t.Fatalf("CompleteStream after compaction: %v", err)
+			}
+			if resp.Content != "after compaction" || provider.calls != 2 {
+				t.Fatalf("post-compaction response = (%q, calls=%d), want (after compaction, 2)", resp.Content, provider.calls)
+			}
+		})
 	}
-	if _, dropped := message.RepairOrphanToolResults(sub.ctxMgr.Snapshot()); dropped != 0 {
-		t.Fatalf("context recovery left %d orphan tool results", dropped)
-	}
-	// recoverFromContextLength issues the retry asynchronously and the stub
-	// provider leaves it in retry backoff. Cancel the turn context and join the
-	// goroutine so it cannot outlive the test and race the next test's global
-	// logger swap.
-	cancel()
-	sub.llmWG.Wait()
 }
 
 func TestSubAgentRejectsExcessiveToolCalls(t *testing.T) {

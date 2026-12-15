@@ -88,8 +88,9 @@ func EstimateRequestInputTokens(systemPrompt string, messages []message.Message,
 // leaves room for at least one output token inside the model's context window.
 // A false third result means the observed input side alone fills the window: no
 // output budget is left for the provider to honour, so the request must not be
-// sent. Output-budget clamping (model output cap, outputCapSetting/thinking
-// floor, contextCap) is preserved; only the refusal gate is usage-only.
+// sent. Output-budget clamping (model output cap, global output cap, and
+// context-window headroom with a thinking-aware estimate floor) is preserved;
+// only the refusal gate is usage-only.
 func clampEffectiveMaxTokens(
 	model config.ModelConfig,
 	effectiveMaxTokens int,
@@ -100,41 +101,42 @@ func clampEffectiveMaxTokens(
 	tools []message.ToolDefinition,
 	lastInputTokens int,
 ) (int, int, bool) {
-	if model.Limit.Output > 0 && model.Limit.Output < effectiveMaxTokens {
-		effectiveMaxTokens = model.Limit.Output
+	const minBodyOutputTokens = 1024
+
+	if model.Limit.Output > 0 {
+		effectiveMaxTokens = min(effectiveMaxTokens, model.Limit.Output)
 	}
 
 	outputCap := outputCapSetting
 	if outputCap <= 0 {
 		outputCap = DefaultOutputTokenMax
 	}
-	if outputCap < effectiveMaxTokens {
-		minForThinking := 0
-		if tuning.Anthropic.ThinkingBudget > 0 {
-			minForThinking = tuning.Anthropic.ThinkingBudget + 1024
-		}
-		if outputCap < minForThinking {
-			outputCap = minForThinking
-		}
-		if outputCap < effectiveMaxTokens {
-			effectiveMaxTokens = outputCap
-		}
-	}
+	effectiveMaxTokens = min(effectiveMaxTokens, outputCap)
 
 	inputEstimate := max(estimateRequestInputTokens(systemPrompt, messages, tools), lastInputTokens)
 	inputFits := true
 	if model.Limit.Context > 0 {
-		buffer := max(model.Limit.Context/100, 256)
-		contextCap := max(model.Limit.Context-inputEstimate-buffer, 1)
-		if contextCap < effectiveMaxTokens {
-			effectiveMaxTokens = contextCap
+		contextLimit := model.Limit.Context
+		buffer := max(contextLimit/100, 256)
+		// Admission stays usage-only: the byte estimate must not refuse or force
+		// compaction on its own; only a provider-observed prompt size may refuse.
+		inputFits = lastInputTokens <= 0 || lastInputTokens+buffer < contextLimit
+		if !inputFits {
+			effectiveMaxTokens = min(effectiveMaxTokens, max(contextLimit-inputEstimate-buffer, 1))
+		} else {
+			// The byte estimate can overstate the prompt enough to squeeze
+			// max_tokens down to 1, which providers answer as a length-truncated
+			// one-token reply. Floor the estimate-driven shrink at a usable body
+			// budget plus thinking, still bounded by the configured budget and
+			// the measured remaining window.
+			minEstimateOutput := minBodyOutputTokens + max(tuning.Anthropic.ThinkingBudget, 0)
+			contextCap := max(contextLimit-buffer-inputEstimate, minEstimateOutput)
+			remaining := max(contextLimit-1, 1)
+			if lastInputTokens > 0 {
+				remaining = contextLimit - buffer - lastInputTokens
+			}
+			effectiveMaxTokens = min(effectiveMaxTokens, contextCap, remaining)
 		}
-		// Usage-only admission: the byte-based estimate must not refuse a
-		// request on its own, and it must not force a refusal through the
-		// max() above either. Only a provider-observed prompt size
-		// (lastInputTokens) may refuse locally; without an observation the
-		// request is always sent and the provider is the authority.
-		inputFits = lastInputTokens <= 0 || lastInputTokens+buffer < model.Limit.Context
 	}
 	return effectiveMaxTokens, inputEstimate, inputFits
 }

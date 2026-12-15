@@ -36,7 +36,10 @@ func (s *SubAgent) applyModelCompactionConfig() (string, float64) {
 }
 
 func (s *SubAgent) recoverFromContextLength(err error) bool {
-	if s == nil || s.turn == nil || !llm.IsContextLengthExceeded(err) || s.turn.SubAgentContextRecoveryCount >= 1 {
+	if s == nil || s.turn == nil || s.turn.SubAgentContextRecoveryCount >= 1 {
+		return false
+	}
+	if !llm.IsContextLengthRecoveryRequired(err) && !llm.IsContextLengthExceeded(err) {
 		return false
 	}
 	_, threshold := s.applyModelCompactionConfig()
@@ -126,6 +129,13 @@ func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Mess
 }
 
 func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder, excludedCallID string) ([]message.Message, bool, string) {
+	// Durable rewrite is the only way compaction may proceed. Fail closed before
+	// any preparation side effects when this worker has no recovery manager it
+	// may write through.
+	if s.recoveryManager() == nil {
+		log.Warnf("SubAgent context compression could not rewrite durable history agent=%v error=recovery manager unavailable", s.instanceID)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
 	// A pending Complete rejection may be the only durable record of a repair
 	// whose transcript writes are not settled. Retrying the clear first keeps a
 	// compaction from archiving and rewriting away the only evidence of it.
@@ -205,19 +215,30 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	if estimateMessagesTokens(s.ctxMgr, compressed) >= estimateMessagesTokens(s.ctxMgr, messages) {
 		return nil, false, subModelDrivenSkipCompression
 	}
-	if manager := s.recoveryManager(); manager != nil {
-		if s.parent != nil {
-			s.parent.flushPersist()
-		}
-		if rewriteErr := manager.RewriteLog(s.instanceID, compressed); rewriteErr != nil {
-			log.Warnf("SubAgent context compression could not rewrite durable history agent=%v error=%v", s.instanceID, rewriteErr)
-			return nil, false, subModelDrivenSkipRewriteFailed
-		}
-		if s.parent != nil {
-			s.parent.persist.clearCheckpointFailures(manager, s.instanceID)
-		}
+	// Re-resolve at the rewrite boundary so a compaction that replaced the
+	// manager, or a session switch that advanced the epoch, is still checked.
+	manager := s.recoveryManager()
+	if manager == nil {
+		log.Warnf("SubAgent context compression could not rewrite durable history agent=%v error=recovery manager unavailable", s.instanceID)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
+	if s.parent != nil {
+		s.parent.flushPersist()
+	}
+	if rewriteErr := manager.RewriteLog(s.instanceID, compressed); rewriteErr != nil {
+		log.Warnf("SubAgent context compression could not rewrite durable history agent=%v error=%v", s.instanceID, rewriteErr)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
+	if s.parent != nil {
+		s.parent.persist.clearCheckpointFailures(manager, s.instanceID)
 	}
 	s.ctxMgr.RestoreMessages(compressed)
+	// The compacted history no longer matches the provider-confirmed input
+	// baseline or any replay state learned from the replaced history.
+	if client, _ := s.llmSnapshot(); client != nil {
+		client.ResetReplayCompatibility()
+		client.InvalidateRouting("context_compacted")
+	}
 	s.ctxMgr.ClearLastTokenUsage()
 	s.restoreTaskToolChanges(compressed)
 	// A deterministic rewrite supersedes any checkpoint outcome that was

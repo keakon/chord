@@ -39,12 +39,22 @@ func TestEnsureOversizeDrivenCompactionStartsMainResumeCompaction(t *testing.T) 
 	foundToast := false
 	for len(a.outputCh) > 0 {
 		evt := <-a.outputCh
-		if toast, ok := evt.(ToastEvent); ok && strings.Contains(toast.Message, "compacting context before retry") {
-			foundToast = true
+		switch e := evt.(type) {
+		case ToastEvent:
+			if strings.Contains(e.Message, "all available models") || strings.Contains(e.Message, "All attempted candidate models") {
+				t.Fatalf("toast = %+v, must not claim all candidates exceeded", e)
+			}
+			if e.Message == "Context length recovery required; compacting context before retry" {
+				foundToast = true
+			}
+		case InfoEvent:
+			if strings.Contains(e.Message, "all available models") || strings.Contains(e.Message, "All attempted candidate models") {
+				t.Fatalf("InfoEvent = %+v, must not claim all candidates exceeded", e)
+			}
 		}
 	}
 	if !foundToast {
-		t.Fatal("expected oversize-driven compaction toast")
+		t.Fatal("expected oversize-driven compaction toast with precise context-length recovery wording")
 	}
 }
 

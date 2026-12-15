@@ -354,6 +354,39 @@ func IsAllAttemptedCandidatesContextLengthExceeded(err error) bool {
 	return ok
 }
 
+// MixedCandidatesContextLengthExceededError indicates that at least one pool
+// target explicitly rejected the unchanged request as oversized across repeated
+// rounds while other targets kept failing with non-oversize errors. It requests
+// compaction recovery without claiming every attempted candidate exceeded its
+// context window.
+type MixedCandidatesContextLengthExceededError struct {
+	Inner error
+}
+
+func (e *MixedCandidatesContextLengthExceededError) Error() string {
+	if e == nil || e.Inner == nil {
+		return "context length exceeded across repeated attempts with mixed candidate errors"
+	}
+	return fmt.Sprintf("context length exceeded across repeated attempts with mixed candidate errors: %v", e.Inner)
+}
+
+func (e *MixedCandidatesContextLengthExceededError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Inner
+}
+
+// IsContextLengthRecoveryRequired reports whether err is a model-pool exhaustion
+// signal that should trigger compaction recovery.
+func IsContextLengthRecoveryRequired(err error) bool {
+	if IsAllAttemptedCandidatesContextLengthExceeded(err) {
+		return true
+	}
+	_, ok := errors.AsType[*MixedCandidatesContextLengthExceededError](err)
+	return ok
+}
+
 // IsUpstreamStreamFailure reports whether err is a provider SSE error event
 // whose structured error fields identify an upstream/gateway-side interruption.
 // Skip same-round key rotation and replay-compatibility probes, then retry
