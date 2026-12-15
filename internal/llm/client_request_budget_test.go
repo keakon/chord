@@ -258,6 +258,34 @@ func TestClientContextLengthDoesNotStopWhileSiblingRetryIsDeferred(t *testing.T)
 	}
 }
 
+func TestClientContextLengthEscapesPersistentSiblingChurnAfterStreak(t *testing.T) {
+	startCfg := testCompatibleResponsesProviderConfigWithKeys("sample-a", "test-model", []string{"k1"})
+	fallbackCfg := testCompatibleResponsesProviderConfigWithKeys("sample-b", "test-model", []string{"k2"})
+	disableRetryDelayForTest(startCfg)
+	disableRetryDelayForTest(fallbackCfg)
+	startImpl := &constantErrProvider{err: &APIError{StatusCode: 503, Message: "temporary overload"}}
+	fallbackImpl := &constantErrProvider{err: &APIError{StatusCode: 400, Message: "Input exceeds the context limit (1048568 tokens). Please shorten the input."}}
+	c := NewClient(startCfg, startImpl, "test-model", 4096, "sys")
+	defer c.Close()
+	c.SetFallbackModels([]FallbackModel{{ProviderConfig: fallbackCfg, ProviderImpl: fallbackImpl, ModelID: "test-model", MaxTokens: 4096}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	_, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hello"}}, nil, nil)
+	if err == nil {
+		t.Fatal("CompleteStream err = nil, want context length escalation")
+	}
+	if !IsAllAttemptedCandidatesContextLengthExceeded(err) {
+		t.Fatalf("err = %v, want all-attempted-candidates context length exceeded after the streak", err)
+	}
+	if !IsContextLengthExceeded(err) {
+		t.Fatalf("err = %v, want context length exceeded", err)
+	}
+	if startImpl.calls != contextLengthRecoveryStreakRounds || fallbackImpl.calls != contextLengthRecoveryStreakRounds {
+		t.Fatalf("calls = (%d,%d), want one attempt per target per streak round (%d)", startImpl.calls, fallbackImpl.calls, contextLengthRecoveryStreakRounds)
+	}
+}
+
 func TestClientContextLengthExceededStillTriesSameNamedFallbackOnDifferentProvider(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("primary-prov", "openai/gpt-5.5", []string{"k1"})
 	dupCfg := testProviderConfig("dup-prov", "gpt-5.5")

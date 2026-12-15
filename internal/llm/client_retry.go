@@ -12,6 +12,13 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
+// contextLengthRecoveryStreakRounds bounds how many consecutive rounds may
+// keep rejecting the same request as oversized while sibling targets only
+// churn on unrelated failures before the pool escalates to compaction
+// recovery. A context-length rejection never resolves without shrinking the
+// request, so an unbounded sibling retry would spin forever.
+const contextLengthRecoveryStreakRounds = 3
+
 type streamRoundAttemptSummary struct {
 	attemptedTargets             int
 	contextLengthExceededTargets int
@@ -251,6 +258,12 @@ func (c *Client) completeStreamWithRetry(
 	// default mode, any retriable route keeps the pool alive even if a sibling
 	// returned a terminal error later in the same round.
 	retriableTargets := 0
+	// Cross-round oversized evidence: a sibling quota/cooling failure keeps the
+	// pool alive, so a single round rarely satisfies the all-attempted check.
+	// The streak escalates once the same request keeps getting rejected as
+	// oversized while no target succeeds.
+	contextLengthRoundStreak := 0
+	var lastContextLengthErr error
 	for round := 0; shouldContinueRetryMode(retryCount, maxAttempts, lastErr, hardCap) ||
 		retriableTargets > 0 && (!hardCap || retryCount < maxAttempts); round++ {
 		// skippedProviders only applies within the current round. Provider-level
@@ -532,6 +545,17 @@ func (c *Client) completeStreamWithRetry(
 			}
 		} // end targets loop
 		retriableTargets = roundAttemptSummary.retriableTargets
+		if roundAttemptSummary.lastContextLengthErr != nil {
+			lastContextLengthErr = roundAttemptSummary.lastContextLengthErr
+		}
+		if roundAttemptSummary.contextLengthExceededTargets > 0 {
+			contextLengthRoundStreak++
+		} else if roundAttemptSummary.attemptedTargets > 0 {
+			// A round that reached the wire without an oversized rejection means
+			// the request shape was not the blocker this time; give a fresh
+			// streak to any later oversized evidence.
+			contextLengthRoundStreak = 0
+		}
 		allExhausted := len(targets) > 0
 		for _, target := range targets {
 			key := target.key()
@@ -562,16 +586,19 @@ func (c *Client) completeStreamWithRetry(
 		if fallbackEnabled && status != nil && status.FallbackTriggered {
 			status.FallbackExhausted = true
 		}
-		if roundAttemptSummary.allAttemptedTargetsContextLengthExceeded() {
+		contextLengthPoolExhausted := lastContextLengthErr != nil &&
+			(roundAttemptSummary.allAttemptedTargetsContextLengthExceeded() ||
+				contextLengthRoundStreak >= contextLengthRecoveryStreakRounds)
+		if contextLengthPoolExhausted {
 			if len(targets) > 1 {
-				log.Infof("context length exceeded after model pool exhausted; returning for compaction recovery provider=%v model=%v input_tokens_est=%v", startProvider.Name(), startModelID, estimateRequestInputTokens(systemPrompt, messages, tools))
+				log.Infof("context length exceeded without pool progress; returning for compaction recovery provider=%v model=%v input_tokens_est=%v streak=%v", startProvider.Name(), startModelID, estimateRequestInputTokens(systemPrompt, messages, tools), contextLengthRoundStreak)
 			}
 			emitStreamStatusDelta(cb, message.StatusDelta{
 				Type:   message.StatusDeltaRetrying,
 				Detail: "pool exhausted; compacting context",
 				Reason: "context_length_exceeded",
 			})
-			return nil, &AllAttemptedCandidatesContextLengthExceededError{Inner: roundAttemptSummary.lastContextLengthErr}
+			return nil, &AllAttemptedCandidatesContextLengthExceededError{Inner: lastContextLengthErr}
 		}
 		if _, ok := errors.AsType[*NoUsableKeysError](lastErr); ok {
 			if !roundHadRequestAttempt && len(targets) <= 1 {

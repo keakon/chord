@@ -326,6 +326,11 @@ func TestIsContextLengthExceeded(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "gateway context limit message",
+			err:  &APIError{StatusCode: 400, Message: "Input exceeds the context limit (1048568 tokens). Please shorten the input."},
+			want: true,
+		},
+		{
 			name: "ordinary 400",
 			err:  &APIError{StatusCode: 400, Message: "invalid tool schema"},
 			want: false,

@@ -534,6 +534,7 @@ func classifyContextLengthExceeded(apiErr *APIError) bool {
 			"context_length_exceeded",
 			"maximum context length",
 			"exceeds the context window",
+			"exceeds the context limit",
 			"input is too long",
 			"prompt is too long",
 		) || apiErrMessageContains(apiErr, "too many tokens", "context")
