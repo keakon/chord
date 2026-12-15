@@ -700,7 +700,7 @@ type MainAgent struct {
 	activeSubAgentMailboxAck     bool
 	closingMailboxBatch          bool // protected by subAgentMailboxIDsMu
 	subAgentMailboxSeq           atomic.Uint64
-	mailboxWritesBlocked         atomic.Bool
+	mailboxWriteBlock            atomic.Pointer[mailboxWritesBlockedError]
 	subAgentInboxSummaryMu       sync.RWMutex
 	subAgentUrgentCounts         map[string]int
 	explicitUserTurnCount        atomic.Uint64

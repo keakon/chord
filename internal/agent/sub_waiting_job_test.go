@@ -1240,7 +1240,7 @@ func TestCorruptMailboxBlocksAppendsUntilCleanRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSessionState: %v", err)
 	}
-	if !loaded.MailboxWritesBlocked {
+	if loaded.MailboxWritesBlockedErr == nil {
 		t.Fatal("corrupt mailbox restore did not block later writes")
 	}
 	if loaded.MailboxSeqMax != 1 {
@@ -1297,7 +1297,7 @@ func TestCorruptMailboxBlocksAppendsUntilCleanRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSessionState repaired: %v", err)
 	}
-	if loaded.MailboxWritesBlocked {
+	if loaded.MailboxWritesBlockedErr != nil {
 		t.Fatal("clean mailbox restore left writes blocked")
 	}
 	a.activateLoadedSession(loaded)

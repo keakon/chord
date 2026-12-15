@@ -82,6 +82,99 @@ func TestResponseMailboxReservationIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestResponseMailboxConcurrentReservationsCommitOnce(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-response-concurrent")
+	input := pendingUserMessage{Content: "decision", Mailbox: &message.MailboxMetadata{
+		MessageID: "response-corr-1", MessageType: string(AgentMessageTypeResponse),
+	}}
+	first := sub.reserveUserMessage(input)
+	second := sub.reserveUserMessage(input)
+	if first == nil || second == nil || first.duplicate || second.duplicate {
+		t.Fatalf("reservations = (%#v, %#v), want two distinct pending reservations", first, second)
+	}
+	sub.inputQueueMu.Lock()
+	reserved := sub.inputQueueReservedMessages
+	reservedBytes := sub.inputQueueReservedBytes
+	queuedBytes := sub.inputQueueBytes
+	sub.inputQueueMu.Unlock()
+	if reserved != 2 || reservedBytes != first.bytes+second.bytes || queuedBytes != 0 {
+		t.Fatalf("accounting after reserve = reserved:%d reservedBytes:%d queuedBytes:%d, want 2/%d/0", reserved, reservedBytes, queuedBytes, first.bytes+second.bytes)
+	}
+	if !first.Commit() || !second.Commit() {
+		t.Fatal("concurrent duplicate response commits should succeed")
+	}
+	if got := len(sub.inputCh) + len(sub.inputOverflow); got != 1 {
+		t.Fatalf("queued response count = %d, want 1", got)
+	}
+	sub.inputQueueMu.Lock()
+	reserved = sub.inputQueueReservedMessages
+	reservedBytes = sub.inputQueueReservedBytes
+	queuedBytes = sub.inputQueueBytes
+	_, accepted := sub.acceptedMailboxIDs["response-corr-1"]
+	sub.inputQueueMu.Unlock()
+	if reserved != 0 || reservedBytes != 0 || queuedBytes != first.bytes || !accepted {
+		t.Fatalf("accounting after commit = reserved:%d reservedBytes:%d queuedBytes:%d accepted:%v, want 0/0/%d/true", reserved, reservedBytes, queuedBytes, accepted, first.bytes)
+	}
+}
+
+func TestResponseMailboxReservationCancelAllowsOtherCommit(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-response-cancel")
+	input := pendingUserMessage{Content: "decision", Mailbox: &message.MailboxMetadata{
+		MessageID: "response-corr-2", MessageType: string(AgentMessageTypeResponse),
+	}}
+	first := sub.reserveUserMessage(input)
+	second := sub.reserveUserMessage(input)
+	if first == nil || second == nil || first.duplicate || second.duplicate {
+		t.Fatalf("reservations = (%#v, %#v), want two distinct pending reservations", first, second)
+	}
+	first.Cancel()
+	if !second.Commit() {
+		t.Fatal("remaining reservation failed to commit after the other was cancelled")
+	}
+	if got := len(sub.inputCh) + len(sub.inputOverflow); got != 1 {
+		t.Fatalf("queued response count = %d, want 1", got)
+	}
+	sub.inputQueueMu.Lock()
+	reserved := sub.inputQueueReservedMessages
+	reservedBytes := sub.inputQueueReservedBytes
+	queuedBytes := sub.inputQueueBytes
+	_, accepted := sub.acceptedMailboxIDs["response-corr-2"]
+	sub.inputQueueMu.Unlock()
+	if reserved != 0 || reservedBytes != 0 || queuedBytes != second.bytes || !accepted {
+		t.Fatalf("accounting after cancel+commit = reserved:%d reservedBytes:%d queuedBytes:%d accepted:%v, want 0/0/%d/true", reserved, reservedBytes, queuedBytes, accepted, second.bytes)
+	}
+}
+
+func TestNonResponseReservationsBothEnqueue(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-plain-reserve")
+	input := pendingUserMessage{Content: "plain input"}
+	first := sub.reserveUserMessage(input)
+	second := sub.reserveUserMessage(input)
+	if first == nil || second == nil || first.duplicate || second.duplicate {
+		t.Fatalf("reservations = (%#v, %#v), want two distinct reservations", first, second)
+	}
+	if !first.Commit() || !second.Commit() {
+		t.Fatal("plain reservations should both commit")
+	}
+	if got := len(sub.inputCh) + len(sub.inputOverflow); got != 2 {
+		t.Fatalf("queued plain count = %d, want 2", got)
+	}
+	sub.inputQueueMu.Lock()
+	reserved := sub.inputQueueReservedMessages
+	reservedBytes := sub.inputQueueReservedBytes
+	queuedBytes := sub.inputQueueBytes
+	sub.inputQueueMu.Unlock()
+	if reserved != 0 || reservedBytes != 0 || queuedBytes != first.bytes+second.bytes {
+		t.Fatalf("accounting after plain commits = reserved:%d reservedBytes:%d queuedBytes:%d, want 0/0/%d", reserved, reservedBytes, queuedBytes, first.bytes+second.bytes)
+	}
+}
+
 func TestDirectOwnerOnlyControlAppliesToLiveChildAndCompletedRehydrate(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())

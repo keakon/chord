@@ -170,10 +170,10 @@ func (a *MainAgent) markActiveSubAgentMailboxAck(ack bool) {
 
 // stagedActiveMailbox reports whether msg is still part of the staged active
 // batch, by pointer identity with the live fields that the manual-delivery
-// path (takeOutstandingMailboxForSub) and the lifecycle close path
-// (removeSubAgentMailboxState) mutate. Callers that snapshotted the batch re-
-// check each message before acting on it so a message already claimed or
-// removed is not acked or requeued by its former owner.
+// path (takeOutstandingMailboxForSub) and test cleanup path mutate. Callers
+// that snapshotted the batch re-check each message before acting on it so a
+// message already claimed or removed is not acked or requeued by its former
+// owner.
 func (a *MainAgent) stagedActiveMailbox(msg *SubAgentMailboxMessage) bool {
 	if msg == nil {
 		return false
@@ -188,14 +188,13 @@ func (a *MainAgent) stagedActiveMailbox(msg *SubAgentMailboxMessage) bool {
 
 func (a *MainAgent) requeueActiveSubAgentMailbox() {
 	// The active batch is shared with the TUI-facing manual-delivery path
-	// (takeOutstandingMailboxForSub claims messages out of it) and the
-	// lifecycle close path (removeSubAgentMailboxState drops messages of a
-	// closing agent), so the whole requeue runs in one subAgentMailboxIDsMu
-	// critical section over the live batch. Requeueing from a snapshot taken
-	// earlier would reinsert a message another path already claimed or
-	// removed, delivering it twice or resurrecting it after its agent closed.
-	// The batch is claimed (cleared) in the same section, so nothing staged
-	// can be claimed again after its message was requeued.
+	// (takeOutstandingMailboxForSub claims messages out of it) and test cleanup
+	// for a closing agent, so the whole requeue runs in one
+	// subAgentMailboxIDsMu critical section over the live batch. Requeueing from
+	// a snapshot taken earlier would reinsert a message another path already
+	// claimed or removed, delivering it twice or resurrecting it after its
+	// agent closed. The batch is claimed (cleared) in the same section, so
+	// nothing staged can be claimed again after its message was requeued.
 	a.subAgentMailboxIDsMu.Lock()
 	if (len(a.activeSubAgentMailboxes) == 0 && a.activeSubAgentMailbox == nil) || a.activeSubAgentMailboxAck {
 		a.subAgentMailboxIDsMu.Unlock()

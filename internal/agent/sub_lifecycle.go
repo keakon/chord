@@ -222,6 +222,11 @@ func (r *subAgentInputReservation) Commit() bool {
 	s.inputQueueReservedMessages--
 	s.inputQueueReservedBytes -= r.bytes
 	s.signalWake()
+	if mailboxID := pendingUserMailboxID(r.input); mailboxID != "" {
+		if _, accepted := s.acceptedMailboxIDs[mailboxID]; accepted {
+			return true
+		}
+	}
 	if s.parentCtx.Err() != nil {
 		return false
 	}

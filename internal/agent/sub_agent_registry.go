@@ -374,13 +374,6 @@ func (r *subAgentRegistry) removeRuntimeLocked(instanceID string) subAgentRuntim
 	return rt
 }
 
-// remove deletes a sub-agent and its per-agent bookkeeping (state-entered-turn)
-// under one lock, returning the removed SubAgent (or nil). Consolidating the
-// deletes prevents the partial-cleanup hazard of doing them separately.
-func (r *subAgentRegistry) remove(instanceID string) *SubAgent {
-	return asSubAgent(r.removeRuntime(instanceID))
-}
-
 func (r *subAgentRegistry) noteStateEnteredTurn(instanceID string, state SubAgentState, turn uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

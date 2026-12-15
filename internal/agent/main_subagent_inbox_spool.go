@@ -18,6 +18,49 @@ import (
 
 var errMailboxWritesBlocked = errors.New("subagent mailbox writes are blocked until mailbox state can be restored cleanly")
 
+type mailboxWritesBlockedError struct {
+	cause error
+}
+
+func (e *mailboxWritesBlockedError) Error() string {
+	return errMailboxWritesBlocked.Error()
+}
+
+func (e *mailboxWritesBlockedError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{errMailboxWritesBlocked}
+	}
+	return []error{errMailboxWritesBlocked, e.cause}
+}
+
+// mailboxWritesBlockedError returns nil while mailbox writes are allowed, or
+// the first recorded block with its underlying cause wrapped together with the
+// stable sentinel.
+func (a *MainAgent) mailboxWritesBlockedError() error {
+	if a == nil {
+		return nil
+	}
+	if block := a.mailboxWriteBlock.Load(); block != nil {
+		return block
+	}
+	return nil
+}
+
+func (a *MainAgent) blockMailboxWrites(operation, sessionDir, messageID, path string, cause error) {
+	if a == nil || cause == nil {
+		return
+	}
+	if a.mailboxWriteBlock.CompareAndSwap(nil, &mailboxWritesBlockedError{cause: cause}) {
+		log.Errorf("subagent mailbox writes blocked operation=%v session=%v message_id=%v path=%v error=%v", operation, sessionDir, messageID, path, cause)
+	}
+}
+
+func (a *MainAgent) clearMailboxWritesBlocked() {
+	if a != nil {
+		a.mailboxWriteBlock.Store(nil)
+	}
+}
+
 func (a *MainAgent) loadSpooledMailbox(messageID string) (*SubAgentMailboxMessage, bool, error) {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" || a.isSubAgentMailboxConsumed(messageID) {
@@ -245,8 +288,8 @@ func (a *MainAgent) persistSubAgentMailboxMessageWithOffset(msg SubAgentMailboxM
 func (a *MainAgent) appendSubAgentMailboxLog(sessionDir, path string, msg SubAgentMailboxMessage) (int64, int64, error) {
 	a.spoolAppendMu.Lock()
 	defer a.spoolAppendMu.Unlock()
-	if a.mailboxWritesBlocked.Load() {
-		return -1, -1, fmt.Errorf("append mailbox log: %w", errMailboxWritesBlocked)
+	if blocked := a.mailboxWritesBlockedError(); blocked != nil {
+		return -1, -1, fmt.Errorf("append mailbox log: %w", blocked)
 	}
 	f, err := privatefs.OpenFile(sessionDir, path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
@@ -266,7 +309,7 @@ func (a *MainAgent) appendSubAgentMailboxLog(sessionDir, path string, msg SubAge
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		rollbackErr := truncateSubAgentMailboxLog(sessionDir, startOffset)
 		if rollbackErr != nil {
-			a.mailboxWritesBlocked.Store(true)
+			a.blockMailboxWrites("append mailbox log", sessionDir, strings.TrimSpace(msg.MessageID), path, errors.Join(err, rollbackErr))
 		}
 		return startOffset, endOffset, &recovery.PersistWriteError{
 			RetrySafe: rollbackErr == nil,

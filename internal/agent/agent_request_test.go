@@ -24,6 +24,33 @@ func createMainOwnedTestRequest(t *testing.T) (*MainAgent, *SubAgent, *DurableAg
 	return a, sub, request
 }
 
+func seedPendingDurableAgentResponse(t *testing.T, a *MainAgent, request *DurableAgentRequest, response tools.AgentResponseRequest) {
+	t.Helper()
+	a.agentRequestPersistMu.Lock()
+	records := a.snapshotAgentRequests()
+	stored := records[request.CorrelationID]
+	if stored == nil {
+		a.agentRequestPersistMu.Unlock()
+		t.Fatalf("missing durable request %s", request.CorrelationID)
+	}
+	stored.Response = &DurableAgentResponse{
+		Message: response.Message, Kind: response.Kind, ResponseID: "response-" + request.CorrelationID, PersistedAt: time.Now(),
+	}
+	if err := a.persistAndPublishAgentRequests(records); err != nil {
+		a.agentRequestPersistMu.Unlock()
+		t.Fatalf("persist durable response: %v", err)
+	}
+	a.agentRequestPersistMu.Unlock()
+}
+
+func recordAgentResponseDelivery(t *testing.T, a *MainAgent, instanceID string, response tools.AgentResponseRequest) {
+	t.Helper()
+	mailbox := &message.MailboxMetadata{MessageID: "response-" + response.CorrelationID, MessageType: string(AgentMessageTypeResponse)}
+	if err := a.recoveryManager().PersistMessage(instanceID, message.Message{Role: "user", Content: response.Message, Kind: message.KindSubAgentMailbox, Mailbox: mailbox}); err != nil {
+		t.Fatalf("PersistMessage(response): %v", err)
+	}
+}
+
 func TestAgentRequestRoundTripRestoresLedgerAndSequence(t *testing.T) {
 	t.Parallel()
 	a, _, request := createMainOwnedTestRequest(t)
@@ -180,6 +207,170 @@ func TestRespondedAgentRequestRedeliversWhenDeliveryWasNotDurable(t *testing.T) 
 		}
 	default:
 		t.Fatal("responded request without durable delivery was not redelivered")
+	}
+}
+
+func TestPendingAgentResponseRetryUsesDurableDeliveryWithoutRehydrating(t *testing.T) {
+	t.Parallel()
+	a, sub, request := createMainOwnedTestRequest(t)
+	configureNestedDelegationTestRuntime(a, 2)
+	response := tools.AgentResponseRequest{TargetTaskID: sub.taskID, CorrelationID: request.CorrelationID, Message: "option A"}
+	a.agentRequestPersistMu.Lock()
+	records := a.snapshotAgentRequests()
+	stored := records[request.CorrelationID]
+	stored.Response = &DurableAgentResponse{
+		Message: response.Message, Kind: response.Kind, ResponseID: "response-" + request.CorrelationID, PersistedAt: time.Now(),
+	}
+	if err := a.persistAndPublishAgentRequests(records); err != nil {
+		a.agentRequestPersistMu.Unlock()
+		t.Fatalf("persist response: %v", err)
+	}
+	a.agentRequestPersistMu.Unlock()
+	mailbox := &message.MailboxMetadata{MessageID: stored.Response.ResponseID, MessageType: string(AgentMessageTypeResponse)}
+	if err := a.recoveryManager().PersistMessage(sub.instanceID, message.Message{Role: "user", Content: response.Message, Kind: message.KindSubAgentMailbox, Mailbox: mailbox}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.recoveryManager().PersistMessage("worker-2", message.Message{Role: message.RoleUser, IsCompactionSummary: true, Content: "checkpoint"}); err != nil {
+		t.Fatal(err)
+	}
+	record := cloneDurableTaskRecord(a.taskRecordByTaskID(sub.taskID))
+	record.State = string(SubAgentStateIdle)
+	record.ResumePolicy = taskResumePolicyNotify
+	record.LatestInstanceID = "worker-2"
+	record.InstanceHistory = append(record.InstanceHistory, record.LatestInstanceID)
+	record.RuntimeParked = true
+	record.EscalationCount = 1
+	record.EscalationMailboxID = request.RequestMessageID
+	a.subs.mu.Lock()
+	a.subs.taskRecords[sub.taskID] = record
+	delete(a.subs.subAgents, sub.instanceID)
+	a.subs.mu.Unlock()
+
+	handle, err := a.NotifySubAgentMessage(context.Background(), response)
+	if err != nil {
+		t.Fatalf("NotifySubAgentMessage: %v", err)
+	}
+	if handle.TaskID != sub.taskID || handle.Message != "response already recorded" {
+		t.Fatalf("handle = %#v, want already recorded response", handle)
+	}
+	if live := a.subAgentByTaskID(sub.taskID); live != nil {
+		t.Fatalf("pending retry rehydrated source task: %#v", live)
+	}
+	got := a.taskRecordByTaskID(sub.taskID)
+	if got == nil || got.LatestInstanceID != "worker-2" || !got.RuntimeParked || got.EscalationCount != 0 || got.EscalationMailboxID != "" {
+		t.Fatalf("task record after retry = %#v, want parked instance and cleared escalation", got)
+	}
+	loaded, err := loadAgentRequests(a.sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := loaded[request.CorrelationID]; final == nil || final.State != agentRequestStateResponded || final.Response == nil || final.Response.DeliveredAt.IsZero() {
+		t.Fatalf("persisted request after retry = %#v", final)
+	}
+}
+
+func TestPendingRecordedAgentResponseStillValidatesSourceLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(*MainAgent, *DurableAgentRequest)
+		want  string
+		state string
+	}{
+		{name: "stale source attempt", setup: func(a *MainAgent, request *DurableAgentRequest) {
+			a.subs.mu.Lock()
+			a.subs.taskRecords[request.SourceTaskID].Attempt++
+			a.subs.mu.Unlock()
+		}, want: "source attempt is no longer current", state: agentRequestStateOrphaned},
+		{name: "terminal source", setup: func(a *MainAgent, request *DurableAgentRequest) {
+			a.subs.mu.Lock()
+			a.subs.taskRecords[request.SourceTaskID].State = string(SubAgentStateCancelled)
+			a.subs.mu.Unlock()
+		}, want: "source task is terminal", state: agentRequestStateCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, sub, request := createMainOwnedTestRequest(t)
+			response := tools.AgentResponseRequest{TargetTaskID: sub.taskID, CorrelationID: request.CorrelationID, Message: "answer"}
+			seedPendingDurableAgentResponse(t, a, request, response)
+			recordAgentResponseDelivery(t, a, sub.instanceID, response)
+			tc.setup(a, request)
+			_, err := a.NotifySubAgentMessage(context.Background(), response)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			requestResponseAssertsRejectedAndUndelivered(t, a, sub, request.CorrelationID, tc.state)
+		})
+	}
+}
+
+func TestPendingRecordedAgentResponseRejectsStaleOwnerAttempt(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 2)
+	source := newControllableTestSubAgent(t, a, "task-recorded-source-owned")
+	owner := newControllableTestSubAgent(t, a, "task-recorded-owner")
+	a.subs.mu.Lock()
+	if rec := a.subs.taskRecords[source.taskID]; rec != nil {
+		rec.OwnerAgentID = owner.instanceID
+		rec.OwnerTaskID = owner.taskID
+	}
+	if rec := a.subs.taskRecords[owner.taskID]; rec != nil {
+		rec.State = string(SubAgentStateRunning)
+	}
+	a.subs.mu.Unlock()
+	request, err := a.createAgentRequest(source, tools.AgentRequestPayload{Reason: "choose an API"})
+	if err != nil {
+		t.Fatalf("createAgentRequest: %v", err)
+	}
+	response := tools.AgentResponseRequest{TargetTaskID: source.taskID, CorrelationID: request.CorrelationID, Message: "answer"}
+	seedPendingDurableAgentResponse(t, a, request, response)
+	recordAgentResponseDelivery(t, a, source.instanceID, response)
+	a.subs.mu.Lock()
+	if rec := a.subs.taskRecords[owner.taskID]; rec != nil {
+		rec.Attempt++
+	}
+	a.subs.mu.Unlock()
+	ctx := tools.WithTaskID(tools.WithAgentID(context.Background(), owner.instanceID), owner.taskID)
+	_, err = a.NotifySubAgentMessage(ctx, response)
+	if err == nil || !strings.Contains(err.Error(), "owner attempt is no longer current") {
+		t.Fatalf("stale owner attempt error = %v, want owner attempt rejection", err)
+	}
+	requestResponseAssertsRejectedAndUndelivered(t, a, source, request.CorrelationID, agentRequestStateOrphaned)
+}
+
+func TestPendingAgentResponseDeliversWhenDeliveryNotRecorded(t *testing.T) {
+	t.Parallel()
+	a, sub, request := createMainOwnedTestRequest(t)
+	sub.setState(SubAgentStateWaitingOwner, "choose an API")
+	response := tools.AgentResponseRequest{TargetTaskID: sub.taskID, CorrelationID: request.CorrelationID, Message: "option A"}
+	seedPendingDurableAgentResponse(t, a, request, response)
+
+	handle, err := a.NotifySubAgentMessage(context.Background(), response)
+	if err != nil {
+		t.Fatalf("NotifySubAgentMessage: %v", err)
+	}
+	if handle.TaskID != sub.taskID {
+		t.Fatalf("handle = %#v, want task %s", handle, sub.taskID)
+	}
+	select {
+	case input := <-sub.inputCh:
+		if input.Mailbox == nil || input.Mailbox.MessageID != "response-"+request.CorrelationID || input.Mailbox.MessageType != string(AgentMessageTypeResponse) || input.Mailbox.CorrelationID != request.CorrelationID || input.Mailbox.InReplyTo != request.RequestMessageID {
+			t.Fatalf("delivered mailbox = %#v, want response %s replying to %s", input.Mailbox, "response-"+request.CorrelationID, request.RequestMessageID)
+		}
+	default:
+		t.Fatal("pending response without recorded delivery was not delivered")
+	}
+	select {
+	case duplicate := <-sub.inputCh:
+		t.Fatalf("response was delivered twice: %#v", duplicate.Mailbox)
+	default:
+	}
+	loaded, err := loadAgentRequests(a.sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := loaded[request.CorrelationID]; final == nil || final.State != agentRequestStateResponded || final.Response == nil || final.Response.DeliveredAt.IsZero() {
+		t.Fatalf("persisted request after delivery = %#v", final)
 	}
 }
 

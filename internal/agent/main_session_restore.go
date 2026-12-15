@@ -78,7 +78,7 @@ type loadedSessionState struct {
 	SubAgentStates                       []loadedSubAgentState
 	MailboxMessages                      []SubAgentMailboxMessage
 	MailboxSeqMax                        uint64
-	MailboxWritesBlocked                 bool
+	MailboxWritesBlockedErr              error
 	JobResultOutbox                      []tools.JobResultOutboxEntry
 	JobResultOutboxErr                   error
 	Summary                              *SessionSummary
@@ -595,7 +595,7 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	if mailboxMsgs, mailboxErr := loadSubAgentMailboxMessages(sessionPath); mailboxErr != nil {
 		log.Warnf("failed to load subagent mailbox log session=%v error=%v", sessionPath, mailboxErr)
 		loaded.MailboxMessages = mailboxMsgs
-		loaded.MailboxWritesBlocked = true
+		loaded.MailboxWritesBlockedErr = mailboxErr
 		// The valid prefix (with its consumed acks already applied) still owns
 		// its message ids: the watermark must start above it, or a later append
 		// would reuse a prefix id and be deduped away once the corrupt row is
@@ -897,7 +897,9 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	// below from the loaded mailbox log before its unconsumed messages are
 	// replayed.
 	a.resetSubAgentMailboxRuntime()
-	a.mailboxWritesBlocked.Store(loaded.MailboxWritesBlocked)
+	if cause := loaded.MailboxWritesBlockedErr; cause != nil {
+		a.blockMailboxWrites("load mailbox log", loaded.SessionPath, "", mailboxWriteBlockLogPath(loaded.SessionPath, cause), cause)
+	}
 	restoredMessages := a.ctxMgr.Snapshot()
 	a.resetRuntimeEvidenceFromMessages(restoredMessages)
 	a.fileTrack = filelock.NewFileTracker()
@@ -1470,6 +1472,31 @@ func (a *MainAgent) restoreMainRoleFromSession(roleName string) error {
 	}
 	a.mainModelPolicyDirty.Store(!appliedModel)
 	return nil
+}
+
+type mailboxAckLogError struct {
+	Path string
+	Line int
+	Err  error
+}
+
+func (e *mailboxAckLogError) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("subagent mailbox ack log is corrupt path=%s line=%d: %v", e.Path, e.Line, e.Err)
+	}
+	return fmt.Sprintf("read subagent mailbox ack log path=%s: %v", e.Path, e.Err)
+}
+
+func (e *mailboxAckLogError) Unwrap() error { return e.Err }
+
+func mailboxWriteBlockLogPath(sessionPath string, cause error) string {
+	if corruption, ok := errors.AsType[*MailboxLogCorruptionError](cause); ok && corruption.Path != "" {
+		return corruption.Path
+	}
+	if ackErr, ok := errors.AsType[*mailboxAckLogError](cause); ok && ackErr.Path != "" {
+		return ackErr.Path
+	}
+	return filepath.Join(sessionPath, "subagents", "mailbox.jsonl")
 }
 
 type restoredMailboxAgentState struct {

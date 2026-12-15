@@ -273,7 +273,7 @@ func (a *MainAgent) resetSubAgentMailboxRuntime() {
 	a.subAgentMailboxIDs = make(map[string]struct{})
 	a.subAgentMailboxConsumed = make(map[string]struct{})
 	a.subAgentMailboxIDsMu.Unlock()
-	a.mailboxWritesBlocked.Store(false)
+	a.clearMailboxWritesBlocked()
 	// Deferred overlay cards belong to the replaced session's transcript, so
 	// they must not be replayed into the new session's viewport.
 	a.clearPendingOverlayAppends()
@@ -508,8 +508,9 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 	}
 	a.mailboxAckMu.Lock()
 	defer a.mailboxAckMu.Unlock()
-	if a.mailboxWritesBlocked.Load() {
-		return fmt.Errorf("append mailbox ack: %w", errMailboxWritesBlocked)
+	path := filepath.Join(sessionDir, "subagents", "mailbox-acks.jsonl")
+	if blocked := a.mailboxWritesBlockedError(); blocked != nil {
+		return fmt.Errorf("append mailbox ack: %w", blocked)
 	}
 	alreadyConsumed := a.isSubAgentMailboxConsumed(record.MessageID)
 	if record.Outcome == mailboxAckOutcomeRetryable && alreadyConsumed {
@@ -523,7 +524,6 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 	if err != nil {
 		return fmt.Errorf("encode mailbox ack: %w", err)
 	}
-	path := filepath.Join(sessionDir, "subagents", "mailbox-acks.jsonl")
 	f, err := privatefs.OpenFile(sessionDir, path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return fmt.Errorf("open mailbox ack log: %w", err)
@@ -531,22 +531,22 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 	recordBytes := append(line, '\n')
 	n, writeErr := f.Write(recordBytes)
 	if writeErr != nil {
-		a.mailboxWritesBlocked.Store(true)
+		a.blockMailboxWrites("append mailbox ack", sessionDir, record.MessageID, path, writeErr)
 		_ = f.Close()
 		return fmt.Errorf("append mailbox ack: %w", writeErr)
 	}
 	if n != len(recordBytes) {
-		a.mailboxWritesBlocked.Store(true)
+		a.blockMailboxWrites("append mailbox ack", sessionDir, record.MessageID, path, io.ErrShortWrite)
 		_ = f.Close()
 		return fmt.Errorf("append mailbox ack: %w", io.ErrShortWrite)
 	}
 	if err := f.Sync(); err != nil {
-		a.mailboxWritesBlocked.Store(true)
+		a.blockMailboxWrites("sync mailbox ack log", sessionDir, record.MessageID, path, err)
 		_ = f.Close()
 		return fmt.Errorf("sync mailbox ack log: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		a.mailboxWritesBlocked.Store(true)
+		a.blockMailboxWrites("close mailbox ack log", sessionDir, record.MessageID, path, err)
 		return fmt.Errorf("close mailbox ack log: %w", err)
 	}
 	if record.Outcome == mailboxAckOutcomeConsumed {
@@ -582,18 +582,20 @@ func loadSubAgentMailboxAcks(sessionPath string) (map[string]SubAgentMailboxAckR
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, &mailboxAckLogError{Path: path, Err: err}
 	}
 	lines := strings.Split(string(data), "\n")
 	out := make(map[string]SubAgentMailboxAckRecord)
+	lineNumber := 0
 	for _, line := range lines {
+		lineNumber++
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		var ack SubAgentMailboxAckRecord
 		if err := json.Unmarshal([]byte(line), &ack); err != nil {
-			return nil, err
+			return nil, &mailboxAckLogError{Path: path, Line: lineNumber, Err: err}
 		}
 		if strings.TrimSpace(ack.MessageID) == "" {
 			continue

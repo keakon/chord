@@ -334,6 +334,17 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		a.agentRequestPersistMu.Unlock()
 		return tools.TaskHandle{}, fmt.Errorf("request %s source task is terminal", correlationID)
 	}
+	if request.State == agentRequestStatePending && request.Response != nil && a.agentResponseDeliveryRecorded(request) {
+		a.agentRequestPersistMu.Unlock()
+		if _, err := a.canCallerControlTask(caller.AgentID, caller.TaskID, request.SourceTaskID); err != nil {
+			return tools.TaskHandle{}, err
+		}
+		a.clearEscalationBudgetForRequest(request.SourceTaskID, request.RequestMessageID)
+		if err := a.persistAgentRequestResponded(correlationID, admissionEpoch); err != nil {
+			return tools.TaskHandle{}, err
+		}
+		return tools.TaskHandle{Status: "delivered", TaskID: request.SourceTaskID, Message: "response already recorded"}, nil
+	}
 	if request.Response == nil {
 		request.Response = &DurableAgentResponse{
 			Message: response.Message, Kind: response.Kind, ResponseID: "response-" + correlationID, PersistedAt: time.Now(),
@@ -350,6 +361,12 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 	if err != nil {
 		return tools.TaskHandle{}, err
 	}
+	metadata := &message.MailboxMetadata{
+		MessageID: request.Response.ResponseID, TaskID: request.SourceTaskID, Kind: string(SubAgentMailboxKindDecisionRequired),
+		MessageType: string(AgentMessageTypeResponse), Subtype: agentMessageSubtypeDecision,
+		SourceTaskID: caller.TaskID, SourceAttempt: request.TargetAttempt, TargetTaskID: request.SourceTaskID, TargetAttempt: request.SourceAttempt,
+		CorrelationID: correlationID, InReplyTo: request.RequestMessageID,
+	}
 	sub := a.subAgentByTaskID(request.SourceTaskID)
 	rehydrated := false
 	previousAgentID := ""
@@ -357,21 +374,18 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		if !record.allowsRehydrate(taskResumeByTargetedNotify) {
 			return tools.TaskHandle{}, fmt.Errorf("request source task %s cannot be rehydrated", request.SourceTaskID)
 		}
+		if err := a.preflightMailboxReplyAck(mailboxTarget{taskID: record.TaskID, lastMailboxID: record.LastMailboxID}, replyPreferredMailboxID(metadata)); err != nil {
+			return tools.TaskHandle{}, err
+		}
 		sub, previousAgentID, rehydrated, err = a.getOrRehydrateTask(record)
 		if err != nil {
 			return tools.TaskHandle{}, err
 		}
 	}
-	metadata := &message.MailboxMetadata{
-		MessageID: request.Response.ResponseID, TaskID: request.SourceTaskID, Kind: string(SubAgentMailboxKindDecisionRequired),
-		MessageType: string(AgentMessageTypeResponse), Subtype: agentMessageSubtypeDecision,
-		SourceTaskID: caller.TaskID, SourceAttempt: request.TargetAttempt, TargetTaskID: request.SourceTaskID, TargetAttempt: request.SourceAttempt,
-		CorrelationID: correlationID, InReplyTo: request.RequestMessageID,
-	}
 	status, statusMessage, err := a.deliverMessageToSubAgentWithMetadata(sub, response.Message, response.Kind, false, metadata)
 	if err != nil {
 		if rehydrated {
-			a.closeSubAgent(sub.instanceID)
+			a.parkRehydratedSubAfterDeliveryFailure(sub)
 		}
 		return tools.TaskHandle{}, err
 	}
@@ -385,28 +399,33 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		handle.PreviousAgentID = previousAgentID
 		handle.Rehydrated = true
 	}
+	if err := a.persistAgentRequestResponded(correlationID, admissionEpoch); err != nil {
+		return tools.TaskHandle{}, err
+	}
+	return handle, nil
+}
+
+// persistAgentRequestResponded commits the final responded state after the
+// response was delivered (or recovered as durably delivered). It rechecks the
+// session epoch because callers release agentRequestPersistMu while observing
+// delivery.
+func (a *MainAgent) persistAgentRequestResponded(correlationID string, admissionEpoch uint64) error {
 	a.agentRequestPersistMu.Lock()
+	defer a.agentRequestPersistMu.Unlock()
 	if a.admissionPaused.Load() || a.admissionEpoch.Load() != admissionEpoch {
-		a.agentRequestPersistMu.Unlock()
-		return tools.TaskHandle{}, fmt.Errorf("agent response delivery invalidated by session change")
+		return fmt.Errorf("agent response delivery invalidated by session change")
 	}
 	a.subs.mu.RLock()
 	currentRequest := cloneDurableAgentRequest(a.subs.agentRequests[correlationID])
 	a.subs.mu.RUnlock()
 	if currentRequest == nil || currentRequest.Response == nil {
-		a.agentRequestPersistMu.Unlock()
-		return tools.TaskHandle{}, fmt.Errorf("agent response delivery invalidated by request reset")
+		return fmt.Errorf("agent response delivery invalidated by request reset")
 	}
 	currentRequest.State = agentRequestStateResponded
 	currentRequest.Response.DeliveredAt = time.Now()
-	records = a.snapshotAgentRequests()
+	records := a.snapshotAgentRequests()
 	records[correlationID] = currentRequest
-	err = a.persistAndPublishAgentRequests(records)
-	a.agentRequestPersistMu.Unlock()
-	if err != nil {
-		return tools.TaskHandle{}, err
-	}
-	return handle, nil
+	return a.persistAndPublishAgentRequests(records)
 }
 
 func agentResponseMatches(existing *DurableAgentResponse, response tools.AgentResponseRequest) bool {
