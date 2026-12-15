@@ -55,6 +55,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - The `AGENTS` sidebar now lists sibling tasks in the same status group from oldest to newest. `Shift+Tab` follows the same order.
 - `job_output` now shows shorter timeout and polling notices. You can see the job status and what to do next without scrolling through the wait options.
 - Chord now retries unclassified provider errors and upstream stream failures with backoff by default. Tasks can resume after an outage without user intervention.
+- Model-pool retries now follow the configured pool order, skip targets that are cooling down, and do not retry a key that already failed in the same round.
 - Memory promotion drafts include applicability, regression risks, proposed checks, and attributed supporting information to help you review them. The drafts explicitly distinguish reported outcomes from independent verification.
 - Before a SubAgent receives its first usage report, the sidebar shows `Context: 0` alongside the current byte and message counts. If the model budget is known, the gauge starts at `0%`.
 - Pasted images keep numbered references such as `[image1]` in the text sent to vision models. The transcript pairs each reference with its preview, so you can tell which image a passage refers to when you reopen a conversation.

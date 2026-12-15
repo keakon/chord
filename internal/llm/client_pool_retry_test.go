@@ -46,15 +46,16 @@ func TestCompleteStreamTimeoutTriesSiblingModelOnSameProvider(t *testing.T) {
 	}
 }
 
-func TestCompleteStreamRotatesPoolStartAcrossRetryRounds(t *testing.T) {
+func TestCompleteStreamCyclesPoolStartAfterLastAttemptedTarget(t *testing.T) {
 	provider := newSameProviderModelPoolTestConfig()
 	disableRetryDelayForTest(provider)
 	primary := &scriptedProvider{calls: []scriptedCall{{
 		err: &APIError{StatusCode: 503, Message: "temporary overload"},
+	}, {
+		resp: &message.Response{Content: "primary reply"},
 	}}}
 	fallback := &scriptedProvider{calls: []scriptedCall{
 		{err: &APIError{StatusCode: 503, Message: "temporary overload"}},
-		{resp: &message.Response{Content: "fallback reply"}},
 	}}
 
 	client := NewClient(provider, primary, "gpt-6.3-astra", 4096, "")
@@ -68,11 +69,11 @@ func TestCompleteStreamRotatesPoolStartAcrossRetryRounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompleteStream returned error: %v", err)
 	}
-	if resp == nil || resp.Content != "fallback reply" {
-		t.Fatalf("response = %#v, want fallback reply", resp)
+	if resp == nil || resp.Content != "primary reply" {
+		t.Fatalf("response = %#v, want primary reply", resp)
 	}
-	if primary.CallCount() != 1 || fallback.CallCount() != 2 {
-		t.Fatalf("calls = (%d, %d), want (1, 2): the second round should start with gpt-6.2-astra", primary.CallCount(), fallback.CallCount())
+	if primary.CallCount() != 2 || fallback.CallCount() != 1 {
+		t.Fatalf("calls = (%d, %d), want (2, 1): the second round cycles back to gpt-6.3-astra after the last attempted target", primary.CallCount(), fallback.CallCount())
 	}
 }
 

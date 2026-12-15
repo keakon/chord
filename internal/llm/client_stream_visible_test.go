@@ -816,7 +816,7 @@ func TestClientRetryEmitsRollbackAfterVisibleToolStream(t *testing.T) {
 	}
 }
 
-func TestClientVisibleToolStreamRetriesSameKey(t *testing.T) {
+func TestClientVisibleToolStreamRetriesNextKey(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1", "k2"})
 	impl := &recordingProvider{}
 	impl.calls = []scriptedCall{
@@ -828,7 +828,7 @@ func TestClientVisibleToolStreamRetriesSameKey(t *testing.T) {
 			err: testNetTimeoutErr{timeout: true},
 		},
 		{
-			resp: &message.Response{Content: "ok from same key"},
+			resp: &message.Response{Content: "ok from next key"},
 		},
 	}
 	c := NewClient(primaryCfg, impl, "primary-model", 4096, "sys")
@@ -840,17 +840,17 @@ func TestClientVisibleToolStreamRetriesSameKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompleteStream: %v", err)
 	}
-	if resp == nil || resp.Content != "ok from same key" {
+	if resp == nil || resp.Content != "ok from next key" {
 		t.Fatalf("unexpected response: %#v", resp)
 	}
 	if len(impl.apiKeys) != 2 {
 		t.Fatalf("expected 2 provider calls, got %d", len(impl.apiKeys))
 	}
-	if impl.apiKeys[0] != "k1" || impl.apiKeys[1] != "k1" {
-		t.Fatalf("expected same key retry after visible tool interruption, got %#v", impl.apiKeys)
+	if impl.apiKeys[0] != "k1" || impl.apiKeys[1] != "k2" {
+		t.Fatalf("expected the next key after visible tool interruption, got %#v", impl.apiKeys)
 	}
 
-	var sawToolStart, sawRollback, sawSameKeyRetry bool
+	var sawToolStart, sawRollback, sawNextKeyRetry bool
 	for _, d := range deltas {
 		if d.Type == "tool_use_start" {
 			sawToolStart = true
@@ -858,8 +858,8 @@ func TestClientVisibleToolStreamRetriesSameKey(t *testing.T) {
 		if d.Type == "rollback" {
 			sawRollback = true
 		}
-		if d.Type == "status" && d.Status != nil && d.Status.Type == "retrying" && d.Status.Detail == "same key" {
-			sawSameKeyRetry = true
+		if d.Type == "status" && d.Status != nil && d.Status.Type == "retrying" && d.Status.Detail == "next key" {
+			sawNextKeyRetry = true
 		}
 	}
 	if !sawToolStart {
@@ -868,12 +868,12 @@ func TestClientVisibleToolStreamRetriesSameKey(t *testing.T) {
 	if !sawRollback {
 		t.Fatal("expected rollback after visible failed attempt")
 	}
-	if !sawSameKeyRetry {
-		t.Fatal("expected same-key retry status after visible tool interruption")
+	if !sawNextKeyRetry {
+		t.Fatal("expected next-key retry status after visible tool interruption")
 	}
 	healthy, total := primaryCfg.HealthyKeyCount()
 	if total != 2 || healthy != 2 {
-		t.Fatalf("HealthyKeyCount = %d/%d, want 2/2 after same-key recovery", healthy, total)
+		t.Fatalf("HealthyKeyCount = %d/%d, want 2/2 after recovery on the next key", healthy, total)
 	}
 }
 

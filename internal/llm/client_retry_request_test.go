@@ -1424,8 +1424,8 @@ func checkConnectLadderReset(t *testing.T) {
 	if got := primaryImpl.CallCount(); got != 3 {
 		t.Fatalf("primary calls = %d, want 3", got)
 	}
-	if got := siblingImpl.CallCount(); got != 1 {
-		t.Fatalf("sibling calls = %d, want 1 before primary recovery makes it unnecessary", got)
+	if got := siblingImpl.CallCount(); got != 2 {
+		t.Fatalf("sibling calls = %d, want 2: the fixed-order ring retries the sibling before the primary can recover", got)
 	}
 	if len(statuses) != 2 {
 		t.Fatalf("round retry statuses = %d, want 2", len(statuses))

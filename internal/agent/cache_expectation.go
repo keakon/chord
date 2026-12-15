@@ -42,7 +42,7 @@ func (a *MainAgent) systemPromptHash() [sha256.Size]byte {
 	return sha256.Sum256([]byte(prompt))
 }
 
-func (a *MainAgent) resetCacheRoutingState() {
+func (a *MainAgent) resetCacheEvidence() {
 	if a == nil {
 		return
 	}
@@ -71,7 +71,7 @@ func (a *MainAgent) restoreCacheHitStats(stats analytics.SessionStats) {
 }
 
 // observedCacheHit feeds every valid provider-reported usage record into the
-// exact token-weighted cache hit-rate tracker used by cache-aware routing.
+// session-scoped, token-weighted cache hit-rate tracker.
 func (a *MainAgent) observedCacheHit(modelRef string, usage *message.TokenUsage) {
 	if a == nil || modelRef == "" || usage == nil {
 		return
@@ -84,36 +84,4 @@ func (a *MainAgent) observedCacheHit(modelRef string, usage *message.TokenUsage)
 	if a.cacheHitTracker != nil {
 		a.cacheHitTracker.Observe(modelRef, int(fullInputTokens), int(billing.CacheReadTokens))
 	}
-}
-
-// cacheAwareCandidateScore ranks interchangeable providers for the same model
-// by expected effective input price: nominal price discounted by the share of
-// tokens the provider is observed to actually serve from cache. Higher score
-// is better (score is the negated effective price). A warm cache from a recent
-// request raises the expected hit rate to at least 90% for the ranking.
-func (a *MainAgent) cacheAwareCandidateScore(modelRef string) float64 {
-	// Optimistic default keeps unobserved providers competitive so the tracker
-	// gets samples; persistently bad caches lose their rank within a few calls.
-	const defaultHitRate = 0.85
-	rate, ok := float64(0), false
-	if a != nil && a.cacheHitTracker != nil {
-		rate, ok = a.cacheHitTracker.HitRate(modelRef)
-	}
-	if !ok {
-		rate = defaultHitRate
-	}
-	if a != nil && a.cacheExpectations.Warm(modelRef, time.Now()) && rate < 0.9 {
-		rate = 0.9
-	}
-	inputPrice, cachePrice := 1.0, 0.1
-	if cost := a.lookupModelCost(modelRef); cost != nil && cost.Input > 0 {
-		inputPrice = cost.Input
-		if cost.CacheRead > 0 {
-			cachePrice = cost.CacheRead
-		} else {
-			cachePrice = inputPrice / 10
-		}
-	}
-	effective := inputPrice*(1-rate) + cachePrice*rate
-	return -effective
 }

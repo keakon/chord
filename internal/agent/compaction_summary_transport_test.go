@@ -169,9 +169,14 @@ func TestSummarizeCompactionHeadPreservesPoolCursorAndWalksWholePool(t *testing.
 			order = nil
 			for i := range pool {
 				providers[i].err = failure
-				for _, key := range []string{"key-1", "key-2"} {
-					pool[i].ProviderConfig.MarkKeySuccess(key)
-				}
+			}
+			// The priming call failed both of model-0's keys; clearing that
+			// recorded failure lets the compaction walk retry them. model-1 keeps
+			// the key-1 it actually succeeded on and model-2 keeps its default
+			// key-1: MarkKeySuccess also pins the sticky credential, so touching
+			// them would move both to key-2.
+			for _, key := range []string{"key-1", "key-2"} {
+				pool[0].ProviderConfig.MarkKeySuccess(key)
 			}
 			if !allFail {
 				providers[0].err = nil

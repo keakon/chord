@@ -119,7 +119,7 @@ func TestResetSessionRuntimeStateKeepsServiceTier(t *testing.T) {
 	}
 }
 
-func TestResetSessionRuntimeStateClearsCacheRoutingState(t *testing.T) {
+func TestResetSessionRuntimeStateClearsCacheEvidence(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	a.noteCacheExpectation("provider/model", []message.Message{{Role: message.RoleUser, Content: "old session"}}, 0, a.computeToolDefinitionHash(), time.Now(), nil)
 	for range 3 {
@@ -129,8 +129,9 @@ func TestResetSessionRuntimeStateClearsCacheRoutingState(t *testing.T) {
 
 	a.resetSessionRuntimeState()
 
-	if a.cacheExpectations.Warm("provider/model", time.Now()) {
-		t.Fatal("new session inherited the previous session's warm cache signal")
+	diag := a.noteCacheExpectation("provider/model", []message.Message{{Role: message.RoleUser, Content: "new session"}}, 0, a.computeToolDefinitionHash(), time.Now(), nil)
+	if diag["cache_first_request"] != "true" {
+		t.Fatalf("new session inherited the previous session's cache expectation: %v", diag)
 	}
 	if _, ok := a.cacheHitTracker.HitRate("provider/model"); ok {
 		t.Fatal("new session inherited the previous session's cache hit observations")

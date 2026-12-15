@@ -142,6 +142,48 @@ func callReplayTestStream(t *testing.T, client *Client, cfg *ProviderConfig, imp
 	)
 }
 
+// callReplayWalk runs the production retry walk for a target-level replay
+// test. A replay-shape recovery consumes its credential for the round, so a
+// test that needs another ladder rung must leave room for another round.
+func callReplayWalk(
+	t *testing.T,
+	client *Client,
+	cfg *ProviderConfig,
+	impl Provider,
+	modelID string,
+	maxTokens int,
+	tuning RequestTuning,
+	messages []message.Message,
+	tools []message.ToolDefinition,
+	mcpDeclarations []message.ToolDefinition,
+	cb StreamCallback,
+	maxAttempts int,
+) (*message.Response, error) {
+	t.Helper()
+	return client.completeStreamWithRetry(
+		context.Background(),
+		cfg,
+		impl,
+		modelID,
+		maxTokens,
+		tuning,
+		"",
+		messages,
+		tools,
+		mcpDeclarations,
+		cb,
+		false,
+		nil,
+		maxAttempts,
+		&CallStatus{},
+		0,
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+}
+
 func requireStrictReplayEvidence(t *testing.T, messages []message.Message, toolName, callID string) message.Message {
 	t.Helper()
 	wantCall := "[Historical tool call: " + toolName + "]"
@@ -190,9 +232,10 @@ func requireReasoningStrippedProbeShape(t *testing.T, messages []message.Message
 }
 
 type replayEchoProvider struct {
-	mu         sync.Mutex
-	attempts   [][]message.Message
-	alwaysEcho bool
+	mu           sync.Mutex
+	attempts     [][]message.Message
+	alwaysEcho   bool
+	scriptedErrs []error
 }
 
 func (p *replayEchoProvider) CompleteStream(
@@ -211,6 +254,10 @@ func (p *replayEchoProvider) CompleteStream(
 	p.attempts = append(p.attempts, copied)
 	attempt := len(p.attempts)
 	p.mu.Unlock()
+
+	if attempt <= len(p.scriptedErrs) {
+		return nil, p.scriptedErrs[attempt-1]
+	}
 
 	evidence := ""
 	for _, msg := range msgs {
@@ -256,30 +303,16 @@ func TestCompleteStreamRetriesReplayEvidenceEchoWithReinforcedContinuation(t *te
 	client := NewClient(cfg, impl, "gpt-5.6-sol", 1024, "")
 	strict := modelcompat.ReplayCompatStrict
 	var deltas []message.StreamDelta
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx:              context.Background(),
-		target:           streamRetryTarget{provider: cfg, impl: impl, modelID: "gpt-5.6-sol", maxTokens: 1024, contextLimit: 128000, inputLimit: 128000, tuning: RequestTuning{ReplayCompat: &strict}},
-		round:            0,
-		messages:         strictCurrentTurnReplayMessages(),
-		tools:            nil,
-		mcpDeclarations:  nil,
-		cb:               func(delta message.StreamDelta) { deltas = append(deltas, delta) },
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
+	resp, err := callReplayWalk(
+		t, client, cfg, impl, "gpt-5.6-sol", 1024,
+		RequestTuning{ReplayCompat: &strict}, strictCurrentTurnReplayMessages(), nil, nil,
+		func(delta message.StreamDelta) { deltas = append(deltas, delta) }, -2,
+	)
 	if err != nil {
-		t.Fatalf("completeStreamTarget error = %v", err)
+		t.Fatalf("CompleteStream error = %v", err)
 	}
-	if result.resp == nil || result.resp.Content != "continued task" {
-		t.Fatalf("response = %+v, want successful corrective retry", result.resp)
+	if resp == nil || resp.Content != "continued task" {
+		t.Fatalf("response = %+v, want successful corrective retry", resp)
 	}
 	impl.mu.Lock()
 	attempts := append([][]message.Message(nil), impl.attempts...)
@@ -321,7 +354,7 @@ func TestCompleteStreamRejectsRepeatedReplayEvidenceEcho(t *testing.T) {
 	_, err := callCompleteStreamWithRetryForTest(
 		client, context.Background(), cfg, impl, "gpt-5.6-sol", 1024,
 		RequestTuning{ReplayCompat: &strict}, "", strictCurrentTurnReplayMessages(), nil, nil,
-		false, nil, -1, &CallStatus{},
+		false, nil, -2, &CallStatus{},
 	)
 	if _, ok := errors.AsType[*ReplayEvidenceEchoError](err); !ok {
 		t.Fatalf("error = %v, want ReplayEvidenceEchoError", err)
@@ -347,6 +380,7 @@ func TestCompleteStreamSkipsRepeatedReplayEchoTargetInLaterRounds(t *testing.T) 
 	primary := &replayEchoProvider{alwaysEcho: true}
 	fallback := &replayRejectingProvider{scriptedErrs: []error{
 		&APIError{StatusCode: 502, Message: "upstream unavailable"},
+		&APIError{StatusCode: 502, Message: "upstream unavailable"},
 	}}
 	client := NewClient(primaryCfg, primary, "primary-model", 1024, "")
 	strict := modelcompat.ReplayCompatStrict
@@ -354,7 +388,7 @@ func TestCompleteStreamSkipsRepeatedReplayEchoTargetInLaterRounds(t *testing.T) 
 		client, context.Background(), primaryCfg, primary, "primary-model", 1024,
 		RequestTuning{ReplayCompat: &strict}, "", strictCurrentTurnReplayMessages(), nil, nil,
 		true, []FallbackModel{{ProviderConfig: fallbackCfg, ProviderImpl: fallback, ModelID: "fallback-model", MaxTokens: 1024}},
-		-2, &CallStatus{},
+		-3, &CallStatus{},
 	)
 	if err != nil {
 		t.Fatalf("CompleteStream error = %v, want fallback recovery", err)
@@ -371,8 +405,73 @@ func TestCompleteStreamSkipsRepeatedReplayEchoTargetInLaterRounds(t *testing.T) 
 	fallback.mu.Lock()
 	fallbackAttempts := len(fallback.attempts)
 	fallback.mu.Unlock()
-	if fallbackAttempts != 2 {
-		t.Fatalf("fallback attempts = %d, want transient failure plus next-round recovery", fallbackAttempts)
+	if fallbackAttempts != 3 {
+		t.Fatalf("fallback attempts = %d, want two transient failures plus third-round recovery", fallbackAttempts)
+	}
+}
+
+// TestCompleteStreamAmbiguousReplayFailureDoesNotMaskLaterTargetFailure pins
+// that a terminal 400 whose recovery is still pending is not promoted to the
+// request-wide defect. The degraded request is the one that actually fails, so
+// its endpoint error must be the error returned to the caller.
+func TestCompleteStreamAmbiguousReplayFailureDoesNotMaskLaterTargetFailure(t *testing.T) {
+	cfg := NewProviderConfig("responses", config.ProviderConfig{
+		Type:   config.ProviderTypeResponses,
+		Models: map[string]config.ModelConfig{"gpt-5.6-sol": replayAllModel()},
+	}, []string{"key"})
+	disableRetryDelayForTest(cfg)
+	ambiguous := markNonRetriable(&APIError{StatusCode: 400, Message: "request not completed; check the model and retry"})
+	notFound := &APIError{StatusCode: 404, Message: "model not found"}
+	impl := &replayRejectingProvider{scriptedErrs: []error{ambiguous, notFound}}
+	client := NewClient(cfg, impl, "gpt-5.6-sol", 4096, "sys")
+	messages := crossProviderReplayMessages()
+	messages[1].Provenance.ProviderID = cfg.Name()
+	messages[1].Provenance.ModelID = "gpt-5.6-sol"
+
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "gpt-5.6-sol", 4096, RequestTuning{}, messages, nil, nil, nil, -2,
+	)
+	if result != nil {
+		t.Fatalf("result = %+v, want nil after the degraded request fails", result)
+	}
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || apiErr.StatusCode != 404 {
+		t.Fatalf("error = %v, want the later HTTP 404, not the pending-recovery 400", err)
+	}
+	impl.mu.Lock()
+	defer impl.mu.Unlock()
+	if len(impl.attempts) != 2 {
+		t.Fatalf("attempts = %d, want ambiguous 400 then degraded 404", len(impl.attempts))
+	}
+}
+
+// TestCompleteStreamRepeatedEchoAfterPendingReplayRecovery keeps the same
+// rule for the echo branch: the original pending-recovery 400 must not outlive
+// the degraded request that then echoed its own replay evidence.
+func TestCompleteStreamRepeatedEchoAfterPendingReplayRecovery(t *testing.T) {
+	cfg := NewProviderConfig("responses", config.ProviderConfig{
+		Type:   config.ProviderTypeResponses,
+		Models: map[string]config.ModelConfig{"gpt-5.6-sol": replayAllModel()},
+	}, []string{"key"})
+	disableRetryDelayForTest(cfg)
+	ambiguous := markNonRetriable(&APIError{StatusCode: 400, Message: "The `reasoning_content` in the thinking mode must be passed back to the API."})
+	impl := &replayEchoProvider{alwaysEcho: true, scriptedErrs: []error{ambiguous}}
+	client := NewClient(cfg, impl, "gpt-5.6-sol", 4096, "sys")
+
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "gpt-5.6-sol", 4096,
+		RequestTuning{}, crossProviderReplayMessages(), nil, nil, nil, -3,
+	)
+	if result != nil {
+		t.Fatalf("result = %+v, want nil after repeated replay evidence", result)
+	}
+	if _, ok := errors.AsType[*ReplayEvidenceEchoError](err); !ok {
+		t.Fatalf("error = %v, want the terminal ReplayEvidenceEchoError, not the pending-recovery 400", err)
+	}
+	impl.mu.Lock()
+	defer impl.mu.Unlock()
+	if len(impl.attempts) != 3 {
+		t.Fatalf("attempts = %d, want ambiguous 400, first echo, repeated echo", len(impl.attempts))
 	}
 }
 
@@ -576,7 +675,7 @@ func TestAmbiguous400AfterExplicitEscalationRetriesWithoutPersistentStrict(t *te
 		nil,
 		false,
 		nil,
-		-2,
+		-3,
 		&CallStatus{},
 	)
 	if err != nil {
@@ -841,15 +940,10 @@ func TestCompleteStreamStrictlyTextifiesRejectedForeignToolTrajectory(t *testing
 		rejectionMessage: "The `reasoning_content` in the thinking mode must be passed back to the API.",
 	}
 	client := NewClient(cfg, impl, "sample-model", 1024, "")
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx: context.Background(),
-		target: streamRetryTarget{
-			provider: cfg, impl: impl, modelID: "sample-model", maxTokens: 1024,
-			contextLimit: 128000, inputLimit: 128000, isFallback: true,
-			tuning: tuningForPoolTarget(FallbackModel{ProviderConfig: cfg, ModelID: "sample-model"}),
-		},
-		round: 0,
-		messages: []message.Message{
+	resp, err := callReplayWalk(
+		t, client, cfg, impl, "sample-model", 1024,
+		tuningForPoolTarget(FallbackModel{ProviderConfig: cfg, ModelID: "sample-model"}),
+		[]message.Message{
 			{
 				Role:       message.RoleAssistant,
 				Content:    "checking file",
@@ -858,22 +952,10 @@ func TestCompleteStreamStrictlyTextifiesRejectedForeignToolTrajectory(t *testing
 			},
 			{Role: message.RoleTool, ToolCallID: "call_1", Content: "READ_RESULT ok"},
 		},
-		tools:            nil,
-		mcpDeclarations:  nil,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v), want strict replay success", result, err)
+		nil, nil, nil, -2,
+	)
+	if err != nil || resp == nil {
+		t.Fatalf("CompleteStream = (%+v, %v), want strict replay success", resp, err)
 	}
 	impl.mu.Lock()
 	defer impl.mu.Unlock()
@@ -924,30 +1006,11 @@ func TestReplayLadderKeepsMCPDeclarationsInlinedForPlainTarget(t *testing.T) {
 	}
 	tools := []message.ToolDefinition{{Name: "read", Description: "read files"}}
 
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx: context.Background(),
-		target: streamRetryTarget{
-			provider: cfg, impl: impl, modelID: "sample-model", maxTokens: 4096,
-			contextLimit: 128000, inputLimit: 128000,
-		},
-		round:            0,
-		messages:         messages,
-		tools:            tools,
-		mcpDeclarations:  declarations,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "sys",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v), want success after replay degradation", result, err)
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "sample-model", 4096, RequestTuning{}, messages, tools, declarations, nil, -2,
+	)
+	if err != nil || result == nil {
+		t.Fatalf("CompleteStream = (%+v, %v), want success after replay degradation", result, err)
 	}
 	impl.mu.Lock()
 	defer impl.mu.Unlock()
@@ -1066,30 +1129,11 @@ func TestCompleteStreamAmbiguousFailureRetriesUnchangedWithoutPersistingReplayLe
 			messages := crossProviderReplayMessages()
 			messages[1].Provenance.ProviderID = cfg.Name()
 			messages[1].Provenance.ModelID = "gpt-5.6-sol"
-			result, _, err := client.completeStreamTarget(streamTargetAttempt{
-				ctx: context.Background(),
-				target: streamRetryTarget{
-					provider: cfg, impl: impl, modelID: "gpt-5.6-sol", maxTokens: 4096,
-					contextLimit: 128000, inputLimit: 128000,
-				},
-				round:            0,
-				messages:         messages,
-				tools:            nil,
-				mcpDeclarations:  nil,
-				cb:               nil,
-				fallbackEnabled:  false,
-				fallbackModels:   nil,
-				status:           &CallStatus{},
-				systemPrompt:     "sys",
-				outputCapSetting: 0,
-				lastInputTokens:  0,
-				abortIfCancelled: func() error { return nil },
-				oversizeSeen:     nil,
-				pendingRollback:  "",
-				prepareAttempt:   nil,
-			})
-			if err != nil || result.resp == nil {
-				t.Fatalf("completeStreamTarget = (%+v, %v), want recovery after ambiguous failure", result, err)
+			result, err := callReplayWalk(
+				t, client, cfg, impl, "gpt-5.6-sol", 4096, RequestTuning{}, messages, nil, nil, nil, -2,
+			)
+			if err != nil || result == nil {
+				t.Fatalf("CompleteStream = (%+v, %v), want recovery after ambiguous failure", result, err)
 			}
 			impl.mu.Lock()
 			defer impl.mu.Unlock()
@@ -1119,30 +1163,11 @@ func TestCompleteStreamAmbiguousFailureProbeIsRequestScoped(t *testing.T) {
 	messages := crossProviderReplayMessages()
 	messages[1].Provenance.ProviderID = cfg.Name()
 	messages[1].Provenance.ModelID = "gpt-5.6-sol"
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx: context.Background(),
-		target: streamRetryTarget{
-			provider: cfg, impl: impl, modelID: "gpt-5.6-sol", maxTokens: 4096,
-			contextLimit: 128000, inputLimit: 128000,
-		},
-		round:            0,
-		messages:         messages,
-		tools:            nil,
-		mcpDeclarations:  nil,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "sys",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v), want request-scoped probe recovery", result, err)
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "gpt-5.6-sol", 4096, RequestTuning{}, messages, nil, nil, nil, -3,
+	)
+	if err != nil || result == nil {
+		t.Fatalf("CompleteStream = (%+v, %v), want request-scoped probe recovery", result, err)
 	}
 	impl.mu.Lock()
 	defer impl.mu.Unlock()
@@ -1261,27 +1286,13 @@ func TestCompleteStreamSkipsEquivalentReplayLevelBeforeStrict(t *testing.T) {
 		},
 		{Role: message.RoleTool, ToolCallID: "call-1", Content: "ok"},
 	}
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx:              context.Background(),
-		target:           streamRetryTarget{provider: cfg, impl: impl, modelID: "sample-reasoner", maxTokens: 4096, contextLimit: 128000, inputLimit: 128000, tuning: RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}}},
-		round:            0,
-		messages:         messages,
-		tools:            nil,
-		mcpDeclarations:  nil,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "sys",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v)", result, err)
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "sample-reasoner", 4096,
+		RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}},
+		messages, nil, nil, nil, -2,
+	)
+	if err != nil || result == nil {
+		t.Fatalf("CompleteStream = (%+v, %v)", result, err)
 	}
 	impl.mu.Lock()
 	attempts := append([][]message.Message(nil), impl.attempts...)
@@ -1315,27 +1326,13 @@ func TestCompleteStreamSkipsEquivalentReplayLevelWithInlinedMCPDeclarations(t *t
 		message.NewSystemToolsMessage(declarations),
 	}
 	tools := []message.ToolDefinition{{Name: "read", Description: "read files"}}
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx:              context.Background(),
-		target:           streamRetryTarget{provider: cfg, impl: impl, modelID: "sample-reasoner", maxTokens: 4096, contextLimit: 128000, inputLimit: 128000, tuning: RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}}},
-		round:            0,
-		messages:         messages,
-		tools:            tools,
-		mcpDeclarations:  declarations,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "sys",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v)", result, err)
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "sample-reasoner", 4096,
+		RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}},
+		messages, tools, declarations, nil, -2,
+	)
+	if err != nil || result == nil {
+		t.Fatalf("CompleteStream = (%+v, %v)", result, err)
 	}
 	impl.mu.Lock()
 	attempts := append([][]message.Message(nil), impl.attempts...)
@@ -1369,27 +1366,13 @@ func TestCompleteStreamRecoversAnthropicPrefixBindingRejection(t *testing.T) {
 		},
 		{Role: message.RoleTool, ToolCallID: "call-1", Content: "ok"},
 	}
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx:              context.Background(),
-		target:           streamRetryTarget{provider: cfg, impl: impl, modelID: "claude-x", maxTokens: 4096, contextLimit: 128000, inputLimit: 128000, tuning: RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}}},
-		round:            0,
-		messages:         messages,
-		tools:            nil,
-		mcpDeclarations:  nil,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "sys",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v)", result, err)
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "claude-x", 4096,
+		RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}},
+		messages, nil, nil, nil, -2,
+	)
+	if err != nil || result == nil {
+		t.Fatalf("CompleteStream = (%+v, %v)", result, err)
 	}
 	impl.mu.Lock()
 	attempts := append([][]message.Message(nil), impl.attempts...)
@@ -1434,27 +1417,13 @@ func TestCompleteStreamDegradesConvertedUnsignedThinkingWithoutTextLeak(t *testi
 		},
 		{Role: message.RoleTool, ToolCallID: "call-1", Content: "ok"},
 	}
-	result, _, err := client.completeStreamTarget(streamTargetAttempt{
-		ctx:              context.Background(),
-		target:           streamRetryTarget{provider: cfg, impl: impl, modelID: "glm-5.2", maxTokens: 4096, contextLimit: 128000, inputLimit: 128000, tuning: RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}}},
-		round:            0,
-		messages:         messages,
-		tools:            nil,
-		mcpDeclarations:  nil,
-		cb:               nil,
-		fallbackEnabled:  false,
-		fallbackModels:   nil,
-		status:           &CallStatus{},
-		systemPrompt:     "sys",
-		outputCapSetting: 0,
-		lastInputTokens:  0,
-		abortIfCancelled: func() error { return nil },
-		oversizeSeen:     nil,
-		pendingRollback:  "",
-		prepareAttempt:   nil,
-	})
-	if err != nil || result.resp == nil {
-		t.Fatalf("completeStreamTarget = (%+v, %v)", result, err)
+	result, err := callReplayWalk(
+		t, client, cfg, impl, "glm-5.2", 4096,
+		RequestTuning{Anthropic: AnthropicTuning{ThinkingType: "adaptive"}},
+		messages, nil, nil, nil, -2,
+	)
+	if err != nil || result == nil {
+		t.Fatalf("CompleteStream = (%+v, %v)", result, err)
 	}
 	impl.mu.Lock()
 	attempts := append([][]message.Message(nil), impl.attempts...)
@@ -1578,30 +1547,11 @@ func TestCompleteStreamDegradesProviderNativeReplayOnKnownRejections(t *testing.
 				rejectionMessage: tc.err.Message,
 			}
 			client := NewClient(cfg, impl, tc.modelID, 4096, "sys")
-			result, _, err := client.completeStreamTarget(streamTargetAttempt{
-				ctx: context.Background(),
-				target: streamRetryTarget{
-					provider: cfg, impl: impl, modelID: tc.modelID, maxTokens: 4096,
-					contextLimit: 128000, inputLimit: 128000, tuning: tc.tuning,
-				},
-				round:            0,
-				messages:         messages,
-				tools:            nil,
-				mcpDeclarations:  nil,
-				cb:               nil,
-				fallbackEnabled:  false,
-				fallbackModels:   nil,
-				status:           &CallStatus{},
-				systemPrompt:     "sys",
-				outputCapSetting: 0,
-				lastInputTokens:  0,
-				abortIfCancelled: func() error { return nil },
-				oversizeSeen:     nil,
-				pendingRollback:  "",
-				prepareAttempt:   nil,
-			})
-			if err != nil || result.resp == nil {
-				t.Fatalf("completeStreamTarget = (%+v, %v), want success after replay degradation", result, err)
+			resp, err := callReplayWalk(
+				t, client, cfg, impl, tc.modelID, 4096, tc.tuning, messages, nil, nil, nil, -2,
+			)
+			if err != nil || resp == nil {
+				t.Fatalf("CompleteStream = (%+v, %v), want success after replay degradation", resp, err)
 			}
 			impl.mu.Lock()
 			attempts := append([][]message.Message(nil), impl.attempts...)
@@ -1667,11 +1617,11 @@ func TestCompleteStreamExplicitRejectionOverridesSameTargetProvenance(t *testing
 
 	client, cfg, impl := replayTestClientWithModel(0, replayAllModel())
 	// Always reject so the call never succeeds; we only care about attempt
-	// content. A hard cap of 2 rounds bounds the outer retry loop; the
-	// per-round replay ladder may still escalate native -> reasoning-stripped
-	// -> strict within one round. The completed turn replays whole
-	// (reasoning_replay=all): the default window policy would strip the native
-	// reasoning item before the ladder could react to the explicit rejection.
+	// content. Each replay ladder rung consumes the credential for its round,
+	// so three rounds are needed to walk native -> reasoning-stripped -> strict.
+	// The completed turn replays whole (reasoning_replay=all): the default
+	// window policy would strip the native reasoning item before the ladder
+	// could react to the explicit rejection.
 	impl.rejectCount = 100
 
 	_, err := callCompleteStreamWithRetryForTest(
@@ -1688,7 +1638,7 @@ func TestCompleteStreamExplicitRejectionOverridesSameTargetProvenance(t *testing
 		nil,
 		false,
 		nil,
-		-2,
+		-3,
 		&CallStatus{},
 	)
 	if err == nil {

@@ -228,23 +228,35 @@ func TestExpectationPromptSnapshotPrecedesPublication(t *testing.T) {
 	request := Request{ModelRef: "sample/model", Messages: []message.Message{{Role: message.RoleUser, Content: "sample"}}, SentAt: sentAt,
 		PromptHash: func() [sha256.Size]byte {
 			calls++
-			// Reentrant observation also verifies that the prompt supplier is outside
-			// the expectation mutex and that the new record has not yet been published.
-			if state.Warm("sample/model", sentAt) {
+			// Reentrant observation also verifies that the prompt supplier runs
+			// outside the expectation mutex and that the new record has not yet
+			// been published. TryLock keeps a provider-side lock regression from
+			// hanging the test, and the byRef read below runs under the lock the
+			// supplier just acquired.
+			if !state.mu.TryLock() {
+				t.Fatal("prompt supplier ran while the expectation mutex was held")
+			}
+			published := state.byRef["sample/model"] != nil
+			state.mu.Unlock()
+			if published {
 				t.Fatal("expectation published before prompt snapshot")
 			}
 			return prompt
 		},
 	}
 	state.Note(request)
-	if calls != 1 || state.byRef[request.ModelRef].PromptHash != prompt || !state.Warm(request.ModelRef, sentAt) {
+	if calls != 1 || state.byRef[request.ModelRef].PromptHash != prompt {
 		t.Fatal("prompt snapshot or publication was lost")
 	}
-	if state.Warm(request.ModelRef, sentAt.Add(cacheWarmWindow)) {
-		t.Fatal("expired dispatch remained warm")
+	// The dispatch time, not the settlement time, is the cache-age evidence the
+	// warm-window classification reads.
+	diag := state.Note(Request{ModelRef: request.ModelRef, Messages: request.Messages, SentAt: sentAt.Add(cacheWarmWindow),
+		PromptHash: func() [sha256.Size]byte { return prompt }})
+	if got, want := diag["cache_prev_gap_ms"], strconv.FormatInt(cacheWarmWindow.Milliseconds(), 10); got != want {
+		t.Fatalf("recorded dispatch gap = %q, want %q", got, want)
 	}
 	state.Reset()
-	if state.Warm(request.ModelRef, sentAt) {
+	if state.byRef[request.ModelRef] != nil {
 		t.Fatal("reset retained prior session evidence")
 	}
 	// Protocol projection can remove all messages even when the incoming request

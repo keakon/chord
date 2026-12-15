@@ -28,7 +28,7 @@ type expectationRecord struct {
 	// local approximation of when the provider refreshed its cache entry
 	// (prefill). Using the response-completion time instead would overstate
 	// cache age by the whole streaming duration for both the warm-window
-	// outcome classification and warm-cache routing.
+	// outcome classification and the recorded request gap.
 	SentAt time.Time
 	// ProviderInputTokens is the prompt size the provider reported for this
 	// request, or 0 when its input-token semantics are unknown. The local
@@ -271,17 +271,6 @@ func (s *Expectations) Note(request Request) map[string]string {
 // cacheWarmWindow approximates provider prompt-cache TTL: a ref called within
 // this window very likely still holds our prefix.
 const cacheWarmWindow = 10 * time.Minute
-
-// Warm reports whether this ref was sent a request within the cache warm window.
-func (s *Expectations) Warm(modelRef string, now time.Time) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record := s.byRef[modelRef]
-	return record != nil && now.Sub(record.SentAt) < cacheWarmWindow
-}
 
 // Reset drops the prior session's request evidence.
 func (s *Expectations) Reset() {

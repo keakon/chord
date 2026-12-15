@@ -11,7 +11,7 @@ import (
 )
 
 // Freeze both faces with one calibration. The result is request metadata only;
-// it never feeds back into reduction or cache-aware routing decisions.
+// it never feeds back into reduction decisions.
 func (a *MainAgent) freezeDiagnosticReduction(before, after []message.Message, ratio float64) {
 	if a == nil {
 		return

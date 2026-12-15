@@ -294,7 +294,7 @@ func TestClient_ModelPoolNoUsableKeysDoesNotStopRetryRounds(t *testing.T) {
 	}
 	foundRetryStartRef := false
 	for _, st := range statuses {
-		if st.Type == "retrying" && st.Detail == "round 2" && st.ModelRef == "codex2/gpt-5.5" {
+		if st.Type == "retrying" && st.Detail == "round 2" && st.ModelRef == "codex/gpt-5.5" {
 			foundRetryStartRef = true
 			break
 		}

@@ -1077,8 +1077,8 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	// Record token usage plus cache-attribution diagnostics: how many tokens
 	// the previous request to this same ref should have kept cacheable, and the
 	// resolved cache_outcome class separating chord-side prefix mutations from
-	// suspected provider-side cache loss. Also feed the observed hit into
-	// cache-aware model scoring.
+	// suspected provider-side cache loss. Also feed the observed hit into the
+	// session cache hit-rate tracker.
 	requestSentAt := callStatus.RunningAttemptAt
 	if requestSentAt.IsZero() {
 		requestSentAt = time.Now()

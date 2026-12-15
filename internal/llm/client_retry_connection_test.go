@@ -94,7 +94,7 @@ func TestConnectLadderPacesSiblingAfterLocalAndServerContextRejection(t *testing
 				if err != nil || resp == nil || resp.Content != "recovered" || retry == nil {
 					t.Fatalf("response=%#v retry=%#v err=%v", resp, retry, err)
 				}
-				wantPrimaryCalls := 1
+				wantPrimaryCalls := 2
 				if local {
 					wantPrimaryCalls = 0
 				}

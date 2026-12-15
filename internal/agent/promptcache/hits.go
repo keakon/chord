@@ -73,7 +73,7 @@ func (t *HitTracker) HitRate(modelRef string) (rate float64, ok bool) {
 		return 0, false
 	}
 	rate = float64(w.hitTokens) / float64(w.totalTokens)
-	// Keep the public routing signal valid even with provider inconsistencies
+	// Keep the reported rate valid even with provider inconsistencies
 	// or floating-point accumulation at the boundary.
 	return min(max(rate, 0), 1), true
 }

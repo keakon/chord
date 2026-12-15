@@ -1138,13 +1138,16 @@ An explicit provider `user_agent` still wins over a generated one.
 ## Provider retry delays
 
 Provider-level retry settings control the target's generated delay between
-complete retry rounds. A round starts at the current sticky model-pool cursor
-and walks the remaining pool entries and their eligible keys without sleeping
-between fallback targets. The next round uses the earliest eligible target
-retry time: an unconfigured target honors a valid `Retry-After` bounded by
+complete retry rounds. The first round of a request starts at the current
+sticky model-pool cursor and walks the pool entries and their eligible keys in
+configured order, circularly, without sleeping between fallback targets. A
+later round starts at the target after the one invoked last and skips cooling
+targets. An attempt that succeeds ends the request and that target becomes
+the sticky cursor, so the next request starts there with that provider's
+settings. The next round uses the earliest eligible target retry time. An
+unconfigured target honors a valid `Retry-After` bounded by
 `retry_after_max_s`, while an explicitly configured target uses its configured
-retry pacing instead. A fallback that becomes the sticky cursor uses its own
-provider settings on subsequent requests.
+retry pacing instead.
 
 Retry advice in Responses stream errors and WebSocket error frames follows
 the same cap as HTTP headers. Retryable stream errors and HTTP 5xx responses
@@ -1164,7 +1167,7 @@ Model-pool retry classification follows the scope of the failure:
   eligible pool entry. Examples include a real `model_not_found`, unsupported
   tool/reasoning capability, an insufficient context window, or a protocol
   contract that only that target rejects.
-- Temporary upstream failures try the remaining eligible targets immediately.
+- Temporary upstream failures try other eligible targets immediately.
   This includes HTTP 429, 500, 502, 503, 504, 529, provider capacity
   exhaustion, and connection failures. After the pool is exhausted, each
   target's own retry or cooling deadline determines the next round.
@@ -1180,6 +1183,23 @@ in the body of a 5xx capacity response; Chord still treats that capacity
 failure as temporary and keeps the fallback path eligible. A client-error
 status such as 400 or 422 is classified by its request and target signals
 instead.
+
+Within one round, the same key on the same target fails at most once. An
+ordinary retryable failure moves to another key of the current provider that
+has not failed in this round, then to the next target. `key_order` still
+chooses among the keys that remain, so `sequential`, `random`, and `smart`
+keep their preference. A determinate parameter, model-compatibility, or
+request-shape error skips the rest of that target's keys, and the request
+continues with other targets or ends under the rules above.
+
+Cooling, backpressured, and unavailable entries are skipped when the walk
+reaches them. With entries A, B, and C in default order and two keys on B, the
+first round from A runs `A → B1 → B2 → C`, and the next round starts at A when
+every target can still be retried. With C cooling and A ready, the walk goes
+from B2 past C to A. With A and C both cooling and B ready, the next round
+starts at B1. A key that already failed in this round stays excluded until the
+next round even if its cooldown ends. A target that only cooled is tried when
+it is ready and the walk reaches it.
 
 ```yaml
 providers:

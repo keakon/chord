@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +23,7 @@ type streamTargetAttemptResult struct {
 	pendingRoundWait      roundCoolingWait
 	coolingCause          *keyCooldownCause
 	hadRequestAttempt     bool
+	requestDispatched     bool
 	requestTimedOut       bool
 	roundHadUsableReply   bool
 	skipProvider          bool
@@ -39,6 +39,12 @@ type streamTargetAttemptResult struct {
 	// created. The caller releases them once the whole retry walk ends: doing
 	// it here would drop the body the key-attempt loop is still reusing.
 	bodyCachePins []bodyCachePin
+	// requestRetryPending marks a target failure whose recovery is a request
+	// shape change already applied for the next credential or retry round
+	// (echo continuation, unchanged ambiguity retry, replay probe). The round
+	// summary must keep the pool alive even when the recorded error alone is
+	// classified as a terminal pool failure.
+	requestRetryPending bool
 }
 
 // handleKeyCooldown marks the failed key's cooldown and reports it, then
@@ -119,6 +125,8 @@ type streamTargetAttempt struct {
 	oversizeSeen     *oversizeRegistry
 	pendingRollback  string
 	prepareAttempt   func(context.Context, RequestAttempt) (context.Context, error)
+	roundKeys        *retryRoundKeyLedger
+	replayState      *targetReplayState
 }
 
 func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTargetAttemptResult, finalLastInputTokens int, outErr error) {
@@ -142,6 +150,15 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	oversizeSeen := a.oversizeSeen
 	pendingRollbackIn := a.pendingRollback
 	prepareAttempt := a.prepareAttempt
+	roundKeys := a.roundKeys
+	if roundKeys == nil {
+		roundKeys = newRetryRoundKeyLedger()
+	}
+	targetKey := t.key()
+	replayState := a.replayState
+	if replayState == nil {
+		replayState = &targetReplayState{}
+	}
 	result = streamTargetAttemptResult{}
 	// pendingRollback carries the rollback reason while preserved partial
 	// output from an earlier attempt is still on screen. It stays armed until
@@ -201,6 +218,9 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	if t.tuning.ReplayCompat != nil && *t.tuning.ReplayCompat > replayLevel {
 		replayLevel = min(*t.tuning.ReplayCompat, modelcompat.ReplayCompatStrict)
 	}
+	if replayState.levelSet && replayState.level > replayLevel {
+		replayLevel = min(replayState.level, modelcompat.ReplayCompatStrict)
+	}
 	var normalizeReport modelcompat.NormalizeReport
 	targetMessages, normalizeReport = normalizeMessagesForPoolTargetWithOptions(targetMessages, poolTarget, t.tuning, replayLevel)
 	logNormalizeReport(t.provider.Name(), t.modelID, reasoningReplayPolicy(t.provider, t.modelID), replayLevel, len(messages), len(targetMessages), normalizeReport)
@@ -218,6 +238,12 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	}
 	if inlineMCPDeclarations {
 		targetMessages, tools = inlineMCPToolDeclarations(targetMessages, tools, mcpDeclarations)
+	}
+	if replayState.reinforce {
+		// The corrective continuation belongs to the request, not to one key:
+		// reapply it when a later round rebuilds the target messages from the
+		// conversation after beforeRetryRound rewrote them.
+		targetMessages = reinforceReplayContinuation(targetMessages)
 	}
 	requestTuning := replayCompatibleRequestTuning(t.tuning, targetMessages, poolTarget)
 	if requestTuning.DisableReasoning && !t.tuning.DisableReasoning {
@@ -267,16 +293,20 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	var resp *message.Response
 	var err error
 	var tracker *visibleStreamTracker
+	var selectedKeyState *KeyState
 	reportDiscarded, _ := ctx.Value(discardedFirstOutputKey{}).(func(string, int64))
-	replayEchoRetried := false
-	ambiguousReplayRetried := false
-	modelDone := false
 	for keyAttempt := 0; keyAttempt < keyCount; keyAttempt++ {
 		if err := abortIfCancelled(); err != nil {
 			return result, lastInputTokens, err
 		}
+		selectedKeyState = nil
+		excluded := roundKeys.exclusions(targetKey)
 		var keySwitched bool
-		apiKey, keySwitched, err = t.provider.SelectKeyWithContext(ctx)
+		if round == 0 && keyAttempt == 0 && len(excluded) == 0 {
+			apiKey, selectedKeyState, keySwitched, err = t.provider.selectKeyWithContext(ctx, nil, true)
+		} else {
+			apiKey, selectedKeyState, keySwitched, err = t.provider.selectRetryKeyWithContext(ctx, excluded)
+		}
 		if err := abortIfCancelled(); err != nil {
 			return result, lastInputTokens, err
 		}
@@ -290,22 +320,28 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			t.provider.WakeCodexRateLimitPolling()
 		}
 		if err != nil {
+			if _, exhausted := errors.AsType[*retryRoundCredentialsExhaustedError](err); exhausted {
+				break
+			}
+			// A later selection error must not replace the wire failure that
+			// exhausted the previous credential. A cooling window, when one is
+			// present, is still merged below for the next round's wait.
 			if _, ok := errors.AsType[*NoUsableKeysError](err); ok {
-				result.setLastErr(t.provider, err)
+				if result.lastErr == nil {
+					result.setLastErr(t.provider, err)
+				}
 				break
 			}
 			if cooling, ok := errors.AsType[*AllKeysCoolingError](err); ok {
 				waitCap := coolingWaitCap(fallbackEnabled, fallbackModels)
-				result.setLastErr(t.provider, err)
+				if result.lastErr == nil {
+					result.setLastErr(t.provider, err)
+				}
 				result.pendingRoundWait = mergeCoolingWindow(result.pendingRoundWait, cooling.RetryAfter, waitCap)
 				result.coolingCause = cooling.cause
-			} else {
+			} else if result.lastErr == nil {
 				result.setLastErr(t.provider, err)
 			}
-			break
-		}
-
-		if modelDone {
 			break
 		}
 
@@ -364,6 +400,7 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			msgsLen: len(targetMessages),
 		})
 		attemptCtx = context.WithValue(attemptCtx, responseTimingKey{}, timing)
+		hadEarlierDispatched := result.requestDispatched
 		resp, err = completeWithNativeTools(
 			attemptCtx,
 			t.impl,
@@ -391,8 +428,20 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 		)
 		result.requestTimedOut = result.requestTimedOut ||
 			(attemptSent.Load() && (attemptTimedOut.Load() || isRequestTimeoutError(err)))
+		// Each physical call owns its recovery intent. A pending flag from the
+		// previous credential (for example a replay probe) must not survive
+		// into this call's repeated echo or empty reply.
+		result.requestRetryPending = false
+		// completeWithNativeTools can fail while a built-in provider is still
+		// constructing the request, before any transport submission. Only
+		// actual submission evidence may move the next round's cursor, while
+		// an earlier key's successful submission still counts for this target.
+		result.requestDispatched = hadEarlierDispatched || attemptSent.Load()
 		if err != nil || (resp != nil && resp.StopReason == "interrupted") {
 			timing.discard()
+		}
+		if err != nil || (resp != nil && resp.StopReason == "interrupted") {
+			roundKeys.record(targetKey, t.provider.retryCredentialFailure(selectedKeyState))
 		}
 		result.connectPhaseFailure = result.connectPhaseFailure || isConnectPhaseFailure(err)
 		if _, apiResponse := errors.AsType[*APIError](err); resp != nil || apiResponse {
@@ -440,6 +489,7 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 		}
 		if _, local := errors.AsType[*HostedAdmissionError](err); local {
 			result.hadRequestAttempt = hadEarlierAttempt
+			result.requestDispatched = hadEarlierDispatched
 			result.setLastErr(t.provider, err)
 			return result, lastInputTokens, nil
 		}
@@ -457,12 +507,19 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				if tracker.EmitRollback(echoErr.Error()) {
 					pendingRollback = ""
 				}
-				log.Warnf("model echoed request-only replay evidence provider=%v model=%v key_id=%v retry=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), !replayEchoRetried)
-				if !replayEchoRetried {
-					replayEchoRetried = true
+				log.Warnf("model echoed request-only replay evidence provider=%v model=%v key_id=%v retry=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), !replayState.echoRetried)
+				roundKeys.record(targetKey, t.provider.retryCredentialFailure(selectedKeyState))
+				result.setLastErr(t.provider, echoErr)
+				if !replayState.echoRetried {
+					replayState.echoRetried = true
+					replayState.reinforce = true
+					result.requestRetryPending = true
 					targetMessages = reinforceReplayContinuation(targetMessages)
 					requestTuning = replayCompatibleRequestTuning(t.tuning, targetMessages, poolTarget)
-					keyAttempt--
+					// The echoed response is not a reply. Clear it before the next
+					// credential so an exhausted key loop cannot report it as one.
+					resp = nil
+					err = echoErr
 					continue
 				}
 				result.setLastErr(t.provider, echoErr)
@@ -472,28 +529,63 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				emitRetryErrorForKey(cb, echoErr, t.provider, t.modelID, apiKey)
 				resp = nil
 				err = echoErr
-				modelDone = true
 				break
 			}
-			// A response discarded below as StopReason "interrupted" is a
-			// failed attempt: counting it as a usable reply would reset the
-			// retry counter every round and defeat an explicit retry cap.
-			// The same reasoning applies to the key's health: marking the key
-			// successful here would clear CooldownCount, so the cooldown the
-			// interrupted branch applies below would restart at its base wait
-			// every round and never grow for a gateway that keeps truncating.
-			if resp.StopReason != "interrupted" {
-				if responseHasUsableOutput(resp) {
-					if resp.NativeTools == nil && !resp.UsageReported {
-						recordResponseTiming(resp, timing.startedAt, tracker)
-					}
-					result.roundHadUsableReply = true
-					t.provider.MarkKeySuccess(apiKey)
-					t.provider.ClearTransportCooldown(apiKey)
-				} else {
-					timing.discard()
+			if resp == nil || !responseHasUsableOutput(resp) || resp.StopReason == "interrupted" {
+				timing.discard()
+				interrupted := resp != nil && resp.StopReason == "interrupted"
+				stopReason := ""
+				if resp != nil {
+					stopReason = resp.StopReason
 				}
+				var failedErr error
+				switch {
+				case interrupted:
+					failedErr = &InterruptedResponseError{StopReason: "interrupted"}
+				case stopReason == "length" || stopReason == "max_tokens":
+					failedErr = &EmptyTruncationError{}
+				default:
+					failedErr = &EmptyResponseError{}
+				}
+				if interrupted && hasVisibleContent(resp.Content) && tracker.MarkInterruptedVisibleOutput() {
+					// Preserved body text stays on screen and is escalated for
+					// continuation; another credential must not regenerate it.
+					t.provider.MarkTransportCooldown(apiKey, preservedInterruptionCooldownBase, preservedInterruptionCooldownMax)
+					log.Warnf("interrupted response with preserved partial text; cooling credential and escalating for continuation provider=%v model=%v key_id=%v content_len=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), len(resp.Content))
+					emitRetryErrorForKey(cb, failedErr, t.provider, t.modelID, apiKey)
+					pendingRollback = ""
+					return result, lastInputTokens, failedErr
+				}
+				// Tool previews and text-free interruptions cannot be preserved,
+				// and empty responses produced no reply at all. Roll them back and
+				// spend the next credential of this target before leaving it.
+				if tracker.EmitRollback(failedErr.Error()) {
+					pendingRollback = ""
+				}
+				roundKeys.record(targetKey, t.provider.retryCredentialFailure(selectedKeyState))
+				result.setLastErr(t.provider, failedErr)
+				if interrupted {
+					log.Warnf("model returned interrupted response without resumable text, trying next key provider=%v model=%v key_id=%v", t.provider.Name(), t.modelID, keyLogID(apiKey))
+					emitRetryErrorForKey(cb, failedErr, t.provider, t.modelID, apiKey)
+				} else {
+					log.Warnf("model returned empty response, trying next key provider=%v model=%v key_id=%v stop_reason=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), stopReason)
+					t.provider.MarkRecovering(apiKey)
+					emitRetryErrorForKey(cb, failedErr, t.provider, t.modelID, apiKey)
+				}
+				resp = nil
+				err = failedErr
+				if keyAttempt+1 < keyCount {
+					emitStreamStatus(cb, message.StatusDeltaRetryingKey, "next")
+					continue
+				}
+				break
 			}
+			if resp.NativeTools == nil && !resp.UsageReported {
+				recordResponseTiming(resp, timing.startedAt, tracker)
+			}
+			result.roundHadUsableReply = true
+			t.provider.MarkKeySuccess(apiKey)
+			t.provider.ClearTransportCooldown(apiKey)
 			t.provider.WakeCodexRateLimitPolling()
 			inputTok, outputTok := 0, 0
 			if resp.Usage != nil {
@@ -507,7 +599,10 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			if status != nil {
 				status.RunningAttemptAt = timing.startedAt
 			}
-			modelDone = true
+			if pendingRollback != "" && tracker.emitPendingRollback() {
+				pendingRollback = ""
+			}
+			result.resp = resp
 			break
 		}
 
@@ -568,7 +663,6 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			if visibleStarted {
 				log.Warnf("context length exceeded; trying next model provider=%v model=%v key_id=%v input_tokens_est=%v context_limit=%v input_limit=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), estimateRequestInputTokens(systemPrompt, targetMessages, tools), t.contextLimit, t.inputLimit, err)
 			}
-			modelDone = true
 			break
 		}
 
@@ -580,16 +674,19 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 		// Server retry advice must enter key rotation before any such probe.
 		explicitReplayRejection := isReasoningReplayRejection(err)
 		ambiguousReplayRecovery := !visibleStarted && serverDirectedRetryCooldown(t.provider, err) == 0 && isAmbiguousReplayRecoveryCandidate(err, t.provider, normalizeReport)
-		if ambiguousReplayRecovery && !ambiguousReplayRetried {
-			ambiguousReplayRetried = true
+		if ambiguousReplayRecovery && !replayState.ambiguousRetried {
+			replayState.ambiguousRetried = true
+			result.requestRetryPending = true
 			log.Warnf("ambiguous provider failure with replay-sensitive input; retrying unchanged request before compatibility probe provider=%v model=%v key_id=%v replay_level=%v origin=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), replayLevel, apiErrorOrigin(err), err)
-			keyAttempt--
 			continue
 		}
 		if replayLevel < modelcompat.ReplayCompatStrict && (explicitReplayRejection || ambiguousReplayRecovery) {
 			nextLevel, nextMessages, nextReport, ok := nextDistinctReplayRequest(messages, targetMessages, poolTarget, t.tuning, replayLevel, inlineMCPDeclarations, mcpDeclarations)
 			if ok {
 				replayLevel = nextLevel
+				replayState.level = replayLevel
+				replayState.levelSet = true
+				result.requestRetryPending = true
 				if explicitReplayRejection {
 					c.setReplayCompatLevelFor(t.provider.Name(), t.modelID, t.variant, replayTurnMark, replayLevel)
 					log.Warnf("target explicitly rejected replayed trajectory; degrading replay compatibility provider=%v model=%v key_id=%v level=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), replayLevel, err)
@@ -606,13 +703,11 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				normalizeReport = nextReport
 				requestTuning = replayCompatibleRequestTuning(t.tuning, targetMessages, poolTarget)
 				logNormalizeReport(t.provider.Name(), t.modelID, reasoningReplayPolicy(t.provider, t.modelID), replayLevel, len(messages), len(targetMessages), nextReport)
-				keyAttempt--
 				continue
 			}
 		}
 		if visibleStarted && isTerminalModelPoolFailureForProvider(t.provider, err) {
 			emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
-			modelDone = true
 			break
 		}
 		if !visibleStarted {
@@ -639,7 +734,6 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 						if fallbackEligible && fallbackEnabled && len(fallbackModels) > 0 {
 							log.Warnf("model incompatible 400, trying fallback provider=%v model=%v key_id=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), err)
 							emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
-							modelDone = true
 							break
 						}
 						markTerminalCooldownCauseReported(cb, t.provider, err)
@@ -664,11 +758,9 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 				}
 				if fallbackEligible && fallbackEnabled && len(fallbackModels) > 0 {
 					emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
-					modelDone = true
 					break
 				}
 				emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
-				modelDone = true
 				break
 			}
 
@@ -734,78 +826,25 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			pendingRollback = ""
 			return result, lastInputTokens, err
 		}
-		log.Warnf("stream interrupted after visible output; retrying current key provider=%v model=%v key_id=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), err)
+		log.Warnf("stream interrupted after visible output; retrying next credential provider=%v model=%v key_id=%v error=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), err)
 		emitRetryErrorForKey(cb, err, t.provider, t.modelID, apiKey)
 		if cb != nil {
 			if err := abortIfCancelled(); err != nil {
 				return result, lastInputTokens, err
 			}
-			emitStreamStatus(cb, message.StatusDeltaRetrying, "same key")
+			emitStreamStatus(cb, message.StatusDeltaRetrying, "next key")
 		}
-	}
-	if !modelDone {
-		modelDone = true
 	}
 	result.skipProvider = result.skipProvider || skipRemainingModelsOnProvider(result.lastErr)
-	if resp != nil && err == nil {
-		if !responseHasUsableOutput(resp) {
-			emptyErr := error(&EmptyResponseError{})
-			if resp.StopReason == "length" || resp.StopReason == "max_tokens" {
-				emptyErr = &EmptyTruncationError{}
-			}
-			log.Warnf("model returned empty response, trying next key provider=%v model=%v key_id=%v stop_reason=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), resp.StopReason)
-			result.setLastErr(t.provider, emptyErr)
-			t.provider.MarkRecovering(apiKey)
-			if tracker.EmitRollback(emptyErr.Error()) {
-				pendingRollback = ""
-			}
-			emitRetryErrorForKey(cb, emptyErr, t.provider, t.modelID, apiKey)
-			if cb != nil {
-				emitStreamStatus(cb, message.StatusDeltaRetryingKey, "next")
-			}
-			return result, lastInputTokens, nil
-		}
-		if resp.StopReason == "interrupted" {
-			// An interrupted response is a failed attempt, not a success.
-			// When it already streamed assistant text (no tool card), the
-			// partial output stays on screen and the failure is escalated to
-			// the caller so it can save the partial reply and resume it with a
-			// continuation prompt — the text is never discarded and never
-			// silently regenerated. A tool-call preview cannot be preserved (a
-			// retry would emit a second tool card for the same call), so those
-			// fall through to the silent retry loop, rolling the preview back
-			// first.
-			interruptedErr := &InterruptedResponseError{StopReason: "interrupted"}
-			result.setLastErr(t.provider, interruptedErr)
-			if !tracker.MarkInterruptedVisibleOutput() || strings.TrimSpace(resp.Content) == "" {
-				if tracker.EmitRollback(interruptedErr.Error()) {
-					pendingRollback = ""
-				}
-				// Tool-call previews (would duplicate the card on retry) and
-				// interruptions without streamed text (nothing worth resuming)
-				// keep the old silent-retry behavior.
-				return result, lastInputTokens, nil
-			}
-			// Preservable partial text is on screen: cool the key so the
-			// caller's restart (a fresh request through the normal key/fallback
-			// rotation) skips it or waits out the cooldown instead of
-			// immediately reusing the same key that just truncated —
-			// MarkCooldown grows the wait for the key's consecutive failures,
-			// throttling the restart cadence without a round cap — and keep
-			// pendingRollback empty so the retry-layer deferred rollback does
-			// not wipe the preserved text when this error unwinds.
-			t.provider.MarkTransportCooldown(apiKey, preservedInterruptionCooldownBase, preservedInterruptionCooldownMax)
-			log.Warnf("interrupted response with preserved partial text; cooling credential and escalating for continuation provider=%v model=%v key_id=%v content_len=%v", t.provider.Name(), t.modelID, keyLogID(apiKey), len(resp.Content))
-			emitRetryErrorForKey(cb, interruptedErr, t.provider, t.modelID, apiKey)
-			pendingRollback = ""
-			return result, lastInputTokens, interruptedErr
-		}
-		if pendingRollback != "" && tracker.emitPendingRollback() {
-			pendingRollback = ""
-		}
-		result.resp = resp
-	}
-	if result.resp == nil && result.lastErr != nil && !result.pendingRoundWait.waiting() {
+	// A target's cooling wait must describe credentials the next round can
+	// actually reuse. An AllKeysCoolingError raised while excluding this
+	// round's failed credentials is not enough: when another credential is
+	// merely recovering (or a duplicate slot is available), the fresh round
+	// ledger makes it selectable and this target must not wait for the
+	// excluded credential's cooldown.
+	if result.resp == nil && result.lastErr != nil {
+		result.pendingRoundWait = roundCoolingWait{}
+		result.coolingCause = nil
 		if wait, cause := t.provider.allKeysCoolingWait(); wait > 0 {
 			result.pendingRoundWait = mergeCoolingWindow(result.pendingRoundWait, wait, coolingWaitCap(fallbackEnabled, fallbackModels))
 			result.coolingCause = cause

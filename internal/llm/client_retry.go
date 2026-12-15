@@ -53,6 +53,14 @@ func (s *streamRoundAttemptSummary) record(result streamTargetAttemptResult) (te
 		return noUsableKeys
 	}
 	s.attemptedTargets++
+	if result.requestRetryPending {
+		// The failure already updated the request shape for the next
+		// credential or round (echo continuation, unchanged ambiguity retry,
+		// replay probe). Keep the pool alive even when the last error alone
+		// classifies as a terminal pool failure.
+		s.retriableTargets++
+		return false
+	}
 	if IsContextLengthExceeded(result.lastErr) {
 		s.contextLengthExceededTargets++
 		s.lastContextLengthErr = result.lastErr
@@ -126,19 +134,6 @@ func (s streamRoundAttemptSummary) allAttemptedTargetsContextLengthExceeded() bo
 		s.lastContextLengthErr != nil
 }
 
-func nextRetryRoundTargetStart(targetCount, currentStart int, retryAt map[int]time.Time) int {
-	if targetCount <= 1 {
-		return 0
-	}
-	for offset := 1; offset <= targetCount; offset++ {
-		candidate := (currentStart + offset) % targetCount
-		if _, retryable := retryAt[candidate]; retryable {
-			return candidate
-		}
-	}
-	return (currentStart + 1) % targetCount
-}
-
 // completeStreamWithRetry walks the model pool (cursor-start entry + optional
 // remaining entries) and, for each model, loops over keys until success, a permanent failure, or
 // keys exhausted. Retriable API errors rotate keys; 401/403/429 force key
@@ -146,9 +141,10 @@ func nextRetryRoundTargetStart(targetCount, currentStart int, retryAt map[int]ti
 // visible output mark the current key recovering so sibling models can still
 // be tried; provider-wide connection-establishment failures skip sibling
 // targets on that provider. Visible stream interruptions are retried by the
-// caller on the same key, except auth and 429 errors, which cool the key down
-// and rotate to the next one. Provider-configured pacing applies between full
-// rounds, not between keys.
+// caller on the same request, but never on the same credential within one
+// retry round. Each round records the last target that actually reached the
+// wire and starts the next round at its successor in configured order;
+// cooling or skipped targets do not move that position.
 func (c *Client) completeStreamWithRetry(
 	ctx context.Context,
 	startProvider *ProviderConfig,
@@ -245,8 +241,10 @@ func (c *Client) completeStreamWithRetry(
 
 	retryCount := 0
 	roundTargetStart := 0
-	replayEchoRejectedTargets := make(map[replayEchoTarget]struct{})
-	exhaustedTargets := make(map[replayEchoTarget]struct{})
+	lastAttemptTargetIndex := -1
+	replayEchoRejectedTargets := make(map[streamTargetKey]struct{})
+	exhaustedTargets := make(map[streamTargetKey]struct{})
+	replayStates := make(map[streamTargetKey]*targetReplayState)
 
 	// Public CompleteStream defaults to unlimited full-round retries. Explicit
 	// bounded callers pass a negative maxAttempts to request a hard cap; in the
@@ -342,10 +340,17 @@ func (c *Client) completeStreamWithRetry(
 		roundHadRequestAttempt := false
 		roundHadUsableReply := false
 		roundAttemptSummary := streamRoundAttemptSummary{}
+		roundKeys := newRetryRoundKeyLedger()
+		// A keyless provider has no KeyState for the round ledger, so remember
+		// the target itself after its first real wire failure. Duplicate pool
+		// entries for that target then wait for the next round instead of
+		// sending the same unauthenticated request twice.
+		keylessRoundAttempts := make(map[streamTargetKey]struct{})
 
 		// Define the list of models to try in this round. The cursor-start entry
-		// leads the first round; later rounds start with the next retryable target
-		// so a failed model does not keep leading every retry.
+		// leads the first round; later rounds start at the successor of the last
+		// target that actually reached the wire. Cooling and other pure skips do
+		// not move that position.
 		targets := c.buildStreamRetryTargets(
 			startProvider,
 			startImpl,
@@ -365,7 +370,12 @@ func (c *Client) completeStreamWithRetry(
 				return nil, err
 			}
 			t := targets[ti]
-			replayTarget := replayEchoTarget{provider: t.provider, modelID: t.modelID, variant: t.variant}
+			replayTarget := t.key()
+			if _, attempted := keylessRoundAttempts[replayTarget]; attempted {
+				delete(retryAt, ti)
+				log.Infof("skipping model: keyless target already failed in this round provider=%v model=%v variant=%v", t.provider.Name(), t.modelID, t.variant)
+				continue
+			}
 			if _, exhausted := exhaustedTargets[replayTarget]; exhausted {
 				delete(retryAt, ti)
 				continue
@@ -416,6 +426,11 @@ func (c *Client) completeStreamWithRetry(
 				}
 			}
 			messages = filterModelInvisibleMessages(messages)
+			replayState := replayStates[replayTarget]
+			if replayState == nil {
+				replayState = &targetReplayState{}
+				replayStates[replayTarget] = replayState
+			}
 			targetResult, updatedLastInputTokens, targetErr := c.completeStreamTarget(streamTargetAttempt{
 				ctx:              ctx,
 				target:           t,
@@ -434,10 +449,15 @@ func (c *Client) completeStreamWithRetry(
 				oversizeSeen:     oversizeSeen,
 				pendingRollback:  pendingRollback,
 				prepareAttempt:   prepareAttempt,
+				roundKeys:        roundKeys,
+				replayState:      replayState,
 			})
 			// Collect the target's cache entries before branching: a failed
 			// target may have cached a body on the way to its error.
 			bodyCachePins = append(bodyCachePins, targetResult.bodyCachePins...)
+			if targetErr == nil && targetResult.requestDispatched && targetResult.lastErr != nil && t.provider.KeyCount() == 0 {
+				keylessRoundAttempts[replayTarget] = struct{}{}
+			}
 			if targetResult.requestTimedOut {
 				status.RequestTimedOut = true
 				status.RequestTimedOutModelRef = t.displayRef()
@@ -468,17 +488,24 @@ func (c *Client) completeStreamWithRetry(
 					connectDelay = connectFailureRetryDelay(connectFailureCounts[ti])
 				}
 				lastInputTokens = updatedLastInputTokens
-				lastErr = targetResult.lastErr
+				if targetResult.lastErr != nil {
+					lastErr = targetResult.lastErr
+				}
+				if targetResult.requestDispatched {
+					lastAttemptTargetIndex = ti
+				}
 				previous := roundAttemptSummary.retriableTargets
 				terminalTarget := roundAttemptSummary.record(targetResult)
 				if terminalTarget {
 					lastTerminalTargetErr = lastErr
 				}
-				if requestDefect(targetResult.lastErrProvider, targetResult.lastErr) {
+				// A failure that already scheduled a request-shape recovery is
+				// not a request-wide defect yet; the new shape must fail first.
+				if !targetResult.requestRetryPending && requestDefect(targetResult.lastErrProvider, targetResult.lastErr) {
 					requestDefectErr = targetResult.lastErr
 					requestDefectProvider = targetResult.lastErrProvider
 				}
-				if _, repeatedEcho := errors.AsType[*ReplayEvidenceEchoError](lastErr); repeatedEcho {
+				if _, repeatedEcho := errors.AsType[*ReplayEvidenceEchoError](lastErr); repeatedEcho && !targetResult.requestRetryPending {
 					replayEchoRejectedTargets[replayTarget] = struct{}{}
 				} else if terminalTarget || targetResult.continuationExhausted {
 					exhaustedTargets[replayTarget] = struct{}{}
@@ -507,7 +534,7 @@ func (c *Client) completeStreamWithRetry(
 		retriableTargets = roundAttemptSummary.retriableTargets
 		allExhausted := len(targets) > 0
 		for _, target := range targets {
-			key := replayEchoTarget{provider: target.provider, modelID: target.modelID, variant: target.variant}
+			key := target.key()
 			_, exhausted := exhaustedTargets[key]
 			_, rejected := replayEchoRejectedTargets[key]
 			if !exhausted && !rejected {
@@ -576,7 +603,9 @@ func (c *Client) completeStreamWithRetry(
 		}
 		retryCount = nextRetryCount(retryCount, roundHadRequestAttempt, roundHadUsableReply, lastErr, hardCap)
 		pendingRoundPlan = roundAttemptSummary.nextRetryWaitPlan(retryCount, startProvider.GetRetryDelay(retryCount), retryAt)
-		roundTargetStart = nextRetryRoundTargetStart(len(targets), targetStart, retryAt)
+		if roundHadRequestAttempt && lastAttemptTargetIndex >= 0 {
+			roundTargetStart = (lastAttemptTargetIndex + 1) % len(targets)
+		}
 	} // end attempts loop
 
 	log.Errorf("LLM all retries exhausted max_attempts=%v provider=%v model=%v error=%v", maxAttempts, startProvider.Name(), startModelID, lastErr)

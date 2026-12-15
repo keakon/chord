@@ -445,44 +445,39 @@ func TestMarkKeyCooldownAPIStatusPolicies(t *testing.T) {
 func TestClientCompleteEmptyResponseMarksKeyRecovering(t *testing.T) {
 	primaryCfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1", "k2"})
 	primaryCfg.keyStates[0].CooldownCount = 2
-	fallbackCfg := testProviderConfig("fallback-prov", "fallback-model")
 	primaryImpl := &recordingProvider{}
 	primaryImpl.calls = []scriptedCall{
 		{resp: &message.Response{StopReason: "stop"}},
-	}
-	fallbackImpl := &recordingProvider{}
-	fallbackImpl.calls = []scriptedCall{
-		{resp: &message.Response{Content: "from fallback"}},
+		{resp: &message.Response{Content: "from next key"}},
 	}
 
 	c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
-	c.SetFallbackModels([]FallbackModel{{
-		ProviderConfig: fallbackCfg,
-		ProviderImpl:   fallbackImpl,
-		ModelID:        "fallback-model",
-		MaxTokens:      4096,
-		ContextLimit:   128000,
-	}})
-
 	resp, err := c.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, nil)
 	if err != nil {
 		t.Fatalf("CompleteStream: %v", err)
 	}
-	if resp == nil || resp.Content != "from fallback" {
+	if resp == nil || resp.Content != "from next key" {
 		t.Fatalf("unexpected response: %#v", resp)
 	}
-	if got := primaryCfg.keyStates[0].CooldownCount; got != 2 {
-		t.Fatalf("empty completion reset the credential cooldown count: got %d, want 2", got)
+	if got := primaryImpl.apiKeys; len(got) != 2 || got[0] != "k1" || got[1] != "k2" {
+		t.Fatalf("attempted keys = %v, want [k1 k2]: an empty reply must rotate credentials", got)
 	}
-	key, switched, err := primaryCfg.SelectKeyWithContext(context.Background())
+	primaryCfg.mu.Lock()
+	cooldownCount := primaryCfg.keyStates[0].CooldownCount
+	recovering := primaryCfg.keyStates[0].Recovering
+	primaryCfg.mu.Unlock()
+	if cooldownCount != 2 {
+		t.Fatalf("empty completion reset the credential cooldown count: got %d, want 2", cooldownCount)
+	}
+	if !recovering {
+		t.Fatal("empty completion did not mark the credential recovering")
+	}
+	key, _, err := primaryCfg.SelectKeyWithContext(context.Background())
 	if err != nil {
 		t.Fatalf("SelectKeyWithContext: %v", err)
 	}
 	if key != "k2" {
 		t.Fatalf("selected key after empty response = %q, want k2", key)
-	}
-	if !switched {
-		t.Fatal("expected recovering empty-response key to yield a slot switch to k2")
 	}
 }
 

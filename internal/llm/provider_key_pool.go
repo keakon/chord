@@ -14,6 +14,46 @@ import (
 	"github.com/keakon/chord/internal/ratelimit"
 )
 
+// retryCredentialSet identifies KeyState slots already attempted for one
+// target in the current retry round. Identity is the in-memory slot pointer,
+// resolved under ProviderConfig.mu when a failure is recorded; the ledger
+// never copies or hashes the raw credential.
+type retryCredentialSet map[*KeyState]struct{}
+
+// retryCredentialFailure resolves the credential slots that a failed attempt
+// must exclude: the selected slot plus every duplicate slot that points at the
+// same key. Called only after a real failure, so the duplicate scan stays off
+// the normal selection path.
+func (p *ProviderConfig) retryCredentialFailure(selected *KeyState) []*KeyState {
+	if selected == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	failed := []*KeyState{selected}
+	if selected.Key == "" {
+		return failed
+	}
+	for _, ks := range p.keyStates {
+		if ks != nil && ks != selected && ks.Key == selected.Key {
+			failed = append(failed, ks)
+		}
+	}
+	return failed
+}
+
+// retryRoundCredentialsExhaustedError reports that every credential still in
+// the provider pool was already attempted for this model target in the current
+// retry round. It is a per-round condition, not a cooling wait and not a
+// permanently unusable key pool.
+type retryRoundCredentialsExhaustedError struct {
+	provider string
+}
+
+func (e *retryRoundCredentialsExhaustedError) Error() string {
+	return fmt.Sprintf("provider %v: every credential was already attempted in this retry round", e.provider)
+}
+
 func (p *ProviderConfig) keyStateBySlotLocked(slot int) *KeyState {
 	if slot < 0 || slot >= len(p.keyStates) {
 		return nil
@@ -232,11 +272,14 @@ func (p *ProviderConfig) postSelectLocked(selectedKS *KeyState, selectedIdx int,
 	return selectedKey, switched
 }
 
-func (p *ProviderConfig) pickRandomHealthyCandidateLocked(now time.Time, excludeIdx int) int {
+func (p *ProviderConfig) pickPreferredHealthyCandidateLocked(now time.Time, excludeIdx int, excluded retryCredentialSet) int {
 	var healthy []int
 	var fallback []int
 	for i, ks := range p.keyStates {
 		if i == excludeIdx {
+			continue
+		}
+		if _, skip := excluded[ks]; skip {
 			continue
 		}
 		if !p.keyStateSelectableLocked(now, ks) {
@@ -254,22 +297,23 @@ func (p *ProviderConfig) pickRandomHealthyCandidateLocked(now time.Time, exclude
 	if len(candidates) == 0 {
 		return -1
 	}
-	if p.keyOrder == config.KeyOrderSmart {
-		return p.bestCandidateIndexLocked(now, candidates)
+	if p.keyOrder == config.KeyOrderRandom {
+		return candidates[rand.Intn(len(candidates))]
 	}
-	return candidates[rand.Intn(len(candidates))]
+	return p.bestCandidateIndexLocked(now, candidates)
 }
 
-func (p *ProviderConfig) selectOnFailureKeyLocked(now time.Time) (*KeyState, int) {
+func (p *ProviderConfig) selectOnFailureKeyLocked(now time.Time, excluded retryCredentialSet) (*KeyState, int) {
 	pinnedIdx := p.stickyIdx
 	pinned := p.keyStateBySlotLocked(pinnedIdx)
-	if p.keyOrder == config.KeyOrderSmart && pinned != nil && pinned.EverSelected {
+	_, pinnedExcluded := excluded[pinned]
+	if p.keyOrder == config.KeyOrderSmart && pinned != nil && pinned.EverSelected && !pinnedExcluded {
 		if p.keyStateSelectableLocked(now, pinned) {
 			if p.keyStateHealthyLocked(now, pinned) {
 				pinned.LastUsed = now
 				return pinned, pinnedIdx
 			}
-			if altIdx := p.pickRandomHealthyCandidateLocked(now, pinnedIdx); altIdx >= 0 {
+			if altIdx := p.pickPreferredHealthyCandidateLocked(now, pinnedIdx, excluded); altIdx >= 0 {
 				p.stickyIdx = altIdx
 				selected := p.keyStates[altIdx]
 				selected.LastUsed = now
@@ -278,12 +322,12 @@ func (p *ProviderConfig) selectOnFailureKeyLocked(now time.Time) (*KeyState, int
 			pinned.LastUsed = now
 			return pinned, pinnedIdx
 		}
-	} else if p.keyOrder != config.KeyOrderSmart && pinned != nil && p.keyStateSelectableLocked(now, pinned) {
+	} else if p.keyOrder != config.KeyOrderSmart && pinned != nil && !pinnedExcluded && p.keyStateSelectableLocked(now, pinned) {
 		if p.keyStateHealthyLocked(now, pinned) {
 			pinned.LastUsed = now
 			return pinned, pinnedIdx
 		}
-		if altIdx := p.pickRandomHealthyCandidateLocked(now, pinnedIdx); altIdx >= 0 {
+		if altIdx := p.pickPreferredHealthyCandidateLocked(now, pinnedIdx, excluded); altIdx >= 0 {
 			p.stickyIdx = altIdx
 			selected := p.keyStates[altIdx]
 			selected.LastUsed = now
@@ -296,6 +340,9 @@ func (p *ProviderConfig) selectOnFailureKeyLocked(now time.Time) (*KeyState, int
 	var healthy []int
 	var fallback []int
 	for i, ks := range p.keyStates {
+		if _, skip := excluded[ks]; skip {
+			continue
+		}
 		if !p.keyStateSelectableLocked(now, ks) {
 			continue
 		}
@@ -321,6 +368,16 @@ func (p *ProviderConfig) selectOnFailureKeyLocked(now time.Time) (*KeyState, int
 	selected := p.keyStates[idx]
 	selected.LastUsed = now
 	return selected, idx
+}
+
+// selectRetryKeyWithContext selects the next credential for a target's retry
+// walk. Unlike SelectKeyWithContext it never pins to the shared sticky slot:
+// the request-local failure ledger decides which credentials are still
+// eligible, and key_order decides the preference among them. sequential
+// therefore cycles in stable order even when another request moved the sticky
+// slot, while random and smart keep their selection preferences.
+func (p *ProviderConfig) selectRetryKeyWithContext(ctx context.Context, excluded retryCredentialSet) (string, *KeyState, bool, error) {
+	return p.selectKeyWithContext(ctx, excluded, false)
 }
 
 // SetOAuthRefresher configures OAuth credential refresh support.
@@ -371,6 +428,11 @@ func (p *ProviderConfig) SetRateLimiter(rpm int) {
 // the previously selected slot (i.e., a real key-slot switch occurred).
 
 func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool, error) {
+	key, _, switched, err := p.selectKeyWithContext(ctx, nil, true)
+	return key, switched, err
+}
+
+func (p *ProviderConfig) selectKeyWithContext(ctx context.Context, excluded retryCredentialSet, useSticky bool) (key string, selected *KeyState, switched bool, err error) {
 	// Rate limiting: wait for a token before proceeding (outside the mutex).
 	// This allows multiple agents/goroutines to queue up without holding the lock.
 	if p.limiter != nil {
@@ -387,10 +449,10 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 		close(waitDone)
 		cancel()
 		if paused := executiongate.Check(ctx); paused != nil {
-			return "", false, paused
+			return "", nil, false, paused
 		}
 		if err != nil {
-			return "", false, err
+			return "", nil, false, err
 		}
 	}
 
@@ -406,32 +468,40 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 		// apply here (see MarkTransportCooldown).
 		if wait := p.keylessCooldownWaitLocked(time.Now()); wait > 0 {
 			p.mu.Unlock()
-			return "", false, &AllKeysCoolingError{RetryAfter: wait}
+			return "", nil, false, &AllKeysCoolingError{RetryAfter: wait}
 		}
 		p.mu.Unlock()
-		return "", false, nil
+		return "", nil, false, nil
 	}
 
 	now := time.Now()
-	selectableTotal := 0
+	usableTotal := 0
+	eligibleTotal := 0
 	for _, ks := range p.keyStates {
-		if ks.Invalid {
+		if ks == nil || ks.Invalid {
 			continue
 		}
-		selectableTotal++
+		usableTotal++
+		if _, skip := excluded[ks]; !skip {
+			eligibleTotal++
+		}
 	}
-	if selectableTotal == 0 {
+	if usableTotal == 0 {
 		p.mu.Unlock()
-		return "", false, &NoUsableKeysError{Provider: p.name}
+		return "", nil, false, &NoUsableKeysError{Provider: p.name}
+	}
+	if eligibleTotal == 0 {
+		p.mu.Unlock()
+		return "", nil, false, &retryRoundCredentialsExhaustedError{provider: p.name}
 	}
 
 	var selectedKS *KeyState
 	selectedIdx := -1
-	if p.keyRotation == config.KeyRotationOnFailure {
-		selectedKS, selectedIdx = p.selectOnFailureKeyLocked(now)
+	if useSticky && p.keyRotation == config.KeyRotationOnFailure {
+		selectedKS, selectedIdx = p.selectOnFailureKeyLocked(now, excluded)
 	} else {
 		if p.keyOrder == config.KeyOrderRandom {
-			selectedIdx = p.pickRandomHealthyCandidateLocked(now, -1)
+			selectedIdx = p.pickPreferredHealthyCandidateLocked(now, -1, excluded)
 			if selectedIdx >= 0 {
 				selectedKS = p.keyStates[selectedIdx]
 				selectedKS.LastUsed = now
@@ -440,6 +510,9 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 			var healthyCandidates []int
 			var fallbackCandidates []int
 			for i, ks := range p.keyStates {
+				if _, skip := excluded[ks]; skip {
+					continue
+				}
 				if !p.keyStateSelectableLocked(now, ks) {
 					continue
 				}
@@ -461,7 +534,7 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 	}
 
 	if selectedKS == nil || selectedIdx < 0 {
-		retryAfter, coolingOwner := p.earliestKeyRecoveryLocked(now)
+		retryAfter, coolingOwner := p.earliestKeyRecoveryExcludingLocked(now, excluded)
 		if retryAfter <= 0 {
 			retryAfter = 10 * time.Second
 		}
@@ -470,7 +543,7 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 			cause = coolingOwner.cooldownCause
 		}
 		p.mu.Unlock()
-		return "", false, &AllKeysCoolingError{RetryAfter: retryAfter, cause: cause}
+		return "", nil, false, &AllKeysCoolingError{RetryAfter: retryAfter, cause: cause}
 	}
 
 	// With an existing access token, let the provider prove whether it still works;
@@ -490,9 +563,9 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 				p.mu.Unlock()
 				p.persistInvalidOAuthCredential(persist)
 				if hasRemaining {
-					return p.SelectKeyWithContext(ctx)
+					return p.selectKeyWithContext(ctx, excluded, useSticky)
 				}
-				return "", false, fmt.Errorf("OAuth credential unrecoverable after access token expiry provider=%v: %w", p.name, err)
+				return "", nil, false, fmt.Errorf("OAuth credential unrecoverable after access token expiry provider=%v: %w", p.name, err)
 			}
 			// Log warning but continue with the old token (might still work).
 			log.Warnf("failed to refresh OAuth token on-demand provider=%v error=%v", p.name, err)
@@ -505,7 +578,7 @@ func (p *ProviderConfig) SelectKeyWithContext(ctx context.Context) (string, bool
 	if shouldRefreshCodexUsage {
 		p.WakeCodexRateLimitPolling()
 	}
-	return selectedKey, switched, nil
+	return selectedKey, selectedKS, switched, nil
 }
 
 // MarkTemporaryUnavailable blocks the key until now+d if it is not already in a
@@ -808,9 +881,16 @@ func (p *ProviderConfig) MarkKeySuccess(key string) {
 	p.mu.Lock()
 	clearSoftHints := false
 	matched := false
+	slot := -1
 	now := time.Now()
-	p.forEachKeyStateByKeyLocked(key, func(ks *KeyState) {
+	for i, ks := range p.keyStates {
+		if ks == nil || ks.Key != key {
+			continue
+		}
 		matched = true
+		if slot < 0 {
+			slot = i
+		}
 		ks.CooldownCount = 0
 		if !ks.ExhaustedUntil.After(now) {
 			ks.ExhaustedUntil = time.Time{}
@@ -818,7 +898,12 @@ func (p *ProviderConfig) MarkKeySuccess(key string) {
 		clearSoftHints = clearSoftHints || (ks.OAuthInfo != nil && (ks.OAuthInfo.CodexPrimaryResetAt != 0 || ks.OAuthInfo.CodexSecondaryResetAt != 0))
 		ks.cooldownCause = nil
 		p.markHealthyLocked(ks)
-	})
+	}
+	if slot >= 0 {
+		// A retry walk may have succeeded on a credential other than the shared
+		// sticky slot; the next request should keep using the proven credential.
+		p.stickyIdx = slot
+	}
 	p.mu.Unlock()
 	if matched && clearSoftHints {
 		p.clearCodexResetHintsForKey(key)
@@ -1043,6 +1128,10 @@ func (p *ProviderConfig) keyPoolNextTransitionLocked(now time.Time) time.Duratio
 // instant. Must hold p.mu.
 
 func (p *ProviderConfig) earliestKeyRecoveryLocked(now time.Time) (time.Duration, *KeyState) {
+	return p.earliestKeyRecoveryExcludingLocked(now, nil)
+}
+
+func (p *ProviderConfig) earliestKeyRecoveryExcludingLocked(now time.Time, excluded retryCredentialSet) (time.Duration, *KeyState) {
 	var minD time.Duration
 	var owner *KeyState
 	consider := func(ks *KeyState, end time.Time) {
@@ -1057,6 +1146,9 @@ func (p *ProviderConfig) earliestKeyRecoveryLocked(now time.Time) (time.Duration
 		owner = ks
 	}
 	for _, ks := range p.keyStates {
+		if _, skip := excluded[ks]; skip {
+			continue
+		}
 		consider(ks, ks.CooldownEnd)
 		consider(ks, ks.ExhaustedUntil)
 	}

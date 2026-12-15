@@ -152,7 +152,8 @@ func TestAttemptModelRefClearedAfterExhaustedRound(t *testing.T) {
 	}
 }
 
-// A retry wait prepares the start of the next round, not the last failed target.
+// A retry wait prepares the start of the next round, the successor of the last
+// target that actually reached the wire.
 func TestAttemptModelRefFollowsUpcomingRoundDuringWait(t *testing.T) {
 	primary := testProviderConfig("provider-a", "model-a")
 	primary.retryDelay = 5 * time.Second
@@ -180,8 +181,8 @@ func TestAttemptModelRefFollowsUpcomingRoundDuringWait(t *testing.T) {
 	}()
 	select {
 	case ref := <-waitRef:
-		if ref != "provider-b/model-b" {
-			t.Fatalf("round wait target = %q, want provider-b/model-b", ref)
+		if ref != "provider-a/model-a" {
+			t.Fatalf("round wait target = %q, want provider-a/model-a after both targets were attempted", ref)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the next round")

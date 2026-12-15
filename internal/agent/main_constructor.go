@@ -143,9 +143,6 @@ func NewMainAgent(
 			a.walltime.recordTarget(target, analytics.WalltimePurposeUserWait, d)
 		}
 	})
-	if llmClient != nil {
-		llmClient.SetCandidateScorer(a.cacheAwareCandidateScore)
-	}
 	// Resolved lazily-read attachment payloads for the wire converter: restored
 	// sessions keep blobs on disk, so requests load them on demand instead of
 	// holding every attachment in memory from startup.

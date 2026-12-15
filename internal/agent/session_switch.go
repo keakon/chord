@@ -325,7 +325,7 @@ func (a *MainAgent) resetSessionRuntimeState() {
 	a.nativeReceipt.Store(nil)
 	a.resetHostedCallers()
 	a.compactionFiles.reset()
-	a.resetCacheRoutingState()
+	a.resetCacheEvidence()
 	a.resetLLMModelRun()
 	a.mailboxDeliveryPaused.Store(false)
 	a.mailboxRestoreHeld = false

@@ -873,7 +873,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	// Checkpoint file snapshots are a request-only cache of the replaced
 	// session; the loaded one starts from fresh permission-checked reads.
 	a.compactionFiles.reset()
-	a.resetCacheRoutingState()
+	a.resetCacheEvidence()
 	a.restoreCacheHitStats(loaded.UsageStats)
 	a.clearReductionCache(true)
 	a.resetLLMModelRun()

@@ -20,10 +20,63 @@ type streamRetryTarget struct {
 	isFallback   bool
 }
 
-type replayEchoTarget struct {
+// streamTargetKey identifies one model-pool target within a request. Credential
+// failure accounting is scoped by this identity: the same provider serving a
+// different model or variant is a separate opportunity.
+type streamTargetKey struct {
 	provider *ProviderConfig
 	modelID  string
 	variant  string
+}
+
+func (t streamRetryTarget) key() streamTargetKey {
+	return streamTargetKey{provider: t.provider, modelID: t.modelID, variant: t.variant}
+}
+
+// retryRoundKeyLedger records which credential failed for each target in the
+// current retry round. It lives for one round of one request only; the next
+// round starts with a clean ledger so every credential gets a fresh chance.
+type retryRoundKeyLedger struct {
+	failed map[streamTargetKey]retryCredentialSet
+}
+
+func newRetryRoundKeyLedger() *retryRoundKeyLedger {
+	return &retryRoundKeyLedger{failed: make(map[streamTargetKey]retryCredentialSet)}
+}
+
+func (l *retryRoundKeyLedger) exclusions(target streamTargetKey) retryCredentialSet {
+	if l == nil {
+		return nil
+	}
+	return l.failed[target]
+}
+
+func (l *retryRoundKeyLedger) record(target streamTargetKey, failed []*KeyState) {
+	if l == nil || len(failed) == 0 {
+		return
+	}
+	set := l.failed[target]
+	if set == nil {
+		set = make(retryCredentialSet)
+		l.failed[target] = set
+	}
+	for _, ks := range failed {
+		if ks != nil {
+			set[ks] = struct{}{}
+		}
+	}
+}
+
+// targetReplayState is the request-local replay recovery state of one target.
+// It survives retry rounds so a corrective echo retry, the one unchanged
+// retry after an ambiguous failure, and a degraded compatibility probe are
+// each spent once per request instead of restarting with every round.
+type targetReplayState struct {
+	level            int
+	levelSet         bool
+	echoRetried      bool
+	ambiguousRetried bool
+	reinforce        bool
 }
 
 func (c *Client) buildStreamRetryTargets(
