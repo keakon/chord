@@ -98,6 +98,14 @@ func TestGrepCollapsedSummaryCountsOnlyHitsWithContextLines(t *testing.T) {
 	}
 }
 
+func TestGrepCollapsedSummaryCountsUnquotedSnippetSeparators(t *testing.T) {
+	result := "file.go:1:see x:2:y\nfile.go:3:another hit"
+	meta := parseGrepResultMeta(result)
+	if meta.Matches != 2 || meta.Files != 1 {
+		t.Fatalf("meta = %+v, want 2 matches in 1 file", meta)
+	}
+}
+
 func TestGlobCollapsedSingleLineFoldShowsSummaryInHeader(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	block := &Block{

@@ -25,6 +25,7 @@ import (
 	"github.com/keakon/chord/internal/filefilter"
 	"github.com/keakon/chord/internal/textfile"
 	"github.com/keakon/chord/internal/texttruncate"
+	"github.com/keakon/chord/internal/tooloutput"
 )
 
 // GrepTool searches file contents using a regex pattern.
@@ -234,7 +235,7 @@ const GrepContextOmittedFooterPrefix = "(surrounding lines omitted"
 // grepContextLinesDescription is the single statement of the context_lines
 // rules; the tool description only points at the parameter.
 var grepContextLinesDescription = fmt.Sprintf("Optional number of lines to return before and after each matching line (0-%d, default 0; larger values are clamped to %d with a note)."+
-	" Surrounding lines are rendered as `| path-line-text` while matches keep `path:line:text`; windows of nearby matches are merged, so a shared line appears once, and surrounding lines longer than %d bytes are shortened with `...`."+
+	" Surrounding lines are rendered as `| path-line-text` while matches keep `path:line:text`; grouped blocks use `@@ \"path\"`, `:line:text` matches, and `| -line-text` context. Windows of nearby matches are merged, so a shared line appears once, and surrounding lines longer than %d bytes are shortened with `...`."+
 	" Surrounding lines count against the output budget but not against the match cap; once the budget cannot fit more of them, later matches are listed without context and a footer says so.",
 	maxGrepContextLines, maxGrepContextLines, maxGrepContextLineBytes)
 
@@ -248,7 +249,7 @@ func (GrepTool) Description() string {
 	return "Search file contents using a regular expression. If pattern is not valid regex, it is safely searched as literal text and the result reports that fallback." +
 		" Use paths for one or more files/directories and includes for optional path globs; single bare strings are tolerated for either, but arrays are preferred." +
 		" If the exact file path is known, pass the full file path in paths instead of searching its parent directory with the filename in includes; includes filters files during traversal and does not avoid walking the search path." +
-		" Returns matching lines with file paths and line numbers." +
+		" Returns matching lines with file paths and line numbers; consecutive results for one path may group under `@@ \"path\"`." +
 		" Optional context_lines also returns the lines around each match." +
 		" Surrounding lines are partial excerpts that may be shortened or omitted under output limits, so read the file before editing it." +
 		" Best for discovering candidate files, symbols, or text matches when the exact location is not known yet."
@@ -707,10 +708,6 @@ func grepWalkRoot(ctx context.Context, resolvedSearchPath string, re *regexp.Reg
 	return grepWalkRootWithScannerMode(ctx, resolvedSearchPath, re, includes, baseDir, maxMatches, maxBytes, skipDir, scanFile, contextLines > 0)
 }
 
-func grepWalkRootWithScanner(ctx context.Context, resolvedSearchPath string, re *regexp.Regexp, includes []string, baseDir string, maxMatches, maxBytes int, skipDir string, scanFile grepFileScanner) (grepRootResult, error) {
-	return grepWalkRootWithScannerMode(ctx, resolvedSearchPath, re, includes, baseDir, maxMatches, maxBytes, skipDir, scanFile, false)
-}
-
 func grepWalkRootWithScannerMode(ctx context.Context, resolvedSearchPath string, re *regexp.Regexp, includes []string, baseDir string, maxMatches, maxBytes int, skipDir string, scanFile grepFileScanner, collectContext bool) (grepRootResult, error) {
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -1087,7 +1084,7 @@ func grepMatchLine(displayPath string, m grepLineMatch) string {
 	}
 	line := displayPath + sep + strconv.Itoa(m.num) + sep + m.text
 	if m.isContext() {
-		line = GrepContextLinePrefix + line
+		line = tooloutput.GrepContextLinePrefix + line
 	}
 	return line
 }
@@ -1191,19 +1188,6 @@ func renderGrepContext(matches []string, files []grepContextFile, maxBytes, used
 	return rendered, contextOmitted
 }
 
-// GrepContextLinePrefix distinguishes excerpts from hits even when file text
-// contains a path:line:text fragment. Paths that begin with it are quoted.
-const GrepContextLinePrefix = "| "
-
-// ParseGrepOutputLine classifies the output without guessing from file text.
-func ParseGrepOutputLine(line string) (path string, isContext, ok bool) {
-	if strings.HasPrefix(line, GrepContextLinePrefix) {
-		return "", true, true
-	}
-	path, _, _, ok = ParseGrepMatchLine(line)
-	return path, false, ok
-}
-
 // grepCutAtHitBoundary truncates lines to at most max entries, backing the cut
 // up to the last hit so no kept context line is severed from the hit it was
 // emitted for. Entries are classified with ParseGrepOutputLine; a line it
@@ -1214,77 +1198,13 @@ func grepCutAtHitBoundary(lines []string, max int) []string {
 	}
 	cut := max
 	for cut > 0 {
-		_, isContext, ok := ParseGrepOutputLine(lines[cut-1])
+		_, isContext, ok := tooloutput.ParseGrepOutputLine(lines[cut-1])
 		if !ok || !isContext {
 			break
 		}
 		cut--
 	}
 	return lines[:cut]
-}
-
-// ParseGrepMatchLine parses a match for both display and request reduction.
-// Quoted paths escape ambiguous separators and whitespace; surrounding lines
-// are never evidence of a match.
-func ParseGrepMatchLine(line string) (path, lineNo, snippet string, ok bool) {
-	if strings.HasPrefix(line, GrepContextLinePrefix) {
-		return "", "", "", false
-	}
-	rest := line
-	if strings.HasPrefix(line, "\"") {
-		quoted, err := strconv.QuotedPrefix(line)
-		if err != nil {
-			return "", "", "", false
-		}
-		path, err = strconv.Unquote(quoted)
-		if err != nil || path == "" {
-			return "", "", "", false
-		}
-		rest = line[len(quoted):]
-	} else {
-		at := grepSeparatorPairIndex(line, ':')
-		if at < 1 {
-			return "", "", "", false
-		}
-		path, rest = line[:at], line[at:]
-	}
-	if len(rest) < 3 || rest[0] != ':' {
-		return "", "", "", false
-	}
-	end := 1
-	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
-		end++
-	}
-	if end == 1 || end >= len(rest) || rest[end] != ':' {
-		return "", "", "", false
-	}
-	return path, rest[1:end], rest[end+1:], true
-}
-
-func grepDisplayPath(path string) string {
-	if strings.HasPrefix(path, GrepContextLinePrefix) || strings.HasPrefix(path, "\"") ||
-		strings.ContainsAny(path, " \t\n\r") || grepSeparatorPairIndex(path, ':') >= 0 {
-		return strconv.Quote(path)
-	}
-	return path
-}
-
-// grepSeparatorPairIndex returns the index of the first sep that follows a
-// non-empty prefix and encloses a run of digits (sep digits sep), or -1.
-func grepSeparatorPairIndex(line string, sep byte) int {
-	for i := 1; i < len(line); i++ {
-		if line[i] != sep {
-			continue
-		}
-		j := i + 1
-		for j < len(line) && line[j] >= '0' && line[j] <= '9' {
-			j++
-		}
-		if j > i+1 && j < len(line) && line[j] == sep {
-			return i
-		}
-	}
-	return -1
 }
 
 func grepMatchLineLen(displayPath string, m grepLineMatch) int {
@@ -1294,7 +1214,7 @@ func grepMatchLineLen(displayPath string, m grepLineMatch) int {
 	}
 	size := len(displayPath) + 1 + digits + 1 + len(m.text)
 	if m.isContext() {
-		size += len(GrepContextLinePrefix)
+		size += len(tooloutput.GrepContextLinePrefix)
 	}
 	return size
 }
@@ -1358,7 +1278,7 @@ func scanGrepFileMatches(ctx context.Context, scanner *bufio.Scanner, path, base
 				if strings.TrimSpace(scan.displayPath) == "" {
 					scan.displayPath = path
 				}
-				scan.displayPath = grepDisplayPath(scan.displayPath)
+				scan.displayPath = tooloutput.GrepDisplayPath(scan.displayPath)
 			}
 			hit := grepLineMatch{num: lineNum, text: sanitizeGrepLine(string(line))}
 			hitLen := grepMatchLineLen(scan.displayPath, hit)
@@ -1418,7 +1338,7 @@ func scanGrepFileContextCandidates(ctx context.Context, scanner *bufio.Scanner, 
 				if strings.TrimSpace(scan.displayPath) == "" {
 					scan.displayPath = path
 				}
-				scan.displayPath = grepDisplayPath(scan.displayPath)
+				scan.displayPath = tooloutput.GrepDisplayPath(scan.displayPath)
 			}
 			var leading []grepLineMatch
 			leading, _ = ring.appendTo(leading, scan.displayPath)

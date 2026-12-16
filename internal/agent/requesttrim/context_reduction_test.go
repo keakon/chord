@@ -84,7 +84,12 @@ func TestFreshToolOutputsAreNeverSummarizedAtFirstSight(t *testing.T) {
 // still keeps the failing paths/lines and the tail.
 func TestFailedToolOutputStaysCompleteUntilErrorAge(t *testing.T) {
 	policy := DefaultPolicy()
-	content := "go build ./...\n./internal/agent/main.go:23:5: undefined: foo\n./internal/agent/main.go:24:9: undefined: bar\n" +
+	diagnostics := []string{
+		"./internal/agent/main.go:23:5: undefined: foo",
+		"./internal/agent/main.go:24:9: undefined: bar",
+		"./internal/generated sources/main.go:25:2: undefined: baz",
+	}
+	content := "go build ./...\n" + strings.Join(diagnostics, "\n") + "\n" +
 		strings.Repeat("build log filler line\n", 200)
 	ctx := Context{
 		ToolName:   tools.NameShell,
@@ -104,7 +109,7 @@ func TestFailedToolOutputStaysCompleteUntilErrorAge(t *testing.T) {
 	if !ok || rule != "error" {
 		t.Fatalf("reduction = (%q, %q, %v), want error summary", reduced, rule, ok)
 	}
-	for _, want := range []string{"undefined", "main.go:23:5", "main.go:24:9"} {
+	for _, want := range diagnostics {
 		if !strings.Contains(reduced, want) {
 			t.Fatalf("error summary lost %q: %q", want, reduced)
 		}
@@ -621,8 +626,173 @@ func TestSearchSummaryCountsOnlyMatchLines(t *testing.T) {
 	if !strings.Contains(summary, "matches=2]") {
 		t.Fatalf("summary should count only the two hits, got %q", summary)
 	}
-	if got := countSearchResultMatches("a.go\nb.go\nc.go\n"); got != 3 {
+	if _, got := summarizeSearchResultLocations(Context{ToolName: tools.NameGlob, Content: "a.go\nb.go\nc.go\n"}, searchSummaryByteBudget); got != 3 {
 		t.Fatalf("path-only listing counted %d results, want 3", got)
+	}
+
+	grepSummary := reduceSearchLikeOutputSummary(Context{
+		ToolName: tools.NameGrep,
+		Content:  "internal/a.go:1:see x:2:y\ninternal/a.go:3:see x:4:y",
+	})
+	if !strings.Contains(grepSummary, "matches=2]") || !strings.Contains(grepSummary, "internal/a.go: 1, 3") {
+		t.Fatalf("colon-number snippets were not preserved as grep hits: %q", grepSummary)
+	}
+}
+
+func TestGrepSummaryPreservesGroupedAndRawMatches(t *testing.T) {
+	path := `docs/a "quoted"\file:42:name.go`
+	quoted := strconv.Quote(path)
+	raw := strings.Join([]string{
+		`Note: pattern "a.go:91:[" was invalid regex; searched as literal text.`,
+		"| " + quoted + "-6-before.go:92:context",
+		quoted + ":7:  first hit  ",
+		"| " + quoted + "-8-after.go:93:context",
+		quoted + ":9:second hit",
+		"README:11:single hit",
+		"Makefile:13:build",
+		"Makefile:17:check",
+		"| single.go-21-other.go:94:context",
+		quoted + ":23:last hit",
+		"",
+		"(showing first 6 matches within 12 KiB; narrow paths/includes/pattern for more precise results)",
+	}, "\r\n")
+	grouped := tooloutput.GroupGrepOutputForRequest(raw)
+	for _, want := range []string{`@@ ` + quoted + "\r\n| -6-", "\r\n:7:", "\r\nREADME:11:", `@@ "Makefile"`} {
+		if !strings.Contains(grouped, want) {
+			t.Fatalf("missing %q in mixed grep fixture %q", want, grouped)
+		}
+	}
+	ctx := Context{ToolName: tools.NameGrep, Content: raw}
+	summary := reduceSearchLikeOutputSummary(ctx)
+	ctx.Content = grouped
+	if got := reduceSearchLikeOutputSummary(ctx); got != summary {
+		t.Fatalf("grouped summary = %q, raw summary = %q", got, summary)
+	}
+	for _, want := range []string{"matches=6]", path + ": 7, 9, 23", "first hit", "README: 11", "Makefile: 13, 17", "+2 other lines omitted"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("missing %q in %q", want, summary)
+		}
+	}
+}
+
+func TestGrepSummaryPreservesColonPrefixedPath(t *testing.T) {
+	raw := ":name/file.go:1:alpha\n:name/file.go:2:beta"
+	grouped := tooloutput.GroupGrepOutputForRequest(raw)
+	if grouped == raw {
+		t.Fatalf("fixture was not grouped: %q", raw)
+	}
+	rawSummary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: raw})
+	groupedSummary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: grouped})
+	if rawSummary != groupedSummary || !strings.Contains(rawSummary, "matches=2]") || !strings.Contains(rawSummary, ":name/file.go: 1, 2") {
+		t.Fatalf("raw summary = %q, grouped summary = %q", rawSummary, groupedSummary)
+	}
+}
+
+func TestGrepSummaryPreservesNumericColonPath(t *testing.T) {
+	summary := reduceSearchLikeOutputSummary(Context{
+		ToolName: tools.NameGrep,
+		Content:  ":1:5:hit\n:1:6:next",
+	})
+	for _, want := range []string{"matches=2]", "- :1: 5, 6"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("grep summary lost %q: %q", want, summary)
+		}
+	}
+
+	rawPathSummary := reduceSearchLikeOutputSummary(Context{
+		ToolName: tools.NameGrep,
+		Content:  ":1:foo.go:2:hit",
+	})
+	if !strings.Contains(rawPathSummary, "matches=1]") || !strings.Contains(rawPathSummary, "- :1:foo.go: 2") {
+		t.Fatalf("valid raw numeric-colon path was rejected: %q", rawPathSummary)
+	}
+}
+
+func TestGrepSummaryPreservesRawMatchesOutsideGroups(t *testing.T) {
+	for _, tc := range []struct{ content, count string }{
+		{"@@ \"file.go\"\n:bad:line\n:1:5:hit", "matches=1]"},
+		{"@@file.go:1:hit\n:1:5:hit", "matches=2]"},
+	} {
+		summary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: tc.content})
+		if !strings.Contains(summary, tc.count) || !strings.Contains(summary, "- :1: 5") {
+			t.Errorf("raw match lost for %q: %q", tc.content, summary)
+		}
+	}
+}
+
+func TestGrepSummaryPreservesRawMatchesAfterGroup(t *testing.T) {
+	raw := "longfile.go:1:first\nlongfile.go:2:second\nother.go:3:third\n:1:5:hit"
+	grouped := tooloutput.GroupGrepOutputForRequest(raw)
+	if grouped == raw {
+		t.Fatalf("fixture was not grouped: %q", raw)
+	}
+	rawSummary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: raw})
+	groupedSummary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: grouped})
+	if rawSummary != groupedSummary || !strings.Contains(rawSummary, "matches=4]") || !strings.Contains(rawSummary, "- :1: 5") {
+		t.Fatalf("raw summary = %q, grouped summary = %q", rawSummary, groupedSummary)
+	}
+}
+
+func TestGrepSummaryRejectsDetachedAndInvalidGroups(t *testing.T) {
+	const header = `@@ "file.go"` + "\n"
+	for _, prefix := range []string{
+		"@@ file.go\n", "@@ \"\"\n", `@@ "file\x2ego"` + "\n", " " + header, `@@ "file.go" ` + "\n",
+		header + "\n", header + " \t\n", header + "note\n", header + "@@ broken\n",
+		header + ":bad:line\n", header + "| -bad-text\n", header + "| other.go-2-context\n",
+		header + " :1:indented\n",
+	} {
+		ctx := Context{ToolName: tools.NameGrep, Content: prefix + ":4:detached"}
+		if got := reduceSearchLikeOutputSummary(ctx); !strings.Contains(got, "matches=0]") {
+			t.Fatalf("invalid or interrupted group %q produced matches: %q", prefix, got)
+		}
+	}
+	if got := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: ":4:detached"}); !strings.Contains(got, "matches=0]") {
+		t.Fatalf("headerless grouped-shaped row was counted as a raw hit: %q", got)
+	}
+	ctx := Context{ToolName: tools.NameGrep, Content: header + ":1:first\nother.go:2:raw\n:3:detached\n" + header + ":4:last"}
+	summary := reduceSearchLikeOutputSummary(ctx)
+	if !strings.Contains(summary, "matches=3]") || !strings.Contains(summary, "file.go: 1, 4") || !strings.Contains(summary, "other.go: 2") {
+		t.Fatalf("regular match did not end the group: %q", summary)
+	}
+}
+
+func TestGrepSummaryExcludesHeadersAndContextFromFallback(t *testing.T) {
+	ctx := Context{ToolName: tools.NameGrep, Content: "@@ \"file.go\"\n| -1-foo.go:9:context\n| other.go-2-context\n"}
+	for _, note := range []string{"", "Note: pattern was reinterpreted."} {
+		ctx.Content += note
+		summary := reduceSearchLikeOutputSummary(ctx)
+		if !strings.Contains(summary, "matches=0]") || strings.Contains(summary, ".go") || !strings.Contains(summary, note) {
+			t.Fatalf("unexpected zero-hit grep summary: %q", summary)
+		}
+	}
+}
+
+func TestGrepSummaryGroupedLocationBudget(t *testing.T) {
+	raw := bigSearchOutput(80, 10) + "(showing first 800 matches)\n"
+	ctx := Context{ToolName: tools.NameGrep, Content: tooloutput.GroupGrepOutputForRequest(raw)}
+	if ctx.Content == raw {
+		t.Fatal("fixture did not group")
+	}
+	lines, count := summarizeSearchResultLocations(ctx, searchSummaryByteBudget)
+	if count != 800 || len(lines) < 2 || len(strings.Join(lines, "\n")) > searchSummaryByteBudget {
+		t.Fatalf("budgeted summary = %d matches, %q", count, lines)
+	}
+	omitted := 80 - (len(lines) - 1)
+	want := fmt.Sprintf("+%d files, %d matches, 1 other lines omitted", omitted, omitted*10)
+	if !strings.Contains(lines[0], "10, 11, 12, 13, 14, 15, 16, 17 (+2 more)") || !strings.Contains(lines[len(lines)-1], want) {
+		t.Fatalf("unexpected grouped locations or omission count: %q", lines)
+	}
+}
+
+func TestSearchResultDetectionKeepsNonGrepWindow(t *testing.T) {
+	for _, content := range []string{"@@ \"file.go\"\n:1:first\n:2:next", "Makefile:1:first\nMakefile:2:next"} {
+		if LooksLikeSearchResult(Context{ToolName: tools.NameShell, Content: content}) {
+			t.Fatalf("grep-only syntax classified as a shell search: %q", content)
+		}
+	}
+	content := strings.Repeat("padding\n\n", 22) + "file.go:1:first\nfile.go:2:next"
+	if !looksLikeSearchResultContent(content) || looksLikeSearchResultContent("padding\n"+content) {
+		t.Fatal("search detection must inspect exactly the first 24 nonempty lines")
 	}
 }
 

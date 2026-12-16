@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/keakon/chord/internal/tooloutput"
 )
 
 // writeGrepContextFixture writes a 12-line file whose hits sit at lines 4 and
@@ -148,21 +150,36 @@ func grepLineNumbers(t *testing.T, out string) []int {
 	t.Helper()
 	var nums []int
 	for line := range strings.SplitSeq(out, "\n") {
-		_, isContext, ok := ParseGrepOutputLine(line)
+		_, isContext, ok := tooloutput.ParseGrepOutputLine(line)
 		if !ok {
 			continue
 		}
-		sep := ":"
+		lineNo := ""
 		if isContext {
-			sep = "-"
+			body := strings.TrimPrefix(line, tooloutput.GrepContextLinePrefix)
+			for i := 1; i < len(body); i++ {
+				if body[i] != '-' {
+					continue
+				}
+				end := i + 1
+				for end < len(body) && body[end] >= '0' && body[end] <= '9' {
+					end++
+				}
+				if end > i+1 && end < len(body) && body[end] == '-' {
+					lineNo = body[i+1 : end]
+					break
+				}
+			}
+		} else {
+			_, lineNo, _, ok = tooloutput.ParseGrepMatchLine(line)
+			if !ok {
+				continue
+			}
 		}
-		body := strings.TrimPrefix(line, GrepContextLinePrefix)
-		at := grepSeparatorPairIndex(body, sep[0])
-		if at < 0 {
+		if lineNo == "" {
 			continue
 		}
-		number, _, _ := strings.Cut(body[at+1:], sep)
-		n, err := strconv.Atoi(number)
+		n, err := strconv.Atoi(lineNo)
 		if err != nil {
 			t.Fatalf("line %q: %v", line, err)
 		}
@@ -401,7 +418,7 @@ func grepExecIn(t *testing.T, dir string, args map[string]any) string {
 func grepHits(out string) []string {
 	var hits []string
 	for line := range strings.SplitSeq(out, "\n") {
-		if _, _, _, ok := ParseGrepMatchLine(line); ok {
+		if _, _, _, ok := tooloutput.ParseGrepMatchLine(line); ok {
 			hits = append(hits, line)
 		}
 	}
@@ -508,7 +525,7 @@ func TestGrepContextExhaustionDoesNotHideLaterHits(t *testing.T) {
 	}
 	var lastContextLine, laterBareHit int
 	for line := range strings.SplitSeq(withContext, "\n") {
-		_, isContext, ok := ParseGrepOutputLine(line)
+		_, isContext, ok := tooloutput.ParseGrepOutputLine(line)
 		if !ok {
 			continue
 		}
@@ -599,7 +616,7 @@ func TestGrepContextBudgetAcrossRootsKeepsLaterBareHits(t *testing.T) {
 		t.Fatalf("later root bare hit missing: %q", gotHits)
 	}
 	for line := range strings.SplitSeq(withContext, "\n") {
-		if !strings.HasPrefix(line, GrepContextLinePrefix+"root-b/b.txt-") {
+		if !strings.HasPrefix(line, tooloutput.GrepContextLinePrefix+"root-b/b.txt-") {
 			continue
 		}
 		lineNum := grepLineNumbers(t, line)[0]
@@ -870,30 +887,6 @@ func TestGrepContextMultipleFilesKeepSharedBudget(t *testing.T) {
 	}
 }
 
-func TestParseGrepOutputLine(t *testing.T) {
-	for _, tc := range []struct {
-		line      string
-		path      string
-		isContext bool
-		ok        bool
-	}{
-		{line: "a.go:12:func main() {", path: "a.go", ok: true},
-		{line: "| a.go-11-// comment: see 3:4:5", isContext: true, ok: true},
-		{line: "notes/2026-09-29-plan.md:3:first item", path: "notes/2026-09-29-plan.md", ok: true},
-		{line: "| notes/2026-09-29-plan.md-4-second item", isContext: true, ok: true},
-		{line: "| a.go-5-\tx := m[a:1:2]", isContext: true, ok: true},
-		{line: `C:\src\a.go:7:x`, path: `C:\src\a.go`, ok: true},
-		{line: "(showing first 120 matches within 12 KiB; narrow paths/includes/pattern for more precise results)"},
-		{line: "Note: context_lines 50 exceeds the maximum of 20; using 20."},
-		{line: "No matches found."},
-	} {
-		path, isContext, ok := ParseGrepOutputLine(tc.line)
-		if path != tc.path || isContext != tc.isContext || ok != tc.ok {
-			t.Fatalf("ParseGrepOutputLine(%q) = (%q, %v, %v), want (%q, %v, %v)", tc.line, path, isContext, ok, tc.path, tc.isContext, tc.ok)
-		}
-	}
-}
-
 func TestGrepAmbiguousPathsAndExcerptContents(t *testing.T) {
 	for _, name := range []string{"my-2026-09-note.md", "my file.md", "part:12:name.txt", "| sample.txt", "\"sample.txt"} {
 		t.Run(name, func(t *testing.T) {
@@ -904,13 +897,13 @@ func TestGrepAmbiguousPathsAndExcerptContents(t *testing.T) {
 			out := grepExecIn(t, dir, map[string]any{"pattern": "needle", "context_lines": 1})
 			hits, excerpts := 0, 0
 			for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-				path, context, ok := ParseGrepOutputLine(line)
+				path, context, ok := tooloutput.ParseGrepOutputLine(line)
 				if !ok {
 					continue
 				}
 				if context {
 					excerpts++
-					if _, _, _, match := ParseGrepMatchLine(line); match {
+					if _, _, _, match := tooloutput.ParseGrepMatchLine(line); match {
 						t.Fatalf("excerpt parsed as hit: %q", line)
 					}
 				} else {

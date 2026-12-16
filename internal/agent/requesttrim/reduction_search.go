@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/keakon/chord/internal/tooloutput"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -43,7 +44,7 @@ func looksLikeSearchResultContent(content string) bool {
 
 func parseSearchResultLine(line string) (path, lineNo, snippet string, ok bool) {
 	trimmed := strings.TrimSpace(line)
-	path, lineNo, snippet, ok = tools.ParseGrepMatchLine(trimmed)
+	path, lineNo, snippet, ok = tooloutput.ParseGrepMatchLine(trimmed)
 	if !ok || !strings.HasPrefix(trimmed, "\"") && !looksLikeSearchResultPath(path) {
 		return "", "", "", false
 	}
@@ -78,36 +79,24 @@ func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
 }
 
+func isCanonicalRawGrepPath(line, path string) bool {
+	if strings.HasPrefix(line, `"`) {
+		return strings.HasPrefix(line, tooloutput.GrepDisplayPath(path)+":")
+	}
+	return path != "" && !strings.ContainsAny(path, " \t\n\r")
+}
+
 func reduceSearchLikeOutputSummary(ctx Context) string {
 	toolName := ToolNameOrUnknown(ctx.ToolName)
-	snippetLines := summarizeSearchResultLocations(ctx.Content, searchSummaryByteBudget)
-	if len(snippetLines) == 0 {
+	snippetLines, matches := summarizeSearchResultLocations(ctx, searchSummaryByteBudget)
+	if len(snippetLines) == 0 && ctx.ToolName != tools.NameGrep {
 		snippetLines = summarizeSearchResultLines(ctx.Content, 6)
 	}
 	if len(snippetLines) == 0 {
 		snippetLines = []string{"- (no preserved matches)"}
 	}
 	scope := reduceSearchScope(ctx)
-	return fmt.Sprintf("[Older %s results summarized for this request to save context; %s; matches=%d]\n%s", toolName, scope, countSearchResultMatches(ctx.Content), strings.Join(snippetLines, "\n"))
-}
-
-// countSearchResultMatches counts the path:line:text entries of a search
-// output, so notes, footers and the path-line-text surrounding lines of a
-// context_lines search are not reported as matches. Outputs without such
-// entries (glob, rg -l) list one result per line and fall back to counting
-// non-empty lines.
-func countSearchResultMatches(content string) int {
-	matches := 0
-	forEachLine(content, func(line string) bool {
-		if _, _, _, ok := parseSearchResultLine(line); ok {
-			matches++
-		}
-		return true
-	})
-	if matches == 0 {
-		return countMeaningfulLines(content)
-	}
-	return matches
+	return fmt.Sprintf("[Older %s results summarized for this request to save context; %s; matches=%d]\n%s", toolName, scope, matches, strings.Join(snippetLines, "\n"))
 }
 
 const (
@@ -131,30 +120,18 @@ type searchLocationGroup struct {
 // summarizeSearchResultLocations renders search output as a location-first
 // listing: every matched path with its line numbers (capped per file), the
 // first few groups keeping one snippet as a content reminder, all within
-// byteBudget. Outputs without path:line matches (glob, rg -l) become a plain
-// budget-bounded line list. Returns nil when nothing was parseable.
-func summarizeSearchResultLocations(content string, byteBudget int) []string {
+// byteBudget. Only non-grep listings (glob, rg -l) count plain lines as
+// results when no locations were found. Counts include omitted matches.
+func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int) {
 	if byteBudget <= 0 {
-		return nil
+		return nil, 0
 	}
 	groups := make([]searchLocationGroup, 0)
 	groupByPath := make(map[string]int)
 	var plain []string
 	plainTotal := 0
 	totalMatches := 0
-	forEachLine(content, func(line string) bool {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			return true
-		}
-		path, lineNo, snippet, ok := parseSearchResultLine(trimmed)
-		if !ok {
-			plainTotal++
-			if len(plain) < 64 {
-				plain = append(plain, TextSnippet(trimmed, SummaryLineSnippetChars))
-			}
-			return true
-		}
+	addMatch := func(path, lineNo, snippet string) {
 		totalMatches++
 		idx, seen := groupByPath[path]
 		if !seen {
@@ -173,11 +150,53 @@ func summarizeSearchResultLocations(content string, byteBudget int) []string {
 		if len(g.lines) < searchSummaryMaxLinesPerFile && (len(g.lines) == 0 || g.lines[len(g.lines)-1] != lineNo) {
 			g.lines = append(g.lines, lineNo)
 		}
+	}
+	var groupPath string
+	forEachLine(ctx.Content, func(line string) bool {
+		if ctx.ToolName == tools.NameGrep {
+			if path, ok := tooloutput.ParseGrepGroupedPathHeader(line); ok {
+				groupPath = path
+				return true
+			}
+			if groupPath != "" {
+				if lineNo, snippet, context, ok := tooloutput.ParseGrepGroupedLine(groupPath, line); ok {
+					if !context {
+						addMatch(groupPath, lineNo, strings.TrimSpace(snippet))
+					}
+					return true
+				}
+				// Even a blank line ends the run. Reconsider this line on its own.
+				groupPath = ""
+			}
+			if strings.HasPrefix(line, tooloutput.GrepContextLinePrefix) {
+				return true
+			}
+			// Built-in grep quotes paths with spaces and can return bare names
+			// such as Makefile. A pathless grouped match has no file path to
+			// recover, so do not reparse its snippet as one.
+			path, lineNo, snippet, ok := tooloutput.ParseGrepMatchLine(line)
+			if ok && isCanonicalRawGrepPath(line, path) {
+				addMatch(path, lineNo, strings.TrimSpace(snippet))
+				return true
+			}
+		} else if path, lineNo, snippet, ok := parseSearchResultLine(line); ok {
+			addMatch(path, lineNo, snippet)
+			return true
+		}
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			plainTotal++
+			if len(plain) < 64 {
+				plain = append(plain, TextSnippet(trimmed, SummaryLineSnippetChars))
+			}
+		}
 		return true
 	})
 	if len(groups) == 0 {
 		if len(plain) == 0 {
-			return nil
+			return nil, 0
+		}
+		if ctx.ToolName != tools.NameGrep {
+			totalMatches = plainTotal
 		}
 		out := make([]string, 0, len(plain))
 		used := 0
@@ -202,7 +221,7 @@ func summarizeSearchResultLocations(content string, byteBudget int) []string {
 			out = out[:len(out)-1]
 			used -= len(last) + 1
 		}
-		return out
+		return out, totalMatches
 	}
 	out := make([]string, 0, min(len(groups), 32))
 	used := 0
@@ -234,7 +253,7 @@ func summarizeSearchResultLocations(content string, byteBudget int) []string {
 	for {
 		omittedFiles := len(groups) - len(out)
 		if omittedFiles == 0 && plainTotal == 0 {
-			return out
+			return out, totalMatches
 		}
 		var marker string
 		if omittedFiles > 0 {
@@ -244,10 +263,10 @@ func summarizeSearchResultLocations(content string, byteBudget int) []string {
 		}
 		if used+len(marker)+1 <= byteBudget {
 			out = append(out, marker)
-			return out
+			return out, totalMatches
 		}
 		if len(out) == 0 {
-			return out
+			return out, totalMatches
 		}
 		last := out[len(out)-1]
 		out = out[:len(out)-1]

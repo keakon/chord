@@ -114,7 +114,7 @@ func TestClassifyStaleWebFetchJSONKeepsReadLikeSummary(t *testing.T) {
 
 func TestSummarizeSearchResultLocationsKeepsAllPathsWithinBudget(t *testing.T) {
 	content := bigSearchOutput(12, 2)
-	lines := summarizeSearchResultLocations(content, searchSummaryByteBudget)
+	lines, _ := summarizeSearchResultLocations(Context{Content: content}, searchSummaryByteBudget)
 	if len(lines) != 12 {
 		t.Fatalf("expected one line per file, got %d: %v", len(lines), lines)
 	}
@@ -131,7 +131,7 @@ func TestSummarizeSearchResultLocationsKeepsAllPathsWithinBudget(t *testing.T) {
 		t.Fatalf("no omission tail expected for 12 files: %q", lines[len(lines)-1])
 	}
 
-	huge := summarizeSearchResultLocations(bigSearchOutput(300, 1), searchSummaryByteBudget)
+	huge, _ := summarizeSearchResultLocations(Context{Content: bigSearchOutput(300, 1)}, searchSummaryByteBudget)
 	last := huge[len(huge)-1]
 	if !strings.Contains(last, "matches omitted") {
 		t.Fatalf("expected omission tail for 300 files: %q", last)
@@ -147,7 +147,7 @@ func TestSummarizeSearchResultLocationsKeepsAllPathsWithinBudget(t *testing.T) {
 func TestSummarizeSearchResultLocationsCountsPlainLinesInTail(t *testing.T) {
 	// A mixed output: path:line matches plus a tool-level truncation note.
 	content := bigSearchOutput(4, 2) + "(showing first 8 matches within 64 KiB; narrow the pattern for more)\n"
-	lines := summarizeSearchResultLocations(content, searchSummaryByteBudget)
+	lines, _ := summarizeSearchResultLocations(Context{Content: content}, searchSummaryByteBudget)
 	if len(lines) == 0 {
 		t.Fatal("expected a rendered summary")
 	}
@@ -157,7 +157,7 @@ func TestSummarizeSearchResultLocationsCountsPlainLinesInTail(t *testing.T) {
 	}
 
 	// When groups themselves overflow the budget, the note joins the file tail.
-	huge := summarizeSearchResultLocations(bigSearchOutput(300, 1)+"note: pattern was reinterpreted\n", searchSummaryByteBudget)
+	huge, _ := summarizeSearchResultLocations(Context{Content: bigSearchOutput(300, 1) + "note: pattern was reinterpreted\n"}, searchSummaryByteBudget)
 	tail := huge[len(huge)-1]
 	if !strings.Contains(tail, "matches, 1 other lines omitted") {
 		t.Fatalf("overflow tail must carry the other-lines count: %q", tail)
@@ -167,13 +167,13 @@ func TestSummarizeSearchResultLocationsCountsPlainLinesInTail(t *testing.T) {
 func TestSummarizeSearchResultLocationsMakesRoomForPlainLineTail(t *testing.T) {
 	path := strings.Repeat("segment/", 8) + "file.go"
 	match := fmt.Sprintf("%s:42: %s\n", path, strings.Repeat("x", 100))
-	group := summarizeSearchResultLocations(match, searchSummaryByteBudget)
+	group, _ := summarizeSearchResultLocations(Context{Content: match}, searchSummaryByteBudget)
 	if len(group) != 1 {
 		t.Fatalf("expected one rendered group, got %v", group)
 	}
 	budget := len(group[0]) + 1
 
-	lines := summarizeSearchResultLocations(match+"tool-level truncation note\n", budget)
+	lines, _ := summarizeSearchResultLocations(Context{Content: match + "tool-level truncation note\n"}, budget)
 	if len(lines) != 1 || !strings.Contains(lines[0], "1 files, 1 matches, 1 other lines omitted") {
 		t.Fatalf("the summary must trade a group for a complete omission marker: %v", lines)
 	}
@@ -187,7 +187,7 @@ func TestSummarizeSearchResultLocationsListsPlainPaths(t *testing.T) {
 	for i := range 40 {
 		fmt.Fprintf(&sb, "internal/tools/generated_%d.go\n", i)
 	}
-	lines := summarizeSearchResultLocations(sb.String(), 400)
+	lines, _ := summarizeSearchResultLocations(Context{Content: sb.String()}, 400)
 	if len(lines) == 0 {
 		t.Fatal("expected plain path listing")
 	}

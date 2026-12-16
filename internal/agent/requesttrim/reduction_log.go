@@ -2,6 +2,7 @@ package requesttrim
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/keakon/chord/internal/tools"
@@ -212,8 +213,18 @@ func summarizeImportantLines(content string, limit int) []string {
 	return summarizeLinesMatching(content, limit, isImportantSummaryLine)
 }
 
+var compilerDiagnosticRe = regexp.MustCompile(`^((?:[A-Za-z]:)?[^:]+):\d+:\d+:`)
+
+func looksLikeCompilerDiagnosticPath(path string) bool {
+	return path != "" && strings.ContainsAny(path, `/\.`)
+}
+
 func isImportantSummaryLine(line string) bool {
 	if containsAnyMarker(strings.ToLower(strings.TrimSpace(line)), importantLineMarkers) {
+		return true
+	}
+	// A compiler's adjacent line and column fields are ambiguous as a grep match.
+	if match := compilerDiagnosticRe.FindStringSubmatch(line); match != nil && looksLikeCompilerDiagnosticPath(match[1]) {
 		return true
 	}
 	_, _, _, ok := parseSearchResultLine(line)

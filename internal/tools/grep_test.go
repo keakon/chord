@@ -685,7 +685,7 @@ func TestGrepWalkRootReturnsCancellationDuringScan(t *testing.T) {
 		cancel()
 		return scanGrepFile(ctx, path, baseDir, re, capMatches, capBytes, 2)
 	}
-	_, err := grepWalkRootWithScanner(ctx, dir, regexp.MustCompile("needle"), nil, dir, maxGrepMatches, maxGrepOutputBytes, "", scanFile)
+	_, err := grepWalkRootWithScannerMode(ctx, dir, regexp.MustCompile("needle"), nil, dir, maxGrepMatches, maxGrepOutputBytes, "", scanFile, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}

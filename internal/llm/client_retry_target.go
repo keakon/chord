@@ -203,7 +203,8 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	if keyCount == 0 {
 		keyCount = 1
 	}
-	targetMessages := message.ProjectToolDiscoveryHistory(messages)
+	providerProjectionMessages := projectGrepResultsForProvider(message.ProjectToolDiscoveryHistory(messages))
+	targetMessages := providerProjectionMessages
 	poolTarget := FallbackModel{
 		ProviderConfig: t.provider,
 		ProviderImpl:   t.impl,
@@ -214,7 +215,7 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	}
 	replayTurnMark := lastUserMessageIndex(messages)
 	replayLevel := c.replayCompatLevelFor(t.provider.Name(), t.modelID, t.variant, replayTurnMark)
-	replayLevel = max(replayLevel, minimumReplayLevelForTarget(messages, poolTarget))
+	replayLevel = max(replayLevel, minimumReplayLevelForTarget(providerProjectionMessages, poolTarget))
 	if t.tuning.ReplayCompat != nil && *t.tuning.ReplayCompat > replayLevel {
 		replayLevel = min(*t.tuning.ReplayCompat, modelcompat.ReplayCompatStrict)
 	}
@@ -681,7 +682,7 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			continue
 		}
 		if replayLevel < modelcompat.ReplayCompatStrict && (explicitReplayRejection || ambiguousReplayRecovery) {
-			nextLevel, nextMessages, nextReport, ok := nextDistinctReplayRequest(messages, targetMessages, poolTarget, t.tuning, replayLevel, inlineMCPDeclarations, mcpDeclarations)
+			nextLevel, nextMessages, nextReport, ok := nextDistinctReplayRequest(providerProjectionMessages, targetMessages, poolTarget, t.tuning, replayLevel, inlineMCPDeclarations, mcpDeclarations)
 			if ok {
 				replayLevel = nextLevel
 				replayState.level = replayLevel

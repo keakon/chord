@@ -1339,7 +1339,7 @@ func parseGrepResultMeta(result string) grepResultMeta {
 			meta.HasDetails = true
 			// Only path:line:text entries are matches; context_lines output
 			// also carries path-line-text surrounding lines.
-			path, isContext, ok := tools.ParseGrepOutputLine(line)
+			path, isContext, ok := tooloutput.ParseGrepOutputLine(line)
 			if !ok || isContext {
 				continue
 			}

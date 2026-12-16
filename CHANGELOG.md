@@ -54,6 +54,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- When the built-in `grep` succeeds, model requests can now list the path once for consecutive results from the same file. Grouping preserves line numbers and text.
 - The `AGENTS` sidebar now lists sibling tasks in the same status group from oldest to newest. `Shift+Tab` follows the same order.
 - Viewing a parked or completed SubAgent task no longer repeatedly reparses its transcript and the session's tool-activity log on every redraw, so long sessions stay responsive with lower CPU and disk read overhead.
 - `job_output` now shows shorter timeout and polling notices. You can see the job status and what to do next without scrolling through the wait options.

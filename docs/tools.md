@@ -38,6 +38,8 @@ Only one of `edit` / `apply_patch` is exposed to the model at a time, chosen by 
 | `grep` | Regex/literal content search with output caps; supports multi-root `paths`, `includes` glob filters, and optional `context_lines` (0-20, default 0; larger values are clamped with a note) to also return the lines surrounding each match. Surrounding lines are printed as `\| path-line-text` while matches keep `path:line:text`; paths with whitespace or ambiguous separators are quoted and escaped; nearby matches share one merged window, and surrounding lines longer than 256 bytes are shortened with `...`. Context lines count against the output budget but not against the match cap; once the budget has no room for more of them, earlier windows stay whole, the window in flight when the budget runs out may end early, later matches are listed without context, and a footer notes the omission. |
 | `glob` | Path matching by glob pattern(s), with output caps. |
 
+A successful built-in `grep` result can be grouped for the main agent or a Chord SubAgent only when its tool-call ID is unique. Consecutive result lines from the same file are grouped only when at least one is a match and grouping is unambiguous and saves bytes. Each group lists the path once in a `@@ "path"` header. Matches use `:line:text` and context lines use `| -line-text`. Single lines and other ungrouped results keep the full path on each line. Grouping preserves line numbers and text. Tool cards and saved raw results remain unchanged.
+
 ## Execution
 
 | Tool | What it does |
