@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/keakon/chord/internal/jsonx"
 )
@@ -22,11 +23,16 @@ const (
 	QuestionStatusAccepted        = "accepted"
 	QuestionStatusResolved        = "resolved"
 	QuestionStatusWaitInterrupted = "wait_interrupted"
+	QuestionStatusWaitTimedOut    = "wait_timed_out"
+	QuestionWaitTimeout           = 5 * time.Minute
 	MaxQuestionBatch              = 4
 	MaxPendingQuestions           = 32
 	MaxQuestionTextBytes          = 8192
 	MaxQuestionOptions            = 16
 )
+
+// QuestionWaitTimeoutGuidance is shared by the tool description and pending-question prompt.
+const QuestionWaitTimeoutGuidance = "After wait_timed_out, no answer arrived during that wait; the user may be away, but you do not know. Do not repeat wait_for automatically. Wait again only if the user asks or a concrete reason makes another bounded wait useful. Otherwise continue independent work; if blocked, leave the question open and report that user input is still needed. Silence or a wait timeout is not an answer, consent, or authorization. Do not decide a user_required question from silence. If the user's request already explicitly authorizes this decision, stay within that scope instead of asking or waiting."
 
 type QuestionItem struct {
 	Question        string           `json:"question"`
@@ -83,13 +89,16 @@ func (QuestionTool) Name() string         { return NameQuestion }
 func (QuestionTool) IsReadOnly() bool     { return true }
 func (t *QuestionTool) IsAvailable() bool { return t.questionFn != nil }
 func (t *QuestionTool) Description() string {
-	s := "Ask for user decisions in the user's language. Users can select options or enter text. user_required (default) never times out; default_allowed requires an explicit single-choice default; optional may close unanswered. A system default or missing answer is not user consent or authorization."
+	s := fmt.Sprintf("Ask for user decisions in the user's language. Users can select options or enter text. user_required (default) questions never expire; each blocking wait lasts up to %s and may return wait_timed_out with pending_ids. A wait timeout ends only the wait; it does not answer or close the question. ", QuestionWaitTimeout)
+	s += QuestionWaitTimeoutGuidance + " default_allowed requires an explicit single-choice default; optional may close unanswered. A system default or missing answer is not user consent or authorization."
 	if !t.synchronous {
 		// The wait contract has to be spelled out here: nothing else tells the
-		// model what a wait returns. A later wait reports only the outcome,
-		// because the chosen values were delivered when each decision was made,
-		// and a wait ends early when another decision in the task arrives.
-		s += " Supply questions to create and wait, set wait=false to create and continue independent work, or supply wait_for IDs to block until those decisions arrive. wait_for is an argument of this tool, never a field of a question object; questions and wait_for are exclusive; wait applies only to creation. A wait for questions this call did not ask reports only their outcome, because the chosen values were delivered when each decision was made; a wait also returns early with pending_ids when another decision in the task arrives. Never poll or recreate pending questions."
+		// model what a wait returns. A later wait reports only outcomes already
+		// delivered on earlier requests, and can stop early when another
+		// decision in the task arrives.
+		s += " Supply questions to create and wait, set wait=false to create and continue independent work, or supply wait_for IDs to block for those decisions. During the wait, mailbox notifications are queued for the next request. wait_for is an argument of this tool, never a field of a question object; questions and wait_for are exclusive; wait applies only to creation. A wait for questions this call did not ask reports only their outcome, because the chosen values were delivered when each decision was made; a wait also returns early with pending_ids when another decision in the task arrives. Never poll or recreate pending questions."
+	} else {
+		s += " wait_for may reference only existing questions owned by this task; do not recreate pending questions."
 	}
 	return s
 }
@@ -122,11 +131,12 @@ func questionItemSchema(allowWaitFor bool) map[string]any {
 
 func (t *QuestionTool) Parameters() map[string]any {
 	properties := map[string]any{
-		"questions": map[string]any{"type": "array", "minItems": 1, "maxItems": MaxQuestionBatch, "coerceFromObject": true, "items": questionItemSchema(!t.synchronous)},
+		"questions": map[string]any{"type": "array", "minItems": 1, "maxItems": MaxQuestionBatch, "coerceFromObject": true, "items": questionItemSchema(true)},
 	}
 	schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 	if t.synchronous {
-		schema["required"] = []string{"questions"}
+		schema["anyOf"] = []map[string]any{{"required": []string{"questions"}}, {"required": []string{"wait_for"}}}
+		properties["wait_for"] = map[string]any{"type": "array", "minItems": 1, "maxItems": MaxPendingQuestions, "items": map[string]any{"type": "string"}, "description": "Existing question IDs owned by the current task"}
 	} else {
 		properties["wait"] = map[string]any{"type": "boolean", "description": "Creation only; default true"}
 		properties["wait_for"] = map[string]any{"type": "array", "minItems": 1, "maxItems": MaxPendingQuestions, "items": map[string]any{"type": "string"}, "description": "Existing question IDs owned by the current task"}
@@ -172,7 +182,7 @@ func (t *QuestionTool) Execute(ctx context.Context, raw json.RawMessage) (string
 	if err != nil {
 		return "", err
 	}
-	if t.synchronous && (len(args.WaitFor) > 0 || !args.Waits()) {
+	if t.synchronous && (len(args.WaitFor) == 0 && !args.Waits()) {
 		return "", fmt.Errorf("asynchronous questions are available only to the main agent")
 	}
 	if t.questionFn == nil {

@@ -89,7 +89,7 @@ With [native search in the main request](./configuration.md#native-search-in-the
 | Tool | What it does |
 | --- | --- |
 | `todo_write` | Maintain the visible TODO list for the current task. |
-| `question` | Ask the user a structured question and wait for the answer. `ask` is normalized to `allow` for this tool. |
+| `question` | Ask the user a structured question and wait for the answer. Each blocking model wait lasts up to five minutes and may return `wait_timed_out` with the still-pending question IDs; the question itself stays open, and the model can reassess or wait again with those IDs. External permission prompts and workflow inputs keep waiting for their required answers. `ask` is normalized to `allow` for this tool. |
 | `skill` | Load a discovered skill's content on demand. |
 | `save_artifact` | Save or update a session artifact (report, task graph, log) or store an immutable machine-readable result, under the session's artifacts directory. |
 | `read_artifact` | Read a session artifact by session-relative path. |

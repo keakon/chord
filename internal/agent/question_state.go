@@ -31,6 +31,7 @@ const (
 	questionOpCreate            = "create"
 	questionOpWait              = "wait"
 	questionOpUnwait            = "unwait"
+	questionOpWaitTimeout       = "wait_timeout"
 	questionOpExpire            = "expire"
 	questionOpSnapshot          = "snapshot"
 	questionOpPause             = "pause"
@@ -131,6 +132,8 @@ type questionCommand struct {
 	operation                QuestionOperation
 	args                     tools.QuestionArgs
 	owner, task, scope, call string
+	original                 bool
+	modelWait                bool
 	turn                     uint64
 	received                 time.Time
 	reply                    chan QuestionReceipt
@@ -141,9 +144,9 @@ type questionCommand struct {
 }
 
 type questionWait struct {
-	command  *questionCommand
-	ids      []string
-	original bool
+	command *questionCommand
+	ids     []string
+	timer   *time.Timer
 }
 type questionCommit struct {
 	command *questionCommand
@@ -188,39 +191,44 @@ func (a *MainAgent) initQuestions() {
 
 // ExecuteQuestion runs on a tool worker; the event loop owns all question state.
 func (a *MainAgent) ExecuteQuestion(ctx context.Context, args tools.QuestionArgs) (tools.QuestionResult, error) {
+	return a.executeQuestion(ctx, args, true)
+}
+
+// Workflow inputs and external permission callbacks have no model to reassess a partial result.
+func (a *MainAgent) executeQuestion(ctx context.Context, args tools.QuestionArgs, modelWait bool) (tools.QuestionResult, error) {
 	a.toolWg.Add(1)
 	defer a.toolWg.Done()
 	owner := a.agentIDForInteraction(ctx)
-	if owner != identity.MainAgentID && (len(args.WaitFor) > 0 || !args.Waits()) {
+	if owner != identity.MainAgentID && !args.Waits() {
 		return tools.QuestionResult{}, fmt.Errorf("asynchronous questions require the main agent")
 	}
-	c := &questionCommand{operation: QuestionOperation{Operation: questionOpCreate, OperationID: makeRequestID()}, args: args, owner: owner, task: tools.TaskIDFromContext(ctx), call: tools.ToolCallIDFromContext(ctx), turn: a.turnIDForInteraction(ctx), ctx: ctx, reply: make(chan QuestionReceipt, 1)}
-	if c.task == "" {
-		c.task = identity.MainAgentID
+	task := tools.TaskIDFromContext(ctx)
+	if task == "" {
+		if owner != identity.MainAgentID {
+			return tools.QuestionResult{}, fmt.Errorf("worker question requires a task ID")
+		}
+		task = identity.MainAgentID
 	}
-	if len(args.WaitFor) > 0 {
-		c.operation.Operation = questionOpWait
-		c.operation.OperationID = makeRequestID()
+	call, turn := tools.ToolCallIDFromContext(ctx), a.turnIDForInteraction(ctx)
+	original := len(args.WaitFor) == 0
+	if original {
+		create := &questionCommand{operation: QuestionOperation{Operation: questionOpCreate, OperationID: makeRequestID()}, args: args, owner: owner, task: task, call: call, turn: turn, ctx: ctx, reply: make(chan QuestionReceipt, 1)}
+		receipt, err := a.requestQuestion(ctx, create)
+		if err != nil {
+			return tools.QuestionResult{}, err
+		}
+		if receipt.Error != "" {
+			return receipt.Result, fmt.Errorf("%s", receipt.Error)
+		}
+		if !args.Waits() {
+			return receipt.Result, nil
+		}
+		args = tools.QuestionArgs{WaitFor: receipt.Result.QuestionIDs}
 	}
-	waitTarget := a.walltime.captureAt(owner, a.agentNameForInteraction(owner), c.turn)
+	c := &questionCommand{operation: QuestionOperation{Operation: questionOpWait, OperationID: makeRequestID()}, args: args, owner: owner, task: task, call: call, turn: turn, original: original, modelWait: modelWait, ctx: ctx, reply: make(chan QuestionReceipt, 1)}
+	waitTarget := a.walltime.captureAt(owner, a.agentNameForInteraction(owner), turn)
 	waitStarted := time.Now()
 	receipt, err := a.requestQuestion(ctx, c)
-	if len(args.WaitFor) > 0 {
-		a.interaction.settleWait(waitTarget, waitStarted)
-	}
-	if err != nil {
-		return tools.QuestionResult{}, err
-	}
-	if receipt.Error != "" {
-		return receipt.Result, fmt.Errorf("%s", receipt.Error)
-	}
-	if len(args.WaitFor) > 0 || !args.Waits() {
-		return receipt.Result, nil
-	}
-	c = &questionCommand{operation: QuestionOperation{Operation: questionOpWait, OperationID: makeRequestID()}, args: tools.QuestionArgs{WaitFor: receipt.Result.QuestionIDs}, owner: owner, task: c.task, call: c.call, turn: c.turn, ctx: ctx, reply: make(chan QuestionReceipt, 1)}
-	waitTarget = a.walltime.captureAt(owner, a.agentNameForInteraction(owner), c.turn)
-	waitStarted = time.Now()
-	receipt, err = a.requestQuestion(ctx, c)
 	a.interaction.settleWait(waitTarget, waitStarted)
 	if err != nil {
 		return tools.QuestionResult{}, err
@@ -236,7 +244,8 @@ func (a *MainAgent) requestQuestion(ctx context.Context, c *questionCommand) (Qu
 		resumeProgress := pauseProgressNarration(ctx)
 		defer resumeProgress()
 	}
-	if !a.sendEventUntil(Event{Type: EventQuestionCommand, Payload: c}, ctx.Done()) {
+	evt := Event{Type: EventQuestionCommand, Payload: c}
+	if !a.sendEventUntil(evt, ctx.Done()) {
 		if err := ctx.Err(); err != nil {
 			return QuestionReceipt{}, err
 		}
@@ -352,10 +361,20 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 		questionReply(c, a.questionSnapshotPage(c.snapshotQuery))
 		return
 	}
-	if c.operation.Operation == questionOpUnwait {
-		delete(r.waits, c.operation.OperationID)
+	if c.operation.Operation == questionOpUnwait || c.operation.Operation == questionOpWaitTimeout {
+		// Only published facts count. An answer still being persisted can arrive
+		// after this wait has returned, even when the operation queue is full.
+		wait := r.removeWait(c.operation.OperationID)
+		if wait == nil {
+			return
+		}
 		a.questionWaiting.Store(len(r.waits) > 0 || r.waiting)
 		a.publishQuestionWaits()
+		if c.operation.Operation == questionOpWaitTimeout {
+			result, _ := a.questionWaitResult(wait)
+			result.Status = tools.QuestionStatusWaitTimedOut
+			questionReply(wait.command, QuestionReceipt{Accepted: true, Result: result})
+		}
 		return
 	}
 	if a.pause.finalSnapshot != nil {
@@ -999,15 +1018,20 @@ func (a *MainAgent) installQuestionWait(c *questionCommand) {
 			questionReply(c, QuestionReceipt{Error: "wait_for refers to an unknown question or another task"})
 			return
 		}
-		if q.CallID == c.call && !q.Async {
-			wait.original = true
-		}
 	}
 	if result, ready := a.questionWaitResult(wait); ready {
 		questionReply(c, QuestionReceipt{Accepted: true, Result: result})
 		return
 	}
-	a.questions.waits[c.operation.OperationID] = wait
+	id := c.operation.OperationID
+	a.questions.waits[id] = wait
+	if c.modelWait {
+		wait.timer = time.AfterFunc(tools.QuestionWaitTimeout, func() {
+			a.queueLoopEvent(Event{Type: EventQuestionCommand, Payload: &questionCommand{
+				operation: QuestionOperation{Operation: questionOpWaitTimeout, OperationID: id},
+			}})
+		})
+	}
 	a.questionWaiting.Store(true)
 	a.publishQuestionWaits()
 	a.emitActivity(c.owner, ActivityWaitingInput, "Waiting for an answer")
@@ -1067,7 +1091,7 @@ func (a *MainAgent) questionWaitResult(wait *questionWait) (tools.QuestionResult
 			continue
 		}
 		answer := q.answer()
-		if !wait.original {
+		if !wait.command.original && (q.Async || !a.questions.unconsumed[q.ResultID]) {
 			answer.Selected = nil
 			answer.SelectedIDs = nil
 		}
@@ -1097,7 +1121,7 @@ func (a *MainAgent) wakeQuestionWaits(fact QuestionFact) {
 			ready = true
 		}
 		if ready {
-			delete(a.questions.waits, id)
+			a.questions.removeWait(id)
 			questionReply(wait.command, QuestionReceipt{Accepted: true, Result: result})
 		}
 	}
@@ -1156,7 +1180,8 @@ func (a *MainAgent) restoreQuestions(msgs []message.Message) {
 	for _, timer := range a.questions.retryTimers {
 		timer.Stop()
 	}
-	for _, w := range a.questions.waits {
+	for id, w := range a.questions.waits {
+		a.questions.removeWait(id)
 		questionReply(w.command, QuestionReceipt{Error: "question wait stopped by session switch"})
 	}
 	a.questionWaiting.Store(false)

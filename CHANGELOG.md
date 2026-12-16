@@ -93,6 +93,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Blocking model waits for structured questions now time out after five minutes with the still-pending IDs, allowing the model to resume and process queued SubAgent notifications. The user-facing question and any required decision remain open; external permission prompts and workflow inputs still wait for their answers.
 - When you send a message from a focused built-in SubAgent's view, Chord now preserves your text without adding `[follow_up]` or `[reply]`. Long messages stay intact and `/skill` commands work as expected.
 - Resuming a SubAgent task after context compaction no longer replays the pre-compaction history from earlier runtime instances, while durable response receipts remain available for idempotent delivery.
 - After a SubAgent successfully compacts its history, the next request is no longer blocked by the pre-compaction input size.

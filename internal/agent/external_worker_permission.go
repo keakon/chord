@@ -380,7 +380,7 @@ func (w *externalWorker) answerExternalQuestion(ctx context.Context, raw json.Ra
 		}
 		args.Questions = append(args.Questions, item)
 	}
-	result, err := w.parent.ExecuteQuestion(ctx, args)
+	result, err := w.parent.executeQuestion(ctx, args, false)
 	if err != nil {
 		return nil, err
 	}

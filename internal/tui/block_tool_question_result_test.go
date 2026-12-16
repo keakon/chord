@@ -19,6 +19,7 @@ func TestQuestionCallFormatsControlReceiptsAndWaitDecisions(t *testing.T) {
 	}{
 		{name: "accepted", args: `{"questions":[{"header":"Choice","question":"Which option?"}],"wait":false}`, result: tools.QuestionResult{Status: tools.QuestionStatusAccepted, QuestionIDs: []string{"q-1"}}, want: []string{"Which option?", "Questions sent; awaiting answers."}},
 		{name: "interrupted wait", args: `{"wait_for":["q-1"]}`, result: tools.QuestionResult{Status: tools.QuestionStatusWaitInterrupted, PendingIDs: []string{"q-1"}}, want: []string{"Waiting interrupted", "1 question still awaiting an answer."}},
+		{name: "timed out wait", args: `{"wait_for":["q-1"]}`, result: tools.QuestionResult{Status: tools.QuestionStatusWaitTimedOut, PendingIDs: []string{"q-1"}}, want: []string{"Waiting timed out; the question remains open.", "1 question still awaiting an answer."}},
 		{name: "interrupted without pending IDs", args: `{"wait_for":["q-1"]}`, result: tools.QuestionResult{Status: tools.QuestionStatusWaitInterrupted}, want: []string{"Waiting interrupted."}},
 		{name: "nested wait", args: `{"questions":[{"wait_for":["q-1","q-2"]}]}`, result: tools.QuestionResult{Status: tools.QuestionStatusWaitInterrupted, PendingIDs: []string{"q-1", "q-2"}}, want: []string{"2 questions still awaiting answers."}},
 		{name: "resolved wait", args: `{"wait_for":["q-1"]}`, result: tools.QuestionResult{Status: tools.QuestionStatusResolved, Answers: []tools.QuestionAnswer{{Header: "Choice", Outcome: tools.QuestionOutcomeAnswered}}}, want: []string{"Choice", "Outcome: answered"}},

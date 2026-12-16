@@ -112,10 +112,18 @@ func TestQuestionExecuteReportsRuntimeResults(t *testing.T) {
 	if err != nil || !strings.Contains(result, QuestionStatusAccepted) || strings.Contains(result, "Which?") {
 		t.Fatalf("result=%s err=%v", result, err)
 	}
-	if _, err = tool.Synchronous().Execute(context.Background(), json.RawMessage(`{"wait_for":["q-1"]}`)); err == nil {
-		t.Fatal("worker accepted wait_for")
+	waited := false
+	syncTool := NewQuestionTool(func(_ context.Context, args QuestionArgs) (QuestionResult, error) {
+		waited = true
+		if len(args.Questions) != 0 || len(args.WaitFor) != 1 || args.WaitFor[0] != "q-1" {
+			t.Fatalf("synchronous wait args = %#v", args)
+		}
+		return QuestionResult{Status: QuestionStatusWaitTimedOut, PendingIDs: []string{"q-1"}}, nil
+	}).Synchronous()
+	if _, err = syncTool.Execute(context.Background(), json.RawMessage(`{"wait_for":["q-1"]}`)); err != nil || !waited {
+		t.Fatalf("worker wait_for failed: waited=%v err=%v", waited, err)
 	}
-	if _, err = tool.Synchronous().Execute(context.Background(), json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice"}],"wait":false}`)); err == nil {
+	if _, err = syncTool.Execute(context.Background(), json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice"}],"wait":false}`)); err == nil {
 		t.Fatal("worker accepted async")
 	}
 	if _, err = NewQuestionTool(nil).Execute(context.Background(), json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice"}]}`)); err == nil {
@@ -129,15 +137,18 @@ func TestQuestionSchemaUsesOneQuestionDefinition(t *testing.T) {
 		t.Fatal("missing wait modes")
 	}
 	sync := tool.Synchronous().Parameters()["properties"].(map[string]any)
-	if sync["wait"] != nil || sync["wait_for"] != nil {
-		t.Fatal("worker exposes unsupported modes")
+	if sync["wait"] != nil || sync["wait_for"] == nil {
+		t.Fatal("worker must expose same-task wait_for without async creation")
 	}
 	raw := json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice","options":[{"id":"a","label":"First"}]}]}`)
 	if err := ValidateToolArgs(tool, raw); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(tool.Description(), "never times out") || !strings.Contains(tool.Description(), "not user consent") {
+	if !strings.Contains(tool.Description(), "questions never expire") || !strings.Contains(tool.Description(), "not user consent") {
 		t.Fatal("missing required/default boundary")
+	}
+	if !strings.Contains(tool.Description(), QuestionWaitTimeoutGuidance) {
+		t.Fatal("question tool description omits the wait-timeout guidance")
 	}
 }
 func TestQuestionSizeLimits(t *testing.T) {
@@ -178,10 +189,10 @@ func TestQuestionItemsDeclareTheNestedWaitForAlternative(t *testing.T) {
 	if _, required := async["required"]; required {
 		t.Fatal("question/header must be an alternative, not the item's own required pair")
 	}
-	// The worker tool cannot wait for anything, so it must not advertise the
-	// field; a nested wait_for there is stripped and the call fails as before.
-	if _, ok := item(tool.Synchronous().Parameters())["properties"].(map[string]any)["wait_for"]; ok {
-		t.Fatal("worker question items must not declare wait_for")
+	// SubAgents may resume waiting on their own questions, but cannot create
+	// asynchronous questions; the synchronous tool retains the wait_for field.
+	if _, ok := item(tool.Synchronous().Parameters())["properties"].(map[string]any)["wait_for"]; !ok {
+		t.Fatal("synchronous question items must declare wait_for")
 	}
 }
 
@@ -243,6 +254,9 @@ func TestQuestionDescriptionStatesTheWaitContract(t *testing.T) {
 		"questions and wait_for are exclusive",
 		"reports only their outcome",
 		"returns early with pending_ids",
+		"the user may be away, but you do not know",
+		"Do not repeat wait_for automatically",
+		"Silence or a wait timeout is not an answer, consent, or authorization",
 		"Never poll or recreate pending questions",
 	} {
 		if !strings.Contains(text, want) {
@@ -252,7 +266,10 @@ func TestQuestionDescriptionStatesTheWaitContract(t *testing.T) {
 	if strings.Contains(text, " + ") || strings.Contains(text, "func ") {
 		t.Fatalf("description looks like leaked Go source: %q", text)
 	}
-	if sync := NewQuestionTool(nil).Synchronous().Description(); strings.Contains(sync, "wait_for") {
-		t.Fatalf("synchronous description advertises wait_for: %q", sync)
+	if sync := NewQuestionTool(nil).Synchronous().Description(); !strings.Contains(sync, "wait_for") {
+		t.Fatalf("synchronous description omits wait_for: %q", sync)
+	}
+	if sync := NewQuestionTool(nil).Synchronous().Description(); !strings.Contains(sync, QuestionWaitTimeoutGuidance) {
+		t.Fatal("synchronous question description omits the wait-timeout guidance")
 	}
 }

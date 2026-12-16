@@ -51,7 +51,7 @@ func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
 		if session != a.SessionDir() || epoch != a.SessionEpoch() {
 			return "", fmt.Errorf("workflow session changed")
 		}
-		res, err := a.ExecuteQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: k, Question: fmt.Sprintf("%s: %s (%s)", name, k, def.Inputs[k])}}})
+		res, err := a.executeQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: k, Question: fmt.Sprintf("%s: %s (%s)", name, k, def.Inputs[k])}}}, false)
 		if err != nil {
 			return "", err
 		}
@@ -186,7 +186,7 @@ func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *w
 		if len(options) == 0 {
 			return fmt.Errorf("no valid save destination for %q", name)
 		}
-		res, err := a.ExecuteQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: workflowSaveQuestionHeader, Question: workflowSaveQuestionPrompt, Options: options}}})
+		res, err := a.executeQuestion(ctx, tools.QuestionArgs{Questions: []tools.QuestionItem{{Header: workflowSaveQuestionHeader, Question: workflowSaveQuestionPrompt, Options: options}}}, false)
 		if err != nil {
 			return err
 		}

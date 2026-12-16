@@ -77,6 +77,9 @@ func TestQuestionProjectionUsesADeliveredRequestShape(t *testing.T) {
 	if !strings.Contains(pending[0].Content, "Current questions: ") || !strings.Contains(pending[0].Content, id) {
 		t.Fatalf("pending row does not name the pending question: %q", pending[0].Content)
 	}
+	if !strings.Contains(pending[0].Content, tools.QuestionWaitTimeoutGuidance) {
+		t.Fatal("pending-question prompt omits the wait-timeout guidance")
+	}
 
 	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpAnswer, QuestionID: id, Answers: []string{"yes"}}, time.Time{})
 	decided := questionRequestContext(a.snapshotQuestionRequest(), nil)

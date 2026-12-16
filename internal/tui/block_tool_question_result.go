@@ -14,7 +14,7 @@ func decodeQuestionResult(payload string) (result tools.QuestionResult, ok bool)
 		return result, false
 	}
 	switch result.Status {
-	case tools.QuestionStatusAccepted, tools.QuestionStatusResolved, tools.QuestionStatusWaitInterrupted:
+	case tools.QuestionStatusAccepted, tools.QuestionStatusResolved, tools.QuestionStatusWaitInterrupted, tools.QuestionStatusWaitTimedOut:
 		return result, true
 	default:
 		return result, false
@@ -28,6 +28,8 @@ func questionResultDisplayLines(result tools.QuestionResult, answersShown bool) 
 		lines = append(lines, "Questions sent; awaiting answers.")
 	case tools.QuestionStatusWaitInterrupted:
 		lines = append(lines, "Waiting interrupted.")
+	case tools.QuestionStatusWaitTimedOut:
+		lines = append(lines, "Waiting timed out; the question remains open.")
 	case tools.QuestionStatusResolved:
 		if len(result.Answers) == 0 {
 			lines = append(lines, "Decisions received.")

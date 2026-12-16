@@ -25,12 +25,21 @@ const (
 
 var errQuestionHistoryRewriteUnsettled = errors.New("question transaction must settle or recover before rewriting history")
 
+func (r *questionRuntime) removeWait(id string) *questionWait {
+	w := r.waits[id]
+	if w != nil && w.timer != nil {
+		w.timer.Stop()
+	}
+	delete(r.waits, id)
+	return w
+}
+
 func (a *MainAgent) interruptQuestionWaits() {
 	for id, w := range a.questions.waits {
 		result, _ := a.questionWaitResult(w)
 		result.Status = tools.QuestionStatusWaitInterrupted
 		questionReply(w.command, QuestionReceipt{Accepted: true, Result: result})
-		delete(a.questions.waits, id)
+		a.questions.removeWait(id)
 	}
 	a.questions.waiting = false
 	a.questionWaiting.Store(false)
@@ -321,7 +330,8 @@ func (a *MainAgent) stopQuestionWork() {
 		timer.Stop()
 		delete(r.retryTimers, id)
 	}
-	for _, wait := range r.waits {
+	for id, wait := range r.waits {
+		r.removeWait(id)
 		questionReply(wait.command, QuestionReceipt{Error: ErrAgentShutdown.Error()})
 	}
 	for _, c := range r.queue {
@@ -465,7 +475,7 @@ func questionRequestContext(r questionRequestProjection, msgs []message.Message)
 	data, _ := jsonx.Marshal(questions)
 	// The payload is embedded inside a <system-reminder> framing, so question
 	// text carrying literal tags must not close or reopen that boundary.
-	return append(visible, questionProjectionMessage(message.SystemReminderOverlayText("Current questions: "+string(jsonx.EscapeForPrompt(data))+". Continue independent work; use Question(wait_for) only when these decisions are needed. An unanswered question still requires a user decision or an explicit cancellation. Never recreate pending questions."), nil))
+	return append(visible, questionProjectionMessage(message.SystemReminderOverlayText("Current questions: "+string(jsonx.EscapeForPrompt(data))+". Continue independent work; use Question(wait_for) only when these decisions are needed. An unanswered user_required question remains a blocker unless the original request explicitly delegated that exact decision; never infer delegation from silence. "+tools.QuestionWaitTimeoutGuidance+" Never recreate pending questions."), nil))
 }
 
 // questionProjectionMessage builds one request-scoped question projection row.
