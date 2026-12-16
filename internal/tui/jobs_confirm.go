@@ -124,15 +124,27 @@ func (m *Model) handleStopJobConfirmKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	switch msg.String() {
-	case "y", "Y":
+	case "enter":
 		return m.confirmStopJob()
-	case "n", "N", "esc":
+	case "y", "Y":
+		return m.copyStopJobCommand()
+	case "esc":
 		return m.closeStopJobConfirm()
 	default:
-		// enter is deliberately inert: stopping a background job must be an
-		// explicit y.
+		// Only esc cancels; other keys (including n) stay inert while the
+		// operator reads the job details.
 		return nil
 	}
+}
+
+// copyStopJobCommand writes the command to the clipboard. The dialog preview
+// caps the command at a few lines, but the clipboard gets the whole command.
+func (m *Model) copyStopJobCommand() tea.Cmd {
+	command := strings.TrimSpace(m.stopJobConfirm.command)
+	if command == "" {
+		return m.enqueueToast("No command to copy", "info")
+	}
+	return writeClipboardCmd(command, "Command copied to clipboard")
 }
 
 func (m *Model) confirmStopJob() tea.Cmd {
@@ -224,7 +236,7 @@ func (m *Model) renderStopJobConfirmDialog() string {
 	}
 	lines = append(lines, "")
 	lines = append(lines, wrapStyledLines(currentStyles.DimStyle, "Stopping sends SIGTERM, then SIGKILL after a grace period. Output captured so far is kept; the owner agent is notified when the job ends.", innerWidth)...)
-	actions := hintLine(dangerHint("y", "Stop"), hint("n/esc", "Cancel"))
+	actions := hintLine(dangerHint("enter", "Stop"), hint("y", "Copy"), hint("esc", "Cancel"))
 	out := renderScrollableDialog(OverlayConfig{
 		Title: "⚠ Stop " + s.jobID + "?", MaxWidth: maxWidth,
 		Hint: actions, CompactHint: actions,

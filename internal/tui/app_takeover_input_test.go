@@ -88,7 +88,7 @@ func TestTakeoverExistingJobCanStillBeStopped(t *testing.T) {
 	if m.mode != ModeStopJobConfirm {
 		t.Fatal("stop confirmation was blocked")
 	}
-	m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: 'y', Text: "y"}))
+	m.handleKeyMsg(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	if m.mode == ModeStopJobConfirm {
 		t.Fatal("explicit job stop was blocked")
 	}

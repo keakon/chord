@@ -49,13 +49,23 @@ func TestDangerConfirmationsFitAndRetainDecisionsAcrossResize(t *testing.T) {
 	m.stopJobConfirm.tail = strings.Repeat("sample output\n", 30)
 	for _, size := range [][2]int{{120, 40}, {30, 6}, {40, 12}, {80, 24}} {
 		m.width, m.height = size[0], size[1]
-		for _, dialog := range []string{m.renderSessionDeleteConfirmDialog(), m.renderStopJobConfirmDialog()} {
+		for _, tc := range []struct {
+			name   string
+			render func() string
+			want   []string
+		}{
+			{"session delete", m.renderSessionDeleteConfirmDialog, []string{"[y]", "[n/esc] Cancel"}},
+			{"stop job", m.renderStopJobConfirmDialog, []string{"[enter] Stop", "[y] Copy", "[esc] Cancel"}},
+		} {
+			dialog := tc.render()
 			if lipgloss.Width(dialog) > size[0]-1 || lipgloss.Height(dialog) > size[1] {
-				t.Fatalf("dialog exceeds %dx%d: %dx%d", size[0], size[1], lipgloss.Width(dialog), lipgloss.Height(dialog))
+				t.Fatalf("%s dialog exceeds %dx%d: %dx%d", tc.name, size[0], size[1], lipgloss.Width(dialog), lipgloss.Height(dialog))
 			}
 			plain := ansi.Strip(dialog)
-			if !strings.Contains(plain, "[y]") || !strings.Contains(plain, "[n/esc] Cancel") {
-				t.Fatalf("decisions lost at %dx%d:\n%s", size[0], size[1], plain)
+			for _, want := range tc.want {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("%s dialog lost %q at %dx%d:\n%s", tc.name, want, size[0], size[1], plain)
+				}
 			}
 		}
 	}

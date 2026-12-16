@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -382,9 +383,9 @@ func TestPanelRowBodyClickDoesNothing(t *testing.T) {
 
 // --- stop confirm dialog ---------------------------------------------------
 
-func TestStopJobConfirmEnterDoesNotConfirm(t *testing.T) {
+func TestStopJobConfirmEnterStopsJob(t *testing.T) {
 	m := newJobsTestModel(t, 120, 40)
-	id := startTestJob(t, "sleep 60", "enter is inert")
+	id := startTestJob(t, "sleep 60", "stop with enter")
 	refreshJobs(m)
 
 	m.openStopJobConfirm(id)
@@ -392,24 +393,8 @@ func TestStopJobConfirmEnterDoesNotConfirm(t *testing.T) {
 		t.Fatalf("mode = %v, want ModeStopJobConfirm", m.mode)
 	}
 	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
-	if m.mode != ModeStopJobConfirm {
-		t.Fatal("enter must not close the stop confirmation")
-	}
-	for _, state := range tools.SnapshotJobs() {
-		if state.ID == id && state.Status != jobStatusRunning {
-			t.Fatalf("enter must not stop the job, status = %q", state.Status)
-		}
-	}
-}
-
-func TestStopJobConfirmYStopsJob(t *testing.T) {
-	m := newJobsTestModel(t, 120, 40)
-	id := startTestJob(t, "sleep 60", "stop with y")
-	m.openStopJobConfirm(id)
-
-	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
 	if m.mode == ModeStopJobConfirm {
-		t.Fatal("y must close the stop confirmation")
+		t.Fatal("enter must close the stop confirmation")
 	}
 	// The stop is recorded synchronously, and the process may reach its
 	// terminal state at any moment, so only assert that the job is no longer
@@ -417,29 +402,101 @@ func TestStopJobConfirmYStopsJob(t *testing.T) {
 	// TestInfoPanelStoppingJobDropsStopAffordance.
 	for _, state := range tools.SnapshotJobs() {
 		if state.ID == id && state.Status == jobStatusRunning {
-			t.Fatalf("y must stop the job, status = %q", state.Status)
+			t.Fatalf("enter must stop the job, status = %q", state.Status)
 		}
 	}
 }
 
-func TestStopJobConfirmCancelKeepsJobRunning(t *testing.T) {
-	for _, key := range []tea.KeyMsg{
-		tea.KeyPressMsg(tea.Key{Text: "n", Code: 'n'}),
-		tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}),
-	} {
-		m := newJobsTestModel(t, 120, 40)
-		id := startTestJob(t, "sleep 60", "cancel stop")
-		refreshJobs(m)
-		m.openStopJobConfirm(id)
+// stopJobClipboardResult runs the writeClipboardCmd sequence returned by a
+// dialog copy action and returns its result message.
+func stopJobClipboardResult(t *testing.T, cmd tea.Cmd) clipboardWriteResultMsg {
+	t.Helper()
+	msg := cmd()
+	v := reflect.ValueOf(msg)
+	if v.Kind() != reflect.Slice || v.Len() != 2 {
+		t.Fatalf("clipboard command msg = %T, want a two-command sequence", msg)
+	}
+	return v.Index(1).Call(nil)[0].Interface().(clipboardWriteResultMsg)
+}
 
-		m.handleStopJobConfirmKey(key)
-		if m.mode == ModeStopJobConfirm {
-			t.Fatalf("key %v must close the stop confirmation", key)
-		}
-		for _, state := range tools.SnapshotJobs() {
-			if state.ID == id && state.Status != jobStatusRunning {
-				t.Fatalf("cancel must not stop the job, status = %q", state.Status)
-			}
+func TestStopJobConfirmYCopiesCommand(t *testing.T) {
+	origWrite := clipboardWriteAll
+	var copied string
+	clipboardWriteAll = func(text string) error {
+		copied = text
+		return nil
+	}
+	defer func() { clipboardWriteAll = origWrite }()
+
+	m := newJobsTestModel(t, 120, 40)
+	// The dialog preview caps the command at a few lines; the clipboard must
+	// receive the whole command, including the lines past the preview.
+	command := "line one\nline two\nline three\nline four\nline five"
+	m.stopJobConfirm = stopJobConfirmState{jobID: "job-1", command: command}
+	m.mode = ModeStopJobConfirm
+
+	cmd := m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
+	if cmd == nil {
+		t.Fatal("y should return a clipboard command")
+	}
+	if result := stopJobClipboardResult(t, cmd); result.err != nil {
+		t.Fatalf("clipboard write err = %v", result.err)
+	} else if result.success != "Command copied to clipboard" {
+		t.Fatalf("clipboard success = %q, want %q", result.success, "Command copied to clipboard")
+	}
+	if copied != command {
+		t.Fatalf("copied command = %q, want %q", copied, command)
+	}
+	if m.mode != ModeStopJobConfirm {
+		t.Fatal("y must leave the stop confirmation open")
+	}
+}
+
+func TestStopJobConfirmYWithEmptyCommand(t *testing.T) {
+	origWrite := clipboardWriteAll
+	clipboardWriteAll = func(string) error {
+		t.Fatal("empty command must not reach the clipboard")
+		return nil
+	}
+	defer func() { clipboardWriteAll = origWrite }()
+
+	m := newJobsTestModel(t, 120, 40)
+	m.stopJobConfirm = stopJobConfirmState{jobID: "job-1"}
+	m.mode = ModeStopJobConfirm
+
+	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
+	if m.mode != ModeStopJobConfirm {
+		t.Fatal("copying must keep the stop confirmation open")
+	}
+	if m.activeToast == nil || m.activeToast.Message != "No command to copy" {
+		t.Fatalf("activeToast = %+v, want the no-command hint", m.activeToast)
+	}
+}
+
+func TestStopJobConfirmNIsInert(t *testing.T) {
+	m := newJobsTestModel(t, 120, 40)
+	m.stopJobConfirm = stopJobConfirmState{jobID: "job-1"}
+	m.mode = ModeStopJobConfirm
+
+	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Text: "n", Code: 'n'}))
+	if m.mode != ModeStopJobConfirm {
+		t.Fatal("only esc cancels: n must stay inert")
+	}
+}
+
+func TestStopJobConfirmCancelKeepsJobRunning(t *testing.T) {
+	m := newJobsTestModel(t, 120, 40)
+	id := startTestJob(t, "sleep 60", "cancel stop")
+	refreshJobs(m)
+	m.openStopJobConfirm(id)
+
+	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	if m.mode == ModeStopJobConfirm {
+		t.Fatal("esc must close the stop confirmation")
+	}
+	for _, state := range tools.SnapshotJobs() {
+		if state.ID == id && state.Status != jobStatusRunning {
+			t.Fatalf("cancel must not stop the job, status = %q", state.Status)
 		}
 	}
 }
@@ -495,8 +552,9 @@ func TestStopJobConfirmDialogRendersFields(t *testing.T) {
 		"line one",
 		"line two",
 		"Stopping sends SIGTERM, then SIGKILL after a grace period.",
-		"[y] Stop",
-		"[n/esc] Cancel",
+		"[enter] Stop",
+		"[y] Copy",
+		"[esc] Cancel",
 	} {
 		if !strings.Contains(dialog, want) {
 			t.Fatalf("stop dialog missing %q:\n%s", want, dialog)
@@ -909,7 +967,7 @@ func TestStopJobConfirmQueuesNewConfirmRequests(t *testing.T) {
 func TestStopJobConfirmReplaysQueuedDialogs(t *testing.T) {
 	for _, key := range []tea.KeyMsg{
 		tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}),
-		tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}),
+		tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}),
 	} {
 		m := newJobsTestModel(t, 120, 40)
 		id := startTestJob(t, "sleep 60", "replay queued dialog")
