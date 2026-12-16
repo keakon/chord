@@ -93,6 +93,17 @@ git config --get core.hooksPath  # should output: .githooks
 
 **Why is this required?** Without proper hook configuration, code formatting won't be automatically applied, leading to CI failures and inconsistent formatting across commits.
 
+## Recovering from a stale `index.lock`
+
+Concurrent git writes, an interrupted commit, or a killed hook can leave `.git/index.lock` behind, after which every git write fails with "index.lock: File exists". Do not delete the lock by hand: a live process may still own it, and removing its lock corrupts the index.
+
+```bash
+scripts/git_index_lock.sh check   # print evidence and verdict; read-only
+scripts/git_index_lock.sh clean   # remove the lock only when verdict is stale
+```
+
+`check` reports `absent`, `live`, `stale`, or `unknown` with the holder PIDs and lock age. `clean` refuses anything but `stale` and re-checks before unlinking. For read-only commands, `GIT_OPTIONAL_LOCKS=0 git status` avoids taking the index lock at all. Run `bash scripts/test_git_index_lock.sh` after changing the helper.
+
 ## Run
 
 ```bash
