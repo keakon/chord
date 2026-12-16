@@ -213,12 +213,7 @@ func (a *MainAgent) GetContextPayloadStats() ContextPayloadStats {
 		}
 	}
 	if target.parked || target.settled {
-		manager := a.recoveryManager()
-		msgs, err := loadTaskHistoryMessages(manager, target.task, loadToolActivityStarted(manager))
-		if err != nil {
-			return ContextPayloadStats{}
-		}
-		return ContextPayloadStats{Messages: len(msgs), Bytes: ctxmgr.MessagePayloadBytes(msgs)}
+		return a.focusedParkedContextPayloadStats(a.recoveryManager(), target.task)
 	}
 	return ContextPayloadStats{
 		Messages: a.ctxMgr.MessageCount(),
@@ -236,12 +231,7 @@ func (a *MainAgent) GetContextMessageCount() int {
 		return target.sub.GetContextMessageCount()
 	}
 	if target.parked || target.settled {
-		manager := a.recoveryManager()
-		msgs, err := loadTaskHistoryMessages(manager, target.task, loadToolActivityStarted(manager))
-		if err != nil {
-			return 0
-		}
-		return len(msgs)
+		return a.focusedParkedContextPayloadStats(a.recoveryManager(), target.task).Messages
 	}
 	return a.ctxMgr.MessageCount()
 }
@@ -255,12 +245,7 @@ func (a *MainAgent) GetContextBytes() int {
 		return target.sub.GetContextBytes()
 	}
 	if target.parked || target.settled {
-		manager := a.recoveryManager()
-		msgs, err := loadTaskHistoryMessages(manager, target.task, loadToolActivityStarted(manager))
-		if err != nil {
-			return 0
-		}
-		return ctxmgr.MessagePayloadBytes(msgs)
+		return a.focusedParkedContextPayloadStats(a.recoveryManager(), target.task).Bytes
 	}
 	return a.ctxMgr.ContextPayloadBytes() + a.mainLLMToolDefinitionTextBytes()
 }

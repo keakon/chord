@@ -667,6 +667,7 @@ type MainAgent struct {
 	retainedJobResults           map[string]*retainedJobResultRetry
 	retainedJobResultPersistHook func(*SubAgentMailboxMessage) error // test-only
 	taskUsageCache               taskUsageCache
+	parkedContextStatsCache      parkedContextStatsCache
 	settlementJournalMu          sync.Mutex
 	agentRequestPersistMu        sync.Mutex
 	taskRegistryPersistHook      func()                   // test-only barrier after snapshot, before durable write

@@ -10,6 +10,7 @@ import (
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
+	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -245,5 +246,79 @@ func TestGetContextPayloadStatsReportsZeroWhenTranscriptLoadFails(t *testing.T) 
 	}
 	if got := a.GetContextBytes(); got != 0 {
 		t.Fatalf("context bytes for an unreadable transcript = %d, want 0", got)
+	}
+}
+
+func TestParkedTaskContextStatsCacheTracksTranscriptAndJournalChanges(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+
+	const taskID = "settled-cache-task"
+	const instanceID = "settled-cache-worker-1"
+	a.setTaskRecords(map[string]*DurableTaskRecord{
+		taskID: {
+			TaskID:            taskID,
+			AgentDefName:      "worker",
+			LatestInstanceID:  instanceID,
+			InstanceHistory:   []string{instanceID},
+			State:             string(SubAgentStateCompleted),
+			ResumePolicy:      taskResumePolicyNotify,
+			SettlementDurable: true,
+			UpdatedAt:         time.Now(),
+		},
+	})
+	manager := a.recoveryManager()
+	if err := os.WriteFile(filepath.Join(a.sessionDir, recovery.ToolActivityFilename), nil, 0o600); err != nil {
+		t.Fatalf("create empty tool-activity journal: %v", err)
+	}
+	if err := manager.PersistMessage(instanceID, message.Message{Role: message.RoleUser, Content: "settled ask"}); err != nil {
+		t.Fatalf("persist user transcript: %v", err)
+	}
+	if err := manager.PersistMessage(instanceID, message.Message{
+		Role:      message.RoleAssistant,
+		ToolCalls: []message.ToolCall{{ID: "call-1", Name: "shell"}},
+	}); err != nil {
+		t.Fatalf("persist assistant tool call: %v", err)
+	}
+	a.SwitchFocus(instanceID)
+
+	withoutJournal := a.GetContextPayloadStats()
+	if withoutJournal.Messages != 3 || withoutJournal.Bytes <= 0 {
+		t.Fatalf("initial settled stats = %#v, want 3 messages (including the repaired orphan tool result) and positive bytes", withoutJournal)
+	}
+	if got := a.GetContextPayloadStats(); got != withoutJournal {
+		t.Fatalf("cached settled stats = %#v, want %#v", got, withoutJournal)
+	}
+
+	if err := manager.AppendToolActivity(recovery.ToolActivityRecord{
+		CallID: "call-1", AgentID: instanceID, Tool: "shell", State: recovery.ToolActivityStateStarted,
+	}); err != nil {
+		t.Fatalf("AppendToolActivity(call-1): %v", err)
+	}
+	withJournal := a.GetContextPayloadStats()
+	if withJournal.Messages != withoutJournal.Messages {
+		t.Fatalf("settled stats messages changed with journal = %#v, want %d", withJournal, withoutJournal.Messages)
+	}
+	if withJournal.Bytes == withoutJournal.Bytes {
+		t.Fatalf("settled stats bytes did not change after journal classification: %#v", withJournal)
+	}
+	if gotCount, gotBytes := a.GetContextMessageCount(), a.GetContextBytes(); gotCount != withJournal.Messages || gotBytes != withJournal.Bytes {
+		t.Fatalf("individual getters = (%d, %d), want cached snapshot (%d, %d)", gotCount, gotBytes, withJournal.Messages, withJournal.Bytes)
+	}
+
+	if err := manager.AppendToolActivity(recovery.ToolActivityRecord{
+		CallID: "other-call", AgentID: "unrelated-agent", Tool: "shell", State: recovery.ToolActivityStateStarted,
+	}); err != nil {
+		t.Fatalf("AppendToolActivity(unrelated): %v", err)
+	}
+	if got := a.GetContextPayloadStats(); got != withJournal {
+		t.Fatalf("settled stats changed on unrelated agent append: %#v, want %#v", got, withJournal)
+	}
+
+	if err := manager.PersistMessage(instanceID, message.Message{Role: message.RoleUser, Content: "follow-up"}); err != nil {
+		t.Fatalf("persist follow-up: %v", err)
+	}
+	afterAppend := a.GetContextPayloadStats()
+	if afterAppend.Messages != withJournal.Messages+1 || afterAppend.Bytes <= withJournal.Bytes {
+		t.Fatalf("settled stats after transcript append = %#v, want increased count/bytes from %#v", afterAppend, withJournal)
 	}
 }

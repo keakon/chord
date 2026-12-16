@@ -225,12 +225,15 @@ type RecoveryManager struct {
 
 	// The tool-activity journal is written from tool-execution goroutines, so it
 	// uses its own mutex and file handle instead of sharing r.mu with message
-	// writes; the two paths must not serialize against each other.
-	journalMu             sync.Mutex
-	journalHandle         *os.File
-	journalClosed         bool
-	journalDirSyncPending bool
-	syncJournalDir        func() error
+	// writes; the two paths must not serialize against each other. journalMu also
+	// guards the parsed journal snapshot so readers and appends see one order.
+	journalMu              sync.Mutex
+	journalHandle          *os.File
+	journalClosed          bool
+	journalDirSyncPending  bool
+	syncJournalDir         func() error
+	toolActivityCache      toolActivityCacheEntry
+	toolActivityVersionSeq uint64
 }
 
 // NewRecoveryManager creates a new RecoveryManager rooted at sessionDir.
@@ -502,45 +505,6 @@ func (r *RecoveryManager) AppendToolActivity(rec ToolActivityRecord) error {
 		r.journalDirSyncPending = false
 	}
 	return nil
-}
-
-// LoadToolActivity reads the tool-activity journal and returns the set of
-// started tool calls keyed by (agent_id, call_id). A missing journal returns a
-// nil set (no classification information available); an existing but empty
-// journal returns an empty non-nil set (every tool was read-only or never
-// started). Any malformed record makes the journal unusable for classification:
-// skipping it could incorrectly label a tool that started as not_started.
-func (r *RecoveryManager) LoadToolActivity() (map[ToolActivityKey]struct{}, error) {
-	f, err := os.Open(r.toolActivityPath())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	started := make(map[ToolActivityKey]struct{})
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, recoveryMaxReadBufferSize), recoveryMaxJournalLineSize)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var rec ToolActivityRecord
-		if err := json.Unmarshal(line, &rec); err != nil {
-			return nil, fmt.Errorf("decode tool-activity journal record: %w", err)
-		}
-		if rec.State != ToolActivityStateStarted || rec.CallID == "" || rec.AgentID == "" {
-			return nil, fmt.Errorf("invalid tool-activity journal record")
-		}
-		started[ToolActivityKey{AgentID: rec.AgentID, CallID: rec.CallID}] = struct{}{}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("scan tool-activity journal: %w", err)
-	}
-	return started, nil
 }
 
 func (r *RecoveryManager) toolActivityPath() string {
@@ -1106,6 +1070,11 @@ func RecentSessionCandidates(sessionsDir string, excludeDir string) []string {
 		paths = append(paths, c.path)
 	}
 	return paths
+}
+
+// MessageLogPath returns the JSONL transcript path for the given agent.
+func (r *RecoveryManager) MessageLogPath(agentID string) string {
+	return r.messageLogPath(agentID)
 }
 
 // messageLogPath returns the JSONL file path for the given agent.

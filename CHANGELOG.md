@@ -55,6 +55,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Improvements
 
 - The `AGENTS` sidebar now lists sibling tasks in the same status group from oldest to newest. `Shift+Tab` follows the same order.
+- Viewing a parked or completed SubAgent task no longer repeatedly reparses its transcript and the session's tool-activity log on every redraw, so long sessions stay responsive with lower CPU and disk read overhead.
 - `job_output` now shows shorter timeout and polling notices. You can see the job status and what to do next without scrolling through the wait options.
 - Background job IDs now use digits only and continue across restarts. Pass the ID shown by `shell` or `job_list` as a string, such as `{"job_id":"35"}`.
 - Chord now retries unclassified provider errors and upstream stream failures with backoff by default. Tasks can resume after an outage without user intervention.
