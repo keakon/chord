@@ -38,6 +38,7 @@ const (
 // output timestamp refresh while it stays open.
 type stopJobConfirmState struct {
 	jobID        string
+	sessionDir   string
 	label        string
 	command      string
 	owner        string
@@ -69,7 +70,8 @@ func (m *Model) openStopJobConfirm(jobID string) tea.Cmd {
 	if jobID == "" {
 		return nil
 	}
-	peek, ok := tools.PeekJobForDisplay(jobID, stopJobPeekTailBytes)
+	sessionDir := m.deliverySessionDir()
+	peek, ok := tools.PeekJobForDisplay(sessionDir, jobID, stopJobPeekTailBytes)
 	if !ok || (peek.Status != jobStatusRunning && peek.Status != jobStatusStopping) {
 		// A stale hit box can point at a job that finished since the panel was
 		// drawn; never open a dialog for a job that is already terminal.
@@ -78,6 +80,7 @@ func (m *Model) openStopJobConfirm(jobID string) tea.Cmd {
 	openedAt := time.Now()
 	m.stopJobConfirm = stopJobConfirmState{
 		jobID:        peek.ID,
+		sessionDir:   sessionDir,
 		label:        sanitizeToolDisplayText(peek.Label),
 		command:      sanitizeToolDisplayText(peek.Command),
 		owner:        sanitizeToolDisplayText(peek.Owner),
@@ -153,7 +156,7 @@ func (m *Model) confirmStopJob() tea.Cmd {
 	if jobID == "" {
 		return closeCmd
 	}
-	if !tools.StopJobByUser(jobID, stopJobConfirmReason) {
+	if !tools.StopJobByUser(m.stopJobConfirm.sessionDir, jobID, stopJobConfirmReason) {
 		return tea.Batch(closeCmd, m.enqueueToast(fmt.Sprintf("Job %s is no longer running", jobID), "info"))
 	}
 	return tea.Batch(closeCmd, m.syncJobAnimation())
@@ -176,7 +179,7 @@ func (m *Model) refreshStopJobConfirmLive(now time.Time) {
 		return
 	}
 	m.stopJobConfirm.lastLiveAt = now
-	peek, ok := tools.PeekJobForDisplay(m.stopJobConfirm.jobID, stopJobLivePeekTailBytes)
+	peek, ok := tools.PeekJobForDisplay(m.stopJobConfirm.sessionDir, m.stopJobConfirm.jobID, stopJobLivePeekTailBytes)
 	if !ok {
 		return
 	}

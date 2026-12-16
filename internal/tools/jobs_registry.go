@@ -95,6 +95,22 @@ func (c *TaskTreeCancellation) Release() {
 	})
 }
 
+type jobKey struct {
+	sessionDir string
+	id         string
+}
+
+func keyForJob(sessionDir, id string) jobKey {
+	return jobKey{sessionDir: sessionDir, id: id}
+}
+
+func keyForJobResult(payload *JobFinishedPayload) jobKey {
+	if payload == nil {
+		return jobKey{}
+	}
+	return keyForJob(payload.SessionDir, payload.EffectiveID())
+}
+
 type jobStartRequest struct {
 	Command     string
 	Description string
@@ -143,6 +159,7 @@ type job struct {
 	logWriter *rotatingJobLog
 	output    *tailWriter
 	done      chan struct{}
+	settled   chan struct{}
 
 	// outputPipeRead is the job's own read end of the command's combined
 	// stdout/stderr. The job, not cmd.Wait, owns the copy out of it (see
@@ -188,6 +205,9 @@ type job struct {
 	// suppresses the completion event. Parent cancel uses it to stop a
 	// subtree's jobs without waking the cancelled task or losing their result.
 	retainResult bool
+	// stopUnsafeToForget keeps a session switch from dropping a job whose
+	// process may still be running.
+	stopUnsafeToForget bool
 	// readers holds one cursor and anti-polling streak per reading agent. A
 	// job is deliberately readable by more than its owner - job_list offers the
 	// main agent's jobs and the caller's owner's jobs - and the incremental read
@@ -210,17 +230,18 @@ type jobReaderState struct {
 // turn cancellation never kills a detached job by itself.
 type JobRegistry struct {
 	mu   sync.RWMutex
-	jobs map[string]*job
+	jobs map[jobKey]*job
 
 	// claimed remembers ids whose result was already surfaced *and* whose job
 	// entry has since been evicted (see evictFinishedLocked). While the entry
 	// lives it carries its own reported flag, so only eviction needs this — and
 	// without it a notification replayed after a resume is delivered twice.
-	claimed      map[string]struct{}
-	claimedOrder []string
+	claimed      map[jobKey]struct{}
+	claimedOrder []jobKey
 	// cancelledTasks keeps job starts blocked while one or more task-tree stop
 	// flows are cancelling the corresponding runtimes and jobs.
-	cancelledTasks map[TaskAttempt]int
+	cancelledTasks  map[TaskAttempt]int
+	retiredSessions map[string]struct{}
 
 	// pruneMu guards the rate-limit state of the job-log retention sweep.
 	pruneMu      sync.Mutex
@@ -232,14 +253,14 @@ type JobRegistry struct {
 	// is retried until it lands; a process exit before that point leaves the
 	// result lost by design.
 	outboxMu      sync.Mutex
-	outboxRetries map[string]*jobResultOutboxRetry
+	outboxRetries map[jobKey]*jobResultOutboxRetry
 	outboxStarted bool
 	outboxStop    chan struct{}
 	outboxWake    chan struct{}
 	outboxDone    chan struct{}
 }
 
-var globalJobRegistry = &JobRegistry{jobs: make(map[string]*job)}
+var globalJobRegistry = &JobRegistry{jobs: make(map[jobKey]*job)}
 
 // jobLogPruneInterval rate-limits the retention sweep. The sweep walks the
 // whole log directory and stats every entry, so running it on each job start
@@ -315,7 +336,7 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	}
 	// Keep file I/O outside r.mu so a lock wait cannot block job_output or
 	// job_list. A cancelled or rejected start can leave a gap in the sequence.
-	id, err := allocateJobID(ctx)
+	id, err := allocateJobID(ctx, jobSessionDir)
 	if err != nil {
 		return nil, fmt.Errorf("allocate background job id: %w", err)
 	}
@@ -340,6 +361,14 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 			_ = os.Remove(logPath)
 		}
 		return nil, err
+	}
+	if _, retired := r.retiredSessions[jobSessionDir]; retired {
+		r.mu.Unlock()
+		if logWriter != nil {
+			_ = logWriter.Close()
+			_ = os.Remove(logPath)
+		}
+		return nil, fmt.Errorf("session is switching; refusing to start a background job")
 	}
 	if taskID != "" && taskAttempt != 0 {
 		if r.cancelledTasks[TaskAttempt{TaskID: taskID, Attempt: taskAttempt, SessionDir: jobSessionDir}] > 0 {
@@ -376,6 +405,7 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 		workDir:      req.Workdir,
 		cancelCh:     make(chan string, 1),
 		done:         make(chan struct{}),
+		settled:      make(chan struct{}),
 		groupPending: make(chan struct{}),
 		logWriter:    logWriter,
 	}
@@ -410,7 +440,7 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	cmd.Stdout = pipeWrite
 	cmd.Stderr = pipeWrite
 	j.cmd = cmd
-	r.jobs[id] = j
+	r.jobs[keyForJob(jobSessionDir, id)] = j
 	r.mu.Unlock()
 
 	go r.run(j)
@@ -538,6 +568,11 @@ func (r *JobRegistry) stopJob(j *job, waitCh *commandWait, reason string, timeou
 	// killed. When the stop killed the command itself, that status is not a
 	// user-facing fact and no note is added.
 	stop := stopJobProcessGroup(j, waitCh)
+	if stop.sessionCleanupUnsafe {
+		j.mu.Lock()
+		j.stopUnsafeToForget = true
+		j.mu.Unlock()
+	}
 	if stop.outcome == jobGroupStopUnneeded {
 		exitErr, _ := waitCh.result()
 		return exitOutcome(j, exitErr, false)
@@ -567,6 +602,9 @@ type jobGroupStop struct {
 	// leaderReapedBefore marks a stop that arrived after the direct command had
 	// already been reaped, so it only had descendants to stop.
 	leaderReapedBefore bool
+	// sessionCleanupUnsafe means the process state is not settled enough to
+	// forget this job when switching sessions.
+	sessionCleanupUnsafe bool
 }
 
 type jobGroupStopOutcome uint8
@@ -613,6 +651,7 @@ func stopJobProcessGroup(j *job, waitCh *commandWait) jobGroupStop {
 		_ = forceTerminateCommandProcessGroup(j.cmd)
 		if !waitForCommandExit(waitCh, killGracePeriod) {
 			log.Warnf("job %s direct process did not exit within %s of the stop; its descendants are untracked on this platform", j.ID, killGracePeriod)
+			return jobGroupStop{outcome: jobGroupStopUnconfirmed, sessionCleanupUnsafe: true}
 		}
 		return jobGroupStop{outcome: jobGroupStopUnconfirmed}
 	}
@@ -631,6 +670,7 @@ func stopJobProcessGroup(j *job, waitCh *commandWait) jobGroupStop {
 		// would hit a stranger. Report the stop as unconfirmed instead.
 		log.Warnf("job %s not signalling process group pgid=%d: no descendant witness was recorded", j.ID, pgid)
 		stop.outcome = jobGroupStopUnconfirmed
+		stop.sessionCleanupUnsafe = true
 		return stop
 	}
 	if groupAttributionLost(pgid, leaderReaped, members) {
@@ -639,6 +679,7 @@ func stopJobProcessGroup(j *job, waitCh *commandWait) jobGroupStop {
 		// a stranger.
 		log.Warnf("job %s not signalling process group pgid=%d: no recorded member is still in the group", j.ID, pgid)
 		stop.outcome = jobGroupStopUnconfirmed
+		stop.sessionCleanupUnsafe = true
 		return stop
 	}
 	if err := terminateCommandProcessGroup(j.cmd); err != nil && processGroupAlreadyGone(err) {
@@ -653,6 +694,7 @@ func stopJobProcessGroup(j *job, waitCh *commandWait) jobGroupStop {
 	if groupAttributionLost(pgid, leaderReaped, members) {
 		log.Warnf("job %s not escalating to SIGKILL for pgid=%d: no recorded member is still in the group", j.ID, pgid)
 		stop.outcome = jobGroupStopUnconfirmed
+		stop.sessionCleanupUnsafe = true
 		return stop
 	}
 	_ = forceTerminateCommandProcessGroup(j.cmd)
@@ -661,6 +703,7 @@ func stopJobProcessGroup(j *job, waitCh *commandWait) jobGroupStop {
 		return stop
 	}
 	stop.outcome = jobGroupStopUnconfirmed
+	stop.sessionCleanupUnsafe = true
 	return stop
 }
 
@@ -889,6 +932,7 @@ func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr er
 	userStopped := j.stopOrigin == jobStopOriginUser && status == jobStatusKilled
 	parentCancelled := j.stopOrigin == jobStopOriginParentCancel
 	j.mu.Unlock()
+	defer j.finishSettlement()
 	sender := j.eventSender
 	if deliver && sender == nil {
 		// A detached or retained job that finished without a sender would
@@ -941,6 +985,8 @@ type jobResultOutboxRetry struct {
 	halted  bool
 }
 
+var errJobSessionSwitchNotSettled = errors.New("session jobs did not reach a safe settled state before the switch")
+
 const (
 	jobResultOutboxRetryInitialDelay = 100 * time.Millisecond
 	jobResultOutboxRetryMaxDelay     = 30 * time.Second
@@ -969,10 +1015,11 @@ func (r *JobRegistry) deferJobResultOutbox(payload *JobFinishedPayload, sender E
 	}
 	r.outboxMu.Lock()
 	if r.outboxRetries == nil {
-		r.outboxRetries = make(map[string]*jobResultOutboxRetry)
+		r.outboxRetries = make(map[jobKey]*jobResultOutboxRetry)
 	}
-	if _, ok := r.outboxRetries[jobID]; !ok {
-		r.outboxRetries[jobID] = &jobResultOutboxRetry{payload: payload, sender: sender, delay: jobResultOutboxRetryInitialDelay}
+	key := keyForJobResult(payload)
+	if _, ok := r.outboxRetries[key]; !ok {
+		r.outboxRetries[key] = &jobResultOutboxRetry{payload: payload, sender: sender, delay: jobResultOutboxRetryInitialDelay}
 	}
 	r.startOutboxRetrierLocked()
 	wake := r.outboxWake
@@ -1045,18 +1092,18 @@ func (r *JobRegistry) nextJobResultOutboxDelay() (time.Duration, bool) {
 
 func (r *JobRegistry) retryJobResultOutboxOnce() {
 	r.outboxMu.Lock()
-	entries := make(map[string]*jobResultOutboxRetry, len(r.outboxRetries))
+	entries := make(map[jobKey]*jobResultOutboxRetry, len(r.outboxRetries))
 	maps.Copy(entries, r.outboxRetries)
 	r.outboxMu.Unlock()
-	for id, entry := range entries {
+	for key, entry := range entries {
 		if entry == nil || entry.payload == nil || entry.halted {
 			continue
 		}
 		if _, err := WriteJobResultOutbox(entry.payload); err != nil {
-			log.Warnf("job result outbox commit still failing; keeping completion pending job_id=%v error=%v", id, err)
+			log.Warnf("job result outbox commit still failing; keeping completion pending job_id=%v error=%v", key.id, err)
 			_, conflict := errors.AsType[*JobResultOutboxConflictError](err)
 			r.outboxMu.Lock()
-			if current := r.outboxRetries[id]; current != nil {
+			if current := r.outboxRetries[key]; current != nil {
 				if conflict {
 					current.halted = true
 				} else {
@@ -1066,17 +1113,17 @@ func (r *JobRegistry) retryJobResultOutboxOnce() {
 			r.outboxMu.Unlock()
 			continue
 		}
-		r.outboxMu.Lock()
-		delete(r.outboxRetries, id)
-		r.outboxMu.Unlock()
-		if j, ok := r.get(id); ok {
+		if entry.sender != nil {
+			entry.sender.SendAgentEvent(EventBackgroundObjectFinished, entry.payload.AgentID, entry.payload)
+		}
+		if j, ok := r.get(key.sessionDir, key.id); ok {
 			j.mu.Lock()
 			j.outboxPending = false
 			j.mu.Unlock()
 		}
-		if entry.sender != nil {
-			entry.sender.SendAgentEvent(EventBackgroundObjectFinished, entry.payload.AgentID, entry.payload)
-		}
+		r.outboxMu.Lock()
+		delete(r.outboxRetries, key)
+		r.outboxMu.Unlock()
 	}
 }
 
@@ -1188,6 +1235,30 @@ func (j *job) isFinished() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.finished
+}
+
+func (j *job) unsafeToForgetAfterStop() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.stopUnsafeToForget
+}
+
+func (j *job) settlementComplete() bool {
+	if j.settled == nil {
+		return j.isFinished()
+	}
+	select {
+	case <-j.settled:
+		return true
+	default:
+		return false
+	}
+}
+
+func (j *job) finishSettlement() {
+	if j.settled != nil {
+		close(j.settled)
+	}
 }
 
 // isKilled reports whether the job's terminal state is a kill (deadline or
@@ -1494,10 +1565,10 @@ func (w *commandWait) isDone() bool {
 // shared deadline. Waiting per job would multiply the SIGTERM→SIGKILL grace
 // period by the number of stuck jobs, blocking session switch and shutdown for
 // tens of seconds.
-func (r *JobRegistry) cancelAll(ids []string, reason string, retain bool) {
+func (r *JobRegistry) cancelAll(ids []jobKey, reason string, retain bool) {
 	targets := make([]*job, 0, len(ids))
-	for _, id := range ids {
-		if j, ok := r.get(id); ok && j.requestCancel(reason, false, retain) {
+	for _, key := range ids {
+		if j, ok := r.get(key.sessionDir, key.id); ok && j.requestCancel(reason, false, retain) {
 			targets = append(targets, j)
 		}
 	}
@@ -1515,10 +1586,10 @@ func (r *JobRegistry) cancelAll(ids []string, reason string, retain bool) {
 	}
 }
 
-func (r *JobRegistry) get(id string) (*job, bool) {
+func (r *JobRegistry) get(sessionDir, id string) (*job, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	j, ok := r.jobs[id]
+	j, ok := r.jobs[keyForJob(sessionDir, id)]
 	return j, ok
 }
 
@@ -1565,12 +1636,16 @@ func jobOwnerAccessibleFrom(ctx context.Context, owner string) bool {
 // notification for a job from an earlier process) is still delivered rather
 // than silently dropped. The lookup, the reported flag, and the eviction sweep
 // all share r.mu -> j.mu ordering so a claim and an eviction cannot interleave.
-func (r *JobRegistry) claimReported(id string) bool {
+func (r *JobRegistry) claimReported(sessionDir, id string) bool {
+	key := keyForJob(sessionDir, id)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	j, ok := r.jobs[id]
+	if _, retired := r.retiredSessions[sessionDir]; retired {
+		return false
+	}
+	j, ok := r.jobs[key]
 	if !ok {
-		_, dup := r.claimed[id]
+		_, dup := r.claimed[key]
 		return !dup
 	}
 	j.mu.Lock()
@@ -1592,15 +1667,15 @@ func (j *job) isReported() bool {
 // noteClaimedLocked remembers an evicted job as already delivered. The caller
 // must hold r.mu. Only eviction needs this: while the job entry is alive it
 // carries its own reported flag.
-func (r *JobRegistry) noteClaimedLocked(id string) {
+func (r *JobRegistry) noteClaimedLocked(key jobKey) {
 	if r.claimed == nil {
-		r.claimed = make(map[string]struct{})
+		r.claimed = make(map[jobKey]struct{})
 	}
-	if _, ok := r.claimed[id]; ok {
+	if _, ok := r.claimed[key]; ok {
 		return
 	}
-	r.claimed[id] = struct{}{}
-	r.claimedOrder = append(r.claimedOrder, id)
+	r.claimed[key] = struct{}{}
+	r.claimedOrder = append(r.claimedOrder, key)
 	// Bounded FIFO: the oldest record is the least likely to be replayed, and
 	// losing it only risks one duplicate for a job finished long ago.
 	if len(r.claimedOrder) > maxClaimedJobIDs {
@@ -1612,24 +1687,24 @@ func (r *JobRegistry) noteClaimedLocked(id string) {
 // ClaimJobReported reports whether a job completion notification still needs to
 // be delivered, atomically claiming it when so. It is false only when the
 // terminal result was already surfaced (a terminal job_output read, or a
-// foreground result), never because the job is unknown.
-func ClaimJobReported(id string) bool {
-	return globalJobRegistry.claimReported(id)
+// foreground result), or the session has completed switching away.
+func ClaimJobReported(sessionDir, id string) bool {
+	return globalJobRegistry.claimReported(sessionDir, id)
 }
 
 // AckJobFinishedNotification records that the agent consumed (or deliberately
 // discarded) a finished job's completion notification. The pending flag keeps
 // headless running_jobs above zero from finish until this point, so an idle
 // published while the completion event is still queued cannot read as final.
-func AckJobFinishedNotification(id string) {
-	globalJobRegistry.ackNotification(strings.TrimSpace(id))
+func AckJobFinishedNotification(sessionDir, id string) {
+	globalJobRegistry.ackNotification(sessionDir, strings.TrimSpace(id))
 }
 
-func (r *JobRegistry) ackNotification(id string) {
+func (r *JobRegistry) ackNotification(sessionDir, id string) {
 	if id == "" {
 		return
 	}
-	j, ok := r.get(id)
+	j, ok := r.get(sessionDir, id)
 	if !ok {
 		return
 	}
@@ -1642,8 +1717,8 @@ func (r *JobRegistry) ackNotification(id string) {
 // whether a live job was found. It is the interface-facing stop entry point:
 // a detached job still delivers an asynchronous completion notification marked
 // UserStopped, while a foreground job is told through its waiting shell result.
-func StopJobByUser(id, reason string) bool {
-	j, ok := globalJobRegistry.get(id)
+func StopJobByUser(sessionDir, id, reason string) bool {
+	j, ok := globalJobRegistry.get(sessionDir, id)
 	if !ok {
 		return false
 	}
@@ -1828,25 +1903,34 @@ func (r *JobRegistry) snapshotStates() []JobState {
 	return states
 }
 
-// SnapshotJobs returns the current lifecycle state of every tracked job.
-func SnapshotJobs() []JobState {
-	return globalJobRegistry.snapshotStates()
+func (r *JobRegistry) snapshotStatesForSession(sessionDir string) []JobState {
+	states := r.snapshotStates()
+	filtered := states[:0]
+	for _, state := range states {
+		if state.SessionDir == sessionDir {
+			filtered = append(filtered, state)
+		}
+	}
+	return filtered
 }
 
-// JobStateByID returns the current state of one job. ok is false for an id the
-// registry never knew or has already evicted; a terminal job that is still
-// retained stays visible.
-func JobStateByID(id string) (JobState, bool) {
+func SnapshotJobsForSession(sessionDir string) []JobState {
+	return globalJobRegistry.snapshotStatesForSession(sessionDir)
+}
+
+// JobStateByID returns the current state of one session's job. ok is false for
+// an id the registry never knew or has already evicted; a terminal job that is
+// still retained stays visible.
+func JobStateByID(sessionDir, id string) (JobState, bool) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return JobState{}, false
 	}
-	for _, state := range globalJobRegistry.snapshotStates() {
-		if state.ID == id {
-			return state, true
-		}
+	j, ok := globalJobRegistry.get(sessionDir, id)
+	if !ok {
+		return JobState{}, false
 	}
-	return JobState{}, false
+	return j.state(), true
 }
 
 // ActiveJobIDsForTask returns the sorted IDs of jobs that are still running or
@@ -1941,8 +2025,8 @@ type JobDisplayPeek struct {
 // job_output it neither advances a reader cursor nor claims the completion
 // notification, and it cleans the tail the same way the model-facing reads do,
 // since the interface cannot reach cleanJobOutputText.
-func PeekJobForDisplay(id string, maxTailBytes int) (JobDisplayPeek, bool) {
-	j, ok := globalJobRegistry.get(id)
+func PeekJobForDisplay(sessionDir, id string, maxTailBytes int) (JobDisplayPeek, bool) {
+	j, ok := globalJobRegistry.get(sessionDir, id)
 	if !ok {
 		return JobDisplayPeek{}, false
 	}
@@ -1981,8 +2065,8 @@ func StopAllJobsForAgent(agentID string, reason string) int {
 	return globalJobRegistry.stopForAgent(agentID, reason)
 }
 
-func StopAllJobsForSessionSwitch() int {
-	return globalJobRegistry.stopAll("terminated on session switch")
+func StopAllJobsForSessionSwitch(sessionDir string) (int, error) {
+	return globalJobRegistry.stopAllForSession(sessionDir, "terminated on session switch")
 }
 
 func StopAllJobsForShutdown() int {
@@ -1991,10 +2075,10 @@ func StopAllJobsForShutdown() int {
 
 func (r *JobRegistry) stopForAgent(agentID string, reason string) int {
 	r.mu.Lock()
-	ids := make([]string, 0)
-	for id, j := range r.jobs {
+	ids := make([]jobKey, 0)
+	for key, j := range r.jobs {
 		if j.AgentID == agentID && !j.isFinished() {
-			ids = append(ids, id)
+			ids = append(ids, key)
 		}
 	}
 	r.mu.Unlock()
@@ -2004,15 +2088,156 @@ func (r *JobRegistry) stopForAgent(agentID string, reason string) int {
 
 func (r *JobRegistry) stopAll(reason string) int {
 	r.mu.Lock()
-	ids := make([]string, 0, len(r.jobs))
-	for id, j := range r.jobs {
+	ids := make([]jobKey, 0, len(r.jobs))
+	for key, j := range r.jobs {
 		if !j.isFinished() {
-			ids = append(ids, id)
+			ids = append(ids, key)
 		}
 	}
 	r.mu.Unlock()
 	r.cancelAll(ids, reason, false)
 	return len(ids)
+}
+
+func (r *JobRegistry) stopAllForSession(sessionDir, reason string) (int, error) {
+	sessionDir = strings.TrimSpace(sessionDir)
+
+	r.mu.Lock()
+	if r.retiredSessions == nil {
+		r.retiredSessions = make(map[string]struct{})
+	}
+	_, wasRetired := r.retiredSessions[sessionDir]
+	r.retiredSessions[sessionDir] = struct{}{}
+	ids := make([]jobKey, 0)
+	jobs := make([]*job, 0)
+	for key, j := range r.jobs {
+		if key.sessionDir != sessionDir {
+			continue
+		}
+		if !j.isFinished() {
+			ids = append(ids, key)
+		}
+		if !j.settlementComplete() {
+			jobs = append(jobs, j)
+		}
+	}
+	r.mu.Unlock()
+
+	if len(jobs) > 0 || r.hasSessionOutboxRetry(sessionDir) {
+		deadline := time.NewTimer(2*killGracePeriod + jobOutputDrainGrace + jobGroupPollInterval + 2*time.Second)
+		defer deadline.Stop()
+		r.cancelAll(ids, reason, false)
+		for _, j := range jobs {
+			select {
+			case <-deadline.C:
+				r.mu.Lock()
+				log.Errorf("session switch could not settle job before the deadline; keeping session registry intact job_id=%v session_dir=%v", j.ID, sessionDir)
+				if !wasRetired {
+					r.resumeSessionLocked(sessionDir)
+				}
+				r.mu.Unlock()
+				return len(ids), fmt.Errorf("%w: job_id=%s", errJobSessionSwitchNotSettled, j.ID)
+			case <-j.settled:
+			}
+		}
+		for {
+			r.outboxMu.Lock()
+			pendingRetry := false
+			for key := range r.outboxRetries {
+				if key.sessionDir == sessionDir {
+					pendingRetry = true
+					break
+				}
+			}
+			r.outboxMu.Unlock()
+			if !pendingRetry {
+				break
+			}
+			select {
+			case <-deadline.C:
+				r.mu.Lock()
+				if !wasRetired {
+					r.resumeSessionLocked(sessionDir)
+				}
+				r.mu.Unlock()
+				return len(ids), fmt.Errorf("%w: job result outbox is still pending", errJobSessionSwitchNotSettled)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	r.mu.Lock()
+	for key, j := range r.jobs {
+		if key.sessionDir == sessionDir && (!j.isFinished() || !j.settlementComplete() || j.unsafeToForgetAfterStop()) {
+			log.Errorf("session switch found an unsettled job after stop; keeping session registry intact job_id=%v session_dir=%v", j.ID, sessionDir)
+			if !wasRetired {
+				r.resumeSessionLocked(sessionDir)
+			}
+			r.mu.Unlock()
+			return len(ids), fmt.Errorf("%w: job_id=%s", errJobSessionSwitchNotSettled, j.ID)
+		}
+	}
+	r.clearSessionLocked(sessionDir)
+	r.mu.Unlock()
+	r.clearSessionOutboxRetries(sessionDir)
+	return len(ids), nil
+}
+
+func (r *JobRegistry) clearSessionLocked(sessionDir string) {
+	for key := range r.jobs {
+		if key.sessionDir == sessionDir {
+			delete(r.jobs, key)
+		}
+	}
+	for key := range r.claimed {
+		if key.sessionDir == sessionDir {
+			delete(r.claimed, key)
+		}
+	}
+	if len(r.claimedOrder) > 0 {
+		filtered := r.claimedOrder[:0]
+		for _, key := range r.claimedOrder {
+			if key.sessionDir != sessionDir {
+				filtered = append(filtered, key)
+			}
+		}
+		r.claimedOrder = filtered
+	}
+	for attempt := range r.cancelledTasks {
+		if attempt.SessionDir == sessionDir {
+			delete(r.cancelledTasks, attempt)
+		}
+	}
+}
+
+func (r *JobRegistry) resumeSessionLocked(sessionDir string) {
+	delete(r.retiredSessions, sessionDir)
+}
+
+func ResumeJobSession(sessionDir string) {
+	globalJobRegistry.mu.Lock()
+	globalJobRegistry.resumeSessionLocked(strings.TrimSpace(sessionDir))
+	globalJobRegistry.mu.Unlock()
+}
+
+func (r *JobRegistry) clearSessionOutboxRetries(sessionDir string) {
+	r.outboxMu.Lock()
+	defer r.outboxMu.Unlock()
+	for key := range r.outboxRetries {
+		if key.sessionDir == sessionDir {
+			delete(r.outboxRetries, key)
+		}
+	}
+}
+
+func (r *JobRegistry) hasSessionOutboxRetry(sessionDir string) bool {
+	r.outboxMu.Lock()
+	defer r.outboxMu.Unlock()
+	for key := range r.outboxRetries {
+		if key.sessionDir == sessionDir {
+			return true
+		}
+	}
+	return false
 }
 
 // StopAllJobsForTaskTree registers every supplied task attempt before it scans
@@ -2049,8 +2274,8 @@ func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain
 		r.mu.Unlock()
 		return 0, nil
 	}
-	ids := make([]string, 0)
-	for id, j := range r.jobs {
+	ids := make([]jobKey, 0)
+	for key, j := range r.jobs {
 		set, ok := sessions[j.TaskID]
 		if !ok || j.isFinished() {
 			continue
@@ -2058,7 +2283,7 @@ func (r *JobRegistry) stopForTaskTree(tasks []TaskAttempt, reason string, retain
 		if _, sameSession := set[j.SessionDir]; !sameSession {
 			continue
 		}
-		ids = append(ids, id)
+		ids = append(ids, key)
 		// The job may belong to an older attempt than the record that named
 		// the task. Register its exact attempt too, or a concurrent start from
 		// a stale runtime could slip in after this scan.
@@ -2101,9 +2326,9 @@ func (r *JobRegistry) evictFinishedLocked() {
 		// that the result already reached the model, or a notification replayed
 		// after a resume would be delivered a second time.
 		if c.j.isReported() {
-			r.noteClaimedLocked(c.j.ID)
+			r.noteClaimedLocked(keyForJob(c.j.SessionDir, c.j.ID))
 		}
-		delete(r.jobs, c.j.ID)
+		delete(r.jobs, keyForJob(c.j.SessionDir, c.j.ID))
 	}
 }
 
@@ -2128,7 +2353,7 @@ func ExecuteJobForTest(ctx context.Context, command, description string, timeout
 func ResetJobRegistryForTest() func() {
 	old := globalJobRegistry
 	old.stopOutboxRetrier()
-	globalJobRegistry = &JobRegistry{jobs: make(map[string]*job)}
+	globalJobRegistry = &JobRegistry{jobs: make(map[jobKey]*job)}
 	current := globalJobRegistry
 	return func() {
 		current.stopOutboxRetrier()

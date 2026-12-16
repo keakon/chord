@@ -35,30 +35,33 @@ func TestPrepareSessionSwitchTerminatesBackgroundObjects(t *testing.T) {
 	tools.StopAllJobsForShutdown()
 	resetJobRegistryForAgentTests(t)
 
-	if _, err := tools.ExecuteJobForTest(tools.WithAgentID(context.Background(), a.instanceID), "sleep 5", "Main background service", nil); err != nil {
+	ctx := tools.WithSessionDir(tools.WithAgentID(context.Background(), a.instanceID), a.SessionDir())
+	if _, err := tools.ExecuteJobForTest(ctx, "sleep 5", "Main background service", nil); err != nil {
 		t.Fatalf("start main background: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	subCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := &SubAgent{instanceID: "agent-1", parentCtx: ctx, cancel: cancel}
+	sub := &SubAgent{instanceID: "agent-1", parentCtx: subCtx, cancel: cancel}
 	a.subs.mu.Lock()
 	a.subs.subAgents[sub.instanceID] = sub
 	a.subs.mu.Unlock()
-	if _, err := tools.ExecuteJobForTest(tools.WithAgentID(context.Background(), sub.instanceID), "sleep 5", "Sub background object", new(5)); err != nil {
+	subJobCtx := tools.WithSessionDir(tools.WithAgentID(context.Background(), sub.instanceID), a.SessionDir())
+	if _, err := tools.ExecuteJobForTest(subJobCtx, "sleep 5", "Sub background object", new(5)); err != nil {
 		t.Fatalf("start sub background: %v", err)
 	}
 
-	oldRecovery, turnCtx := a.prepareSessionSwitch()
+	oldRecovery, turnCtx, err := a.prepareSessionSwitch()
+	if err != nil {
+		t.Fatalf("prepareSessionSwitch: %v", err)
+	}
 	if oldRecovery == nil {
 		t.Fatal("expected old recovery manager")
 	}
 	if turnCtx == nil {
 		t.Fatal("expected non-nil turn context")
 	}
-	for _, state := range tools.SnapshotJobs() {
-		if state.Status == "running" || state.Status == "stopping" {
-			t.Fatalf("job %s status = %s after prepareSessionSwitch, want terminal", state.ID, state.Status)
-		}
+	if states := tools.SnapshotJobsForSession(a.SessionDir()); len(states) != 0 {
+		t.Fatalf("session registry after prepareSessionSwitch = %+v, want empty", states)
 	}
 }
 

@@ -84,7 +84,7 @@ func TestJobOutputReadsIncrementallyAndWaitTimeoutKeepsJobRunning(t *testing.T) 
 	if !strings.Contains(out, "[status: running]") {
 		t.Fatalf("wait that expired = %q, want running status", out)
 	}
-	if j, ok := globalJobRegistry.get(id); !ok || j.isFinished() {
+	if j, ok := globalJobRegistry.get("", id); !ok || j.isFinished() {
 		t.Fatalf("job %s must survive a wait timeout", id)
 	}
 
@@ -112,7 +112,7 @@ func TestJobKillDeliversUserStoppedResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
 	}
-	out, err := (JobKillTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": id, "reason": "no longer needed"}))
+	out, err := (JobKillTool{}).Execute(WithSessionDir(jobTestCtx(), sessionDir), mustMarshal(t, map[string]any{"job_id": id, "reason": "no longer needed"}))
 	if err != nil {
 		t.Fatalf("JobKillTool.Execute: %v", err)
 	}
@@ -142,17 +142,17 @@ func TestJobKillDeliversUserStoppedResult(t *testing.T) {
 func TestClaimJobReportedDedupsButNeverDropsUnknown(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })
-	if !ClaimJobReported("job-does-not-exist") {
+	if !ClaimJobReported("", "job-does-not-exist") {
 		t.Fatal("an unknown job id must still be delivered")
 	}
 	id, err := ExecuteJobForTest(jobTestCtx(), "printf done", "report once", nil)
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
 	}
-	if !ClaimJobReported(id) {
+	if !ClaimJobReported("", id) {
 		t.Fatal("the first claim of a completion must deliver")
 	}
-	if ClaimJobReported(id) {
+	if ClaimJobReported("", id) {
 		t.Fatal("an already-reported completion must not deliver twice")
 	}
 }
@@ -168,7 +168,7 @@ func TestJobOutputTerminalReadMarksReported(t *testing.T) {
 	if !strings.Contains(out, "[status: completed (exit code 0)]") {
 		t.Fatalf("terminal read = %q, want completed status", out)
 	}
-	if ClaimJobReported(id) {
+	if ClaimJobReported("", id) {
 		t.Fatal("a terminal job_output read must suppress the duplicate completion notification")
 	}
 }
@@ -194,7 +194,7 @@ func TestJobOutputAndKillEnforceOwnership(t *testing.T) {
 	if _, err := (JobKillTool{}).Execute(sibling, mustMarshal(t, map[string]any{"job_id": id})); err == nil || !strings.Contains(err.Error(), "not accessible") {
 		t.Fatalf("sibling job_kill err = %v, want ownership rejection", err)
 	}
-	if j, ok := globalJobRegistry.get(id); !ok || j.isFinished() {
+	if j, ok := globalJobRegistry.get("", id); !ok || j.isFinished() {
 		t.Fatal("a rejected job_kill must not stop the job")
 	}
 
@@ -271,9 +271,9 @@ func TestJobOutputWaitOutputWakesAllReaders(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		j := &job{
 			ID: "job-broadcast", AgentID: jobTestOwner, status: jobStatusRunning,
-			output: newTailWriter(maxOutputBytes), done: make(chan struct{}),
+			output: newTailWriter(maxOutputBytes), done: make(chan struct{}), settled: make(chan struct{}),
 		}
-		globalJobRegistry.jobs[j.ID] = j
+		globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 		id := j.ID
 		mainCtx := WithJobAccess(WithAgentID(context.Background(), "main-9"), JobAccess{MainAgentID: "main-9"})
 		read := func(ctx context.Context) string {
@@ -397,7 +397,7 @@ func TestJobOutputPollingFinishedJobDoesNotSuggestWaiting(t *testing.T) {
 		ID: "job-finished", AgentID: jobTestOwner, status: jobStatusCompleted,
 		finished: true, detail: "exit code 0", output: newTailWriter(maxOutputBytes),
 	}
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 	args := map[string]any{"job_id": j.ID, "wait": jobWaitExit}
 	_ = runJobOutput(t, args)
 	warning := runJobOutput(t, args)
@@ -439,9 +439,9 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 	j := &job{
 		ID: "job-pending", AgentID: jobTestOwner, status: jobStatusRunning,
 		detached: true, eventSender: &recordingEventSender{ch: make(chan any, 1)},
-		output: newTailWriter(maxOutputBytes), done: make(chan struct{}),
+		output: newTailWriter(maxOutputBytes), done: make(chan struct{}), settled: make(chan struct{}),
 	}
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 
 	ownerOut, err := (JobOutputTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": j.ID, "wait": "none"}))
 	if err != nil {
@@ -483,9 +483,10 @@ func TestJobKillKeepsDetachedNotificationPromise(t *testing.T) {
 		ID: "job-killed-pending", AgentID: jobTestOwner, status: jobStatusRunning,
 		detached: true, eventSender: sender,
 		cancelCh: make(chan string, 1), output: newTailWriter(maxOutputBytes),
-		done: make(chan struct{}),
+		done:    make(chan struct{}),
+		settled: make(chan struct{}),
 	}
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 
 	if _, err := (JobKillTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": j.ID})); err != nil {
 		t.Fatalf("JobKillTool.Execute: %v", err)
@@ -515,9 +516,9 @@ func TestJobOutputPendingNoticeDoesNotPromiseWithoutEventSender(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	j := &job{
 		ID: "job-no-sender", AgentID: jobTestOwner, status: jobStatusRunning,
-		detached: true, output: newTailWriter(maxOutputBytes), done: make(chan struct{}),
+		detached: true, output: newTailWriter(maxOutputBytes), done: make(chan struct{}), settled: make(chan struct{}),
 	}
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 
 	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
 	requireJobOutputStopPolling(t, out)

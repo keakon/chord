@@ -401,7 +401,7 @@ func TestHandleJobFinishedDropsCrossSessionCompletion(t *testing.T) {
 	}
 	// The drop happens before the reported claim, so the result stays claimable
 	// rather than being silently marked delivered.
-	if !tools.ClaimJobReported(payload.EffectiveID()) {
+	if !tools.ClaimJobReported(payload.SessionDir, payload.EffectiveID()) {
 		t.Fatal("a dropped cross-session completion must remain claimable")
 	}
 }
@@ -780,7 +780,7 @@ func TestHandleJobFinishedAttributesRehydratedWaitingOwnerResult(t *testing.T) {
 		t.Fatalf("record after owner reply = %#v, want running attempt %d on %s", rec, attempt, rehydrated.instanceID)
 	}
 
-	stopTestJobAndWaitInactive(t, jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: oldInstanceID, Payload: payload})
 
 	if a.turn != nil {
@@ -1099,7 +1099,7 @@ func TestHandleJobFinishedDefersRehydratedOwnerResultDuringWaitingDescendant(t *
 	ctxAppendBefore := len(live.ctxAppendCh) + len(live.ctxAppendOverflow)
 	continuesBefore := len(live.continueCh)
 
-	stopTestJobAndWaitInactive(t, fixture.jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), fixture.jobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: fixture.payload.AgentID, Payload: fixture.payload})
 
 	if a.turn != nil {
@@ -1256,7 +1256,7 @@ func TestHandleJobFinishedDefersLiveOwnerResultDuringWaitingDescendant(t *testin
 	ctxAppendBefore := len(live.ctxAppendCh) + len(live.ctxAppendOverflow)
 	continuesBefore := len(live.continueCh)
 
-	stopTestJobAndWaitInactive(t, jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: live.instanceID, Payload: payload})
 
 	if a.turn != nil {
@@ -1371,7 +1371,7 @@ func TestHandleJobFinishedDefersRehydratedOwnerResultDuringWaitingJob(t *testing
 	ctxAppendBefore := len(live.ctxAppendCh) + len(live.ctxAppendOverflow)
 	continuesBefore := len(live.continueCh)
 
-	stopTestJobAndWaitInactive(t, fixture.jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), fixture.jobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: fixture.payload.AgentID, Payload: fixture.payload})
 
 	if a.turn != nil {
@@ -1419,7 +1419,7 @@ func TestHandleJobFinishedDefersRehydratedOwnerResultDuringWaitingJob(t *testing
 
 	// Release the real wait with the exact pending job result. The durable
 	// handshake clears that ID, wakes the task, and drains the held old result.
-	stopTestJobAndWaitInactive(t, pendingJobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), pendingJobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: live.instanceID, Payload: &tools.JobFinishedPayload{
 		BackgroundID: pendingJobID,
 		AgentID:      live.instanceID,
@@ -1513,7 +1513,7 @@ func TestHandleJobFinishedFallsBackToMainForStaleLiveOwnerAttempt(t *testing.T) 
 	// Keep delivery paused so the main fallback row stays observable instead of
 	// starting main's turn.
 	a.mailboxDeliveryPaused.Store(true)
-	stopTestJobAndWaitInactive(t, staleJobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), staleJobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: live.instanceID, Payload: payload})
 
 	if a.turn != nil {
@@ -1564,7 +1564,7 @@ func TestHandleJobFinishedFallsBackToMainForStaleLiveOwnerAttempt(t *testing.T) 
 	// self-owned by the same live runtime and held out of its context while the
 	// wait is active.
 	currentJobID := startTaskJobForTest(t, live, "sleep 60")
-	stopTestJobAndWaitInactive(t, currentJobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), currentJobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: live.instanceID, Payload: &tools.JobFinishedPayload{
 		BackgroundID: currentJobID,
 		AgentID:      live.instanceID,

@@ -148,7 +148,7 @@ func (a *MainAgent) startCompactionAsyncWithContinuation(snapshot []message.Mess
 	// of a later build-time re-read.
 	todos := a.GetTodos()
 	subAgents := a.taskInfosForCompaction()
-	backgroundObjects, jobSnapshotAt := jobStatesForSnapshotWithTime()
+	backgroundObjects, jobSnapshotAt := jobStatesForSnapshotWithTime(a.SessionDir())
 	// evidenceItemsForCompaction reads the event-loop-owned evidence tracker;
 	// capture the slice here and hand it to the worker so the draft never
 	// touches the tracker from another goroutine.

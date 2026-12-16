@@ -86,7 +86,7 @@ func TestWaitingJobWakeRetriesAfterRuntimeCapacityIsReleased(t *testing.T) {
 	if err := a.acquireSubAgentSlot(blocker); err != nil {
 		t.Fatalf("occupy runtime capacity: %v", err)
 	}
-	stopTestJobAndWaitInactive(t, jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: sub.instanceID, Payload: &tools.JobFinishedPayload{
 		BackgroundID: jobID,
 		AgentID:      sub.instanceID,

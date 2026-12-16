@@ -2051,10 +2051,17 @@ func (a *MainAgent) handleResumeCommand(sessionID string) {
 		return
 	}
 
-	oldRecovery, _ := a.prepareSessionSwitch()
+	oldRecovery, _, err := a.prepareSessionSwitch()
+	if err != nil {
+		_ = newLock.Release()
+		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("session switch: %w", err)})
+		a.setIdleAndDrainPending()
+		return
+	}
 	oldLock := a.sessionLock
 	oldSessionDir := a.SessionDir()
 	if err := a.freezeCurrentSession(oldRecovery); err != nil {
+		tools.ResumeJobSession(oldSessionDir)
 		_ = newLock.Release()
 		a.emitToTUI(ErrorEvent{Err: err})
 		return

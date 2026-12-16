@@ -314,10 +314,8 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		formatted := formatBackgroundResultCard(raw)
 		backgroundID := formatted.headlineID
 		if evt.Message.Mailbox != nil {
-			// The durable mailbox row identity is the card key. Re-delivery of
-			// the same row still updates its card, while a new process reusing
-			// the per-process job-N id after a resume must not overwrite the
-			// restored card of a previous run's job with the same id.
+			// The durable mailbox row identity is the card key, so re-delivery
+			// of the same row updates its card without relying on the job ID.
 			if messageID := strings.TrimSpace(evt.Message.Mailbox.MessageID); messageID != "" {
 				backgroundID = messageID
 			}

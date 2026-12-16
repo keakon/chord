@@ -109,7 +109,7 @@ func TestJobRegistryFinishRetriesOutboxBeforeEvent(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	sender := &outboxTestSender{}
-	r := &JobRegistry{jobs: make(map[string]*job)}
+	r := &JobRegistry{jobs: make(map[jobKey]*job)}
 	j := &job{
 		ID:           "job-outbox-retry",
 		AgentID:      "worker-1",
@@ -120,9 +120,10 @@ func TestJobRegistryFinishRetriesOutboxBeforeEvent(t *testing.T) {
 		detached:     true,
 		status:       jobStatusRunning,
 		done:         make(chan struct{}),
+		settled:      make(chan struct{}),
 		groupPending: make(chan struct{}),
 	}
-	r.jobs[j.ID] = j
+	r.jobs[keyForJob(j.SessionDir, j.ID)] = j
 
 	r.finish(j, jobStatusCompleted, "", nil)
 

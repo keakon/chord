@@ -131,8 +131,15 @@ func (a *MainAgent) handleNewSessionCommand() {
 		return
 	}
 
-	oldRecovery, turnCtx := a.prepareSessionSwitch()
+	oldRecovery, turnCtx, err := a.prepareSessionSwitch()
+	if err != nil {
+		_ = newLock.Release()
+		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("session switch: %w", err)})
+		a.setIdleAndDrainPending()
+		return
+	}
 	if err := a.ensureSessionBuilt(turnCtx); err != nil {
+		tools.ResumeJobSession(a.SessionDir())
 		_ = newLock.Release()
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("prepare new session: %w", err)})
 		a.setIdleAndDrainPending()
@@ -142,6 +149,7 @@ func (a *MainAgent) handleNewSessionCommand() {
 	oldLock := a.sessionLock
 	oldSessionDir := a.SessionDir()
 	if err := a.freezeCurrentSession(oldRecovery); err != nil {
+		tools.ResumeJobSession(oldSessionDir)
 		_ = newLock.Release()
 		a.emitToTUI(ErrorEvent{Err: err})
 		return
@@ -168,23 +176,39 @@ func (a *MainAgent) handleNewSessionCommand() {
 	a.setIdleAndDrainPending()
 }
 
-func (a *MainAgent) prepareSessionSwitch() (*recovery.RecoveryManager, context.Context) {
-	a.contextDiagnostics.invalidate()
+func (a *MainAgent) prepareSessionSwitch() (*recovery.RecoveryManager, context.Context, error) {
 	a.admissionMu.Lock()
-	defer a.admissionMu.Unlock()
 	a.admissionPaused.Store(true)
 	a.admissionEpoch.Add(1)
-	oldRecovery := a.recoveryManager()
+	a.admissionMu.Unlock()
+
 	a.subs.cancelTaskActivations(fmt.Errorf("task activation cancelled by session switch"))
 	a.cancelSubAgentAdmissions()
+	a.newTurn("")
+	turnCtx := a.turn.Ctx
+	if abandoned := a.abandonSubAgentsForSessionSwitch(); abandoned > 0 {
+		log.Infof("abandoned running subagents for session switch count=%v instance=%v", abandoned, a.instanceID)
+	}
+
+	stoppedBackground, stopJobsErr := tools.StopAllJobsForSessionSwitch(a.SessionDir())
+	if stopJobsErr != nil {
+		a.admissionMu.Lock()
+		a.admissionPaused.Store(false)
+		a.admissionMu.Unlock()
+		return nil, nil, stopJobsErr
+	}
+	if stoppedBackground > 0 {
+		log.Infof("terminated background objects for session switch count=%v instance=%v", stoppedBackground, a.instanceID)
+	}
+
+	a.contextDiagnostics.invalidate()
+	oldRecovery := a.recoveryManager()
 	a.focusedAgent.Store(nil)
 	a.setFocusedTaskID("")
 	a.clearSystemPromptOverride()
-	a.newTurn("")
 	// A session switch is user-initiated navigation, not task completion:
 	// reset the notification baseline after cancelling the old turn.
 	a.markControlAction()
-	turnCtx := a.turn.Ctx
 	a.pendingUserMessages = nil
 	a.pendingNativeContextAppends = nil
 	a.resumePendingUserDrain()
@@ -193,16 +217,7 @@ func (a *MainAgent) prepareSessionSwitch() (*recovery.RecoveryManager, context.C
 	a.clearManualCompactionIntent()
 	a.resetAutoCompactionFailureState()
 
-	stoppedBackground := tools.StopAllJobsForSessionSwitch()
-	if stoppedBackground > 0 {
-		log.Infof("terminated background objects for session switch count=%v instance=%v", stoppedBackground, a.instanceID)
-	}
-
-	if abandoned := a.abandonSubAgentsForSessionSwitch(); abandoned > 0 {
-		log.Infof("abandoned running subagents for session switch count=%v instance=%v", abandoned, a.instanceID)
-	}
-
-	return oldRecovery, turnCtx
+	return oldRecovery, turnCtx, nil
 }
 
 // stopCompactionForSessionSwitch prevents a cancelled compaction worker from
@@ -401,6 +416,7 @@ func (a *MainAgent) advanceSessionIdentity(sessionDir string) {
 }
 
 func (a *MainAgent) installSessionTarget(sessionDir string) {
+	tools.ResumeJobSession(sessionDir)
 	a.contextDiagnostics.reset()
 	// Session switch invalidates the batch-relative model-driven gates: the
 	// request-batch counter restarts in the new session, so the last apply /
@@ -654,7 +670,6 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 	}
 
 	a.emitToTUI(SessionSwitchStartedEvent{Kind: "fork"})
-
 	newSessionDir, err := a.createRuntimeSessionDir()
 	if err != nil {
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: create dir: %w", err)})
@@ -712,15 +727,19 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		a.setIdleAndDrainPending()
 		return
 	}
-	prepared = true
 	prefix = seeded
 	seededMessages := len(prefix)
 
-	oldRecovery, _ := a.prepareSessionSwitch()
+	oldRecovery, _, err := a.prepareSessionSwitch()
+	if err != nil {
+		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("session switch: %w", err)})
+		a.setIdleAndDrainPending()
+		return
+	}
 	oldLock := a.sessionLock
 	oldSessionDir := a.SessionDir()
 	if err := a.freezeCurrentSession(oldRecovery); err != nil {
-		_ = newLock.Release()
+		tools.ResumeJobSession(oldSessionDir)
 		a.emitToTUI(ErrorEvent{Err: err})
 		return
 	}
@@ -730,6 +749,7 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		}
 	}
 	a.sessionLock = newLock
+	prepared = true
 	a.resetSessionRuntimeState()
 	a.installSessionTarget(newSessionDir)
 	a.recordSessionCheckoutOrWarn()

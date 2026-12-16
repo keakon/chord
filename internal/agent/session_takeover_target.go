@@ -8,6 +8,7 @@ import (
 
 	"github.com/keakon/chord/internal/executiongate"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tools"
 )
 
 const eventSessionTakeoverTarget = "session_takeover_target"
@@ -132,7 +133,14 @@ func (a *MainAgent) handleTakeoverTarget(req sessionTakeoverTarget) {
 		}
 		return
 	}
+	if _, _, err = a.prepareSessionSwitch(); err != nil {
+		_ = lock.Release()
+		a.finishSessionSwitch()
+		reply(pauseError("target_not_ready", err.Error()))
+		return
+	}
 	if err = a.freezeTakeoverCurrentSession(finish); err != nil {
+		tools.ResumeJobSession(a.SessionDir())
 		_ = lock.Release()
 		reply(err)
 		return
@@ -148,7 +156,6 @@ func (a *MainAgent) handleTakeoverTarget(req sessionTakeoverTarget) {
 	a.emitToTUI(SessionSwitchStartedEvent{Kind: "resume", SessionID: req.sessionID})
 	// No old session writer remains. The ordinary state reset is now safe;
 	// active work was rejected and quiescent workers were durably parked.
-	a.prepareSessionSwitch()
 	a.sessionLock = lock
 	loaded.Takeover = &req.identity
 	a.activateLoadedSession(loaded)

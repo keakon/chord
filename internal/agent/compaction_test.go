@@ -13,7 +13,7 @@ import (
 // startCompactionAsyncWithContinuation: the runtime snapshot sections are read
 // here, at the equivalent of schedule time, not inside the worker.
 func (a *MainAgent) testCompactionInput(snapshot []message.Message, manual bool, planID uint64, target compactionTarget, headSplit int, profile compactionProfile, originalRequest string, evidenceItems []evidenceItem, archiveMeta compactionArchiveMeta) compactionWorkerInput {
-	backgroundObjects, jobSnapshotAt := jobStatesForSnapshotWithTime()
+	backgroundObjects, jobSnapshotAt := jobStatesForSnapshotWithTime(a.SessionDir())
 	return compactionWorkerInput{
 		snapshot:          snapshot,
 		planID:            planID,
@@ -114,7 +114,7 @@ func validCompactionSummaryForTest(history string) string {
 // summarizeCompactionHeadForTest invokes summarizeCompactionHead with the
 // continuation profile defaults previously baked into the deleted 2-arg wrapper.
 func summarizeCompactionHeadForTest(a *MainAgent, head []message.Message, historyPath string) (summary string, modelRef string, err error) {
-	summary, modelRef, err = a.summarizeCompactionHead(context.Background(), head, historyPath, nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(), compactionAnchors{}, "")
+	summary, modelRef, err = a.summarizeCompactionHead(context.Background(), head, historyPath, nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(a.SessionDir()), compactionAnchors{}, "")
 	return summary, modelRef, err
 }
 

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,59 +10,201 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
-	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/privatefs"
 )
 
 const jobIDCounterFileName = "job-id-sequence"
 
-func allocateJobID(ctx context.Context) (string, error) {
-	configDir, err := config.ConfigHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve config directory: %w", err)
-	}
-	return nextPersistentJobID(ctx, configDir)
-}
+var (
+	jobIDCounterLocks sync.Map
+	sessionlessJobID  uint64
+)
 
-func nextPersistentJobID(ctx context.Context, configDir string) (id string, err error) {
-	counterPath := filepath.Join(configDir, jobIDCounterFileName)
-	lock, err := config.LockConfigMutationContext(ctx, counterPath)
-	if err != nil {
-		return "", fmt.Errorf("lock job id counter: %w", err)
-	}
-	defer func() {
-		if closeErr := lock.Close(); closeErr != nil {
-			id = ""
-			err = errors.Join(err, fmt.Errorf("close job id counter lock: %w", closeErr))
-		}
-	}()
-
-	current, err := readJobIDCounter(configDir, counterPath)
+func allocateJobID(ctx context.Context, sessionDir string) (string, error) {
+	unlock, err := acquireJobIDCounter(ctx, sessionDir)
 	if err != nil {
 		return "", err
+	}
+	defer unlock()
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if sessionDir == "" {
+		if sessionlessJobID == ^uint64(0) {
+			return "", fmt.Errorf("job id counter is exhausted")
+		}
+		sessionlessJobID++
+		return strconv.FormatUint(sessionlessJobID, 10), nil
+	}
+	return nextPersistentJobIDLocked(ctx, sessionDir)
+}
+
+func nextPersistentJobID(ctx context.Context, sessionDir string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	unlock, err := acquireJobIDCounter(ctx, sessionDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	return nextPersistentJobIDLocked(ctx, sessionDir)
+}
+
+func nextPersistentJobIDLocked(ctx context.Context, sessionDir string) (id string, err error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	counterPath := filepath.Join(sessionDir, jobIDCounterFileName)
+	data, err := readJobIDCounterFile(sessionDir, counterPath)
+	var current uint64
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		current, err = legacyJobIDCounter(ctx, sessionDir)
+	case err != nil:
+		return "", fmt.Errorf("read session job id counter: %w", err)
+	default:
+		current, err = parseJobIDCounter(data)
+		if err != nil {
+			return "", fmt.Errorf("read session job id counter: %w", err)
+		}
 	}
 	if current == ^uint64(0) {
 		return "", fmt.Errorf("job id counter is exhausted")
 	}
 	id = strconv.FormatUint(current+1, 10)
-	if writeErr := privatefs.WriteFileAtomic(configDir, counterPath, []byte(id+"\n")); writeErr != nil {
-		return "", fmt.Errorf("write job id counter: %w", writeErr)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
 	}
-	if syncErr := privatefs.SyncDir(configDir); syncErr != nil {
-		return "", fmt.Errorf("sync job id counter directory: %w", syncErr)
+	if writeErr := privatefs.WriteFileAtomic(sessionDir, counterPath, []byte(id+"\n")); writeErr != nil {
+		return "", fmt.Errorf("write session job id counter: %w", writeErr)
+	}
+	if syncErr := privatefs.SyncDir(sessionDir); syncErr != nil {
+		return "", fmt.Errorf("sync session job id counter directory: %w", syncErr)
 	}
 	return id, nil
 }
 
-func readJobIDCounter(root, path string) (uint64, error) {
-	data, err := readJobIDCounterFile(root, path)
+func acquireJobIDCounter(ctx context.Context, sessionDir string) (func(), error) {
+	value, _ := jobIDCounterLocks.LoadOrStore(sessionDir, make(chan struct{}, 1))
+	lock := value.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-lock
+			return nil, err
+		}
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func legacyJobIDCounter(ctx context.Context, sessionDir string) (uint64, error) {
+	var highest uint64
+	for _, root := range []string{sessionJobLogsDir(sessionDir), jobResultOutboxRoot(sessionDir)} {
+		entries, err := os.ReadDir(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read legacy session job ids: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if root == sessionJobLogsDir(sessionDir) {
+				name = strings.TrimSuffix(name, ".log.1")
+				name = strings.TrimSuffix(name, ".log")
+				name, _, _ = strings.Cut(name, "-")
+			} else {
+				name = strings.TrimSuffix(name, filepath.Ext(name))
+			}
+			if value, err := strconv.ParseUint(name, 10, 64); err == nil && value > highest {
+				highest = value
+			}
+		}
+	}
+	subagentsDir := filepath.Join(sessionDir, "subagents")
+	if err := scanLegacyTaskIDs(filepath.Join(subagentsDir, "tasks.json"), false, &highest); err != nil {
+		return 0, err
+	}
+	for _, path := range []string{
+		filepath.Join(subagentsDir, "mailbox.jsonl"),
+		filepath.Join(subagentsDir, "tasks.archive.jsonl"),
+	} {
+		if err := scanLegacyTaskIDs(path, true, &highest); err != nil {
+			return 0, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return highest, nil
+}
+
+func scanLegacyTaskIDs(path string, jsonLines bool, highest *uint64) error {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read job id counter: %w", err)
+		return fmt.Errorf("open legacy session job records: %w", err)
 	}
+	defer f.Close()
+	type taskRecord struct {
+		PendingJobIDs []string `json:"pending_job_ids"`
+	}
+	type record struct {
+		MessageID string      `json:"message_id"`
+		Task      *taskRecord `json:"task"`
+	}
+	observe := func(id string) {
+		if value, err := strconv.ParseUint(id, 10, 64); err == nil && value > *highest {
+			*highest = value
+		}
+	}
+	if jsonLines {
+		dec := json.NewDecoder(f)
+		for {
+			var item record
+			if err := dec.Decode(&item); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return fmt.Errorf("decode legacy session job records: %w", err)
+			}
+			if id, ok := strings.CutPrefix(item.MessageID, JobResultMessageIDPrefix); ok {
+				observe(id)
+			}
+			if item.Task != nil {
+				for _, id := range item.Task.PendingJobIDs {
+					observe(id)
+				}
+			}
+		}
+	}
+	var records []taskRecord
+	if err := json.NewDecoder(f).Decode(&records); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("decode legacy session task records: %w", err)
+	}
+	for _, item := range records {
+		for _, id := range item.PendingJobIDs {
+			observe(id)
+		}
+	}
+	return nil
+}
+
+func parseJobIDCounter(data []byte) (uint64, error) {
 	value, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("parse job id counter %q: %w", data, err)

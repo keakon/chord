@@ -33,7 +33,7 @@ func startTestJob(t *testing.T, command, description string) string {
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest(%q) error: %v", command, err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(id, "test cleanup") })
+	t.Cleanup(func() { tools.StopJobByUser("", id, "test cleanup") })
 	return id
 }
 
@@ -41,7 +41,7 @@ func waitForJobTail(t *testing.T, id, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if peek, ok := tools.PeekJobForDisplay(id, stopJobPeekTailBytes); ok && strings.Contains(peek.Tail, want) {
+		if peek, ok := tools.PeekJobForDisplay("", id, stopJobPeekTailBytes); ok && strings.Contains(peek.Tail, want) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -53,7 +53,7 @@ func waitForJobStatus(t *testing.T, id, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, state := range tools.SnapshotJobs() {
+		for _, state := range tools.SnapshotJobsForSession("") {
 			if state.ID == id && state.Status == want {
 				return
 			}
@@ -356,7 +356,7 @@ func TestPanelStopClickOpensConfirmWithoutStopping(t *testing.T) {
 	if m.mode != ModeStopJobConfirm {
 		t.Fatalf("mode = %v, want ModeStopJobConfirm", m.mode)
 	}
-	for _, state := range tools.SnapshotJobs() {
+	for _, state := range tools.SnapshotJobsForSession("") {
 		if state.ID == id && state.Status != jobStatusRunning {
 			t.Fatalf("clicking the row must not stop the job, status = %q", state.Status)
 		}
@@ -400,7 +400,7 @@ func TestStopJobConfirmEnterStopsJob(t *testing.T) {
 	// terminal state at any moment, so only assert that the job is no longer
 	// running. The transient stopping row is covered deterministically by
 	// TestInfoPanelStoppingJobDropsStopAffordance.
-	for _, state := range tools.SnapshotJobs() {
+	for _, state := range tools.SnapshotJobsForSession("") {
 		if state.ID == id && state.Status == jobStatusRunning {
 			t.Fatalf("enter must stop the job, status = %q", state.Status)
 		}
@@ -494,7 +494,7 @@ func TestStopJobConfirmCancelKeepsJobRunning(t *testing.T) {
 	if m.mode == ModeStopJobConfirm {
 		t.Fatal("esc must close the stop confirmation")
 	}
-	for _, state := range tools.SnapshotJobs() {
+	for _, state := range tools.SnapshotJobsForSession("") {
 		if state.ID == id && state.Status != jobStatusRunning {
 			t.Fatalf("cancel must not stop the job, status = %q", state.Status)
 		}
@@ -662,7 +662,7 @@ func TestStopJobPeekDoesNotConsumeOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest error: %v", err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(id, "test cleanup") })
+	t.Cleanup(func() { tools.StopJobByUser("", id, "test cleanup") })
 	waitForJobTail(t, id, "two")
 	refreshJobs(m)
 	m.openStopJobConfirm(id)
@@ -763,7 +763,7 @@ func TestJobsOverlayRowStopZoneOpensConfirm(t *testing.T) {
 	if m.mode != ModeStopJobConfirm {
 		t.Fatalf("clicking the overlay row stop zone = %v, want ModeStopJobConfirm", m.mode)
 	}
-	for _, state := range tools.SnapshotJobs() {
+	for _, state := range tools.SnapshotJobsForSession("") {
 		if state.ID == id && state.Status != jobStatusRunning {
 			t.Fatalf("overlay row click must not stop the job, status = %q", state.Status)
 		}
@@ -1339,7 +1339,7 @@ func TestJobsOverlayEnterOpensStopConfirmForCursor(t *testing.T) {
 		t.Fatalf("confirm job = %q, want the selected %q", m.stopJobConfirm.jobID, want)
 	}
 	// Stopping is still a separate confirmation: Enter never kills a job.
-	for _, state := range tools.SnapshotJobs() {
+	for _, state := range tools.SnapshotJobsForSession("") {
 		if state.ID == want && state.Status != jobStatusRunning {
 			t.Fatalf("enter must not stop the job directly, status = %q", state.Status)
 		}

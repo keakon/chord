@@ -100,7 +100,7 @@ func TestParentCancelClosesTurnAdmissionBeforeJobStop(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for jobStateForTest(t, jobID).Status != "stopping" {
+	for jobStateForTest(t, a.SessionDir(), jobID).Status != "stopping" {
 		if time.Now().After(deadline) {
 			t.Fatal("job never entered stopping")
 		}

@@ -190,7 +190,7 @@ func TestSummarizeCompactionHeadPreservesPoolCursorAndWalksWholePool(t *testing.
 				providers[0].cancelAfterPool = cancel
 			}
 			head := []message.Message{{Role: message.RoleUser, Content: "Continue the current task."}}
-			summary, modelRef, err := a.summarizeCompactionHead(ctx, head, "history-1.md", nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(), compactionAnchors{}, "")
+			summary, modelRef, err := a.summarizeCompactionHead(ctx, head, "history-1.md", nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(a.SessionDir()), compactionAnchors{}, "")
 			// The priming call left model-0 pinned to key-2; compaction preserves
 			// both that key cursor and the main client's nonzero model cursor.
 			wantOrder := []string{"model-1:key-1", "model-1:key-2", "model-2:key-1", "model-2:key-2", "model-0:key-2"}

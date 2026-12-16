@@ -1,36 +1,29 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/keakon/chord/internal/config"
 )
 
 func TestJobIDLockWaitRespectsStartCancellation(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("CHORD_CONFIG_HOME", dir)
 	path := filepath.Join(dir, jobIDCounterFileName)
-	lock, err := config.LockConfigMutation(path)
+	unlock, err := acquireJobIDCounter(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	defer unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		r := &JobRegistry{jobs: make(map[string]*job)}
-		_, err := r.start(ctx, jobStartRequest{Command: "echo sample"})
+		_, err := nextPersistentJobID(ctx, dir)
 		done <- err
 	}()
 	select {
@@ -46,7 +39,7 @@ func TestJobIDLockWaitRespectsStartCancellation(t *testing.T) {
 	}
 }
 
-func TestNextPersistentJobIDResumesSequence(t *testing.T) {
+func TestNextPersistentJobIDInitializesSessionSequence(t *testing.T) {
 	dir := t.TempDir()
 	for i, want := range []string{"1", "2"} {
 		got, err := nextPersistentJobID(t.Context(), dir)
@@ -109,61 +102,21 @@ func TestNextPersistentJobIDSerializesConcurrentAllocations(t *testing.T) {
 	}
 }
 
-func TestNextPersistentJobIDSerializesProcesses(t *testing.T) {
-	const count = 8
-	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	start := make(chan struct{})
-	ids := make(chan string, count)
-	errs := make(chan error, count)
-	var wg sync.WaitGroup
-	for range count {
-		wg.Go(func() {
-			<-start
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestJobIDCounterHelperProcess$")
-			cmd.Env = append(os.Environ(), "CHORD_TEST_JOB_ID_COUNTER_DIR="+dir)
-			out, err := cmd.Output()
-			if err != nil {
-				errs <- err
-				return
-			}
-			id, _, _ := bytes.Cut(out, []byte("\n"))
-			ids <- string(bytes.TrimSpace(id))
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(ids)
-	close(errs)
-	for err := range errs {
-		t.Errorf("job ID helper process: %v", err)
-	}
-	seen := make(map[string]bool, count)
-	for id := range ids {
-		if _, err := strconv.ParseUint(id, 10, 64); err != nil {
-			t.Errorf("job id %q is not numeric: %v", id, err)
+func TestNextPersistentJobIDIsIndependentPerSession(t *testing.T) {
+	firstSession := t.TempDir()
+	secondSession := t.TempDir()
+	for i, want := range []string{"1", "2"} {
+		got, err := nextPersistentJobID(t.Context(), firstSession)
+		if err != nil {
+			t.Fatalf("first session allocation %d: %v", i+1, err)
 		}
-		if seen[id] {
-			t.Errorf("duplicate job id %q", id)
+		if got != want {
+			t.Fatalf("first session allocation %d = %q, want %q", i+1, got, want)
 		}
-		seen[id] = true
 	}
-	if len(seen) != count {
-		t.Fatalf("got %d unique ids, want %d", len(seen), count)
+	if got, err := nextPersistentJobID(t.Context(), secondSession); err != nil || got != "1" {
+		t.Fatalf("second session first allocation = %q, %v; want 1, nil", got, err)
 	}
-}
-
-func TestJobIDCounterHelperProcess(t *testing.T) {
-	dir := os.Getenv("CHORD_TEST_JOB_ID_COUNTER_DIR")
-	if dir == "" {
-		return
-	}
-	id, err := nextPersistentJobID(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = fmt.Fprintln(os.Stdout, id)
 }
 
 func TestNextPersistentJobIDRejectsCorruptCounter(t *testing.T) {
@@ -190,11 +143,46 @@ func TestNextPersistentJobIDHasNoPrefix(t *testing.T) {
 	}
 }
 
-func TestAllocateJobIDUsesPersistentConfigHomeCounter(t *testing.T) {
-	configDir := filepath.Join(t.TempDir(), "config")
-	t.Setenv("CHORD_CONFIG_HOME", configDir)
+func TestLegacyJobIDRecordsSeedSessionCounter(t *testing.T) {
+	sessionDir := t.TempDir()
+	logDir := sessionJobLogsDir(sessionDir)
+	outboxDir := jobResultOutboxRoot(sessionDir)
+	subagentsDir := filepath.Join(sessionDir, "subagents")
+	for _, dir := range []string{logDir, outboxDir, subagentsDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"7.log", "12-2.log", "9.log.1"} {
+		if err := os.WriteFile(filepath.Join(logDir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outboxDir, "20.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subagentsDir, "tasks.json"), []byte(`[{"pending_job_ids":["43"]}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subagentsDir, "mailbox.jsonl"), []byte("{\"message_id\":\"job-result-41\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subagentsDir, "tasks.archive.jsonl"), []byte("{\"task\":{\"pending_job_ids\":[\"42\"]}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := allocateJobID(t.Context(), sessionDir)
+	if err != nil {
+		t.Fatalf("allocateJobID: %v", err)
+	}
+	if id != "44" {
+		t.Fatalf("first migrated job id = %q, want 44", id)
+	}
+}
+
+func TestAllocateJobIDUsesSessionCounter(t *testing.T) {
+	sessionDir := t.TempDir()
 	for i, want := range []string{"1", "2"} {
-		got, err := allocateJobID(t.Context())
+		got, err := allocateJobID(t.Context(), sessionDir)
 		if err != nil {
 			t.Fatalf("allocateJobID call %d: %v", i+1, err)
 		}
@@ -202,7 +190,7 @@ func TestAllocateJobIDUsesPersistentConfigHomeCounter(t *testing.T) {
 			t.Fatalf("allocateJobID call %d = %q, want %q", i+1, got, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(configDir, jobIDCounterFileName)); err != nil {
-		t.Fatalf("job ID counter not persisted in config home: %v", err)
+	if _, err := os.Stat(filepath.Join(sessionDir, jobIDCounterFileName)); err != nil {
+		t.Fatalf("job ID counter not persisted in session: %v", err)
 	}
 }

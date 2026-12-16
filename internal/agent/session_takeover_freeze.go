@@ -14,8 +14,8 @@ func (a *MainAgent) takeoverTargetHasActiveWork() bool {
 			return true
 		}
 	}
-	for _, job := range tools.SnapshotJobs() {
-		if job.Active() && (job.SessionDir == "" || job.SessionDir == a.SessionDir()) {
+	for _, job := range tools.SnapshotJobsForSession(a.SessionDir()) {
+		if job.Active() {
 			return true
 		}
 	}

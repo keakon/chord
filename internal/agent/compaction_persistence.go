@@ -793,13 +793,13 @@ func nextHistoryIndexMinusOne(sessionDir string) int {
 // were captured. A durable checkpoint renders its job block from frozen states,
 // so the pair is captured once: the label then matches the elapsed and
 // deadline numbers derived from it instead of drifting behind a later read.
-func jobStatesForSnapshotWithTime() ([]recovery.BackgroundObjectState, time.Time) {
+func jobStatesForSnapshotWithTime(sessionDir string) ([]recovery.BackgroundObjectState, time.Time) {
 	now := time.Now()
-	return jobStatesForSnapshot(), now
+	return jobStatesForSnapshot(sessionDir), now
 }
 
-func jobStatesForSnapshot() []recovery.BackgroundObjectState {
-	jobs := tools.SnapshotJobs()
+func jobStatesForSnapshot(sessionDir string) []recovery.BackgroundObjectState {
+	jobs := tools.SnapshotJobsForSession(sessionDir)
 	if len(jobs) == 0 {
 		return nil
 	}

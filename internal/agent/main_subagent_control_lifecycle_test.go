@@ -22,6 +22,7 @@ import (
 func TestRehydrateRestoresPersistedContextReading(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	configureNestedDelegationTestRuntime(a, 2)
+	t.Cleanup(func() { tools.ResumeJobSession(a.SessionDir()) })
 	sub := newControllableTestSubAgent(t, a, "adhoc-context-reading")
 	sub.ctxMgr.RestoreContextReading(4321)
 	sub.setState(SubAgentStateCompleted, "done")
@@ -172,7 +173,9 @@ func TestRehydrateTaskRejectsWhileSessionTransitionIsPaused(t *testing.T) {
 		RuntimeParked:    true,
 	}
 	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
-	a.prepareSessionSwitch()
+	if _, _, err := a.prepareSessionSwitch(); err != nil {
+		t.Fatalf("prepareSessionSwitch: %v", err)
+	}
 
 	sub, _, _, err := a.getOrRehydrateTask(cloneDurableTaskRecord(record))
 	if err == nil || sub != nil {

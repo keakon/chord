@@ -28,15 +28,15 @@ func startTaskJobForTest(t *testing.T, sub *SubAgent, command string) string {
 	return jobID
 }
 
-func stopTestJobAndWaitInactive(t *testing.T, jobID string) {
+func stopTestJobAndWaitInactive(t *testing.T, sessionDir, jobID string) {
 	t.Helper()
-	if !tools.StopJobByUser(jobID, "test cleanup") {
+	if !tools.StopJobByUser(sessionDir, jobID, "test cleanup") {
 		t.Fatalf("StopJobByUser(%q) = false", jobID)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		active := false
-		for _, state := range tools.SnapshotJobs() {
+		for _, state := range tools.SnapshotJobsForSession(sessionDir) {
 			if state.ID == jobID && state.Active() {
 				active = true
 				break
@@ -177,12 +177,12 @@ func TestEnterWaitingJobExcludesForeignAndInactiveJobs(t *testing.T) {
 		sub := newControllableTestSubAgent(t, a, "task-wait")
 		sub.setState(SubAgentStateRunning, "working")
 		jobID := startTaskJobForTest(t, sub, "sleep 60")
-		stopTestJobAndWaitInactive(t, jobID)
+		stopTestJobAndWaitInactive(t, sub.sessionDir, jobID)
 		// The job is terminal before finish() commits its durable result row, so
 		// wait for the handshake to settle before asserting nothing is owed.
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			state, ok := tools.JobStateByID(jobID)
+			state, ok := tools.JobStateByID(sub.sessionDir, jobID)
 			if ok && !state.Active() && !state.ResultPending {
 				break
 			}
@@ -195,7 +195,7 @@ func TestEnterWaitingJobExcludesForeignAndInactiveJobs(t *testing.T) {
 			t.Fatalf("ActiveJobIDsForTask() = %v, want no active obligation", active)
 		}
 		if pending := tools.PendingResultJobIDsForTask(sub.taskID, sub.Attempt(), sub.sessionDir); len(pending) != 0 {
-			states := tools.SnapshotJobs()
+			states := tools.SnapshotJobsForSession(sub.sessionDir)
 			t.Fatalf("PendingResultJobIDsForTask() = %v, want no delivery owed; states=%+v", pending, states)
 		}
 		if sub.enterWaitingJobIfActive() {
@@ -342,7 +342,7 @@ func TestWaitingJobFinishRemovesOnlyExactIDBeforeConvergence(t *testing.T) {
 	}
 
 	finish := func(jobID string) {
-		stopTestJobAndWaitInactive(t, jobID)
+		stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 		a.handleJobFinished(Event{Type: EventJobFinished, SourceID: sub.instanceID, Payload: &tools.JobFinishedPayload{
 			BackgroundID: jobID,
 			AgentID:      sub.instanceID,
@@ -415,7 +415,7 @@ func TestHandleJobFinishedDefersLiveOwnerResultDuringWaitingJob(t *testing.T) {
 	ctxAppendBefore := len(live.ctxAppendCh) + len(live.ctxAppendOverflow)
 	continuesBefore := len(live.continueCh)
 
-	stopTestJobAndWaitInactive(t, heldJobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), heldJobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: live.instanceID, Payload: payload})
 
 	if a.turn != nil {
@@ -462,7 +462,7 @@ func TestHandleJobFinishedDefersLiveOwnerResultDuringWaitingJob(t *testing.T) {
 
 	// The exact pending result still owns the wait handshake: it clears the
 	// pending ID, wakes the runtime, and drains the held row with its own.
-	stopTestJobAndWaitInactive(t, pendingJobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), pendingJobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: live.instanceID, Payload: &tools.JobFinishedPayload{
 		BackgroundID: pendingJobID,
 		AgentID:      live.instanceID,
@@ -524,7 +524,7 @@ func TestWaitingJobCompletionPreservesParentOwnership(t *testing.T) {
 		t.Fatalf("parked record owner = %s/%s, want the parent ownership persisted", rec.OwnerAgentID, rec.OwnerTaskID)
 	}
 
-	stopTestJobAndWaitInactive(t, jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 	a.handleJobFinished(Event{Type: EventJobFinished, SourceID: sub.instanceID, Payload: &tools.JobFinishedPayload{
 		BackgroundID: jobID,
 		AgentID:      sub.instanceID,
@@ -740,7 +740,7 @@ func TestWaitingJobResultAppendFailureRetriesToOwner(t *testing.T) {
 	if !sub.enterWaitingJobIfActive() {
 		t.Fatal("enterWaitingJobIfActive() = false")
 	}
-	stopTestJobAndWaitInactive(t, jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 
 	a.waitingJobResultPersistHook = func(*SubAgentMailboxMessage) error {
 		return errors.New("sample mailbox append failure")
@@ -1090,7 +1090,7 @@ func TestWaitingJobFailedAppendReconcileKeepsWait(t *testing.T) {
 	if !sub.enterWaitingJobIfActive() {
 		t.Fatal("enterWaitingJobIfActive() = false")
 	}
-	stopTestJobAndWaitInactive(t, jobID)
+	stopTestJobAndWaitInactive(t, a.SessionDir(), jobID)
 	deadline := time.Now().Add(5 * time.Second)
 	for !tools.JobResultOutboxExists(a.sessionDir, jobID) {
 		if time.Now().After(deadline) {
@@ -1378,7 +1378,7 @@ func TestReconcileWaitingJobClearsClaimedResult(t *testing.T) {
 	}
 	jobID, sender := startJobWithSenderForTest(t, a, sub, "printf done")
 	_ = takeJobFinishedPayload(t, sender)
-	if !tools.ClaimJobReported(jobID) {
+	if !tools.ClaimJobReported(a.SessionDir(), jobID) {
 		t.Fatal("first claim of the completion must deliver")
 	}
 	// Model the completion handler finishing its durable delivery before the

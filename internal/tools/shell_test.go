@@ -74,8 +74,8 @@ func TestShellBackgroundWithoutTimeoutHasNoHardDeadline(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 	id := parseBackgroundJobID(t, out)
-	t.Cleanup(func() { StopJobByUser(id, "test cleanup") })
-	j, ok := globalJobRegistry.get(id)
+	t.Cleanup(func() { StopJobByUser("", id, "test cleanup") })
+	j, ok := globalJobRegistry.get("", id)
 	if !ok {
 		t.Fatalf("job %s not registered", id)
 	}
@@ -128,7 +128,7 @@ func TestShellZeroTimeoutKeepsDefaultDeadlineForNonPromotableForeground(t *testi
 	})); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	states := SnapshotJobs()
+	states := SnapshotJobsForSession("")
 	if len(states) != 1 {
 		t.Fatalf("jobs = %d, want the single foreground job", len(states))
 	}
@@ -158,7 +158,7 @@ func TestShellZeroTimeoutWithPromotionDisabledKeepsDefaultDeadline(t *testing.T)
 	if strings.Contains(out, "[background job ") {
 		t.Fatalf("yield_time_ms:0 must not promote: %q", out)
 	}
-	states := SnapshotJobs()
+	states := SnapshotJobsForSession("")
 	if len(states) != 1 {
 		t.Fatalf("jobs = %d, want the single foreground job", len(states))
 	}
@@ -181,7 +181,7 @@ func TestShellZeroTimeoutKeepsDetachedJobWithoutDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	j, ok := globalJobRegistry.get(parseBackgroundJobID(t, out))
+	j, ok := globalJobRegistry.get("", parseBackgroundJobID(t, out))
 	if !ok {
 		t.Fatalf("background job not found in %q", out)
 	}
@@ -205,7 +205,7 @@ func TestShellPromotesLongCommandToBackground(t *testing.T) {
 		t.Fatalf("output = %q, want a background job handle", out)
 	}
 	id := parseBackgroundJobID(t, out)
-	if j, ok := globalJobRegistry.get(id); !ok || j.isFinished() {
+	if j, ok := globalJobRegistry.get("", id); !ok || j.isFinished() {
 		t.Fatalf("job %s should still be running after promotion", id)
 	}
 }
@@ -240,7 +240,7 @@ func TestShellRunInBackgroundReturnsHandle(t *testing.T) {
 		t.Fatalf("output = %q, want background handle", out)
 	}
 	id := parseBackgroundJobID(t, out)
-	if j, ok := globalJobRegistry.get(id); !ok || j.isFinished() {
+	if j, ok := globalJobRegistry.get("", id); !ok || j.isFinished() {
 		t.Fatalf("job %s should be running", id)
 	}
 }
@@ -455,7 +455,7 @@ func TestStopAllJobsForShutdownStopsAll(t *testing.T) {
 	if elapsed := time.Since(start); elapsed >= 2*time.Second {
 		t.Fatalf("StopAllJobsForShutdown took %v for two jobs, want the shared budget to keep it bounded", elapsed)
 	}
-	for _, state := range SnapshotJobs() {
+	for _, state := range SnapshotJobsForSession("") {
 		if state.Status == string(jobStatusRunning) || state.Status == string(jobStatusStopping) {
 			t.Fatalf("job %s status = %s, want terminal", state.ID, state.Status)
 		}
@@ -763,7 +763,7 @@ func TestCancelOrForegroundResultKeepsNaturalExitWhenKillRacesExit(t *testing.T)
 		detail:   "exit code 0",
 	}
 	globalJobRegistry.mu.Lock()
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 	globalJobRegistry.mu.Unlock()
 
 	out, err := (ShellTool{}).cancelOrForegroundResult(j, time.Now())

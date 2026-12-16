@@ -833,7 +833,7 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 	ackNotification := true
 	defer func() {
 		if ackNotification {
-			tools.AckJobFinishedNotification(backgroundID)
+			tools.AckJobFinishedNotification(payload.SessionDir, backgroundID)
 		}
 	}()
 
@@ -850,7 +850,7 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 	// terminal job_output read) must not be delivered again as a background
 	// completion. An unknown id still claims successfully so a replayed or
 	// evicted notification is never silently dropped.
-	if !tools.ClaimJobReported(backgroundID) {
+	if !tools.ClaimJobReported(payload.SessionDir, backgroundID) {
 		return
 	}
 

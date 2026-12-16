@@ -24,6 +24,7 @@ func TestParkSubAgentLeavesDetachedJobsRunning(t *testing.T) {
 	sub.setState(SubAgentStateIdle, "idle after starting a background job")
 
 	ctx := tools.WithAgentID(context.Background(), sub.instanceID)
+	ctx = tools.WithSessionDir(ctx, a.SessionDir())
 	jobID, err := tools.ExecuteJobForTest(ctx, "sleep 60", "long build", nil)
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
@@ -35,13 +36,13 @@ func TestParkSubAgentLeavesDetachedJobsRunning(t *testing.T) {
 	if got := a.subAgentByID(sub.instanceID); got != nil {
 		t.Fatal("parked worker still has a live runtime")
 	}
-	peek, ok := tools.PeekJobForDisplay(jobID, 16)
+	peek, ok := tools.PeekJobForDisplay(a.SessionDir(), jobID, 16)
 	if !ok || (peek.Status != "running" && peek.Status != "stopping") {
 		t.Fatalf("parked worker's detached job = (%#v, %v), want it still running", peek, ok)
 	}
 
 	// The main agent retains full access to what a parked worker started.
-	if !tools.StopJobByUser(jobID, "test cleanup") {
+	if !tools.StopJobByUser(a.SessionDir(), jobID, "test cleanup") {
 		t.Fatal("StopJobByUser = false, want the main agent able to stop the orphaned job")
 	}
 }

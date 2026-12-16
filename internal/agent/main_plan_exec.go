@@ -171,7 +171,18 @@ func (a *MainAgent) beginPlanExecution(planPath, agentName string) (*planExecuti
 func (a *MainAgent) commitPlanExecution(staging *planExecutionStaging) error {
 	defer a.finishSessionSwitch()
 	oldSessionDir := a.SessionDir()
-	oldRecovery, turnCtx := a.prepareSessionSwitch()
+	oldRecovery, turnCtx, err := a.prepareSessionSwitch()
+	if err != nil {
+		_ = staging.newLock.Release()
+		if staging.targetModel != nil {
+			current, _, _, _ := a.llmSnapshot()
+			if staging.targetModel.client != current {
+				staging.targetModel.client.Close()
+			}
+		}
+		_ = os.RemoveAll(staging.newSessionDir)
+		return fmt.Errorf("prepare execution session switch: %w", err)
+	}
 	// The execution switch replaces the planner session exactly like a user
 	// session switch does, so signal it: the TUI must drop the replaced
 	// session's scoped state (a held mailbox message's queued waiting row for
@@ -180,6 +191,15 @@ func (a *MainAgent) commitPlanExecution(staging *planExecutionStaging) error {
 	turnID := a.turn.ID
 	oldLock := a.sessionLock
 	if err := a.freezeCurrentSession(oldRecovery); err != nil {
+		tools.ResumeJobSession(oldSessionDir)
+		_ = staging.newLock.Release()
+		if staging.targetModel != nil {
+			current, _, _, _ := a.llmSnapshot()
+			if staging.targetModel.client != current {
+				staging.targetModel.client.Close()
+			}
+		}
+		_ = os.RemoveAll(staging.newSessionDir)
 		return err
 	}
 	if oldLock != nil {

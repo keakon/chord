@@ -135,6 +135,6 @@ func (a *MainAgent) retryPendingRetainedJobResults() {
 		mailbox.persistPending = false
 		a.enqueueOwnedSubAgentMailbox(mailbox)
 		a.refreshSubAgentInboxSummary()
-		tools.AckJobFinishedNotification(backgroundID)
+		tools.AckJobFinishedNotification(a.SessionDir(), backgroundID)
 	}
 }

@@ -96,7 +96,7 @@ func TestSummarizeCompactionHeadDoesNotRepairTransportError(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	summary, _, err := a.summarizeCompactionHead(ctx, head, "history-1.md", nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(), compactionAnchors{}, "")
+	summary, _, err := a.summarizeCompactionHead(ctx, head, "history-1.md", nil, nil, a.GetTodos(), a.taskInfosForCompaction(), jobStatesForSnapshot(a.SessionDir()), compactionAnchors{}, "")
 	if err != nil || summary != want {
 		t.Fatalf("summary = %q, error = %v, want recovery after transport failure", summary, err)
 	}

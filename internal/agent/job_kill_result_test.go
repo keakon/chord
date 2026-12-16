@@ -92,7 +92,7 @@ func TestJobKillWakesParkedWaitingJobOwner(t *testing.T) {
 	rec.ResumePolicy = taskResumePolicyNotify
 	a.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: rec})
 
-	if !tools.StopJobByUser(jobID, "no longer needed") {
+	if !tools.StopJobByUser(a.SessionDir(), jobID, "no longer needed") {
 		t.Fatal("StopJobByUser on a running job must report true")
 	}
 	payload := takeJobFinishedPayload(t, sender)
@@ -130,7 +130,7 @@ func TestJobKillResultReachesRunningOwnerWithoutCancelling(t *testing.T) {
 	a.syncTaskRecordFromSub(sub, "")
 	jobID, sender := startJobWithSenderForTest(t, a, sub, "sleep 60")
 
-	if !tools.StopJobByUser(jobID, "no longer needed") {
+	if !tools.StopJobByUser(a.SessionDir(), jobID, "no longer needed") {
 		t.Fatal("StopJobByUser on a running job must report true")
 	}
 	payload := takeJobFinishedPayload(t, sender)

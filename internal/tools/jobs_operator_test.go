@@ -40,7 +40,7 @@ func TestStopJobByUserUnknownAndFinishedReturnFalse(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })
 
-	if StopJobByUser("job-unknown", "stopped by user") {
+	if StopJobByUser("", "job-unknown", "stopped by user") {
 		t.Fatal("stopping an unknown job id must report false")
 	}
 
@@ -56,7 +56,7 @@ func TestStopJobByUserUnknownAndFinishedReturnFalse(t *testing.T) {
 		t.Fatal("timed out waiting for the quick job to finish")
 	}
 
-	if StopJobByUser(id, "stopped by user") {
+	if StopJobByUser("", id, "stopped by user") {
 		t.Fatal("stopping an already-finished job must report false")
 	}
 }
@@ -71,7 +71,7 @@ func TestStopJobByUserNotifiesDetachedJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
 	}
-	if !StopJobByUser(id, "stopped by user") {
+	if !StopJobByUser("", id, "stopped by user") {
 		t.Fatal("stopping a running detached job must report true")
 	}
 
@@ -111,7 +111,7 @@ func TestStopJobByUserForegroundJobStaysSilent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start job: %v", err)
 	}
-	if !StopJobByUser(j.ID, "stopped by user") {
+	if !StopJobByUser("", j.ID, "stopped by user") {
 		t.Fatal("stopping a running foreground job must report true")
 	}
 	select {
@@ -152,6 +152,7 @@ func detachedJobForFinishTest(sender EventSender, origin jobStopOrigin) *job {
 		status:      jobStatusStopping,
 		stopOrigin:  origin,
 		done:        make(chan struct{}),
+		settled:     make(chan struct{}),
 		cancelCh:    make(chan string, 1),
 	}
 }
@@ -223,12 +224,13 @@ func TestPeekJobForDisplayReturnsFieldsAndCleanedTailWithoutConsuming(t *testing
 		output:      w,
 		cancelCh:    make(chan string, 1),
 		done:        make(chan struct{}),
+		settled:     make(chan struct{}),
 	}
 	globalJobRegistry.mu.Lock()
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 	globalJobRegistry.mu.Unlock()
 
-	peek, ok := PeekJobForDisplay("job-1", 1024)
+	peek, ok := PeekJobForDisplay("", "job-1", 1024)
 	if !ok {
 		t.Fatal("PeekJobForDisplay(job-1) = false, want true")
 	}
@@ -273,11 +275,11 @@ func TestPeekJobForDisplayReturnsFieldsAndCleanedTailWithoutConsuming(t *testing
 		t.Errorf("readIncremental dropped = %d, want 0", dropped)
 	}
 	// And it does not claim the completion notification.
-	if !ClaimJobReported("job-1") {
+	if !ClaimJobReported("", "job-1") {
 		t.Error("ClaimJobReported after a peek = false, want the notification to stay deliverable")
 	}
 
-	if _, ok := PeekJobForDisplay("job-unknown", 1024); ok {
+	if _, ok := PeekJobForDisplay("", "job-unknown", 1024); ok {
 		t.Error("PeekJobForDisplay(unknown) = true, want false")
 	}
 }
@@ -298,12 +300,13 @@ func TestPeekJobForDisplayReportsDroppedAndTruncated(t *testing.T) {
 		output:   w,
 		cancelCh: make(chan string, 1),
 		done:     make(chan struct{}),
+		settled:  make(chan struct{}),
 	}
 	globalJobRegistry.mu.Lock()
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 	globalJobRegistry.mu.Unlock()
 
-	peek, ok := PeekJobForDisplay("job-2", 4)
+	peek, ok := PeekJobForDisplay("", "job-2", 4)
 	if !ok {
 		t.Fatal("PeekJobForDisplay(job-2) = false, want true")
 	}
@@ -320,7 +323,7 @@ func TestPeekJobForDisplayReportsDroppedAndTruncated(t *testing.T) {
 		t.Errorf("truncated = true, want false when the whole window fits")
 	}
 
-	peek, ok = PeekJobForDisplay("job-2", 2)
+	peek, ok = PeekJobForDisplay("", "job-2", 2)
 	if !ok {
 		t.Fatal("PeekJobForDisplay(job-2, 2) = false, want true")
 	}

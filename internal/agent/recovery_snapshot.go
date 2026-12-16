@@ -84,7 +84,7 @@ func (a *MainAgent) buildRecoverySnapshot() *recovery.SessionSnapshot {
 		CompactionGeneration:                 a.nextCompactionPlanID,
 		LastHistoryIndex:                     nextHistoryIndexMinusOne(a.sessionDir),
 		SessionEpoch:                         a.sessionEpoch,
-		ActiveBackgroundObjects:              jobStatesForSnapshot(),
+		ActiveBackgroundObjects:              jobStatesForSnapshot(a.SessionDir()),
 		PendingCompactionResume:              a.snapshotPendingCompactionResume(),
 		LastModelDrivenApplyBatch:            a.lastModelDrivenApplyBatch,
 		LastModelDrivenCheckpointFingerprint: a.lastModelDrivenCheckpointFingerprint,

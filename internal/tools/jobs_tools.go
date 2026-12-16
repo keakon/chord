@@ -102,7 +102,7 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 	default:
 		return "", fmt.Errorf("wait must be one of %q, %q, or %q", jobWaitNone, jobWaitOutput, jobWaitExit)
 	}
-	j, ok := globalJobRegistry.get(id)
+	j, ok := globalJobRegistry.get(SessionDirFromContext(ctx), id)
 	if !ok {
 		return "", fmt.Errorf("job %s not found", id)
 	}
@@ -161,7 +161,7 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		// and access extends to the main agent and to the caller's owner, so a
 		// non-owner read would otherwise consume a notification the owner never
 		// receives — leaving it waiting on a job it was promised a wake for.
-		globalJobRegistry.claimReported(j.ID)
+		globalJobRegistry.claimReported(j.SessionDir, j.ID)
 	}
 	exitTimeouts := j.noteExitWaitOutcome(reader, waitOutcome == jobWaitTimeout, producedOutput || !active)
 	var note string
@@ -372,7 +372,7 @@ func (JobListTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	if err != nil {
 		return "", err
 	}
-	states := SnapshotJobs()
+	states := SnapshotJobsForSession(SessionDirFromContext(ctx))
 	now := time.Now()
 	var sb strings.Builder
 	shown := 0
@@ -479,7 +479,7 @@ func (JobKillTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	if reason == "" {
 		reason = "cancelled by job_kill"
 	}
-	j, ok := globalJobRegistry.get(id)
+	j, ok := globalJobRegistry.get(SessionDirFromContext(ctx), id)
 	if !ok {
 		return "", fmt.Errorf("job %s not found", id)
 	}

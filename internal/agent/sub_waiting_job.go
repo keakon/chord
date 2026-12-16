@@ -120,7 +120,7 @@ func waitableJobIDs(taskID string, attempt uint64, sessionDir string) []string {
 	active := tools.ActiveJobIDsForTask(taskID, attempt, sessionDir)
 	ids := active
 	for _, jobID := range tools.PendingResultJobIDsForTask(taskID, attempt, sessionDir) {
-		if state, ok := tools.JobStateByID(jobID); ok && state.Reported {
+		if state, ok := tools.JobStateByID(sessionDir, jobID); ok && state.Reported {
 			continue
 		}
 		ids = append(ids, jobID)
@@ -154,7 +154,7 @@ func (a *MainAgent) reconcileWaitingJobWait(taskID string, attempt uint64) {
 	pending := normalizePendingJobIDs(rec.PendingJobIDs)
 	remaining := make([]string, 0, len(pending))
 	for _, jobID := range pending {
-		state, known := tools.JobStateByID(jobID)
+		state, known := tools.JobStateByID(a.SessionDir(), jobID)
 		outbox := a.waitingJobResultOutboxExists(jobID)
 		switch {
 		case !known:
@@ -562,14 +562,14 @@ func (a *MainAgent) retryPendingWaitingJobResults() {
 			}
 			a.deliverSubAgentMailbox(mailbox)
 			a.clearPendingWaitingJobResult(id)
-			tools.AckJobFinishedNotification(id)
+			tools.AckJobFinishedNotification(entry.payload.SessionDir, id)
 			continue
 		}
 		if !a.deliverWaitingJobResult(entry.payload, id, waitRecord) {
 			continue
 		}
 		a.clearPendingWaitingJobResult(id)
-		tools.AckJobFinishedNotification(id)
+		tools.AckJobFinishedNotification(entry.payload.SessionDir, id)
 	}
 }
 

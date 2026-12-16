@@ -70,19 +70,19 @@ func TestCancelSubAgentStopsTaskTreeJobsButNotSiblings(t *testing.T) {
 		t.Fatalf("cancel handle message = %q, want two stopped jobs", handle.Message)
 	}
 	for _, jobID := range []string{childJob, grandJob} {
-		state := jobStateForTest(t, jobID)
+		state := jobStateForTest(t, a.SessionDir(), jobID)
 		if state.Active() {
 			t.Fatalf("descendant job %s = %#v, want inactive", jobID, state)
 		}
 	}
-	if state := jobStateForTest(t, siblingJob); !state.Active() {
+	if state := jobStateForTest(t, a.SessionDir(), siblingJob); !state.Active() {
 		t.Fatalf("sibling job %s = %#v, want still active", siblingJob, state)
 	}
 }
 
-func jobStateForTest(t *testing.T, jobID string) tools.JobState {
+func jobStateForTest(t *testing.T, sessionDir, jobID string) tools.JobState {
 	t.Helper()
-	for _, state := range tools.SnapshotJobs() {
+	for _, state := range tools.SnapshotJobsForSession(sessionDir) {
 		if state.ID == jobID {
 			return state
 		}

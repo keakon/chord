@@ -684,17 +684,24 @@ func TestSessionTakeoverRejectsBackgroundWorkWithoutStoppingIt(t *testing.T) {
 	oldLock := installTakeoverTestLock(t, a)
 	oldPath := a.SessionDir()
 	_, id := createPausedTakeoverTarget(t, a, "paused-target")
-	jobID, err := tools.ExecuteJobForTest(context.Background(), "sleep 60", "sample background task", nil)
+	jobCtx := tools.WithSessionDir(context.Background(), a.SessionDir())
+	jobID, err := tools.ExecuteJobForTest(jobCtx, "sleep 60", "sample background task", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(jobID, "test cleanup") })
+	t.Cleanup(func() { tools.StopJobByUser(a.SessionDir(), jobID, "test cleanup") })
 	reply := make(chan error, 1)
 	a.handleTakeoverTarget(sessionTakeoverTarget{ctx: t.Context(), sessionID: id.SessionID, identity: id, reply: reply})
-	if err := <-reply; err == nil {
+	var switchErr error
+	select {
+	case switchErr = <-reply:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for takeover rejection")
+	}
+	if switchErr == nil {
 		t.Fatal("background work did not block takeover")
 	}
-	peek, ok := tools.PeekJobForDisplay(jobID, 16)
+	peek, ok := tools.PeekJobForDisplay(a.SessionDir(), jobID, 16)
 	if !ok || peek.Status != "running" || a.SessionDir() != oldPath || a.sessionLock != oldLock {
 		t.Fatal("takeover stopped active background work")
 	}

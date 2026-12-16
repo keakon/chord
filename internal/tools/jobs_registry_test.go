@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestMaybePruneJobLogsRateLimitsSweep(t *testing.T) {
-	r := &JobRegistry{jobs: make(map[string]*job)}
+	r := &JobRegistry{jobs: make(map[jobKey]*job)}
 	seedStale := func(dir, name string) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -78,29 +79,29 @@ func TestJobLogWriteFailureKeepsTeedMemoryCopy(t *testing.T) {
 // buffer, and an evicted-but-already-surfaced job must not be delivered again
 // when its notification is replayed.
 func TestClaimReportedSurvivesEviction(t *testing.T) {
-	r := &JobRegistry{jobs: make(map[string]*job)}
-	r.jobs["job-1"] = &job{ID: "job-1", finished: true}
-	if !r.claimReported("job-1") {
+	r := &JobRegistry{jobs: make(map[jobKey]*job)}
+	r.jobs[keyForJob("", "job-1")] = &job{ID: "job-1", finished: true}
+	if !r.claimReported("", "job-1") {
 		t.Fatal("first claim = false, want true")
 	}
 	// Push the retained count past the cap so the real eviction path runs;
 	// job-1 has the oldest finish time, so it is the one dropped.
 	for i := range maxRetainedFinishedJobs + 1 {
 		id := fmt.Sprintf("old-%d", i)
-		r.jobs[id] = &job{ID: id, finished: true, finishedAt: time.Unix(int64(i), 0)}
+		r.jobs[keyForJob("", id)] = &job{ID: id, finished: true, finishedAt: time.Unix(int64(i), 0)}
 	}
 	r.mu.Lock()
 	r.evictFinishedLocked()
 	r.mu.Unlock()
-	if _, ok := r.jobs["job-1"]; ok {
+	if _, ok := r.jobs[keyForJob("", "job-1")]; ok {
 		t.Fatal("job-1 survived eviction; the test did not exercise the path")
 	}
-	if r.claimReported("job-1") {
+	if r.claimReported("", "job-1") {
 		t.Fatal("claim after eviction = true, want false: the result was already surfaced")
 	}
 	// An id the registry never owned is still delivered: it cannot know the
 	// result reached the model and must not silently drop a replay.
-	if !r.claimReported("job-unknown") {
+	if !r.claimReported("", "job-unknown") {
 		t.Fatal("unknown id claim = false, want true")
 	}
 }
@@ -109,19 +110,19 @@ func TestClaimReportedSurvivesEviction(t *testing.T) {
 // still counts toward headless running_jobs, so eviction must keep it even
 // when it is the oldest finished job.
 func TestEvictionKeepsJobsWithPendingNotification(t *testing.T) {
-	r := &JobRegistry{jobs: make(map[string]*job)}
-	r.jobs["job-pending"] = &job{ID: "job-pending", finished: true, notifyPending: true}
+	r := &JobRegistry{jobs: make(map[jobKey]*job)}
+	r.jobs[keyForJob("", "job-pending")] = &job{ID: "job-pending", finished: true, notifyPending: true}
 	for i := range maxRetainedFinishedJobs + 1 {
 		id := fmt.Sprintf("old-%d", i)
-		r.jobs[id] = &job{ID: id, finished: true, finishedAt: time.Unix(int64(i), 0)}
+		r.jobs[keyForJob("", id)] = &job{ID: id, finished: true, finishedAt: time.Unix(int64(i), 0)}
 	}
 	r.mu.Lock()
 	r.evictFinishedLocked()
 	r.mu.Unlock()
-	if _, ok := r.jobs["job-pending"]; !ok {
+	if _, ok := r.jobs[keyForJob("", "job-pending")]; !ok {
 		t.Fatal("eviction dropped a job whose completion notification is still pending")
 	}
-	if _, ok := r.jobs["old-0"]; ok {
+	if _, ok := r.jobs[keyForJob("", "old-0")]; ok {
 		t.Fatal("old-0 survived eviction; the test did not exercise the path")
 	}
 }
@@ -296,7 +297,7 @@ func TestJobListShowsQuietDurationNextToElapsed(t *testing.T) {
 		done:        make(chan struct{}),
 	}
 	globalJobRegistry.mu.Lock()
-	globalJobRegistry.jobs[j.ID] = j
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 	globalJobRegistry.mu.Unlock()
 
 	out, err := (JobListTool{}).Execute(jobTestCtx(), nil)
@@ -551,7 +552,7 @@ func TestRequestCancelClearsPromotedDetach(t *testing.T) {
 func TestJobStateNotifiesOnFinishTracksCompletionDelivery(t *testing.T) {
 	sender := &recordingEventSender{ch: make(chan any, 1)}
 	newJob := func(detached bool) *job {
-		return &job{status: jobStatusRunning, detached: detached, eventSender: sender, cancelCh: make(chan string, 1), done: make(chan struct{})}
+		return &job{status: jobStatusRunning, detached: detached, eventSender: sender, cancelCh: make(chan string, 1), done: make(chan struct{}), settled: make(chan struct{})}
 	}
 
 	if newJob(false).state().NotifiesOnFinish {
@@ -582,16 +583,16 @@ func TestJobStateNotifiesOnFinishTracksCompletionDelivery(t *testing.T) {
 		t.Fatalf("job_kill of a detached job = %+v, want stopping without a notification", state)
 	}
 
-	registry := &JobRegistry{jobs: make(map[string]*job)}
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
 	finished := newJob(true)
 	finished.ID = "job-tracks-delivery"
-	registry.jobs[finished.ID] = finished
+	registry.jobs[keyForJob("", finished.ID)] = finished
 	registry.finish(finished, jobStatusCompleted, "exit code 0", nil)
 	<-sender.ch
 	if state := finished.state(); state.NotifiesOnFinish || !state.NotificationPending || !state.PendingWake() {
 		t.Fatalf("finished job = %+v, want a delivered-but-unconsumed notification counted as pending", state)
 	}
-	registry.ackNotification(finished.ID)
+	registry.ackNotification("", finished.ID)
 	if state := finished.state(); state.NotificationPending || state.PendingWake() {
 		t.Fatalf("finished job after ack = %+v, want no pending wake", state)
 	}
@@ -602,7 +603,7 @@ func TestJobStateNotifiesOnFinishTracksCompletionDelivery(t *testing.T) {
 // window would otherwise look final and let an integration stop consuming
 // events before the JOB RESULT arrives.
 func TestJobStatePendingWakeSurvivesUntilAgentAcks(t *testing.T) {
-	registry := &JobRegistry{jobs: make(map[string]*job)}
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	j := &job{
@@ -612,8 +613,9 @@ func TestJobStatePendingWakeSurvivesUntilAgentAcks(t *testing.T) {
 		eventSender: &blockingEventSender{entered: entered, release: release},
 		cancelCh:    make(chan string, 1),
 		done:        make(chan struct{}),
+		settled:     make(chan struct{}),
 	}
-	registry.jobs[j.ID] = j
+	registry.jobs[keyForJob("", j.ID)] = j
 	if !j.state().PendingWake() {
 		t.Fatal("a live detached job must count as a pending wake")
 	}
@@ -631,9 +633,65 @@ func TestJobStatePendingWakeSurvivesUntilAgentAcks(t *testing.T) {
 	if state := j.state(); !state.NotificationPending || !state.PendingWake() {
 		t.Fatalf("job after delivery = %+v, want pending until the agent acks", state)
 	}
-	registry.ackNotification(j.ID)
+	registry.ackNotification("", j.ID)
 	if state := j.state(); state.NotificationPending || state.PendingWake() {
 		t.Fatalf("job after ack = %+v, want no pending wake", state)
+	}
+}
+
+func TestStopAllForSessionWaitsForCompletionDelivery(t *testing.T) {
+	sessionDir := t.TempDir()
+	registry := &JobRegistry{
+		jobs:           make(map[jobKey]*job),
+		claimed:        make(map[jobKey]struct{}),
+		cancelledTasks: make(map[TaskAttempt]int),
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	j := &job{
+		ID:          "1",
+		SessionDir:  sessionDir,
+		status:      jobStatusCompleted,
+		detached:    true,
+		eventSender: &blockingEventSender{entered: entered, release: release},
+		done:        make(chan struct{}),
+		settled:     make(chan struct{}),
+	}
+	registry.jobs[keyForJob(sessionDir, j.ID)] = j
+	finishDone := make(chan struct{})
+	go func() {
+		registry.finish(j, jobStatusCompleted, "exit code 0", nil)
+		close(finishDone)
+	}()
+	<-entered
+
+	switchDone := make(chan error, 1)
+	go func() {
+		_, err := registry.stopAllForSession(sessionDir, "session switch")
+		switchDone <- err
+	}()
+	select {
+	case err := <-switchDone:
+		t.Fatalf("session switch returned before completion delivery finished: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-finishDone:
+	case <-time.After(time.Second):
+		t.Fatal("job completion delivery did not finish")
+	}
+	select {
+	case err := <-switchDone:
+		if err != nil {
+			t.Fatalf("stopAllForSession: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session switch did not finish after completion delivery")
+	}
+	if len(registry.jobs) != 0 {
+		t.Fatalf("jobs after session switch = %v, want empty", registry.jobs)
 	}
 }
 
@@ -757,5 +815,101 @@ func TestOutputWaitStateBroadcastsToAllReaders(t *testing.T) {
 		default:
 			t.Fatalf("%s reader was not woken by the output write", name)
 		}
+	}
+}
+
+func TestStopAllForSessionClearsOnlyThatSession(t *testing.T) {
+	sessionA := t.TempDir()
+	sessionB := t.TempDir()
+	keyA := keyForJob(sessionA, "1")
+	keyB := keyForJob(sessionB, "1")
+	attemptA := TaskAttempt{TaskID: "task", Attempt: 1, SessionDir: sessionA}
+	attemptB := TaskAttempt{TaskID: "task", Attempt: 1, SessionDir: sessionB}
+	jobA := &job{ID: "1", SessionDir: sessionA, finished: true, reported: true, notifyPending: true}
+	jobB := &job{ID: "1", SessionDir: sessionB, finished: true, notifyPending: true}
+	r := &JobRegistry{
+		jobs:           map[jobKey]*job{keyA: jobA, keyB: jobB},
+		claimed:        map[jobKey]struct{}{keyA: {}, keyB: {}},
+		claimedOrder:   []jobKey{keyA, keyB},
+		cancelledTasks: map[TaskAttempt]int{attemptA: 1, attemptB: 1},
+	}
+
+	if count, err := r.stopAllForSession(sessionA, "session switch"); err != nil || count != 0 {
+		t.Fatalf("stopAllForSession() = %d, %v; want 0, nil", count, err)
+	}
+	if _, ok := r.jobs[keyA]; ok {
+		t.Fatal("old session job remained in registry")
+	}
+	if _, ok := r.claimed[keyA]; ok {
+		t.Fatal("old session claim remained in registry")
+	}
+	if _, ok := r.cancelledTasks[attemptA]; ok {
+		t.Fatal("old session task cancellation remained in registry")
+	}
+	if len(r.claimedOrder) != 1 || r.claimedOrder[0] != keyB {
+		t.Fatalf("claimed order after clearing session A = %v, want only session B", r.claimedOrder)
+	}
+	if _, ok := r.jobs[keyB]; !ok {
+		t.Fatal("clearing session A removed session B job")
+	}
+	if _, ok := r.cancelledTasks[attemptB]; !ok {
+		t.Fatal("clearing session A removed session B task cancellation")
+	}
+
+	ctx := WithSessionDir(context.Background(), sessionA)
+	if _, err := r.start(ctx, jobStartRequest{Command: "true"}); err == nil || !strings.Contains(err.Error(), "session is switching") {
+		t.Fatalf("start in retired session = %v, want a session-switch rejection", err)
+	}
+	if len(r.jobs) != 1 {
+		t.Fatalf("job registry after rejected late start = %d entries, want only session B", len(r.jobs))
+	}
+	r.mu.Lock()
+	r.resumeSessionLocked(sessionA)
+	r.mu.Unlock()
+	if _, retired := r.retiredSessions[sessionA]; retired {
+		t.Fatal("resuming a session retained its retired marker")
+	}
+
+	r.ackNotification(sessionA, "1")
+	if !r.claimReported(sessionA, "1") {
+		t.Fatal("unknown session-A completion should remain claimable without affecting session B")
+	}
+	if _, ok := r.claimed[keyA]; ok {
+		t.Fatal("late old-session completion recreated a claim after cleanup")
+	}
+	if jobB.isReported() {
+		t.Fatal("late old-session completion claimed the same-number job in session B")
+	}
+	jobB.mu.Lock()
+	pending := jobB.notifyPending
+	jobB.mu.Unlock()
+	if !pending {
+		t.Fatal("late old-session acknowledgement cleared session B notification")
+	}
+}
+
+func TestStopAllForSessionRetainsJobWhenProcessMayStillRun(t *testing.T) {
+	sessionDir := t.TempDir()
+	settled := make(chan struct{})
+	close(settled)
+	j := &job{
+		ID:                 "7",
+		SessionDir:         sessionDir,
+		status:             jobStatusKilled,
+		finished:           true,
+		stopUnsafeToForget: true,
+		settled:            settled,
+	}
+	key := keyForJob(sessionDir, j.ID)
+	r := &JobRegistry{jobs: map[jobKey]*job{key: j}}
+
+	if _, err := r.stopAllForSession(sessionDir, "session switch"); !errors.Is(err, errJobSessionSwitchNotSettled) {
+		t.Fatalf("stopAllForSession error = %v, want unsafe-stop failure", err)
+	}
+	if r.jobs[key] != j {
+		t.Fatal("session switch removed a job whose process may still be running")
+	}
+	if _, retired := r.retiredSessions[sessionDir]; retired {
+		t.Fatal("failed session switch left job admission paused")
 	}
 }

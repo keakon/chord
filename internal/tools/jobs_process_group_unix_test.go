@@ -61,7 +61,7 @@ func TestStopEscalatesToSIGKILLAfterTheDirectCommandExited(t *testing.T) {
 	descendantPID := readJobPidFile(t, pidFile)
 	j := waitForJobGroupPending(t, id)
 
-	if !StopJobByUser(id, "stopped by user") {
+	if !StopJobByUser("", id, "stopped by user") {
 		t.Fatal("stopping a job whose group is still pending must report true")
 	}
 	payload := waitForJobFinishedPayload(t, sender)
@@ -98,7 +98,7 @@ func TestStopEscalatesToSIGKILLWhileTheDirectCommandStillWaits(t *testing.T) {
 	}
 	descendantPID := readJobPidFile(t, pidFile)
 
-	if !StopJobByUser(id, "stopped by user") {
+	if !StopJobByUser("", id, "stopped by user") {
 		t.Fatal("stopping a running job must report true")
 	}
 	payload := waitForJobFinishedPayload(t, sender)
@@ -167,7 +167,7 @@ func TestForegroundCommandIsPromotedWhenItsGroupOutlivesIt(t *testing.T) {
 		t.Fatalf("out = %q, want the group-pending promotion reason", out)
 	}
 	id := parseBackgroundJobID(t, out)
-	j, ok := globalJobRegistry.get(id)
+	j, ok := globalJobRegistry.get("", id)
 	if !ok {
 		t.Fatalf("promoted job %s is not tracked", id)
 	}
@@ -194,7 +194,7 @@ func TestForegroundCommandIsPromotedWhenItsGroupOutlivesItWithoutYieldBudget(t *
 		t.Fatalf("out = %q, want the group-pending promotion reason", out)
 	}
 	id := parseBackgroundJobID(t, out)
-	j, ok := globalJobRegistry.get(id)
+	j, ok := globalJobRegistry.get("", id)
 	if !ok {
 		t.Fatalf("promoted job %s is not tracked", id)
 	}
@@ -442,7 +442,7 @@ func readJobPidFile(t *testing.T, path string) int {
 // i.e. the direct command is reaped and only descendants keep the group alive.
 func waitForJobGroupPending(t *testing.T, id string) *job {
 	t.Helper()
-	j, ok := globalJobRegistry.get(id)
+	j, ok := globalJobRegistry.get("", id)
 	if !ok {
 		t.Fatalf("job %s is not tracked", id)
 	}

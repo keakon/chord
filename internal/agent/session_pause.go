@@ -547,10 +547,7 @@ func (a *MainAgent) sessionPauseBlockers() []recovery.SessionPauseBlocker {
 	if a.compactionState.running {
 		out = append(out, recovery.SessionPauseBlocker{Kind: "compaction", Description: "waiting for context checkpoint processing"})
 	}
-	for _, job := range tools.SnapshotJobs() {
-		if job.SessionDir != "" && job.SessionDir != a.SessionDir() {
-			continue
-		}
+	for _, job := range tools.SnapshotJobsForSession(a.SessionDir()) {
 		if job.Active() || job.PendingWake() {
 			out = append(out, recovery.SessionPauseBlocker{OwnerTaskID: job.AgentID, Kind: "job", StartedAt: job.StartedAt, Description: job.ID})
 		}

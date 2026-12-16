@@ -206,7 +206,7 @@ func TestSubAgentIdleNudgeDefersToPendingJobResult(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("quick job did not report its completion")
 	}
-	state, ok := tools.JobStateByID(jobID)
+	state, ok := tools.JobStateByID(a.SessionDir(), jobID)
 	if !ok || !state.NotificationPending {
 		t.Fatalf("job state = %+v (known=%v), want the completion notification still queued", state, ok)
 	}

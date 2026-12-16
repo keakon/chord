@@ -201,7 +201,8 @@ func TestProduceCompactionDraftCarriesTheActiveJobSnapshot(t *testing.T) {
 	restoreJobs := tools.ResetJobRegistryForTest()
 	t.Cleanup(restoreJobs)
 	t.Cleanup(func() { tools.StopAllJobsForShutdown() })
-	if _, err := tools.ExecuteJobForTest(tools.WithAgentID(t.Context(), a.instanceID), "sleep 60", "live build", new(600)); err != nil {
+	jobCtx := tools.WithSessionDir(tools.WithAgentID(t.Context(), a.instanceID), a.SessionDir())
+	if _, err := tools.ExecuteJobForTest(jobCtx, "sleep 60", "live build", new(600)); err != nil {
 		t.Fatalf("ExecuteJobForTest: %v", err)
 	}
 

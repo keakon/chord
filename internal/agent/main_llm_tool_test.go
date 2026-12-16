@@ -229,13 +229,13 @@ func TestHandleLLMResponseDoesNotPromoteReadOnlyShellBehindAskGatedCommit(t *tes
 	// from earlier -count iterations share the global registry, so only wait on
 	// ids that appear after this point.
 	preExisting := map[string]struct{}{}
-	for _, j := range tools.SnapshotJobs() {
+	for _, j := range tools.SnapshotJobsForSession(a.SessionDir()) {
 		preExisting[j.ID] = struct{}{}
 	}
 	close(releaseConfirm)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, j := range tools.SnapshotJobs() {
+		for _, j := range tools.SnapshotJobsForSession(a.SessionDir()) {
 			if _, seen := preExisting[j.ID]; seen {
 				continue
 			}

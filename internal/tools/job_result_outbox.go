@@ -23,8 +23,8 @@ const JobResultMessageIDPrefix = "job-result-"
 const jobResultOutboxDirName = "job-results"
 
 // JobResultOutboxKey is the identity of one detached job result. JobID comes
-// from the persistent sequence shared by processes using the same config
-// directory, so the key stays stable across restarts.
+// from the persistent sequence stored with its session, so the key stays
+// stable across restarts.
 type JobResultOutboxKey struct {
 	SessionDir string `json:"session_dir"`
 	TaskID     string `json:"task_id,omitempty"`

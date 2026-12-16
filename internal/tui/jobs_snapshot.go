@@ -104,7 +104,7 @@ func (m *Model) refreshJobSnapshotIfStale() {
 // paths that must not act on a frame-old snapshot, such as the background idle
 // tick, because it takes the registry lock.
 func (m *Model) refreshJobSnapshot() {
-	m.jobsSnapshot = tools.SnapshotJobs()
+	m.jobsSnapshot = tools.SnapshotJobsForSession(m.deliverySessionDir())
 	m.activeJobsSnapshot = m.activeJobsSnapshot[:0]
 	for _, state := range m.jobsSnapshot {
 		if state.Active() {

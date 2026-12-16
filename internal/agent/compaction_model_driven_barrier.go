@@ -258,7 +258,7 @@ func (a *MainAgent) captureModelDrivenBarrierSnapshot(snapshot []message.Message
 		evidenceItems:                        excludeRetainedFailureEvidence(a.evidenceItemsForCompaction(a.ctxMgr.GetMaxTokens()), retainedFailures),
 		todos:                                a.GetTodos(),
 		subAgents:                            a.taskInfosForCompaction(),
-		backgroundObjects:                    jobStatesForSnapshot(),
+		backgroundObjects:                    jobStatesForSnapshot(a.SessionDir()),
 		maxTokens:                            a.ctxMgr.GetMaxTokens(),
 		sessionDir:                           a.sessionDir,
 		originalRequest:                      a.captureOriginalFirstUserHint(),
@@ -307,7 +307,7 @@ func (a *MainAgent) captureModelDrivenRuntimeInput() modelDrivenRuntimeInput {
 	return modelDrivenRuntimeInput{
 		todos:             a.GetTodos(),
 		subAgents:         a.taskInfosForCompaction(),
-		backgroundObjects: jobStatesForSnapshot(),
+		backgroundObjects: jobStatesForSnapshot(a.SessionDir()),
 		evidenceItems: excludeRetainedFailureEvidence(
 			a.evidenceItemsForCompaction(a.ctxMgr.GetMaxTokens()),
 			retainedFailureCallIDs(checkpointRetainedFailureRecords(a.ctxMgr.Snapshot())),

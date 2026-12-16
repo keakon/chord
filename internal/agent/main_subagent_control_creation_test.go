@@ -457,6 +457,7 @@ func TestCreateSubAgentRejectsRegistrationAfterSessionSwitch(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	configureNestedDelegationTestRuntime(a, 2)
+	t.Cleanup(func() { tools.ResumeJobSession(a.SessionDir()) })
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	a.llmFactory = func(string, []string, string) *llm.Client {
@@ -471,7 +472,9 @@ func TestCreateSubAgentRejectsRegistrationAfterSessionSwitch(t *testing.T) {
 		result <- err
 	}()
 	<-entered
-	a.prepareSessionSwitch()
+	if _, _, err := a.prepareSessionSwitch(); err != nil {
+		t.Fatalf("prepareSessionSwitch: %v", err)
+	}
 	close(release)
 
 	if err := <-result; err == nil || !strings.Contains(err.Error(), "invalidated") {
@@ -486,12 +489,15 @@ func TestCreateSubAgentRejectsWhileSessionTransitionIsPaused(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	configureNestedDelegationTestRuntime(a, 2)
-	a.prepareSessionSwitch()
+	if _, _, err := a.prepareSessionSwitch(); err != nil {
+		t.Fatalf("prepareSessionSwitch: %v", err)
+	}
 
 	if _, err := a.CreateSubAgent(context.Background(), tools.SubAgentRequest{Description: "work", AgentType: "worker"}); err == nil || !strings.Contains(err.Error(), "session transition") {
 		t.Fatalf("CreateSubAgent error = %v, want transition rejection", err)
 	}
 	a.finishSessionSwitch()
+	tools.ResumeJobSession(a.SessionDir())
 	handle, err := a.CreateSubAgent(context.Background(), tools.SubAgentRequest{Description: "work", AgentType: "worker"})
 	if err != nil {
 		t.Fatalf("CreateSubAgent after transition: %v", err)

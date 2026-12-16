@@ -96,7 +96,7 @@ func TestTaskTreeCancelRetainsResultAndRejectsCancelledAttempt(t *testing.T) {
 		t.Fatalf("cross-session StopAllJobsForTaskTree() = %d, want 0", stopped)
 	}
 	cancellation.Release()
-	if _, ok := JobStateByID(otherJobID); !ok {
+	if _, ok := JobStateByID(otherSession, otherJobID); !ok {
 		t.Fatalf("other session's job %s disappeared", otherJobID)
 	}
 	globalJobRegistry.mu.RLock()
@@ -153,7 +153,7 @@ func TestTaskJobQueriesRequireExactSession(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		state, ok := JobStateByID(finishedID)
+		state, ok := JobStateByID(sessionA, finishedID)
 		if ok && !state.Active() && (state.NotificationPending || state.ResultPending) {
 			break
 		}

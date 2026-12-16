@@ -11,12 +11,14 @@ import (
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 func TestUsageDrivenAutoCompactFailureBreakerSuppressesAfterThreshold(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
+	t.Cleanup(func() { tools.ResumeJobSession(a.SessionDir()) })
 	a.ctxMgr = ctxmgr.NewManager(10000, 0.9)
 	a.autoCompactRequested.Store(true)
 
@@ -285,7 +287,10 @@ func TestSessionSwitchResetsUsageDrivenAutoCompactionFailureState(t *testing.T) 
 		LastFailureReason:   "rate limited",
 	}
 
-	oldRecovery, turnCtx := a.prepareSessionSwitch()
+	oldRecovery, turnCtx, err := a.prepareSessionSwitch()
+	if err != nil {
+		t.Fatalf("prepareSessionSwitch: %v", err)
+	}
 	if oldRecovery == nil {
 		t.Fatal("expected old recovery manager")
 	}
