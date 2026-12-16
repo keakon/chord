@@ -1317,7 +1317,7 @@ func TestEscapedWriterRetainsDirectory(t *testing.T) {
 	}
 	entry := largeCacheEntry(t, base)
 	output.Reset()
-	if code := runCacheCommandAt(cacheReapCommand, filepath.Join(base, "cache"), base, &output, &output); code != 0 {
+	if code := runCacheCommandAt(cacheReapCommand, filepath.Join(base, "cache"), &output, &output); code != 0 {
 		t.Fatalf("cache reap exit = %d: %s", code, output.String())
 	}
 	for _, path := range []string{record, entry} {

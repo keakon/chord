@@ -62,17 +62,22 @@ func validateDirectories(root string) error {
 func (c *Cache) Dir() string { return filepath.Join(c.root, "go-build") }
 
 // Begin records use before starting any process that can access Dir. The boot
-// identity lets Trim recover records only after a different system boot.
-func (c *Cache) Begin(id string) error {
+// identity lets Trim recover records only after a different system boot, and
+// the recorded run directory lets probes verify ownership without guessing
+// temporary roots.
+func (c *Cache) Begin(id, runDir string) error {
 	if !validID(id) {
 		return fmt.Errorf("invalid build cache user: %q", id)
+	}
+	if !filepath.IsAbs(runDir) || filepath.Clean(runDir) != runDir {
+		return fmt.Errorf("invalid build cache run directory: %q", runDir)
 	}
 	lock, err := c.lock(false)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	data, err := jsonx.Marshal(userRecord{BootID: systemBootID()})
+	data, err := jsonx.Marshal(userRecord{BootID: systemBootID(), RunDir: runDir})
 	if err != nil {
 		return fmt.Errorf("encode build cache user: %w", err)
 	}
@@ -140,15 +145,11 @@ func (c *Cache) lock(nonblocking bool) (*os.File, error) {
 	return file, nil
 }
 
-// Trim enforces the idle cache budget. Only owners with provable cleanup
-// evidence can be reaped; uncertain owners prevent eviction because Go may
-// reopen a cached path any time before the command exits.
-func (c *Cache) Trim() (Result, error) {
-	return c.TrimWithOwnerProbe(nil)
-}
-
-// TrimWithOwnerProbe applies the same idle budget as Trim, additionally
-// reaping current-boot records that the supplied evidence proves ownerless.
+// TrimWithOwnerProbe enforces the idle cache budget. Only owners with provable
+// cleanup evidence can be reaped; uncertain owners prevent eviction because Go
+// may reopen a cached path any time before the command exits. A nil probe
+// reaps only records from other known boots and records with complete cleanup
+// evidence.
 func (c *Cache) TrimWithOwnerProbe(probe ownerProbe) (Result, error) {
 	lock, err := c.lock(true)
 	if errors.Is(err, syscall.EWOULDBLOCK) {

@@ -29,6 +29,7 @@ type UserStatus struct {
 	Boot     BootState
 	Age      time.Duration
 	RecordOK bool
+	RunDir   string
 }
 
 // Inspection reports the logical cache size and registered users.
@@ -71,6 +72,9 @@ func (c *Cache) Inspect() (Inspection, error) {
 		}
 		record, ok := readUserRecord(filepath.Join(c.root, "users", entry.Name()))
 		user := UserStatus{ID: entry.Name(), Boot: BootUnknown, RecordOK: ok}
+		if ok {
+			user.RunDir = record.RunDir
+		}
 		if ok && bootID != "" {
 			if record.BootID == bootID {
 				user.Boot = BootCurrent

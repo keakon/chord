@@ -47,18 +47,25 @@ func newCache(t *testing.T) *Cache {
 	return c
 }
 
+const testRecordRunDir = "/sample/build-cache-run"
+
+func runDirFor(t *testing.T, id string) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "run-"+id)
+}
+
 func TestTrimProtectsEveryRegisteredUser(t *testing.T) {
 	c := newCache(t)
 	now := time.Now()
 	big := fixture(t, c, 1, 25<<30, now.Add(-8*time.Hour))
 	ids := []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}
 	for _, id := range ids {
-		if err := c.Begin(id); err != nil {
+		if err := c.Begin(id, runDirFor(t, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for i, id := range ids {
-		result, err := c.Trim()
+		result, err := c.TrimWithOwnerProbe(nil)
 		if err != nil || result.Scanned || result.Users != len(ids)-i || result.Removed != 0 {
 			t.Fatalf("trim while in use: %+v, %v", result, err)
 		}
@@ -69,7 +76,7 @@ func TestTrimProtectsEveryRegisteredUser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := c.Trim()
+	result, err := c.TrimWithOwnerProbe(nil)
 	if err != nil || result.Removed != 1 || result.After != 0 {
 		t.Fatalf("idle trim: %+v, %v", result, err)
 	}
@@ -86,14 +93,15 @@ func TestTrimProtectsEveryRegisteredUser(t *testing.T) {
 
 func TestUnknownUsageSurvivesReopen(t *testing.T) {
 	c := newCache(t)
-	if err := c.Begin(strings.Repeat("a", 32)); err != nil {
+	id := strings.Repeat("a", 32)
+	if err := c.Begin(id, runDirFor(t, id)); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := Open(c.root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := reopened.Trim()
+	result, err := reopened.TrimWithOwnerProbe(nil)
 	if err != nil || result.Users != 1 || result.Scanned {
 		t.Fatalf("lost durable protection: %+v, %v", result, err)
 	}
@@ -103,7 +111,7 @@ func TestTrimPreservesSelectedExecutableWhileInUse(t *testing.T) {
 	c := newCache(t)
 	now := time.Now()
 	id := strings.Repeat("a", 32)
-	if err := c.Begin(id); err != nil {
+	if err := c.Begin(id, runDirFor(t, id)); err != nil {
 		t.Fatal(err)
 	}
 	name := fmt.Sprintf("%064x-d", 1)
@@ -123,7 +131,7 @@ func TestTrimPreservesSelectedExecutableWhileInUse(t *testing.T) {
 	// Go resolves a cache hit before later opening or executing its path.
 	selected := exec.CommandContext(ctx, path)
 	fixture(t, c, 2, 25<<30, now)
-	result, err := c.Trim()
+	result, err := c.TrimWithOwnerProbe(nil)
 	if err != nil || result.Users != 1 || result.Scanned || result.Removed != 0 {
 		t.Fatalf("active trim: %+v, %v", result, err)
 	}
@@ -133,7 +141,7 @@ func TestTrimPreservesSelectedExecutableWhileInUse(t *testing.T) {
 	if err = c.End(id); err != nil {
 		t.Fatal(err)
 	}
-	result, err = c.Trim()
+	result, err = c.TrimWithOwnerProbe(nil)
 	if err != nil || !result.Scanned || result.Users != 0 || result.Removed != 2 || result.After != 0 {
 		t.Fatalf("idle trim: %+v, %v", result, err)
 	}
@@ -222,7 +230,7 @@ func TestTrimDefersWhileRegistryLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	result, err := c.Trim()
+	result, err := c.TrimWithOwnerProbe(nil)
 	if err != nil || result.Scanned {
 		t.Fatalf("trim did not defer: %+v %v", result, err)
 	}
@@ -236,9 +244,10 @@ func TestInspectIsReadOnlyAndReportsLogicalSize(t *testing.T) {
 	}
 	path := fixture(t, c, 1, 17, time.Now())
 	bootID := systemBootID()
-	writeRecord(t, c, strings.Repeat("a", 32), userRecord{BootID: bootID})
+	recordRunDir := runDirFor(t, strings.Repeat("a", 32))
+	writeRecord(t, c, strings.Repeat("a", 32), userRecord{BootID: bootID, RunDir: recordRunDir})
 	if bootID != "" {
-		writeRecord(t, c, strings.Repeat("b", 32), userRecord{BootID: bootID + "-previous"})
+		writeRecord(t, c, strings.Repeat("b", 32), userRecord{BootID: bootID + "-previous", RunDir: testRecordRunDir})
 	}
 
 	status, err := c.Inspect()
@@ -253,10 +262,10 @@ func TestInspectIsReadOnlyAndReportsLogicalSize(t *testing.T) {
 		t.Fatalf("inspection: %+v", status)
 	}
 	if bootID == "" {
-		if status.Users[0].Boot != BootUnknown || status.Users[0].RecordOK {
+		if status.Users[0].Boot != BootUnknown || status.Users[0].RecordOK || status.Users[0].RunDir != "" {
 			t.Fatalf("unavailable boot identity was trusted: %+v", status.Users[0])
 		}
-	} else if status.Users[0].Boot != BootCurrent || !status.Users[0].RecordOK || status.Users[1].Boot != BootPrevious || !status.Users[1].RecordOK {
+	} else if status.Users[0].Boot != BootCurrent || !status.Users[0].RecordOK || status.Users[0].RunDir != recordRunDir || status.Users[1].Boot != BootPrevious || !status.Users[1].RecordOK || status.Users[1].RunDir != testRecordRunDir {
 		t.Fatalf("boot state classification: %+v", status.Users)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -394,18 +403,24 @@ func TestRefusesUnsafeRootAndUserNames(t *testing.T) {
 	}
 	c := newCache(t)
 	for _, id := range []string{"", "../entry", strings.Repeat("g", 32)} {
-		if c.Begin(id) == nil || c.End(id) == nil {
+		if c.Begin(id, testRecordRunDir) == nil || c.End(id) == nil {
 			t.Fatal("invalid usage identity accepted")
 		}
 	}
 	id := strings.Repeat("a", 32)
-	if err := c.Begin(id); err != nil {
+	for _, runDir := range []string{"", "relative/run", testRecordRunDir + "/"} {
+		if c.Begin(id, runDir) == nil {
+			t.Fatalf("unsafe run directory accepted: %q", runDir)
+		}
+	}
+	runDir := runDirFor(t, id)
+	if err := c.Begin(id, runDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Begin(id); !errors.Is(err, syscall.EEXIST) {
+	if err := c.Begin(id, runDir); !errors.Is(err, syscall.EEXIST) {
 		t.Fatalf("duplicate registration: %v", err)
 	}
-	if result, err := c.Trim(); err != nil || result.Users != 1 || result.Scanned {
+	if result, err := c.TrimWithOwnerProbe(nil); err != nil || result.Users != 1 || result.Scanned {
 		t.Fatalf("duplicate registration lost existing protection: %+v, %v", result, err)
 	}
 }

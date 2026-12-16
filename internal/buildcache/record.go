@@ -13,12 +13,14 @@ import (
 
 type userRecord struct {
 	BootID string `json:"boot_id,omitempty"`
+	RunDir string `json:"run_dir,omitempty"`
 }
 
 // ownerProbe reports whether a current-boot usage record has no live owner.
-// It receives the run id and the record age so callers with access to supervisor
-// evidence can apply a conservative retention window.
-type ownerProbe func(id string, age time.Duration) bool
+// It receives the run id, the recorded run directory, and the record age so
+// callers with access to supervisor evidence can apply a conservative
+// retention window without scanning guessed temporary roots.
+type ownerProbe func(id, runDir string, age time.Duration) bool
 
 func (c *Cache) reapUsersWithProbe(bootID string, probe ownerProbe) (live, reaped int, err error) {
 	dir := filepath.Join(c.root, "users")
@@ -40,7 +42,7 @@ func (c *Cache) reapUsersWithProbe(bootID string, probe ownerProbe) (live, reape
 			if statErr == nil {
 				age = now.Sub(info.ModTime())
 			}
-			if probe != nil && age > 0 && probe(entry.Name(), age) {
+			if probe != nil && age > 0 && probe(entry.Name(), record.RunDir, age) {
 				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return live, reaped, fmt.Errorf("remove reclaimed build cache user: %w", err)
 				}
@@ -64,7 +66,7 @@ func readUserRecord(path string) (userRecord, bool) {
 		return userRecord{}, false
 	}
 	var record userRecord
-	if json.Unmarshal(data, &record) != nil || record.BootID == "" {
+	if json.Unmarshal(data, &record) != nil || record.BootID == "" || !filepath.IsAbs(record.RunDir) {
 		return userRecord{}, false
 	}
 	return record, true

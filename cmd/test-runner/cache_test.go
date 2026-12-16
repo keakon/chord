@@ -61,11 +61,17 @@ func TestCacheOwnerGoneRechecksUnprovenReceipt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if cacheOwnerGone(base, id, time.Hour) {
+	if cacheOwnerGone(id, dir, 1) {
 		t.Fatal("fresh unproven receipt must stay protected")
 	}
-	if !cacheOwnerGone(base, id, orphanProofRetention+time.Hour) {
-		t.Fatal("aged unproven receipt with a gone group must release the cache owner")
+	if cacheOwnerGone(id, dir, reapObservationWindow+time.Minute) {
+		t.Fatal("unproven receipt must stay protected past the explicit-reap observation window")
+	}
+	if cacheOwnerGone(id, dir, unprovenCleanupRetention) {
+		t.Fatal("unproven receipt must stay protected through the cleanup retention window")
+	}
+	if !cacheOwnerGone(id, dir, unprovenCleanupRetention+time.Minute) {
+		t.Fatal("unproven receipt with a gone group must release the cache owner after cleanup retention")
 	}
 }
 
@@ -79,10 +85,13 @@ func TestCacheOwnerGoneRequiresAgeForMissingReceipt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, activeLock), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if cacheOwnerGone(base, id, 10*time.Minute) {
+	if cacheOwnerGone(id, dir, reapObservationWindow) {
 		t.Fatal("fresh record without a receipt must stay protected")
 	}
-	if !cacheOwnerGone(base, id, orphanProofRetention+time.Hour) {
+	if cacheOwnerGone(id, dir, orphanProofRetention) {
+		t.Fatal("record without a receipt must stay protected through the orphan window")
+	}
+	if !cacheOwnerGone(id, dir, orphanProofRetention+time.Second) {
 		t.Fatal("aged record without a receipt must release the cache owner")
 	}
 }
@@ -113,8 +122,8 @@ func TestCacheOwnerReapableNeedsProvenGoneGroup(t *testing.T) {
 	}
 	age := reapObservationWindow + time.Hour
 
-	// No receipt: an explicit reap still refuses, unlike the auto 72h fallback.
-	if cacheOwnerReapable(base, id, age) {
+	// No receipt: an explicit reap still refuses, unlike the automatic fallback.
+	if cacheOwnerReapable(id, dir, age) {
 		t.Fatal("a run without a start receipt must not be reaped")
 	}
 
@@ -134,30 +143,37 @@ func TestCacheOwnerReapableNeedsProvenGoneGroup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !cacheOwnerReapable(base, id, age) {
+	if !cacheOwnerReapable(id, dir, age) {
 		t.Fatal("a gone process group with a start receipt must be reaped")
 	}
-	if cacheOwnerReapable(base, id, reapObservationWindow/2) {
+	if cacheOwnerReapable(id, dir, reapObservationWindow/2) {
 		t.Fatal("a fresh record must survive the observation window")
 	}
 }
 
-func TestReclaimableOwnerRequiresRunDirectory(t *testing.T) {
+func TestCacheOwnersRequireRecordedRunDirectory(t *testing.T) {
 	base := t.TempDir()
 	id := fmt.Sprintf("%032x", time.Now().UnixNano())
-	probe := reclaimableOwner(base)
-	for _, age := range []time.Duration{10 * time.Minute, 2 * time.Hour, orphanProofRetention + time.Hour} {
-		if probe(id, age) {
-			t.Fatalf("record without a known run directory must stay protected at age %s", age)
+	other := strings.Repeat("b", 32)
+	otherDir := filepath.Join(base, runsDirectory, "run-"+other)
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(base, runsDirectory, "run-"+id)
+	age := orphanProofRetention + time.Hour
+	for _, runDir := range []string{
+		"", "relative/run-" + id, otherDir, missingDir, missingDir + "/",
+	} {
+		if cacheOwnerGone(id, runDir, age) || cacheOwnerReapable(id, runDir, age) {
+			t.Fatalf("unverified run directory accepted: %q", runDir)
 		}
 	}
 }
 
-func TestCacheTrimPreservesActiveOwnerAcrossRunRoots(t *testing.T) {
+func TestCacheTrimPreservesActiveOwnerWithRecordedRunDir(t *testing.T) {
 	for _, mode := range []string{"startup", "explicit"} {
 		t.Run(mode, func(t *testing.T) {
 			base := t.TempDir()
-			otherBase := t.TempDir()
 			cacheRoot := filepath.Join(base, "cache")
 			cache, err := buildcache.Open(cacheRoot)
 			if err != nil {
@@ -168,7 +184,7 @@ func TestCacheTrimPreservesActiveOwnerAcrossRunRoots(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer run.lock.Close()
-			if err := cache.Begin(run.id); err != nil {
+			if err := cache.Begin(run.id, run.dir); err != nil {
 				t.Fatal(err)
 			}
 			defer cache.End(run.id)
@@ -179,12 +195,12 @@ func TestCacheTrimPreservesActiveOwnerAcrossRunRoots(t *testing.T) {
 				t.Fatal(err)
 			}
 			entry := largeCacheEntry(t, base)
-			if cacheOwnerGone(base, run.id, age) {
-				t.Fatal("active owner must stay protected when its run directory is known")
+			if cacheOwnerGone(run.id, run.dir, age) {
+				t.Fatal("active owner must stay protected when its run directory is recorded")
 			}
 
 			if mode == "startup" {
-				result, err := cache.TrimAtStartupWithOwnerProbe(reclaimableOwner(otherBase))
+				result, err := cache.TrimAtStartupWithOwnerProbe(cacheOwnerGone)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -193,7 +209,7 @@ func TestCacheTrimPreservesActiveOwnerAcrossRunRoots(t *testing.T) {
 				}
 			} else {
 				var output bytes.Buffer
-				if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, otherBase, &output, &output); code != 0 {
+				if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, &output, &output); code != 0 {
 					t.Fatalf("cache trim exit = %d: %s", code, output.String())
 				}
 				if !strings.Contains(output.String(), "may still have live owners") {
@@ -206,6 +222,85 @@ func TestCacheTrimPreservesActiveOwnerAcrossRunRoots(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCacheTrimReclaimsStaleRecordFromRecordedRunDir(t *testing.T) {
+	base := t.TempDir()
+	runBase := t.TempDir()
+	cacheRoot := filepath.Join(base, "cache")
+	cache, err := buildcache.Open(cacheRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := newRun(runBase, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Begin(run.id, run.dir); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a host that died without removing its run directory or record:
+	// the active lock is free, no supervisor receipt exists, and the run root
+	// is unrelated to the cache location.
+	run.lock.Close()
+	record := filepath.Join(cacheRoot, "users", run.id)
+	entry := largeCacheEntry(t, base)
+
+	var output bytes.Buffer
+	if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, &output, &output); code != 0 {
+		t.Fatalf("fresh cache trim exit = %d: %s", code, output.String())
+	}
+	if !strings.Contains(output.String(), "may still have live owners") {
+		t.Fatalf("fresh orphan record lost protection: %s", output.String())
+	}
+
+	old := time.Now().Add(-orphanProofRetention - time.Second)
+	if err := os.Chtimes(record, old, old); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, &output, &output); code != 0 {
+		t.Fatalf("aged cache trim exit = %d: %s", code, output.String())
+	}
+	if !strings.Contains(output.String(), "Removed 1 stale build cache usage record(s).") || !strings.Contains(output.String(), "of cache entries") {
+		t.Fatalf("stale record or eviction missing: %s", output.String())
+	}
+	for _, path := range []string{record, entry} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("idle cache state retained %s: %v", path, err)
+		}
+	}
+}
+
+func TestCacheTrimPreservesRecordWithMissingRunDirectory(t *testing.T) {
+	base := t.TempDir()
+	cacheRoot := filepath.Join(base, "cache")
+	cache, err := buildcache.Open(cacheRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("%032x", time.Now().UnixNano())
+	runDir := filepath.Join(t.TempDir(), runsDirectory, "run-"+id)
+	if err := cache.Begin(id, runDir); err != nil {
+		t.Fatal(err)
+	}
+	defer cache.End(id)
+	record := filepath.Join(cacheRoot, "users", id)
+	old := time.Now().Add(-orphanProofRetention - time.Second)
+	if err := os.Chtimes(record, old, old); err != nil {
+		t.Fatal(err)
+	}
+	entry := largeCacheEntry(t, base)
+
+	result, err := cache.TrimWithOwnerProbe(cacheOwnerGone)
+	if err != nil || result.Users != 1 || result.Reaped != 0 || result.Scanned || result.Removed != 0 {
+		t.Fatalf("missing run directory lost protection: %+v, %v", result, err)
+	}
+	for _, path := range []string{record, entry} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("missing run directory allowed cache state removal %s: %v", path, err)
+		}
 	}
 }
 
@@ -322,7 +417,7 @@ func TestTrimSkippedDiagnosticReportsRegisteredUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := strings.Repeat("a", 32)
-	if err := cache.Begin(id); err != nil {
+	if err := cache.Begin(id, filepath.Join(base, runsDirectory, "run-"+id)); err != nil {
 		t.Fatal(err)
 	}
 	var diagnostics bytes.Buffer
@@ -352,29 +447,62 @@ func TestCacheStatusIsReadOnlyAndReportsRunState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer run.lock.Close()
-	if err := cache.Begin(run.id); err != nil {
+	if err := cache.Begin(run.id, run.dir); err != nil {
 		t.Fatal(err)
 	}
 	defer cache.End(run.id)
 
 	var output bytes.Buffer
-	if code := runCacheCommandAt(cacheStatusCommand, cacheRoot, base, &output, &output); code != 0 {
+	if code := runCacheCommandAt(cacheStatusCommand, cacheRoot, &output, &output); code != 0 {
 		t.Fatalf("cache status exit = %d: %s", code, output.String())
 	}
 	if !strings.Contains(output.String(), "Usage records: 1") || !strings.Contains(output.String(), "run=active") {
 		t.Fatalf("status omitted live run state: %s", output.String())
 	}
-	t.Setenv("TMPDIR", base)
-	selected := t.TempDir()
-	if got := inspectRunState(selected, run.id); got != "active" {
-		t.Fatalf("status missed run on the fallback volume: %s", got)
+	if got := inspectRunState(run.dir, run.id); got != "active" {
+		t.Fatalf("status missed active run in its recorded directory: %s", got)
+	}
+}
+
+func TestCacheStatusReportsInvalidRecordAndMissingRunDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "cache")
+	cache, err := buildcache.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID := strings.Repeat("a", 32)
+	legacy := []byte(`{"boot_id":"sample-boot","receipt_dir":"/sample/receipt"}`)
+	if err := os.WriteFile(filepath.Join(root, "users", legacyID), legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validID := strings.Repeat("b", 32)
+	runDir := filepath.Join(t.TempDir(), runsDirectory, "run-"+validID)
+	if err := cache.Begin(validID, runDir); err != nil {
+		t.Fatal(err)
+	}
+	defer cache.End(validID)
+
+	var output bytes.Buffer
+	if code := runCacheCommandAt(cacheStatusCommand, root, &output, &output); code != 0 {
+		t.Fatalf("cache status exit = %d: %s", code, output.String())
+	}
+	status := output.String()
+	if !strings.Contains(status, legacyID+`"`) || !strings.Contains(status, "record=invalid or unreadable run=not checked") {
+		t.Fatalf("legacy record not reported as invalid: %s", status)
+	}
+	if !strings.Contains(status, validID+`"`) || !strings.Contains(status, "record=valid run="+runStateNotFound) {
+		t.Fatalf("missing run directory not reported: %s", status)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "users", legacyID))
+	if err != nil || !bytes.Equal(data, legacy) {
+		t.Fatalf("status rewrote legacy record: %q, %v", data, err)
 	}
 }
 
 func TestCacheStatusDoesNotCreateMissingCache(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "missing-cache")
 	var output bytes.Buffer
-	if code := runCacheCommandAt(cacheStatusCommand, root, t.TempDir(), &output, &output); code != 0 {
+	if code := runCacheCommandAt(cacheStatusCommand, root, &output, &output); code != 0 {
 		t.Fatalf("cache status exit = %d: %s", code, output.String())
 	}
 	if !strings.Contains(output.String(), "not initialized") {
@@ -393,14 +521,14 @@ func TestExplicitCacheTrimPreservesCacheWithRegisteredUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := strings.Repeat("a", 32)
-	if err := cache.Begin(id); err != nil {
+	if err := cache.Begin(id, filepath.Join(base, runsDirectory, "run-"+id)); err != nil {
 		t.Fatal(err)
 	}
 	defer cache.End(id)
 	entry := largeCacheEntry(t, base)
 
 	var output bytes.Buffer
-	if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, base, &output, &output); code != 0 {
+	if code := runCacheCommandAt(cacheTrimCommand, cacheRoot, &output, &output); code != 0 {
 		t.Fatalf("cache trim exit = %d: %s", code, output.String())
 	}
 	if !strings.Contains(output.String(), "may still have live owners") {
@@ -419,14 +547,14 @@ func TestExplicitCacheReapPreservesCacheWithUnprovenUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := strings.Repeat("a", 32)
-	if err := cache.Begin(id); err != nil {
+	if err := cache.Begin(id, filepath.Join(base, runsDirectory, "run-"+id)); err != nil {
 		t.Fatal(err)
 	}
 	defer cache.End(id)
 	entry := largeCacheEntry(t, base)
 
 	var output bytes.Buffer
-	if code := runCacheCommandAt(cacheReapCommand, cacheRoot, base, &output, &output); code != 0 {
+	if code := runCacheCommandAt(cacheReapCommand, cacheRoot, &output, &output); code != 0 {
 		t.Fatalf("cache reap exit = %d: %s", code, output.String())
 	}
 	if !strings.Contains(output.String(), "without proof of a gone owner") {

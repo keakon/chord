@@ -216,7 +216,7 @@ func TestTrimAtStartupDoesNotScanWhenSpaceMeasurementFails(t *testing.T) {
 func TestTrimAtStartupScansWhenReapingPreviousBootEvenIfSpaceIsHealthy(t *testing.T) {
 	c := newCache(t)
 	path := fixture(t, c, 1, 9<<30, time.Now())
-	writeRecord(t, c, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", userRecord{BootID: "previous-boot"})
+	writeRecord(t, c, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", userRecord{BootID: "previous-boot", RunDir: testRecordRunDir})
 	probe := func(string) (spaceStats, bool, error) {
 		return spaceStats{available: 2 << 30, total: 8 << 30}, true, nil
 	}

@@ -325,9 +325,9 @@ the budget. Fuzz corpora, tool installations, and the separate module download
 cache (`GOMODCACHE`) are left alone. The build cache normally lives on disk;
 evicting entries there does not free space on a separate RAM disk.
 
-At startup, the runner also removes usage records proven to belong to a previous
-system boot. It scans the idle cache at that point only if such records were
-found or the cache volume is low on space.
+At startup and when a run ends, the runner also removes usage records whose
+owner no longer exists, then scans the idle cache when records were removed or
+the cache volume is low on space.
 
 Usage records survive a killed runner. Its supervisor releases them only after
 proving command cleanup and then attempts cache eviction, even if the runner
@@ -335,29 +335,31 @@ has exited. An unproven cleanup retains its record under
 `chord/build-cache/users`, blocks automatic cache eviction, and leaves later
 builds usable. The runner reports its retained record's path when it exits.
 A skipped trim can also mean another command is still running.
-On macOS and Linux, usage records include the system boot identifier. Cleanup
-removes records from a different boot before checking whether the cache is idle.
-Records with a missing or unreadable boot identifier remain protected regardless
-of their age.
-Current-boot records also remain protected when their run directory cannot be
-found, regardless of age: the run may use another temporary root. Set
-`CHORD_TEST_TMPDIR` to that root when inspecting, trimming, or reaping its cache
-records.
+On macOS and Linux, usage records include the system boot identifier and the
+run directory. Cleanup removes records from a different boot before checking
+whether the cache is idle. Records with a missing, unreadable, or old-format
+identity remain protected regardless of age; verify that no command uses them
+before removing such a record manually.
+Current-boot records are probed only through their recorded run directory. A
+record stays protected while its `active.lock` is held or the directory is
+missing. Without a supervisor receipt, an automatic cleanup releases the record
+after one hour only if the recorded directory exists, is private, names its run,
+and its `active.lock` is free. A receipt that does not prove cleanup keeps the
+record protected for 72 hours and releases it only when its recorded process
+group is proven gone; complete cleanup evidence releases it immediately.
 Run `bash scripts/run_tests.sh --cache-status` to inspect logical cache size,
-record boot state and age, and associated run cleanup evidence. The size is
+record boot state and age, and each recorded run's state. The size is
 approximate while registered or unverified users may still be writing. This
 read-only command does not probe or create the test temporary directory.
 `bash scripts/run_tests.sh --cache-trim` explicitly applies the same idle-only
-policy; it does not remove current or unverified usage records or evict cache
-entries while any such record remains. An exited runner alone does not prove
-its descendants have stopped.
+policy; it does not evict cache entries while any usage record remains. An
+exited runner alone does not prove its descendants have stopped.
 Run `bash scripts/run_tests.sh --cache-reap` after a supervisor stops unexpectedly.
 For the current boot, the command only considers records older than ten minutes
-whose run directory exists and whose `active.lock` is free. If only a start
-receipt survives, the command checks that its process group has exited. A final
-receipt also requires proof that the output pipes closed. The command removes
-records from previous boots regardless of age and trims the cache only when no
-usage records remain.
+whose recorded run directory exists and whose `active.lock` is free. It requires
+a start receipt whose process group has exited; a final receipt also requires
+proof that the output pipes closed. The command removes records from previous
+boots regardless of age and trims the cache only when no usage records remain.
 Do not point unrelated commands at this managed cache: they would bypass the
 usage registry. The wrapper overrides `GOCACHE` and disables `GOCACHEPROG` for
 its command tree. Existing default-cache data is left untouched.

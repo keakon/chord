@@ -50,15 +50,17 @@ func TestReapCurrentBootOwnerDoesNotTrustCleanupReceipt(t *testing.T) {
 	c := newCache(t)
 	id := strings.Repeat("a", 32)
 	receiptDir := t.TempDir()
-	if err := c.Begin(id); err != nil {
+	if err := c.Begin(id, runDirFor(t, id)); err != nil {
 		t.Fatal(err)
 	}
 	record := struct {
 		BootID       string `json:"boot_id"`
+		RunDir       string `json:"run_dir"`
 		ReceiptDir   string `json:"receipt_dir"`
 		OutputClosed bool   `json:"output_closed"`
 	}{
 		BootID:       bootID,
+		RunDir:       receiptDir,
 		ReceiptDir:   receiptDir,
 		OutputClosed: true,
 	}
@@ -83,7 +85,8 @@ func TestReapCurrentBootOwnerDoesNotTrustCleanupReceipt(t *testing.T) {
 func TestBeginRecordsCurrentBoot(t *testing.T) {
 	c := newCache(t)
 	id := strings.Repeat("a", 32)
-	if err := c.Begin(id); err != nil {
+	runDir := runDirFor(t, id)
+	if err := c.Begin(id, runDir); err != nil {
 		t.Fatal(err)
 	}
 	boot := systemBootID()
@@ -91,7 +94,7 @@ func TestBeginRecordsCurrentBoot(t *testing.T) {
 		t.Fatal("system boot identity unavailable")
 	}
 	record, ok := readUserRecord(filepath.Join(c.root, "users", id))
-	if record.BootID != boot || ok != (boot != "") {
+	if record.BootID != boot || record.RunDir != runDir || ok != (boot != "") {
 		t.Fatalf("record=%+v valid=%v boot=%q", record, ok, boot)
 	}
 }
@@ -130,7 +133,7 @@ func TestBeginWriteFailureRemovesRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := strings.Repeat(string(rune('a'+i)), 32)
-			err := c.Begin(id)
+			err := c.Begin(id, runDirFor(t, id))
 			if restoreErr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &original); restoreErr != nil {
 				t.Fatal(restoreErr)
 			}
@@ -140,11 +143,11 @@ func TestBeginWriteFailureRemovesRecord(t *testing.T) {
 			if _, statErr := os.Stat(filepath.Join(root, "users", id)); !errors.Is(statErr, os.ErrNotExist) {
 				t.Fatalf("failed registration retained its record: %v", statErr)
 			}
-			result, err := c.Trim()
+			result, err := c.TrimWithOwnerProbe(nil)
 			if err != nil || result.Users != 0 || !result.Scanned {
 				t.Fatalf("failed registration blocked idle trim: %+v, %v", result, err)
 			}
-			if err := c.Begin(id); err != nil {
+			if err := c.Begin(id, runDirFor(t, id)); err != nil {
 				t.Fatalf("registration after write recovery: %v", err)
 			}
 			if err := c.End(id); err != nil {
@@ -158,10 +161,14 @@ func TestReapUsersProbeReclaimsProvenCurrentBootOwner(t *testing.T) {
 	c := newCache(t)
 	reclaimedID := strings.Repeat("a", 32)
 	liveID := strings.Repeat("b", 32)
-	writeRecord(t, c, reclaimedID, userRecord{BootID: "current-boot"})
-	writeRecord(t, c, liveID, userRecord{BootID: "current-boot"})
+	reclaimedRunDir := runDirFor(t, reclaimedID)
+	liveRunDir := runDirFor(t, liveID)
+	writeRecord(t, c, reclaimedID, userRecord{BootID: "current-boot", RunDir: reclaimedRunDir})
+	writeRecord(t, c, liveID, userRecord{BootID: "current-boot", RunDir: liveRunDir})
 
-	probe := func(id string, _ time.Duration) bool { return id == reclaimedID }
+	probe := func(id, runDir string, _ time.Duration) bool {
+		return id == reclaimedID && runDir == reclaimedRunDir
+	}
 	live, reaped, err := c.reapUsersWithProbe("current-boot", probe)
 	if err != nil || live != 1 || reaped != 1 {
 		t.Fatalf("live=%d reaped=%d err=%v", live, reaped, err)
@@ -176,9 +183,9 @@ func TestReapUsersRequiresDifferentKnownBoot(t *testing.T) {
 	for _, currentBoot := range []string{"current-boot", ""} {
 		t.Run("boot="+currentBoot, func(t *testing.T) {
 			c := newCache(t)
-			writeRecord(t, c, strings.Repeat("a", 32), userRecord{BootID: "current-boot"})
+			writeRecord(t, c, strings.Repeat("a", 32), userRecord{BootID: "current-boot", RunDir: testRecordRunDir})
 			staleID := strings.Repeat("b", 32)
-			writeRecord(t, c, staleID, userRecord{BootID: "previous-boot"})
+			writeRecord(t, c, staleID, userRecord{BootID: "previous-boot", RunDir: testRecordRunDir})
 			writeRecord(t, c, strings.Repeat("c", 32), userRecord{})
 			// Neither age nor unreadable identity proves that users have stopped.
 			for i, data := range []string{"", "{", `{"other":"value"}`} {
@@ -208,7 +215,7 @@ func TestReapUsersRequiresDifferentKnownBoot(t *testing.T) {
 				t.Fatalf("stale record state: %v", err)
 			}
 			fixture(t, c, 1, 25<<30, time.Now())
-			result, err := c.Trim()
+			result, err := c.TrimWithOwnerProbe(nil)
 			if err != nil || result.Users == 0 || result.Scanned || result.Removed != 0 {
 				t.Fatalf("uncertain owners lost protection: %+v err=%v", result, err)
 			}
@@ -219,8 +226,8 @@ func TestReapUsersRequiresDifferentKnownBoot(t *testing.T) {
 func TestTrimReapsPreviousBootBeforeEviction(t *testing.T) {
 	c := newCache(t)
 	fixture(t, c, 1, 9<<30, time.Now())
-	writeRecord(t, c, strings.Repeat("a", 32), userRecord{BootID: "previous-boot"})
-	result, err := c.Trim()
+	writeRecord(t, c, strings.Repeat("a", 32), userRecord{BootID: "previous-boot", RunDir: testRecordRunDir})
+	result, err := c.TrimWithOwnerProbe(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,11 +251,12 @@ func TestTrimAtStartupScansOnlyAfterReapingARecord(t *testing.T) {
 		wantReaped int
 		wantScan   bool
 	}{
-		{name: "current owner", records: []userRecord{{BootID: "current"}}, bootID: "current", wantUsers: 1},
+		{name: "current owner", records: []userRecord{{BootID: "current", RunDir: testRecordRunDir}}, bootID: "current", wantUsers: 1},
 		{name: "unknown boot", records: []userRecord{{}}, bootID: "current", wantUsers: 1},
-		{name: "unknown current boot", records: []userRecord{{BootID: "previous"}}, wantUsers: 1},
-		{name: "previous owner with current owner", records: []userRecord{{BootID: "previous"}, {BootID: "current"}}, bootID: "current", wantUsers: 1, wantReaped: 1},
-		{name: "only previous owner", records: []userRecord{{BootID: "previous"}}, bootID: "current", wantReaped: 1, wantScan: true},
+		{name: "unknown current boot", records: []userRecord{{BootID: "previous", RunDir: testRecordRunDir}}, wantUsers: 1},
+		{name: "legacy record without run directory", records: []userRecord{{BootID: "previous"}}, bootID: "current", wantUsers: 1},
+		{name: "previous owner with current owner", records: []userRecord{{BootID: "previous", RunDir: testRecordRunDir}, {BootID: "current", RunDir: testRecordRunDir}}, bootID: "current", wantUsers: 1, wantReaped: 1},
+		{name: "only previous owner", records: []userRecord{{BootID: "previous", RunDir: testRecordRunDir}}, bootID: "current", wantReaped: 1, wantScan: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCache(t)

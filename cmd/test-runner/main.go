@@ -171,14 +171,14 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, run.remove() == nil, false
 	}
-	result, err := cache.TrimAtStartupWithOwnerProbe(reclaimableOwner(base))
+	result, err := cache.TrimAtStartupWithOwnerProbe(cacheOwnerGone)
 	if err != nil || result.Scanned || result.Reaped > 0 {
 		reportCacheTrimResult(result, err, diagnostics)
 	}
 	if diagnostics.broken {
 		return signalCode(syscall.SIGPIPE), run.remove() == nil, false
 	}
-	if err := cache.Begin(run.id); err != nil {
+	if err := cache.Begin(run.id, run.dir); err != nil {
 		fmt.Fprintln(stderr, "test-runner:", err)
 		return 1, run.remove() == nil, false
 	}
@@ -186,7 +186,7 @@ func runCommand(base, cacheRoot, executable string, args []string, signals <-cha
 	defer func() {
 		record := filepath.Join(cacheRoot, "users", run.id)
 		if _, err := os.Lstat(record); err == nil {
-			fmt.Fprintf(stderr, "test-runner: retained cache usage record %s; automatic eviction remains blocked until cleanup is proven or a different boot is identified; verify command cleanup before removing the record\n", record)
+			fmt.Fprintf(stderr, "test-runner: retained cache usage record %s; automatic eviction remains blocked until cleanup is proven or the recorded run is reclaimed; verify command cleanup before removing the record\n", record)
 		}
 		if trimOnReturn {
 			trimBuildCache(cache, stderr)
@@ -358,7 +358,7 @@ func testEnvironment(work, cacheDir string) []string {
 }
 
 func trimBuildCache(cache *buildcache.Cache, diagnostics io.Writer) {
-	result, err := cache.Trim()
+	result, err := cache.TrimWithOwnerProbe(cacheOwnerGone)
 	reportCacheTrimResult(result, err, diagnostics)
 }
 

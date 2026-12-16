@@ -93,11 +93,7 @@ if [[ -n "${cache_command}" ]]; then
 		echo "usage: scripts/run_tests.sh ${cache_command}" >&2
 		exit 2
 	fi
-	run_base="$(./scripts/test_tmpdir.sh --existing)"
-	if [[ -z "${run_base}" ]]; then
-		run_base="${TMPDIR:-/tmp}"
-	fi
-	exec "$build_dir/test-runner" --cache-runner "$cache" "$build_id" "$cache_command" "$run_base"
+	exec "$build_dir/test-runner" --cache-runner "$cache" "$build_id" "$cache_command"
 fi
 if [[ "${maintenance_command}" == --reclaim-work ]]; then
 	"$build_dir/test-runner" --reclaim-work "$reclaim_base"
