@@ -106,6 +106,7 @@ type DurableTaskRecord struct {
 	PlanTaskRef          string              `json:"plan_task_ref,omitempty"`
 	SemanticTaskKey      string              `json:"semantic_task_key,omitempty"`
 	ModelPool            string              `json:"model_pool,omitempty"`
+	SelectedModelPool    string              `json:"selected_model_pool,omitempty"`
 	ResultSchema         json.RawMessage     `json:"result_schema,omitzero"`
 	OwnerAgentID         string              `json:"owner_agent_id,omitempty"`
 	OwnerTaskID          string              `json:"owner_task_id,omitempty"`
@@ -194,6 +195,7 @@ func cloneDurableTaskRecord(in *DurableTaskRecord) *DurableTaskRecord {
 	out.TaskDesc = strings.TrimSpace(out.TaskDesc)
 	out.PlanTaskRef = strings.TrimSpace(out.PlanTaskRef)
 	out.SemanticTaskKey = strings.TrimSpace(out.SemanticTaskKey)
+	out.SelectedModelPool = strings.TrimSpace(out.SelectedModelPool)
 	out.ResultSchema = cloneRawJSON(out.ResultSchema)
 	out.OwnerAgentID = strings.TrimSpace(out.OwnerAgentID)
 	out.OwnerTaskID = strings.TrimSpace(out.OwnerTaskID)
@@ -660,7 +662,16 @@ func (a *MainAgent) persistSubAgentRegistration(sessionDir string, sub *SubAgent
 	if records == nil {
 		records = make(map[string]*DurableTaskRecord)
 	}
-	records[sub.taskID] = cloneDurableTaskRecord(record)
+	registration := cloneDurableTaskRecord(record)
+	// Rehydration prepares its runtime record before taking the registry
+	// persistence lock. A task-local pool selection may be committed in that
+	// window, so carry the latest durable selection into the registration
+	// snapshot instead of writing the stale pre-activation value back.
+	if current := records[sub.taskID]; current != nil && registration != nil &&
+		strings.TrimSpace(current.SelectedModelPool) != "" {
+		registration.SelectedModelPool = current.SelectedModelPool
+	}
+	records[sub.taskID] = registration
 	if hook := a.taskRegistryPersistHook; hook != nil {
 		hook()
 	}
@@ -740,6 +751,10 @@ func buildTaskRecordFromSub(sub *SubAgent, previous *DurableTaskRecord, closedRe
 		rec.SemanticTaskKey = semanticTaskKey
 	}
 	rec.ModelPool = sub.modelPool
+	rec.SelectedModelPool = sub.selectedModelPoolSnapshot()
+	if previous != nil && strings.TrimSpace(previous.SelectedModelPool) != "" {
+		rec.SelectedModelPool = strings.TrimSpace(previous.SelectedModelPool)
+	}
 	// The live runtime is the truth for this attempt's contract: a re-delegation
 	// without a contract must not inherit the previous attempt's, and a contract
 	// dropped at rehydration because its bytes were unreadable must not be
@@ -878,6 +893,9 @@ func mergeDurableTaskRecords(base map[string]*DurableTaskRecord, extra ...map[st
 				}
 				if next.ModelPool == "" {
 					next.ModelPool = prev.ModelPool
+				}
+				if next.SelectedModelPool == "" {
+					next.SelectedModelPool = prev.SelectedModelPool
 				}
 				if len(next.ResultSchema) == 0 {
 					next.ResultSchema = cloneRawJSON(prev.ResultSchema)

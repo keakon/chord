@@ -813,7 +813,12 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		}
 	}
 
-	models, err := a.taskModels(agentDef, record.ModelPool)
+	selectedModelPool := selectedTaskModelPool(record, agentDef)
+	clientModelPool := strings.TrimSpace(record.ModelPool)
+	if clientModelPool == "" {
+		clientModelPool = selectedModelPool
+	}
+	models, err := a.taskModels(agentDef, clientModelPool)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -843,6 +848,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	subCfg.PlanTaskRef = record.PlanTaskRef
 	subCfg.SemanticKey = record.SemanticTaskKey
 	subCfg.ModelPool = record.ModelPool
+	subCfg.SelectedModelPool = selectedModelPool
 	if len(record.ResultSchema) > 0 {
 		// The contract is recompiled from its canonical bytes so a restored
 		// worker validates exactly what it was admitted with. Uncompilable
@@ -1043,6 +1049,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		}
 		return nil, "", false, fmt.Errorf("task %s activation was superseded after persistence", taskID)
 	}
+	rehydratedRecord = a.reconcileRehydratedSubAgentModelPoolLocked(sub, rehydratedRecord)
 	a.publishSubAgentLocked(sub, taskID, rehydratedRecord)
 	a.subs.mu.Unlock()
 	a.persistSubAgentRecoverySnapshot(sub, taskID)

@@ -1090,9 +1090,22 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 	if err != nil {
 		return tools.TaskHandle{}, err
 	}
-	models, err := a.taskModels(agentDef, req.ModelPool)
-	if err != nil {
-		return tools.TaskHandle{}, err
+	selectedModelPool := strings.TrimSpace(req.ModelPool)
+	var models []string
+	if selectedModelPool != "" {
+		models, err = workflowPoolModels(agentDef, selectedModelPool)
+		if err != nil {
+			return tools.TaskHandle{}, err
+		}
+	} else {
+		// Capture the role default once and derive both the initial fallback
+		// chain and the durable task selection from that snapshot. A role
+		// default may change while admission is in progress; the new task must
+		// not combine a pool name from one read with models from another.
+		selectedModelPool = a.effectiveSubAgentPool(agentDef)
+		if selectedModelPool != "" {
+			models = agentDef.PoolModels(selectedModelPool)
+		}
 	}
 	// Delegate already refused an unusable contract, but CreateSubAgent is the
 	// admission point for every caller and recompiles from the canonical bytes
@@ -1264,6 +1277,7 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 		subCfg.PlanTaskRef = planTaskRef
 		subCfg.SemanticKey = semanticTaskKey
 		subCfg.ModelPool = req.ModelPool
+		subCfg.SelectedModelPool = selectedModelPool
 		subCfg.OwnerAgentID = caller.AgentID
 		subCfg.OwnerTaskID = caller.TaskID
 		subCfg.Depth = caller.Depth + 1
@@ -1684,6 +1698,15 @@ func (a *MainAgent) setFocusedTaskID(taskID string) {
 	a.focusedTaskMu.Lock()
 	a.focusedTaskID = strings.TrimSpace(taskID)
 	a.focusedTaskMu.Unlock()
+}
+
+func (a *MainAgent) FocusedTaskID() string {
+	if a == nil {
+		return ""
+	}
+	a.focusedTaskMu.RLock()
+	defer a.focusedTaskMu.RUnlock()
+	return strings.TrimSpace(a.focusedTaskID)
 }
 
 func (a *MainAgent) SwitchFocus(agentID string) {

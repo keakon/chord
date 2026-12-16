@@ -123,12 +123,16 @@ func (m *Model) handleAgentEvent(msg agentEventMsg) tea.Cmd {
 
 	m.agentHadEvent = true
 	if _, ok := msg.event.(agent.IdleEvent); ok {
-		m.pendingPoolSwitch = pendingPoolSwitchState{}
+		m.clearPendingPoolSwitch(agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}, false)
 		m.clearRunningModelDisplay("main")
 	}
-	if evt, ok := msg.event.(agent.AgentActivityEvent); ok && evt.AgentID == m.focusedAgentIDOrMain() && evt.Type == agent.ActivityIdle {
-		m.pendingPoolSwitch = pendingPoolSwitchState{}
-		m.clearRunningModelDisplay(evt.AgentID)
+	if evt, ok := msg.event.(agent.AgentActivityEvent); ok && evt.Type == agent.ActivityIdle {
+		if evt.AgentID == "" || evt.AgentID == mainPoolSwitchKey {
+			m.clearPendingPoolSwitch(agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}, false)
+		}
+		if evt.AgentID == m.focusedAgentIDOrMain() {
+			m.clearRunningModelDisplay(evt.AgentID)
+		}
 	}
 	effects := agentEventEffects{}
 	switch evt := msg.event.(type) {

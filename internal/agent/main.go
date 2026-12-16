@@ -364,9 +364,8 @@ type MainAgent struct {
 	// they do not read that state concurrently.
 	compactionSlotActive atomic.Bool
 	// Pending pool writes hold stateMu so display snapshots can read them.
-	pendingMainModelPoolSwitch  bool
-	pendingAgentModelPoolSwitch map[string]struct{}
-	pendingModelPoolRollback    *modelPoolSelectionSnapshot
+	pendingMainModelPoolSwitch bool
+	pendingModelPoolRollback   *modelPoolSelectionSnapshot
 
 	// done is closed when Run exits, allowing Shutdown to wait.
 	done chan struct{}

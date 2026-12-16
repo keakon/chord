@@ -267,6 +267,10 @@ func TestSendUserMessageWithPartsLocalOnlyModelsWhileFocusedSubAgent(t *testing.
 	})
 	sub := newControllableTestSubAgent(t, a, "adhoc-models")
 	sub.agentDefName = "reviewer"
+	// The fixture registers a generic worker record before callers specialize
+	// the runtime. Keep the durable task record aligned so TaskID-scoped model
+	// selection resolves the same agent definition as the focused runtime.
+	a.syncTaskRecordFromSub(sub, "")
 	a.SwitchFocus(sub.instanceID)
 
 	parts := []message.ContentPart{
@@ -287,25 +291,31 @@ func TestSendUserMessageWithPartsLocalOnlyModelsWhileFocusedSubAgent(t *testing.
 	if got := a.ModelPoolPolicy().CurrentModelPool(); got != "" {
 		t.Fatalf("CurrentModelPool() = %q, want empty when focused subagent pool changes", got)
 	}
-	if got, ok := a.ModelPoolPolicy().AgentOverride(sub.agentDefName); !ok || got != "fast" {
-		t.Fatalf("AgentOverride(%s) = (%q, %v), want (\"fast\", true)", sub.agentDefName, got, ok)
+	if got, ok := a.ModelPoolPolicy().AgentOverride(sub.agentDefName); ok {
+		t.Fatalf("AgentOverride(%s) = (%q, %v), want no role default override", sub.agentDefName, got, ok)
+	}
+	if got := a.taskRecordByTaskID(sub.taskID).SelectedModelPool; got != "fast" {
+		t.Fatalf("task selected pool = %q, want fast", got)
+	}
+	if got, names := a.TaskModelPool(sub.taskID); got != "fast" || !slices.Contains(names, "fast") {
+		t.Fatalf("TaskModelPool(%s) = (%q, %#v), want fast among task pools", sub.taskID, got, names)
 	}
 	if got := a.ProviderModelRef(); got != "provider/model-a" {
 		t.Fatalf("ProviderModelRef() = %q, want provider/model-a (main agent unchanged)", got)
 	}
-	foundRunning := false
+	foundSelection := false
 	for {
 		select {
 		case evt := <-a.Events():
 			switch e := evt.(type) {
-			case RunningModelChangedEvent:
-				if e.AgentID == sub.instanceID && e.ProviderModelRef == "provider/model-b" {
-					foundRunning = true
+			case ModelPoolSelectionChangedEvent:
+				if e.AgentID == sub.instanceID && e.TaskID == sub.taskID && e.SelectedPool == "fast" && e.Pending {
+					foundSelection = true
 				}
 			}
 		default:
-			if !foundRunning {
-				t.Fatal("missing RunningModelChangedEvent after focused subagent local-only /models switch")
+			if !foundSelection {
+				t.Fatal("missing pending ModelPoolSelectionChangedEvent after focused subagent local-only /models switch")
 			}
 			return
 		}

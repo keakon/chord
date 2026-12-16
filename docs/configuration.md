@@ -634,21 +634,23 @@ mode: subagent
 model_pools: [thinking]
 ```
 
-When no pool is explicitly selected, Chord falls back to the agent's first
+When no pool has been explicitly selected, Chord falls back to the agent's first
 allowed pool: the first entry in `model_pools: [...]` when configured, otherwise
-the alphabetically first top-level pool.
+the alphabetically first top-level pool. For SubAgent roles, `/models --agent`
+sets the default for new tasks.
 
-At runtime, use `/models` to switch the pool for the **current view** (per project,
-persisted across restarts). In the main view this means the current main role; in a
-SubAgent view it means that SubAgent's agent pool selection.
+At runtime, use `/models` to switch the pool for the **current view**. In the main
+view this still means the current main role, with the existing per-project
+persistence across restarts and switching semantics. In a normal SubAgent view it changes only that durable task's pool and
+does not wait for the main request or other SubAgents.
 
-Switching pools updates
-the full fallback chain for subsequent LLM calls, even if the currently selected
-`provider/model` exists in both pools (in-flight requests keep using their starting
-snapshot). You can also set a named
-agent directly with `/models --agent <name> <pool>`. For SubAgents, the default behavior
-is to use the first allowed pool; switching back to that pool restores the default
-behavior.
+The task uses the new pool's full fallback chain on its next LLM request, even if
+the currently selected `provider/model` exists in both pools; in-flight requests
+keep using their starting snapshot. The choice can be changed while the task is
+parked and survives restore. A workflow-pinned pool cannot be overridden, and
+external-backend or settled tasks cannot be switched. `/models --agent <name>
+<pool>` sets the default pool for new tasks of that SubAgent role; existing tasks
+keep their own selections.
 
 User messages submitted while the main agent is busy remain queued until a safe
 request boundary. Boundaries include a normal request start, the first attempt of a

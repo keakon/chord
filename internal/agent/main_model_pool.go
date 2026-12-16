@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -174,25 +173,31 @@ func (p *RuntimeModelPoolPolicy) ResolveInitialModelRef(agentName string, cfg *c
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	models := p.effectiveModelsLocked(agentName, cfg)
+	return p.resolveInitialModelRefForPoolLocked(agentName, p.effectivePoolLocked(agentName, cfg), cfg)
+}
+
+func (p *RuntimeModelPoolPolicy) ResolveInitialModelRefForPool(agentName, pool string, cfg *config.AgentConfig) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.resolveInitialModelRefForPoolLocked(agentName, pool, cfg)
+}
+
+func (p *RuntimeModelPoolPolicy) resolveInitialModelRefForPoolLocked(agentName, pool string, cfg *config.AgentConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	models := cfg.PoolModels(pool)
 	if len(models) == 0 {
 		return ""
 	}
-
-	pool := p.effectivePoolLocked(agentName, cfg)
-	if pool != "" {
-		if picked, ok := p.lastPicked[agentName]; ok {
-			if ref, ok := picked[pool]; ok {
-				if slices.Contains(models, ref) {
-					return ref
-				}
-			}
+	if picked, ok := p.lastPicked[agentName]; ok {
+		if ref, ok := picked[pool]; ok && slices.Contains(models, ref) {
+			return ref
 		}
 	}
-
 	ref := models[0]
 	_, variant := config.ParseModelRef(ref)
-	if variant == "" && cfg != nil && cfg.Variant != "" {
+	if variant == "" && cfg.Variant != "" {
 		ref = ref + "@" + cfg.Variant
 	}
 	return ref
@@ -207,16 +212,21 @@ func (p *RuntimeModelPoolPolicy) Overrides() map[string]string {
 }
 
 func (a *MainAgent) effectiveSubAgentModels(agentDef *config.AgentConfig) []string {
-	if a.modelPoolPolicy != nil && len(agentDef.Models) > 0 {
-		return a.modelPoolPolicy.EffectiveModels(agentDef.Name, agentDef)
-	}
-	if len(agentDef.Models) > 0 {
-		firstPool := agentDef.PoolNames()[0]
-		if refs := agentDef.PoolModels(firstPool); len(refs) > 0 {
-			return refs
-		}
+	pool := a.effectiveSubAgentPool(agentDef)
+	if pool != "" {
+		return agentDef.PoolModels(pool)
 	}
 	return nil
+}
+
+func (a *MainAgent) effectiveSubAgentPool(agentDef *config.AgentConfig) string {
+	if agentDef == nil {
+		return ""
+	}
+	if a.modelPoolPolicy != nil && len(agentDef.Models) > 0 {
+		return a.modelPoolPolicy.EffectivePool(agentDef.Name, agentDef)
+	}
+	return firstPoolName(agentDef)
 }
 
 func workflowPoolModels(cfg *config.AgentConfig, pool string) ([]string, error) {
@@ -261,17 +271,15 @@ func (a *MainAgent) focusedAgentConfig() *config.AgentConfig {
 // in the TUI (focused SubAgent if any, else current main role), or "" if no pool
 // policy is configured.
 func (a *MainAgent) CurrentPoolName() string {
-	if pool := a.focusedAgentSnapshot().pinnedPool(); pool != "" {
+	target := a.focusedAgentSnapshot()
+	if pool := target.pinnedPool(); pool != "" {
 		return pool
 	}
 	if a.modelPoolPolicy == nil {
 		return ""
 	}
-	cfg := a.focusedAgentConfig()
-	if cfg == nil {
-		return ""
-	}
-	return a.modelPoolPolicy.EffectivePool(cfg.Name, cfg)
+	pool, _ := a.focusedModelPools(target)
+	return pool
 }
 
 func (a *MainAgent) MainModelPoolName() string {
@@ -319,8 +327,19 @@ func (a *MainAgent) SetCurrentModelPool(pool string) error {
 	if backend := externalBackendForTarget(target); backend != "" {
 		return externalModelPoolSwitchError(backend)
 	}
+	if target.sub != nil {
+		a.sendEvent(Event{Type: EventModelPoolSwitch, Payload: modelPoolSwitchRequest{
+			TaskID: target.sub.taskID,
+			Pool:   pool,
+		}})
+		return nil
+	}
 	if target.parked && target.task != nil {
-		return a.SetAgentModelPool(target.task.AgentDefName, pool)
+		a.sendEvent(Event{Type: EventModelPoolSwitch, Payload: modelPoolSwitchRequest{
+			TaskID: target.task.TaskID,
+			Pool:   pool,
+		}})
+		return nil
 	}
 	if target.settled && target.task != nil {
 		// A settled task cannot be rehydrated or resumed, so a pool switch has
@@ -349,6 +368,7 @@ func (a *MainAgent) SetAgentModelPool(agentName, pool string) error {
 
 type modelPoolSwitchRequest struct {
 	AgentName string
+	TaskID    string
 	Pool      string
 }
 
@@ -360,6 +380,12 @@ func (a *MainAgent) handleModelPoolSwitchEvent(evt Event) {
 	}
 	if a.controlActionCanSetBaseline() {
 		a.markControlAction()
+	}
+	if strings.TrimSpace(req.TaskID) != "" {
+		if err := a.SetSubAgentTaskModelPool(req.TaskID, req.Pool); err != nil {
+			a.emitToTUI(ErrorEvent{Err: err})
+		}
+		return
 	}
 	if strings.TrimSpace(req.AgentName) != "" {
 		if err := a.setAgentModelPool(req.AgentName, req.Pool); err != nil {
@@ -376,37 +402,6 @@ func (a *MainAgent) markMainModelPoolSwitchPending() {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	a.pendingMainModelPoolSwitch = true
-}
-
-func (a *MainAgent) markAgentModelPoolSwitchPending(agentName string) {
-	agentName = strings.TrimSpace(agentName)
-	if agentName == "" {
-		return
-	}
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if a.pendingAgentModelPoolSwitch == nil {
-		a.pendingAgentModelPoolSwitch = make(map[string]struct{})
-	}
-	a.pendingAgentModelPoolSwitch[agentName] = struct{}{}
-}
-
-func (a *MainAgent) agentModelPoolSwitchInFlight(agentName string) bool {
-	agentName = strings.TrimSpace(agentName)
-	if agentName == "" {
-		return false
-	}
-	a.subs.mu.RLock()
-	defer a.subs.mu.RUnlock()
-	for _, sub := range a.subs.subAgentsLocked() {
-		if sub == nil || sub.agentDefName != agentName {
-			continue
-		}
-		if sub.llmRequestInFlight.Load() {
-			return true
-		}
-	}
-	return false
 }
 
 // mainToolPhaseActive reports whether the main turn is still running the tool
@@ -436,15 +431,6 @@ func (a *MainAgent) mainRequestWindowActive() bool {
 	return a.mainLLMRequestInFlight.Load() || a.mainToolPhaseActive()
 }
 
-func (a *MainAgent) pendingAgentModelPoolSwitchInFlight(pendingAgents map[string]struct{}) bool {
-	for agentName := range pendingAgents {
-		if a.agentModelPoolSwitchInFlight(agentName) {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *MainAgent) handleSubAgentRequestBoundary(_ Event) {
 	a.applyPendingModelPoolSwitchesAtRequestBoundary()
 }
@@ -465,33 +451,16 @@ func (a *MainAgent) restorePendingModelPoolRollback() {
 		return
 	}
 	snap := a.pendingModelPoolRollback
-	a.modelPoolPolicy.ReplaceSelections(snap.currentPool, snap.overrides)
-	a.pendingModelPoolRollback = nil
-	a.saveModelPoolState()
-}
-
-func (a *MainAgent) restoreFailedModelPoolSelections(mainFailed bool, failedAgents []string) {
-	if a == nil || a.modelPoolPolicy == nil || a.pendingModelPoolRollback == nil {
-		return
-	}
-	snap := a.pendingModelPoolRollback
-	currentPool := a.modelPoolPolicy.CurrentModelPool()
-	if mainFailed {
-		currentPool = snap.currentPool
-	}
 	overrides := a.modelPoolPolicy.Overrides()
-	for _, agentName := range failedAgents {
-		agentName = strings.TrimSpace(agentName)
-		if agentName == "" {
-			continue
-		}
-		if pool, ok := snap.overrides[agentName]; ok {
-			overrides[agentName] = pool
+	if cfg := a.currentActiveConfig(); cfg != nil {
+		if pool, ok := snap.overrides[cfg.Name]; ok {
+			overrides[cfg.Name] = pool
 		} else {
-			delete(overrides, agentName)
+			delete(overrides, cfg.Name)
 		}
 	}
-	a.modelPoolPolicy.ReplaceSelections(currentPool, overrides)
+	a.modelPoolPolicy.ReplaceSelections(snap.currentPool, overrides)
+	a.pendingModelPoolRollback = nil
 	a.saveModelPoolState()
 }
 
@@ -500,80 +469,37 @@ func (a *MainAgent) applyPendingModelPoolSwitchesAtRequestBoundary() {
 		return
 	}
 	pendingMain := a.pendingMainModelPoolSwitch
-	pendingAgents := a.pendingAgentModelPoolSwitch
-	if !pendingMain && len(pendingAgents) == 0 {
-		return
-	}
-	if a.pendingAgentModelPoolSwitchInFlight(pendingAgents) {
+	if !pendingMain {
 		return
 	}
 	// A main-role switch also waits out the current response's tool execution:
 	// those calls were emitted against the running model's tool surface, so the
-	// switch only lands once the next request is prepared. Sub-agent switches
-	// do not affect the main surface and apply as before.
+	// switch only lands once the next request is prepared.
 	if pendingMain && a.mainToolPhaseActive() {
-		pendingMain = false
-	}
-	if !pendingMain && len(pendingAgents) == 0 {
 		return
 	}
 
 	var applyErr error
-	appliedAny := false
-	mainChanged := false
-	mainFailed := false
-	var failedAgents []string
 	if pendingMain {
 		cfg := a.currentActiveConfig()
 		if cfg != nil {
 			effectivePool := a.modelPoolPolicy.EffectivePool(cfg.Name, cfg)
 			if err := a.switchMainModelForPoolIfNeeded(cfg, effectivePool, ""); err != nil {
-				mainFailed = true
-				applyErr = errors.Join(applyErr, err)
-			} else {
-				appliedAny = true
-				mainChanged = true
+				applyErr = err
 			}
 		}
 	}
-	for agentName := range pendingAgents {
-		cfg, ok := a.agentConfigs[agentName]
-		if !ok {
-			continue
-		}
-		pool := a.modelPoolPolicy.EffectivePool(agentName, cfg)
-		if err := a.switchActiveSubAgentsForPoolIfNeeded(agentName, cfg, pool); err != nil {
-			failedAgents = append(failedAgents, agentName)
-			applyErr = errors.Join(applyErr, fmt.Errorf("agent %q: %w", agentName, err))
-			continue
-		}
-		appliedAny = true
-		a.notifySubAgentRoutingChanged(agentName, "agent_model_pool_changed")
-	}
-	if mainChanged {
+	if applyErr == nil {
 		a.notifyMainRoutingChanged("model_pool_changed")
 	}
 	a.stateMu.Lock()
 	if pendingMain {
 		a.pendingMainModelPoolSwitch = false
 	}
-	a.pendingAgentModelPoolSwitch = nil
 	a.stateMu.Unlock()
 	if applyErr != nil {
-		if !appliedAny {
-			a.restorePendingModelPoolRollback()
-		} else {
-			a.restoreFailedModelPoolSelections(mainFailed, failedAgents)
-			if !a.pendingMainModelPoolSwitch {
-				a.pendingModelPoolRollback = nil
-			}
-		}
+		a.restorePendingModelPoolRollback()
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("/models: switch model: %w", applyErr)})
-		return
-	}
-	if a.pendingMainModelPoolSwitch {
-		// The main switch is still held for a later request boundary; keep its
-		// rollback snapshot until it actually applies.
 		return
 	}
 	a.pendingModelPoolRollback = nil

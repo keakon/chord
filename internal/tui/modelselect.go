@@ -12,19 +12,71 @@ import (
 )
 
 type modelSwitchResultMsg struct {
-	err error
+	key        string
+	generation uint64
+	task       bool
+	err        error
 }
 
 type pendingPoolSwitchState struct {
-	from string
-	to   string
+	from         string
+	to           string
+	generation   uint64
+	show         bool
+	requiresBusy bool
 }
 
 func (s pendingPoolSwitchState) display(currentPool string, busy bool) string {
-	if !busy || strings.TrimSpace(s.from) == "" || strings.TrimSpace(s.to) == "" {
+	if !s.show || s.generation == 0 || (s.requiresBusy && !busy) ||
+		strings.TrimSpace(s.from) == "" || strings.TrimSpace(s.to) == "" ||
+		strings.TrimSpace(s.from) == strings.TrimSpace(s.to) {
 		return strings.TrimSpace(currentPool)
 	}
 	return strings.TrimSpace(s.from) + " -> " + strings.TrimSpace(s.to)
+}
+
+const mainPoolSwitchKey = "main"
+
+func modelPoolSwitchKey(target agent.ModelPoolSelectorTarget) string {
+	switch target.Kind {
+	case agent.ModelPoolSelectorTargetSubAgentTask:
+		return "task:" + strings.TrimSpace(target.TaskID)
+	case agent.ModelPoolSelectorTargetAgentOverride:
+		return "agent:" + strings.TrimSpace(target.AgentName)
+	default:
+		return mainPoolSwitchKey
+	}
+}
+
+func (m *Model) modelPoolTargetForCurrentView() agent.ModelPoolSelectorTarget {
+	target := agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetCurrentView}
+	if m == nil || m.agent == nil {
+		return target
+	}
+	if taskID := strings.TrimSpace(m.agent.FocusedTaskID()); taskID != "" {
+		return agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetSubAgentTask, TaskID: taskID}
+	}
+	if m.focusedAgentID != "" {
+		return target
+	}
+	return agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}
+}
+
+func (m *Model) rememberModelPoolTargetForSlash(command string) {
+	if strings.TrimSpace(command) != "/models" {
+		return
+	}
+	m.pendingModelSelectTargets = append(m.pendingModelSelectTargets, m.modelPoolTargetForCurrentView())
+}
+
+func (m *Model) takeModelPoolTargetForSlash(fallback agent.ModelPoolSelectorTarget) agent.ModelPoolSelectorTarget {
+	if len(m.pendingModelSelectTargets) == 0 {
+		return fallback
+	}
+	target := m.pendingModelSelectTargets[0]
+	copy(m.pendingModelSelectTargets, m.pendingModelSelectTargets[1:])
+	m.pendingModelSelectTargets = m.pendingModelSelectTargets[:len(m.pendingModelSelectTargets)-1]
+	return target
 }
 
 type modelSelectState struct {
@@ -44,49 +96,166 @@ func (m *Model) switchModelPoolNow(target agent.ModelPoolSelectorTarget, pool st
 		return nil
 	}
 	ag := m.agent
-	setPending := func(currentPool string) {
-		if !m.isFocusedAgentBusy() {
-			m.pendingPoolSwitch = pendingPoolSwitchState{}
-			return
-		}
-		// A pending switch means the running model has not moved yet, so its
-		// origin pool is unchanged. Keep that original origin instead of the
-		// freshly-selected pool; otherwise switching back to the origin would
-		// render a bogus "selected -> origin" transition.
-		from := currentPool
-		if existing := strings.TrimSpace(m.pendingPoolSwitch.from); existing != "" {
-			from = m.pendingPoolSwitch.from
-		}
-		if strings.TrimSpace(from) == strings.TrimSpace(pool) {
-			m.pendingPoolSwitch = pendingPoolSwitchState{}
-			return
-		}
-		m.pendingPoolSwitch = pendingPoolSwitchState{from: from, to: pool}
-	}
+	key := modelPoolSwitchKey(target)
+	currentPool := ""
+	showPending := false
+	requiresBusy := false
+	var setPool func() error
 	switch target.Kind {
 	case agent.ModelPoolSelectorTargetAgentOverride:
-		currentPool := ""
 		if current, ok := ag.AgentOverridePoolName(target.AgentName); ok {
 			currentPool = current
 		} else if len(m.modelSelect.poolNames) > 0 {
 			currentPool = m.modelSelect.poolNames[0]
 		}
-		if pool == currentPool {
+		setPool = func() error {
+			return ag.SetAgentModelPool(target.AgentName, pool)
+		}
+	case agent.ModelPoolSelectorTargetSubAgentTask:
+		if strings.TrimSpace(target.TaskID) == "" {
 			return nil
 		}
-		setPending(currentPool)
-		return func() tea.Msg {
-			return modelSwitchResultMsg{err: ag.SetAgentModelPool(target.AgentName, pool)}
+		currentPool, _ = ag.TaskModelPool(target.TaskID)
+		showPending = true
+		setPool = func() error {
+			return ag.SetSubAgentTaskModelPool(target.TaskID, pool)
 		}
 	default:
-		currentPool := ag.MainModelPoolName()
-		if pool == currentPool {
+		if target.Kind != agent.ModelPoolSelectorTargetCurrentView && target.Kind != agent.ModelPoolSelectorTargetMainRole {
 			return nil
 		}
-		setPending(currentPool)
-		return func() tea.Msg {
-			return modelSwitchResultMsg{err: ag.SetCurrentModelPool(pool)}
+		if strings.TrimSpace(ag.FocusedAgentID()) != "" || strings.TrimSpace(ag.FocusedTaskID()) != "" {
+			return nil
 		}
+		currentPool = ag.MainModelPoolName()
+		showPending = m.mainModelPoolSwitchBusy()
+		requiresBusy = true
+		setPool = func() error {
+			return ag.SetCurrentModelPool(pool)
+		}
+	}
+	if strings.TrimSpace(pool) == strings.TrimSpace(currentPool) {
+		if _, pending := m.pendingPoolSwitches[key]; !pending {
+			return nil
+		}
+	}
+	if m.pendingPoolSwitches == nil {
+		m.pendingPoolSwitches = make(map[string]pendingPoolSwitchState)
+	}
+	m.poolSwitchGeneration++
+	generation := m.poolSwitchGeneration
+	state := m.pendingPoolSwitches[key]
+	from := currentPool
+	if state.show && strings.TrimSpace(state.from) != "" {
+		from = state.from
+	}
+	m.pendingPoolSwitches[key] = pendingPoolSwitchState{
+		from:         from,
+		to:           pool,
+		generation:   generation,
+		show:         showPending,
+		requiresBusy: requiresBusy,
+	}
+	m.invalidateDrawCaches()
+	return func() tea.Msg {
+		return modelSwitchResultMsg{
+			key:        key,
+			generation: generation,
+			task:       target.Kind == agent.ModelPoolSelectorTargetSubAgentTask,
+			err:        setPool(),
+		}
+	}
+}
+
+func (m *Model) mainModelPoolSwitchBusy() bool {
+	if m == nil {
+		return false
+	}
+	if m.inflightDraftBelongsToAgent(mainPoolSwitchKey) {
+		return true
+	}
+	activity := m.activityForAgent(mainPoolSwitchKey)
+	return activity.Type != "" && activity.Type != agent.ActivityIdle
+}
+
+func (m *Model) pendingPoolSwitchForTarget(target agent.ModelPoolSelectorTarget) pendingPoolSwitchState {
+	if m == nil {
+		return pendingPoolSwitchState{}
+	}
+	return m.pendingPoolSwitches[modelPoolSwitchKey(target)]
+}
+
+func (m *Model) focusedModelPoolTarget() agent.ModelPoolSelectorTarget {
+	if m == nil || m.agent == nil {
+		return agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}
+	}
+	if taskID := strings.TrimSpace(m.agent.FocusedTaskID()); taskID != "" {
+		return agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetSubAgentTask, TaskID: taskID}
+	}
+	if m.focusedAgentID != "" {
+		return agent.ModelPoolSelectorTarget{
+			Kind:      agent.ModelPoolSelectorTargetAgentOverride,
+			AgentName: strings.TrimSpace(m.agent.FocusedAgentName()),
+		}
+	}
+	return agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}
+}
+
+func (m *Model) clearPendingPoolSwitch(target agent.ModelPoolSelectorTarget, requireApplied bool) {
+	if m == nil || m.agent == nil {
+		return
+	}
+	key := modelPoolSwitchKey(target)
+	state, ok := m.pendingPoolSwitches[key]
+	if !ok {
+		return
+	}
+	if requireApplied {
+		currentPool := ""
+		switch target.Kind {
+		case agent.ModelPoolSelectorTargetSubAgentTask:
+			currentPool, _ = m.agent.TaskModelPool(target.TaskID)
+		case agent.ModelPoolSelectorTargetAgentOverride:
+			currentPool, _ = m.agent.AgentOverridePoolName(target.AgentName)
+		default:
+			currentPool = m.agent.MainModelPoolName()
+		}
+		if strings.TrimSpace(currentPool) != strings.TrimSpace(state.to) {
+			return
+		}
+	}
+	delete(m.pendingPoolSwitches, key)
+}
+
+func (m *Model) updatePendingPoolSwitchForSelection(evt agent.ModelPoolSelectionChangedEvent) {
+	if m == nil || m.agent == nil || strings.TrimSpace(evt.TaskID) == "" {
+		return
+	}
+	target := agent.ModelPoolSelectorTarget{
+		Kind:   agent.ModelPoolSelectorTargetSubAgentTask,
+		TaskID: strings.TrimSpace(evt.TaskID),
+	}
+	key := modelPoolSwitchKey(target)
+	state, exists := m.pendingPoolSwitches[key]
+	if exists && strings.TrimSpace(state.to) != strings.TrimSpace(evt.SelectedPool) {
+		return
+	}
+	selectedPool, _ := m.agent.TaskModelPool(target.TaskID)
+	if strings.TrimSpace(selectedPool) != strings.TrimSpace(evt.SelectedPool) {
+		return
+	}
+	if evt.Pending {
+		if !exists {
+			m.poolSwitchGeneration++
+			state.generation = m.poolSwitchGeneration
+		}
+		state.from = strings.TrimSpace(evt.RunningPool)
+		state.to = strings.TrimSpace(evt.SelectedPool)
+		state.show = true
+		state.requiresBusy = false
+		m.pendingPoolSwitches[key] = state
+	} else if exists {
+		delete(m.pendingPoolSwitches, key)
 	}
 }
 
@@ -107,20 +276,33 @@ func (m *Model) openModelSelectFor(target agent.ModelPoolSelectorTarget) tea.Cmd
 		currentPool string
 	)
 	if target.Kind == agent.ModelPoolSelectorTargetCurrentView {
-		if m.focusedAgentID != "" {
+		taskID := strings.TrimSpace(m.agent.FocusedTaskID())
+		if taskID != "" {
 			if backend := strings.TrimSpace(m.focusedModelState().Backend); backend != "" {
 				return m.enqueueToast(fmt.Sprintf("Model pools do not apply to external agents (%s); set the model in the backend launch args", backend), "warn")
 			}
-			target.Kind = agent.ModelPoolSelectorTargetAgentOverride
-			target.AgentName = strings.TrimSpace(m.agent.FocusedAgentName())
-			if target.AgentName == "" {
-				return nil
+			target.Kind = agent.ModelPoolSelectorTargetSubAgentTask
+			target.TaskID = taskID
+		} else if m.focusedAgentID != "" {
+			if backend := strings.TrimSpace(m.focusedModelState().Backend); backend != "" {
+				return m.enqueueToast(fmt.Sprintf("Model pools do not apply to external agents (%s); set the model in the backend launch args", backend), "warn")
 			}
+			return nil
 		} else {
 			target.Kind = agent.ModelPoolSelectorTargetMainRole
 		}
 	}
-	if target.Kind == agent.ModelPoolSelectorTargetAgentOverride {
+	if target.Kind == agent.ModelPoolSelectorTargetSubAgentTask {
+		if strings.TrimSpace(target.TaskID) == "" {
+			return nil
+		}
+		if strings.TrimSpace(m.agent.FocusedTaskID()) == strings.TrimSpace(target.TaskID) {
+			if backend := strings.TrimSpace(m.focusedModelState().Backend); backend != "" {
+				return m.enqueueToast(fmt.Sprintf("Model pools do not apply to external agents (%s); set the model in the backend launch args", backend), "warn")
+			}
+		}
+		currentPool, poolNames = m.agent.TaskModelPool(target.TaskID)
+	} else if target.Kind == agent.ModelPoolSelectorTargetAgentOverride {
 		poolNames = m.agent.PoolNames()
 		if current, ok := m.agent.AgentOverridePoolName(target.AgentName); ok {
 			currentPool = current
@@ -286,7 +468,9 @@ func (m *Model) renderModelSelectDialog() string {
 
 	currentPool := ""
 	if m.agent != nil {
-		if m.modelSelect.target.Kind == agent.ModelPoolSelectorTargetAgentOverride {
+		if m.modelSelect.target.Kind == agent.ModelPoolSelectorTargetSubAgentTask {
+			currentPool = m.modelSelect.currentPool
+		} else if m.modelSelect.target.Kind == agent.ModelPoolSelectorTargetAgentOverride {
 			if current, ok := m.agent.AgentOverridePoolName(m.modelSelect.target.AgentName); ok {
 				currentPool = current
 			} else if len(m.modelSelect.poolNames) > 0 {
@@ -324,7 +508,7 @@ func (m *Model) renderModelSelectDialog() string {
 		overlayCfg.CompactHint = overlayCfg.Hint
 	}
 
-	extraKey := strings.Join(m.modelSelect.poolNames, ",") + "|" + currentPool + "|" + string(m.modelSelect.target.Kind) + "|" + strings.TrimSpace(m.modelSelect.target.AgentName) + "|" + m.modelSelect.filter + "|" + hints
+	extraKey := strings.Join(m.modelSelect.poolNames, ",") + "|" + currentPool + "|" + string(m.modelSelect.target.Kind) + "|" + strings.TrimSpace(m.modelSelect.target.AgentName) + "|" + strings.TrimSpace(m.modelSelect.target.TaskID) + "|" + m.modelSelect.filter + "|" + hints
 	maxVisible := m.modelSelectMaxVisible()
 
 	return m.modelSelect.selector.Render(
@@ -356,6 +540,9 @@ func buildModelSelectItems(poolNames []string, currentPool string) []overlaylist
 }
 
 func modelSelectTitle(target agent.ModelPoolSelectorTarget) string {
+	if target.Kind == agent.ModelPoolSelectorTargetSubAgentTask {
+		return fmt.Sprintf("Task %s Model Pool", strings.TrimSpace(target.TaskID))
+	}
 	if target.Kind == agent.ModelPoolSelectorTargetAgentOverride {
 		if strings.TrimSpace(target.AgentName) == "" {
 			return "Agent Model Pool"

@@ -126,6 +126,8 @@ A completed task stays marked `✓` and counts as completed if its only later fo
 
 Click any task row to open that agent's conversation. When a task awaits its owner (`?`), the coordination request also appears as an `AGENT MESSAGE` card in the owner's conversation.
 
+With a normal SubAgent task focused, `/models` changes only that durable task's pool. It does not wait for the main request or other SubAgents; that task uses the new pool's full fallback chain on its next request, while an in-flight request keeps its starting route. You can change the pool while the task is parked, and the choice survives restore. A workflow-pinned pool cannot be overridden; external-backend and settled tasks cannot be switched.
+
 Cancelled child tasks add an expanded `AGENT CANCELLED` card to their own conversation. The card survives session restore and shows the recorded actor and reason; external workers also show how many queued inputs were dropped. Chord keeps this runtime metadata out of model requests. Cancellation does not restart a task automatically.
 
 ### `USAGE` block
@@ -421,8 +423,8 @@ These commands are handled by the local runtime and are not sent to the model as
 - `/resume`: resume a session
 - `/takeover <session-id> [--timeout <duration>]`: take over a live gateway session
 - `/rename <title>`: set the current session's display title; bare `/rename` clears it without changing the session ID
-- `/models`: view pool status or switch the current view's model pool (`main` view = current main role; `SubAgent` view = that agent)
-- `/models --agent <name> <pool>`: directly set a named agent's pool
+- `/models`: view pool status or switch the current view's model pool (`main` view = current main role; focused `SubAgent` view = that durable task)
+- `/models --agent <name> <pool>`: set the default pool for new tasks of that SubAgent role; existing tasks are unchanged
 - `/role`: open a role-picker dialog and switch the active main agent (builder, planner, and custom main-mode roles), the dialog form of the TUI role-switch shortcut; `/role <name>` switches directly without the dialog, and `/role status` prints the current role and the available roles
 - `/mcp`: open the MCP server selector; `/mcp status` prints status; `/mcp enable|disable <server>` toggles manual servers. Runtime changes take effect for the next LLM request, not the currently in-flight request. Completion lists `status`, `enable`, `disable`, `login`, `reauth`, `logout`, `reconnect`, and `cancel`. After `/mcp disable a`, `Enter` targets the server named `a`; `Tab` followed by `Enter` targets `all`. The same rule applies to `enable`. Server names and `--agent <definition>` are not completed.
 - `/skill <name> [args]`: load a skill explicitly, including one kept out of the model's catalog by `disable-model-invocation`; bare `/skill` opens the skill selector. See [Skills: Explicit loads](./customization.md#explicit-loads).

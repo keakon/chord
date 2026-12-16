@@ -292,7 +292,7 @@ func TestInFlightModelPoolSwitchRollsBackWhenDeferredClientSwapFails(t *testing.
 	}
 }
 
-func TestInFlightModelPoolSwitchRestoresOnlyFailedDeferredSelections(t *testing.T) {
+func TestInFlightModelPoolSwitchKeepsNamedSubAgentDefaultOnMainRollback(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	installPoolPolicyForTest(t, a)
@@ -329,7 +329,7 @@ func TestInFlightModelPoolSwitchRestoresOnlyFailedDeferredSelections(t *testing.
 	a.subs.subAgents[sub.instanceID] = sub
 
 	a.SetModelSwitchFactory(func(providerModel string, _ []string, _ string) (*llm.Client, string, int, error) {
-		if providerModel == "provider/model-c" {
+		if providerModel == "provider/model-b" {
 			return nil, "", 0, errors.New("factory unavailable for " + providerModel)
 		}
 		providerCfg := llm.NewProviderConfig("provider", config.ProviderConfig{
@@ -360,17 +360,17 @@ func TestInFlightModelPoolSwitchRestoresOnlyFailedDeferredSelections(t *testing.
 	a.mainLLMRequestInFlight.Store(false)
 	a.applyPendingModelPoolSwitchesAtRequestBoundary()
 
-	if got := a.ModelPoolPolicy().CurrentModelPool(); got != "fast" {
-		t.Fatalf("CurrentModelPool after partial apply = %q, want successful main switch kept", got)
+	if got := a.ModelPoolPolicy().CurrentModelPool(); got != "base" {
+		t.Fatalf("CurrentModelPool after failed main apply = %q, want base rollback", got)
 	}
-	if got := a.ProviderModelRef(); got != "provider/model-b" {
-		t.Fatalf("ProviderModelRef after partial apply = %q, want provider/model-b", got)
+	if got := a.ProviderModelRef(); got != "provider/model-a" {
+		t.Fatalf("ProviderModelRef after failed main apply = %q, want provider/model-a", got)
 	}
-	if got, ok := a.ModelPoolPolicy().AgentOverride("worker"); ok || got != "" {
-		t.Fatalf("AgentOverride(worker) after failed agent apply = (%q, %v), want cleared override", got, ok)
+	if got, ok := a.ModelPoolPolicy().AgentOverride("worker"); !ok || got != "fast" {
+		t.Fatalf("AgentOverride(worker) after main rollback = (%q, %v), want preserved fast default", got, ok)
 	}
 	if got := sub.llmClient.PrimaryModelRef(); got != "provider/model-a" {
-		t.Fatalf("subagent model after failed agent apply = %q, want provider/model-a", got)
+		t.Fatalf("subagent model after main rollback = %q, want provider/model-a", got)
 	}
 	if a.pendingModelPoolRollback != nil {
 		t.Fatal("pendingModelPoolRollback not cleared after partial apply")
@@ -492,11 +492,12 @@ func TestSubAgentModelPoolSwitchDefersClientSwapUntilRequestBoundary(t *testing.
 	drainAgentEvents(a.Events())
 
 	sub.llmRequestInFlight.Store(true)
-	a.SetAgentModelPool("worker", "fast")
-	dispatchPendingEvents(t, a)
+	if err := a.SetSubAgentTaskModelPool(sub.taskID, "fast"); err != nil {
+		t.Fatalf("SetSubAgentTaskModelPool: %v", err)
+	}
 
-	if got, ok := a.ModelPoolPolicy().AgentOverride("worker"); !ok || got != "fast" {
-		t.Fatalf("AgentOverride(worker) = (%q, %v), want (fast, true)", got, ok)
+	if got, ok := a.ModelPoolPolicy().AgentOverride("worker"); ok {
+		t.Fatalf("AgentOverride(worker) = (%q, %v), want no role default override", got, ok)
 	}
 	if sub.llmClient != oldClient {
 		t.Fatal("busy sub-agent client was swapped before request boundary")
@@ -504,22 +505,24 @@ func TestSubAgentModelPoolSwitchDefersClientSwapUntilRequestBoundary(t *testing.
 	if got := sub.llmClient.PrimaryModelRef(); got != oldRef {
 		t.Fatalf("busy sub-agent model ref = %q, want %q", got, oldRef)
 	}
-	if len(a.pendingAgentModelPoolSwitch) != 1 {
-		t.Fatalf("pendingAgentModelPoolSwitch = %#v, want worker pending", a.pendingAgentModelPoolSwitch)
+	if got := a.taskRecordByTaskID(sub.taskID).SelectedModelPool; got != "fast" {
+		t.Fatalf("task selected pool = %q, want fast", got)
 	}
 
 	sub.llmRequestInFlight.Store(false)
 	a.handleSubAgentRequestBoundary(Event{Type: EventSubAgentRequestBoundary, SourceID: sub.instanceID})
+	nextClient, _, err := sub.modelClientForRequest()
+	if err != nil {
+		t.Fatalf("modelClientForRequest: %v", err)
+	}
 
-	if sub.llmClient == oldClient {
+	if nextClient == oldClient || sub.llmClient == oldClient {
 		t.Fatal("sub-agent client was not swapped at request boundary")
 	}
 	if got := sub.llmClient.PrimaryModelRef(); got != "provider/model-b" {
 		t.Fatalf("sub-agent model ref after boundary = %q, want provider/model-b", got)
 	}
-	if a.pendingAgentModelPoolSwitch != nil {
-		t.Fatalf("pendingAgentModelPoolSwitch after boundary = %#v, want nil", a.pendingAgentModelPoolSwitch)
-	}
+	sub.llmRequestInFlight.Store(false)
 }
 
 func TestResumeTurnAfterRoutingInvalidationConsumesQueuedUserDraft(t *testing.T) {

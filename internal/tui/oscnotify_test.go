@@ -45,6 +45,9 @@ func (loopBusyAgentStub) MainModelPoolNames() []string                  { return
 func (loopBusyAgentStub) AgentOverridePoolName(string) (string, bool)   { return "", false }
 func (loopBusyAgentStub) SetCurrentModelPool(string) error              { return nil }
 func (loopBusyAgentStub) SetAgentModelPool(string, string) error        { return nil }
+func (loopBusyAgentStub) FocusedTaskID() string                         { return "" }
+func (loopBusyAgentStub) TaskModelPool(string) (string, []string)       { return "", nil }
+func (loopBusyAgentStub) SetSubAgentTaskModelPool(string, string) error { return nil }
 func (loopBusyAgentStub) GetSubAgents() []agent.SubAgentInfo            { return nil }
 func (loopBusyAgentStub) GetMessages() []message.Message                { return nil }
 func (loopBusyAgentStub) SwitchFocus(string)                            {}

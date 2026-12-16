@@ -989,6 +989,7 @@ const (
 	ModelPoolSelectorTargetCurrentView   ModelPoolSelectorTargetKind = "current_view"
 	ModelPoolSelectorTargetMainRole      ModelPoolSelectorTargetKind = "main_role"
 	ModelPoolSelectorTargetAgentOverride ModelPoolSelectorTargetKind = "agent_override"
+	ModelPoolSelectorTargetSubAgentTask  ModelPoolSelectorTargetKind = "subagent_task"
 )
 
 // ModelPoolSelectorTarget describes the explicit target edited by the model-pool selector.
@@ -999,6 +1000,7 @@ const (
 type ModelPoolSelectorTarget struct {
 	Kind      ModelPoolSelectorTargetKind `json:"kind"`
 	AgentName string                      `json:"agent_name,omitempty"`
+	TaskID    string                      `json:"task_id,omitempty"`
 }
 
 // ModelSelectEvent signals the TUI to open the model pool selector overlay.
@@ -1033,6 +1035,19 @@ type RunningModelChangedEvent struct {
 }
 
 func (RunningModelChangedEvent) agentEvent() {}
+
+// ModelPoolSelectionChangedEvent signals that a durable task's selected pool
+// changed durably. Consumers should re-read FocusedModelState instead of
+// deriving display state from this event; the snapshot is the source of truth.
+type ModelPoolSelectionChangedEvent struct {
+	AgentID      string
+	TaskID       string
+	SelectedPool string
+	RunningPool  string
+	Pending      bool
+}
+
+func (ModelPoolSelectionChangedEvent) agentEvent() {}
 
 // RoleChangedEvent signals that the MainAgent's active role has changed.
 // The TUI uses this to update the role pill in the status bar.

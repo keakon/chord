@@ -129,8 +129,9 @@ func (m *Model) buildInfoPanelModelBlock(lineW int, stats analytics.SessionStats
 		}
 	}
 	if len(modelState.PoolNames) > 0 {
-		if pool := strings.TrimSpace(modelState.PoolName); pool != "" {
-			pool = m.pendingPoolSwitch.display(pool, m.isFocusedAgentBusy())
+		pool := strings.TrimSpace(modelState.PoolName)
+		pool = m.pendingPoolSwitchForTarget(m.focusedModelPoolTarget()).display(pool, m.isFocusedAgentBusy())
+		if pool != "" {
 			modelLines = append(modelLines, renderInfoPanelKVLine(lineW, "Pool", currentStyles.InfoPanelValue.Render(pool)))
 		}
 	}

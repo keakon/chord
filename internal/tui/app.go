@@ -316,8 +316,10 @@ type Model struct {
 	startupDeferredSearchGeneration uint64
 
 	// Model selector state
-	modelSelect       modelSelectState
-	pendingPoolSwitch pendingPoolSwitchState
+	modelSelect               modelSelectState
+	pendingPoolSwitches       map[string]pendingPoolSwitchState
+	poolSwitchGeneration      uint64
+	pendingModelSelectTargets []agent.ModelPoolSelectorTarget
 
 	// Main-role selector state (/role)
 	roleSelect roleSelectState

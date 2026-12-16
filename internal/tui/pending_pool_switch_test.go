@@ -92,8 +92,13 @@ func TestBusyPoolSwitchSubmitsImmediatelyToAgent(t *testing.T) {
 	}
 
 	msgs := runCmdTree(cmd)
-	if _, ok := findModelSwitchResult(msgs); !ok {
+	result, ok := findModelSwitchResult(msgs)
+	if !ok {
 		t.Fatalf("cmd tree did not include modelSwitchResultMsg: %#v", msgs)
+	}
+	_ = m.handleModelSwitchResult(result)
+	if _, ok := m.pendingPoolSwitches[mainPoolSwitchKey]; !ok {
+		t.Fatal("successful busy main enqueue cleared pending before application")
 	}
 	if len(backend.setCurrentModelPoolCalls) != 1 || backend.setCurrentModelPoolCalls[0] != "fast" {
 		t.Fatalf("SetCurrentModelPool calls = %v, want [fast]", backend.setCurrentModelPoolCalls)

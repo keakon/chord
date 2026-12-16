@@ -111,6 +111,9 @@ type sessionControlAgent struct {
 	messages                 []message.Message
 	messagesByFocus          map[string][]message.Message
 	subAgents                []agent.SubAgentInfo
+	focusedTaskID            string
+	taskModelPoolByTask      map[string]string
+	taskModelPoolNamesByTask map[string][]string
 	poolNamesByFocus         map[string][]string
 	mainModelPoolNames       []string
 	currentPoolByFocus       map[string]string
@@ -343,6 +346,42 @@ func (s *sessionControlAgent) FocusedAgentName() string {
 		}
 	}
 	return s.focused
+}
+func (s *sessionControlAgent) FocusedTaskID() string {
+	if s.focusedTaskID != "" {
+		return s.focusedTaskID
+	}
+	for _, sub := range s.subAgents {
+		if sub.InstanceID == s.focused {
+			return sub.TaskID
+		}
+	}
+	return ""
+}
+func (s *sessionControlAgent) TaskModelPool(taskID string) (string, []string) {
+	selected, names := s.taskModelPoolByTask[taskID], s.taskModelPoolNamesByTask[taskID]
+	if selected == "" || names == nil {
+		for _, sub := range s.subAgents {
+			if sub.TaskID != taskID {
+				continue
+			}
+			if selected == "" {
+				selected = s.currentPoolByFocus[sub.AgentDefName]
+			}
+			if names == nil {
+				names = s.poolNamesByFocus[sub.AgentDefName]
+			}
+			break
+		}
+	}
+	return selected, append([]string(nil), names...)
+}
+func (s *sessionControlAgent) SetSubAgentTaskModelPool(taskID, pool string) error {
+	if s.taskModelPoolByTask == nil {
+		s.taskModelPoolByTask = make(map[string]string)
+	}
+	s.taskModelPoolByTask[taskID] = pool
+	return nil
 }
 func (s *sessionControlAgent) StartupResumeStatus() (bool, string) {
 	return s.resumePending, s.startupResumeID

@@ -21,8 +21,8 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 		if m.runningModelEventMatchesFocus(evt) {
 			m.noteRunningModelDisplay(evt.AgentID, evt.ProviderModelRef, evt.RunningModelRef)
 		}
-		if m.agent != nil && m.runningModelEventMatchesFocus(evt) && strings.TrimSpace(m.pendingPoolSwitch.to) == strings.TrimSpace(m.agent.CurrentPoolName()) {
-			m.pendingPoolSwitch = pendingPoolSwitchState{}
+		if evt.AgentID == "" || evt.AgentID == mainPoolSwitchKey {
+			m.clearPendingPoolSwitch(agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}, true)
 		}
 		refreshSidebar := true
 		if strings.TrimSpace(evt.AgentID) != "" {
@@ -31,13 +31,19 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 		effects.refreshSidebar = refreshSidebar
 		effects.invalidateUsage = true
 		return true, effects
+	case agent.ModelPoolSelectionChangedEvent:
+		m.updatePendingPoolSwitchForSelection(evt)
+		m.invalidateDrawCaches()
+		effects.invalidateUsage = true
+		return true, effects
 	case agent.ModelSelectEvent:
 		m.inflightDraft = nil
+		target := m.takeModelPoolTargetForSlash(evt.Target)
 		if m.compactionHistoryActive() {
-			m.compactionHistory.pendingIntent = compactionHistoryIntent{kind: compactionHistoryIntentModel, model: evt.Target}
+			m.compactionHistory.pendingIntent = compactionHistoryIntent{kind: compactionHistoryIntentModel, model: target}
 			return true, effects
 		}
-		effects.addFollowup(m.openModelSelectFor(evt.Target))
+		effects.addFollowup(m.openModelSelectFor(target))
 		return true, effects
 	case agent.RoleSelectEvent:
 		m.inflightDraft = nil

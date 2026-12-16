@@ -131,8 +131,16 @@ func (m *Model) handleSubAgentEvent(event agent.AgentEvent) (bool, agentEventEff
 				delete(m.agentComposerStates, normalizeDraftAgentID(previousAgentID))
 			}
 		}
+		if strings.TrimSpace(evt.TaskID) != "" {
+			m.invalidateDrawCaches()
+			effects.invalidateUsage = true
+		}
 		return true, effects
 	case agent.AgentDoneEvent:
+		m.clearPendingPoolSwitch(agent.ModelPoolSelectorTarget{
+			Kind:   agent.ModelPoolSelectorTargetSubAgentTask,
+			TaskID: evt.TaskID,
+		}, false)
 		prevType := m.activities[evt.AgentID].Type
 		m.finalizeAgentStream(evt.AgentID)
 		if m.inflightDraftBelongsToAgent(evt.AgentID) {

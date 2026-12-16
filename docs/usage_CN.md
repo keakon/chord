@@ -126,6 +126,8 @@ Chord 在后台运行时，当前聚焦的 Agent 从 busy 变为 idle 后，终�
 
 点击任意任务行可进入该 agent 的会话；任务等待协调（`?`）时，完整协调请求也会以 `AGENT MESSAGE` 卡片显示在所属协调 agent 的会话中。
 
+聚焦普通 SubAgent 任务后，`/models` 只切换该持久任务的模型池，不会等待主请求或其他 SubAgent。该任务的下次请求使用新池及其完整 fallback 链；在途请求仍使用开始时的路由。任务停放期间也可切换，恢复后仍保留选择。工作流固定的模型池不可覆盖；外部后端和已结算任务不可切换。
+
 子任务取消后，会在该 agent 自己的会话中显示默认展开的 `AGENT CANCELLED` 卡片，恢复会话后仍可查看。卡片显示记录的发起方和原因；外部 worker 还会显示被丢弃的排队输入数。Chord 不会把这条运行时事实发送给模型，取消也不会自动重启任务。
 
 ### `USAGE` 区
@@ -419,8 +421,8 @@ worktree 命令要求 `PATH` 里有 `git`。找不到 git 时，创建或进入 
 - `/resume`：恢复会话
 - `/takeover <session-id> [--timeout <duration>]`：接管网关正在运行的会话
 - `/rename <标题>`：设置当前会话的显示标题；单独执行 `/rename` 会清空标题，但不会改变 session ID
-- `/models`：查看模型池状态或切换当前视图对象的模型池（main 视图 = 当前主角色；SubAgent 视图 = 该 agent）
-- `/models --agent <name> <pool>`：直接设置指定 agent 的模型池
+- `/models`：查看模型池状态或切换当前视图对象的模型池（main 视图 = 当前主角色；聚焦的 SubAgent 视图 = 该持久任务）
+- `/models --agent <name> <pool>`：设置该 SubAgent 角色后续新任务的默认池；已有任务不变
 - `/role`：弹出角色对话框并切换当前主角色（builder、planner 与自定义主模式角色），即 TUI 角色切换快捷键的对话框形式；`/role <name>` 直接切换不弹对话框；`/role status` 打印当前角色与可选角色列表
 - `/mcp`：打开 MCP server 选择器；`/mcp status` 输出状态；`/mcp enable|disable <server>` 可切换手动 server。运行时切换会在下一次 LLM 请求生效，不影响当前正在进行的请求。补全列表会给出 `status`、`enable`、`disable`、`login`、`reauth`、`logout`、`reconnect`、`cancel`。输入 `/mcp disable a` 后，直接按 `Enter` 只停用名为 `a` 的 server；先按 `Tab` 补全为 `all`，再按 `Enter` 才会批量停用。`enable` 同理。server 名与 `--agent <definition>` 不做补全。
 - `/skill <name> [args]`：显式加载技能，包括被 `disable-model-invocation` 挡在模型目录外的技能；只敲 `/skill` 打开技能选择器。详见 [Skills：自己加载 skill](./customization_CN.md#自己加载-skill)。

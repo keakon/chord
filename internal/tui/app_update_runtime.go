@@ -319,8 +319,12 @@ func (m *Model) handleGlobalUsageLoaded(msg globalUsageLoadedMsg) tea.Cmd {
 }
 
 func (m *Model) handleModelSwitchResult(msg modelSwitchResultMsg) tea.Cmd {
+	if state, ok := m.pendingPoolSwitches[msg.key]; ok && state.generation == msg.generation {
+		if msg.err != nil || (!msg.task && !state.show) {
+			delete(m.pendingPoolSwitches, msg.key)
+		}
+	}
 	if msg.err != nil {
-		m.pendingPoolSwitch = pendingPoolSwitchState{}
 		block := &Block{
 			ID:      m.nextBlockID,
 			Type:    BlockError,
@@ -330,5 +334,6 @@ func (m *Model) handleModelSwitchResult(msg modelSwitchResultMsg) tea.Cmd {
 		m.appendViewportBlock(block)
 		m.markBlockSettled(block)
 	}
+	m.invalidateDrawCaches()
 	return nil
 }

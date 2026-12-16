@@ -95,6 +95,8 @@ func (m *Model) beginSessionSwitch(kind, sessionID string) {
 	}
 	m.closeInputHistory()
 	m.resetTasksUsageState()
+	m.pendingPoolSwitches = nil
+	m.pendingModelSelectTargets = nil
 	if m.memoryPanel.cancel != nil {
 		m.memoryPanel.cancel()
 		m.memoryPanel.seq++

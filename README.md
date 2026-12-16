@@ -109,7 +109,7 @@ Press <kbd>Esc</kbd> to enter Normal mode, then press <kbd>q</kbd> twice within 
 
 ## Features
 
-- [Multi-agent workflows](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent delegates subtasks in parallel or in sequence. Subagents report back when done. Press <kbd>Shift</kbd>+<kbd>Tab</kbd> to cycle through agents in [sidebar order](./docs/usage.md#agents-block).
+- [Multi-agent workflows](./docs/usage.md#multi-agent-focus-switching): after you [define subagent roles and grant the main role delegation permission](./docs/configuration.md#agent-config), the main agent delegates subtasks in parallel or in sequence. Subagents report back when done. Focus a SubAgent task to select its own model pool with `/models`; `/models --agent <name> <pool>` sets the default for new tasks of that role. Press <kbd>Shift</kbd>+<kbd>Tab</kbd> to cycle through agents in [sidebar order](./docs/usage.md#agents-block).
 - [Declarative workflows](./docs/configuration.md#declarative-workflows): enable workflows in global config, then run a saved plan with `/workflow`.
 - [Background commands](./docs/tools.md#reading-background-output) have numeric IDs such as `35`. Use the ID to read new output or stop the command.
 - [Long sessions that fit](./docs/context-management.md): Chord trims bulky old tool output before each request. Near the limit, it compacts history and archives the original. The [context gauge](./docs/usage.md#usage-block) starts at `0` and marks estimates with `≈`.

@@ -31,6 +31,7 @@
 
 ### 新功能
 
+- 聚焦普通 SubAgent 任务时，`/models` 只为该持久任务切换模型池。该任务的下次请求使用新池及其完整 fallback 链；在途请求和其他任务不变，停放与恢复后仍保留选择。`/models --agent <name> <pool>` 为该角色后续新任务设置默认池，不改动已有任务。MainAgent 的切换语义保持不变；工作流固定池、外部后端任务和已结算任务仍不可切换。
 - 新增可选启用的 `ultrafast` service tier。在模型或 provider 的 `supported_service_tiers` 中声明后，`/tier ultrafast` 才会对该模型可选；Chord 会在 Responses 与 Chat Completions 请求中把它原样作为 OpenAI `service_tier` 发送，不兼容的端点会返回自身错误。Codex preset 不默认开启，`cost.service_tier_multipliers.ultrafast` 仅在显式配置时生效。
 - Provider 或模型可配置 `stream: false`，让普通 chat-completions、Messages、Responses 和 Gemini Generate Content 请求使用完整 JSON 响应。默认仍为流式；hosted tool 与原生工具请求保持现有行为。可按 provider 或模型设置 `non_stream_timeout`，限制每次非流式 HTTP 请求的耗时。
 - 子 Agent 可通过官方 ACP 接口运行 Google Antigravity CLI。Chord 按 worker 角色规则评估受支持的 ACP 权限请求；Antigravity 按自身 CLI 策略批准的调用可能不会经过 Chord 确认。

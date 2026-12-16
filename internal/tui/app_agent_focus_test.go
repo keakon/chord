@@ -595,7 +595,7 @@ func TestRenderStatusBarDoesNotUseSyntheticConnectingForOtherAgentDraft(t *testi
 
 func TestOpenModelSelectTargetsFocusedSubAgentPoolList(t *testing.T) {
 	backend := &sessionControlAgent{
-		subAgents: []agent.SubAgentInfo{{InstanceID: "sub-1", AgentDefName: "reviewer"}},
+		subAgents: []agent.SubAgentInfo{{InstanceID: "sub-1", TaskID: "task-sub-1", AgentDefName: "reviewer"}},
 		focused:   "sub-1",
 		poolNamesByFocus: map[string][]string{
 			"":         {"thinking", "fast"},

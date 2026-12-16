@@ -12,6 +12,20 @@ func (a *MainAgent) FocusedModelState() FocusedModelState {
 	target := a.focusedAgentSnapshot()
 	client, state := a.modelStateForTarget(target)
 	state.PoolName, state.PoolNames = a.focusedModelPools(target)
+	if target.sub != nil {
+		state.SelectedPool = state.PoolName
+		_, state.RunningPool = target.sub.modelPoolSnapshot()
+		if state.RunningPool == "" {
+			state.RunningPool = state.SelectedPool
+		}
+		state.PoolPending = state.SelectedPool != "" && state.RunningPool != "" && state.SelectedPool != state.RunningPool
+	} else if target.task != nil && (target.parked || target.settled) {
+		state.SelectedPool = state.PoolName
+		state.RunningPool = state.SelectedPool
+	} else {
+		state.SelectedPool = state.PoolName
+		state.RunningPool = state.PoolName
+	}
 	if client != nil {
 		state.KeysConfirmed, state.KeysTotal = client.KeyStatsForRef(state.DisplayRef)
 		state.ServiceTier = client.ServiceTier()
@@ -77,12 +91,38 @@ func (a *MainAgent) previewModelPoolRef(target focusedAgentSnapshot, selected, c
 		return cursor
 	}
 	cfg := a.currentActiveConfig()
+	if target.sub != nil {
+		selectedPool, appliedPool := target.sub.modelPoolSnapshot()
+		a.stateMu.RLock()
+		cfg = a.agentConfigs[target.sub.agentDefName]
+		a.stateMu.RUnlock()
+		if cfg == nil {
+			return cursor
+		}
+		if target.task != nil {
+			selectedPool = selectedTaskModelPool(target.task, cfg)
+		} else {
+			selectedPool = selectedTaskModelPool(&DurableTaskRecord{SelectedModelPool: selectedPool}, cfg)
+		}
+		if selectedPool == appliedPool {
+			return cursor
+		}
+		refs := cfg.PoolModels(selectedPool)
+		if len(refs) == 0 {
+			return cursor
+		}
+		if modelRefInPool(selected, refs, cfg) {
+			return canonicalPoolMembershipRef(selected, cfg)
+		}
+		return a.modelPoolPolicy.ResolveInitialModelRefForPool(cfg.Name, selectedPool, cfg)
+	}
+	if (target.parked || target.settled) && target.task != nil {
+		a.stateMu.RLock()
+		cfg = a.agentConfigs[target.task.AgentDefName]
+		a.stateMu.RUnlock()
+	}
 	a.stateMu.RLock()
 	pending := a.pendingMainModelPoolSwitch
-	if target.sub != nil {
-		cfg = a.agentConfigs[target.sub.agentDefName]
-		_, pending = a.pendingAgentModelPoolSwitch[target.sub.agentDefName]
-	}
 	a.stateMu.RUnlock()
 	if !pending || cfg == nil {
 		return cursor

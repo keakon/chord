@@ -117,12 +117,16 @@ type SubAgent struct {
 	// taskAttempt is the durable attempt this runtime works on. It is stamped
 	// into every job the worker starts, so a wait record can distinguish this
 	// attempt's jobs from an earlier attempt's leftovers (see task_registry.go).
-	taskAttempt     atomic.Uint64
-	agentDefName    string // agent definition name (e.g. "backend-coder")
-	taskDesc        string // task description (from Plan or ad-hoc)
-	planTaskRef     string
-	semanticTaskKey string
-	modelPool       string
+	taskAttempt       atomic.Uint64
+	agentDefName      string // agent definition name (e.g. "backend-coder")
+	taskDesc          string // task description (from Plan or ad-hoc)
+	planTaskRef       string
+	semanticTaskKey   string
+	modelPool         string
+	poolSelectionMu   sync.Mutex
+	poolRequestMu     sync.Mutex
+	selectedModelPool string
+	appliedModelPool  string
 	// resultSchema is the delegated result contract (runtime map + canonical
 	// bytes). Both are immutable after construction; resultContractMu guards
 	// only the terminal failure diagnostics, which the run loop writes and the
@@ -674,12 +678,13 @@ type SubAgentConfig struct {
 	TaskID     string
 	// Attempt is the durable task attempt this runtime executes. It is
 	// immutable for the runtime's life; a new attempt is a new runtime.
-	Attempt      uint64
-	AgentDefName string
-	TaskDesc     string
-	PlanTaskRef  string
-	SemanticKey  string
-	ModelPool    string
+	Attempt           uint64
+	AgentDefName      string
+	TaskDesc          string
+	PlanTaskRef       string
+	SemanticKey       string
+	ModelPool         string
+	SelectedModelPool string
 	// ResultSchema is the delegated result contract as a runtime schema map and
 	// ResultSchemaJSON its canonical bytes. Both come from
 	// tools.CompileResultSchema, so the map and the persisted encoding cannot
@@ -839,6 +844,8 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 		planTaskRef:           strings.TrimSpace(cfg.PlanTaskRef),
 		semanticTaskKey:       strings.TrimSpace(cfg.SemanticKey),
 		modelPool:             cfg.ModelPool,
+		selectedModelPool:     strings.TrimSpace(cfg.SelectedModelPool),
+		appliedModelPool:      initialSubAgentAppliedPool(cfg),
 		resultSchema:          cfg.ResultSchema,
 		resultSchemaJSON:      cloneRawJSON(cfg.ResultSchemaJSON),
 		ownerAgentID:          strings.TrimSpace(cfg.OwnerAgentID),
@@ -1113,6 +1120,12 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 		s.llmCh <- &llmResult{err: fmt.Errorf("completion repair state is not settled: %w", err), turnID: turn.ID}
 		return
 	}
+	llmClient, modelName, poolErr := s.modelClientForRequest()
+	if poolErr != nil {
+		s.llmRequestInFlight.Store(false)
+		s.llmCh <- &llmResult{err: fmt.Errorf("apply selected model pool: %w", poolErr), turnID: turn.ID}
+		return
+	}
 	s.pauseRequestStarted.Store(false)
 	// Issuing a request is real activity: refresh the coordination heartbeat so
 	// a long single request is not mistaken for a stalled worker.
@@ -1169,7 +1182,6 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 	if invalidPrompt != "" {
 		messages = append(messages, message.Message{Role: message.RoleUser, Kind: message.KindTurnOverlay, Content: message.SystemReminderOverlayText(invalidPrompt)})
 	}
-	llmClient, modelName := s.llmSnapshot()
 	if llmClient == nil {
 		select {
 		case s.llmCh <- &llmResult{err: fmt.Errorf("SubAgent %s has no LLM client", s.instanceID), turnID: turn.ID}:

@@ -27,7 +27,7 @@ func TestParkedSubAgentFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 	sub.agentDefName = "worker"
 	sub.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 4000, OutputTokens: 321})
 	a.usageTracker.RecordForAgent(sub.instanceID, "test/worker", nil, message.TokenUsage{InputTokens: 7, OutputTokens: 3})
-	sub.setState(SubAgentStateCompleted, "done")
+	sub.setState(SubAgentStateIdle, "idle")
 	a.syncTaskRecordFromSub(sub, "")
 	a.SwitchFocus(sub.instanceID)
 	if !a.parkSubAgent(sub.instanceID) {
@@ -51,8 +51,14 @@ func TestParkedSubAgentFocusedStatsAndPoolDoNotFallBackToMain(t *testing.T) {
 		t.Fatalf("SetCurrentModelPool(fast): %v", err)
 	}
 	a.dispatch(<-a.eventCh)
-	if got, ok := a.AgentOverridePoolName("worker"); !ok || got != "fast" {
-		t.Fatalf("worker pool override = %q, %v; want fast, true", got, ok)
+	if got, ok := a.AgentOverridePoolName("worker"); ok {
+		t.Fatalf("worker pool override = %q, %v; want no role default override", got, ok)
+	}
+	if got := a.taskRecordByTaskID(sub.taskID).SelectedModelPool; got != "fast" {
+		t.Fatalf("parked task selected pool = %q, want fast", got)
+	}
+	if got, names := a.TaskModelPool(sub.taskID); got != "fast" || !reflect.DeepEqual(names, []string{"base", "fast"}) {
+		t.Fatalf("TaskModelPool(%s) = (%q, %#v), want (fast, [base fast])", sub.taskID, got, names)
 	}
 	if got := a.modelPoolPolicy.CurrentModelPool(); got != "" {
 		t.Fatalf("main current pool = %q, want unchanged", got)

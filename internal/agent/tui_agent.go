@@ -105,6 +105,15 @@ type ModelSelector interface {
 	SetAgentModelPool(agentName, pool string) error
 }
 
+// TaskModelPoolController exposes durable TaskID-scoped pool selection to the
+// TUI. TaskModelPool returns the persisted selection and the available pools;
+// it never mutates routing.
+type TaskModelPoolController interface {
+	FocusedTaskID() string
+	TaskModelPool(taskID string) (string, []string)
+	SetSubAgentTaskModelPool(taskID, pool string) error
+}
+
 // FocusedModelState is one consistent view of the model configuration for the
 // agent currently shown by the TUI, including restored parked SubAgents.
 type FocusedModelState struct {
@@ -122,6 +131,13 @@ type FocusedModelState struct {
 	DisplayRef string
 	PoolName   string
 	PoolNames  []string
+	// SelectedPool is the durable pool selected for the focused task. RunningPool
+	// is the pool represented by its currently installed client/request snapshot.
+	// PoolPending is true while the two differ; in-flight requests keep using
+	// RunningPool until the task's next request boundary.
+	SelectedPool string
+	RunningPool  string
+	PoolPending  bool
 	// Provider data is resolved from DisplayRef once for this snapshot.
 	KeysConfirmed int
 	KeysTotal     int
@@ -340,6 +356,7 @@ type AgentForTUI interface {
 	PromptResolver
 	HandoffResolver
 	ModelSelector
+	TaskModelPoolController
 	SessionController
 	SubAgentInspector
 	LoopController

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -233,6 +232,16 @@ func (a *MainAgent) focusedModelPools(target focusedAgentSnapshot) (string, []st
 	}
 	if cfg == nil {
 		return "", nil
+	}
+	if target.sub != nil {
+		if target.task != nil {
+			return selectedTaskModelPool(target.task, cfg), cfg.PoolNames()
+		}
+		selected, _ := target.sub.modelPoolSnapshot()
+		return selectedTaskModelPool(&DurableTaskRecord{SelectedModelPool: selected}, cfg), cfg.PoolNames()
+	}
+	if (target.parked || target.settled) && target.task != nil {
+		return selectedTaskModelPool(target.task, cfg), cfg.PoolNames()
 	}
 	return a.modelPoolPolicy.EffectivePool(cfg.Name, cfg), cfg.PoolNames()
 }
@@ -639,38 +648,30 @@ func (a *MainAgent) notifyMainRoutingChanged(reason string) {
 	}
 }
 
-func (a *MainAgent) notifySubAgentRoutingChanged(agentName, reason string) {
-	a.subs.mu.RLock()
-	var targets []*SubAgent
-	for _, sub := range a.subs.subAgentsLocked() {
-		if sub != nil && sub.agentDefName == agentName {
-			targets = append(targets, sub)
-		}
-	}
-	a.subs.mu.RUnlock()
-	for _, sub := range targets {
-		sub.llmMu.RLock()
-		client := sub.llmClient
-		sub.llmMu.RUnlock()
-		if client != nil {
-			client.InvalidateRouting(reason)
-		}
-	}
-}
-
 func (a *MainAgent) handleModelsStatus() {
 	a.emitToTUI(InfoEvent{Message: a.ModelsStatusText()})
 }
 
 func (a *MainAgent) handleModelsSetCurrentView(pool string) {
-	if backend := a.focusedExternalBackend(); backend != "" {
+	target := a.focusedAgentSnapshot()
+	if backend := externalBackendForTarget(target); backend != "" {
 		a.emitToTUI(ErrorEvent{Err: externalModelPoolSwitchError(backend)})
 		return
 	}
-	if sub := a.validFocusedSubAgent(); sub != nil {
-		if err := a.setAgentModelPool(sub.agentDefName, pool); err != nil {
+	if target.sub != nil {
+		if err := a.SetSubAgentTaskModelPool(target.sub.taskID, pool); err != nil {
 			a.emitToTUI(ErrorEvent{Err: err})
 		}
+		return
+	}
+	if target.parked && target.task != nil {
+		if err := a.SetSubAgentTaskModelPool(target.task.TaskID, pool); err != nil {
+			a.emitToTUI(ErrorEvent{Err: err})
+		}
+		return
+	}
+	if target.settled && target.task != nil {
+		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("task %s has settled and its model pool is read-only", target.task.TaskID)})
 		return
 	}
 	if err := a.setCurrentModelPool(pool); err != nil {
@@ -818,53 +819,6 @@ func (a *MainAgent) setCurrentModelPool(pool string) error {
 	return nil
 }
 
-func (a *MainAgent) switchActiveSubAgentsForPoolIfNeeded(agentName string, cfg *config.AgentConfig, pool string) error {
-	if a.modelPoolPolicy == nil || a.modelSwitchFactory == nil || cfg == nil {
-		return nil
-	}
-	refs := a.modelPoolPolicy.EffectiveModels(agentName, cfg)
-	if len(refs) == 0 {
-		return nil
-	}
-	a.subs.mu.RLock()
-	var targets []*SubAgent
-	for _, sub := range a.subs.subAgentsLocked() {
-		if sub != nil && sub.agentDefName == agentName && sub.modelPool == "" {
-			targets = append(targets, sub)
-		}
-	}
-	a.subs.mu.RUnlock()
-	for _, sub := range targets {
-		client, _ := sub.llmSnapshot()
-		current := ""
-		if client != nil {
-			current = client.PrimaryModelRef()
-		}
-		if modelRefInPool(current, refs, cfg) {
-			a.modelPoolPolicy.SetLastPicked(agentName, pool, current)
-			continue
-		}
-		ref := a.modelPoolPolicy.ResolveInitialModelRef(agentName, cfg)
-		if ref == "" {
-			continue
-		}
-		client, modelName, ctxLimit, err := a.modelSwitchFactory(ref, refs, strings.TrimSpace(cfg.Variant))
-		if err != nil {
-			return fmt.Errorf("create LLM client for %q: %w", ref, err)
-		}
-		a.applyServiceTierToClient(client)
-		// switchModel below re-applies the SubAgent's own cache key, but only
-		// when it has one: prime the session this delegated thread belongs to so
-		// an instance without its own session key still carries an identity.
-		if sid := strings.TrimSpace(filepath.Base(a.sessionDir)); sid != "" && sid != "." {
-			client.SetSessionIdentity(llm.SessionIdentity{Key: sid, SubAgent: true})
-		}
-		sub.switchModel(client, modelName, ctxLimit)
-		a.modelPoolPolicy.SetLastPicked(agentName, pool, client.PrimaryModelRef())
-	}
-	return nil
-}
-
 func (a *MainAgent) setAgentModelPool(agentName, pool string) error {
 	finish, err := a.beginSessionStructural(a.parentCtx, false)
 	if err != nil {
@@ -887,9 +841,8 @@ func (a *MainAgent) setAgentModelPool(agentName, pool string) error {
 	}
 
 	prev, hadOverride := a.modelPoolPolicy.AgentOverride(agentName)
-	agentInFlight := a.agentModelPoolSwitchInFlight(agentName)
 	mainWindowActive := a.mainRequestWindowActive()
-	if mainWindowActive || agentInFlight {
+	if cfg.Name == a.CurrentRole() && mainWindowActive {
 		a.capturePendingModelPoolRollback()
 	}
 	a.modelPoolPolicy.SetAgentOverride(agentName, pool)
@@ -908,18 +861,10 @@ func (a *MainAgent) setAgentModelPool(agentName, pool string) error {
 			return fmt.Errorf("/models: switch model: %w", err)
 		}
 		a.notifyMainRoutingChanged("agent_model_pool_changed")
-	} else if a.mainLLMRequestInFlight.Load() || agentInFlight {
-		a.markAgentModelPoolSwitchPending(agentName)
-		a.notifySubAgentRoutingChanged(agentName, "agent_model_pool_changed")
-	} else if err := a.switchActiveSubAgentsForPoolIfNeeded(agentName, cfg, pool); err != nil {
-		if hadOverride {
-			a.modelPoolPolicy.SetAgentOverride(agentName, prev)
-		} else {
-			a.modelPoolPolicy.ClearAgentOverride(agentName)
-		}
-		return fmt.Errorf("/models: switch model: %w", err)
-	} else {
-		a.notifySubAgentRoutingChanged(agentName, "agent_model_pool_changed")
+	} else if cfg.IsSubAgent() {
+		// Named SubAgent pools are defaults for future tasks. Existing tasks
+		// use their durable TaskID-scoped selection and switch at their own
+		// request boundary.
 	}
 	a.saveModelPoolState()
 
