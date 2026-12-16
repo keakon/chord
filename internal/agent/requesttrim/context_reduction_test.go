@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tooloutput"
@@ -639,6 +640,25 @@ func TestSearchSummaryCountsOnlyMatchLines(t *testing.T) {
 	}
 }
 
+func TestGrepSummaryGenericStaleCountsOnlyParsedMatches(t *testing.T) {
+	const warning = `Note: pattern "[" was invalid regex; searched as literal text.`
+	content := strings.Join([]string{
+		warning,
+		"| src/a.go-1-context",
+		"src/a.go:2:first hit",
+		"| src/a.go-3-context",
+		"src/b.go:4:second hit",
+		"(showing first 2 matches within 12 KiB)",
+	}, "\n")
+	summary := reduceGenericStaleOutputSummary(Context{ToolName: "custom_tool", Content: content})
+	if !strings.Contains(summary, "search-like content for this request; matches=2]") {
+		t.Fatalf("generic stale summary counted non-match lines: %q", summary)
+	}
+	if !strings.Contains(summary, warning) {
+		t.Fatalf("generic stale summary lost the literal fallback warning: %q", summary)
+	}
+}
+
 func TestGrepSummaryPreservesGroupedAndRawMatches(t *testing.T) {
 	path := `docs/a "quoted"\file:42:name.go`
 	quoted := strconv.Quote(path)
@@ -668,7 +688,7 @@ func TestGrepSummaryPreservesGroupedAndRawMatches(t *testing.T) {
 	if got := reduceSearchLikeOutputSummary(ctx); got != summary {
 		t.Fatalf("grouped summary = %q, raw summary = %q", got, summary)
 	}
-	for _, want := range []string{"matches=6]", path + ": 7, 9, 23", "first hit", "README: 11", "Makefile: 13, 17", "+2 other lines omitted"} {
+	for _, want := range []string{"matches=6]", path + ": 7, 9, 23", "first hit", "README: 11", "Makefile: 13, 17", "+1 other lines omitted"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("missing %q in %q", want, summary)
 		}
@@ -688,23 +708,302 @@ func TestGrepSummaryPreservesColonPrefixedPath(t *testing.T) {
 	}
 }
 
-func TestGrepSummaryPreservesNumericColonPath(t *testing.T) {
-	summary := reduceSearchLikeOutputSummary(Context{
+func TestGrepSummaryParsesUngroupedColonNumericPathAndRejectsGroupedRows(t *testing.T) {
+	locations, matches := summarizeSearchResultLocations(Context{
 		ToolName: tools.NameGrep,
-		Content:  ":1:5:hit\n:1:6:next",
-	})
-	for _, want := range []string{"matches=2]", "- :1: 5, 6"} {
-		if !strings.Contains(summary, want) {
-			t.Fatalf("grep summary lost %q: %q", want, summary)
-		}
+		Content:  ":1:5:hit",
+	}, searchSummaryByteBudget)
+	if matches != 1 || !strings.Contains(strings.Join(locations, "\n"), "- :1: 5") {
+		t.Fatalf("ungrouped colon-numeric hit = %d, %q; want path :1 at line 5", matches, locations)
 	}
 
-	rawPathSummary := reduceSearchLikeOutputSummary(Context{
+	locations, matches = summarizeSearchResultLocations(Context{
 		ToolName: tools.NameGrep,
-		Content:  ":1:foo.go:2:hit",
+		Content:  ":5:headerless grouped row",
+	}, searchSummaryByteBudget)
+	if matches != 0 {
+		t.Fatalf("headerless grouped row counted %d matches, want none (locations: %q)", matches, locations)
+	}
+}
+
+func TestGrepSummaryCompactLocationKeepsBasenameAndMatchCounts(t *testing.T) {
+	const minimum = "- …target.go: 11 (+3 more)"
+	for _, path := range []string{
+		strings.Repeat("segment/", 80) + "target.go",
+		strings.Repeat("目录/", 80) + "target.go",
+	} {
+		content := strings.Join([]string{
+			path + ":11:first",
+			path + ":22:second",
+			path + ":33:third",
+			path + ":44:fourth",
+		}, "\n")
+		ctx := Context{ToolName: tools.NameGrep, Content: content}
+		for budget := len(minimum) - 1; budget <= len(minimum)+60; budget++ {
+			lines, matches := summarizeSearchResultLocations(ctx, budget)
+			joined := strings.Join(lines, "\n")
+			if matches != 4 || len(joined) > budget || !utf8.ValidString(joined) {
+				t.Fatalf("path %q budget %d produced %d matches and %d bytes: %q", path, budget, matches, len(joined), joined)
+			}
+			if budget < len(minimum) && strings.Contains(joined, "target.go") {
+				t.Fatalf("budget %d rendered a location without room for its basename and omitted-hit marker: %q", budget, joined)
+			}
+			if budget == len(minimum) && (len(lines) != 1 || lines[0] != minimum) {
+				t.Fatalf("minimum budget %d produced %q, want %q", budget, lines, minimum)
+			}
+			for _, line := range lines {
+				path, location, ok := strings.CutLast(line, ": ")
+				if !ok || !strings.HasSuffix(path, "target.go") {
+					continue
+				}
+				more := 0
+				if at := strings.LastIndex(location, " (+"); at >= 0 {
+					marker := location[at+2:]
+					if _, err := fmt.Sscanf(marker, "+%d more)", &more); err != nil {
+						t.Fatalf("path %q budget %d has malformed omitted-hit marker %q: %q", path, budget, marker, line)
+					}
+					location = location[:at]
+				}
+				if shown := len(strings.Split(location, ", ")); shown+more != 4 {
+					t.Fatalf("path %q budget %d represented %d of 4 hits: %q", path, budget, shown+more, line)
+				}
+			}
+		}
+	}
+}
+
+func TestGrepSummaryPreservesNumericColonPath(t *testing.T) {
+	for _, tc := range []struct {
+		content string
+		wants   []string
+	}{
+		{content: ":1:5:hit\n:1:6:next", wants: []string{"matches=2]", "- :1: 5, 6"}},
+		{content: ":1:foo.go:2:hit", wants: []string{"matches=1]", "- :1:foo.go: 2"}},
+		{content: ":3:other.go:99:detached", wants: []string{"matches=1]", "- :3:other.go: 99"}},
+	} {
+		summary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: tc.content})
+		for _, want := range tc.wants {
+			if !strings.Contains(summary, want) {
+				t.Fatalf("content %q: grep summary lost %q: %q", tc.content, want, summary)
+			}
+		}
+	}
+}
+
+func TestGrepSummaryRawColonNumericPathAfterAmbiguousHeader(t *testing.T) {
+	content := "@@ malformed header\n:1:5:hit\n:2:6:next"
+	summary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: content})
+	if !strings.Contains(summary, "matches=2]") || !strings.Contains(summary, ":1: 5") || !strings.Contains(summary, ":2: 6") {
+		t.Fatalf("valid raw rows after an ambiguous header were suppressed: %q", summary)
+	}
+
+	detached := reduceSearchLikeOutputSummary(Context{
+		ToolName: tools.NameGrep,
+		Content:  "@@ file.go\n:3:other.go:99:detached",
 	})
-	if !strings.Contains(rawPathSummary, "matches=1]") || !strings.Contains(rawPathSummary, "- :1:foo.go: 2") {
-		t.Fatalf("valid raw numeric-colon path was rejected: %q", rawPathSummary)
+	if !strings.Contains(detached, "matches=0]") || strings.Contains(detached, "other.go: 99") {
+		t.Fatalf("detached grouped row after an orphan header was counted: %q", detached)
+	}
+}
+
+func TestGrepSummaryPreservesLiteralFallbackNote(t *testing.T) {
+	const note = `Note: pattern "a.go:91:[" was invalid regex; searched as literal text.`
+	content := note + "\nsrc/a.go:1:first hit\nsrc/a.go:2:second hit"
+	summary := reduceSearchLikeOutputSummary(Context{ToolName: tools.NameGrep, Content: content})
+	if !strings.Contains(summary, note) || !strings.Contains(summary, "matches=2]") {
+		t.Fatalf("direct grep summary lost literal fallback note or matches: %q", summary)
+	}
+
+	genericContent := "@@ malformed structured header\n" + content
+	genericSummary := reduceGenericStaleOutputSummary(Context{ToolName: "custom_tool", Content: genericContent})
+	if !strings.Contains(genericSummary, note) || !strings.Contains(genericSummary, "search-like content") {
+		t.Fatalf("generic stale summary lost literal fallback note: %q", genericSummary)
+	}
+}
+
+func TestGrepSummaryLocationPathsStaySingleLineWithinByteBudget(t *testing.T) {
+	path := "src/目录\r\nnested\\line.go"
+	const minimum = "- …line.go: 7"
+	ctx := Context{
+		ToolName: tools.NameGrep,
+		Content:  strconv.Quote(path) + ":7:hit",
+	}
+	for budget := 1; budget <= 100; budget++ {
+		lines, matches := summarizeSearchResultLocations(ctx, budget)
+		joined := strings.Join(lines, "\n")
+		if matches != 1 || len(joined) > budget || !utf8.ValidString(joined) {
+			t.Fatalf("budget %d produced %d matches and %d bytes: %q", budget, matches, len(joined), joined)
+		}
+		if strings.ContainsAny(joined, "\r\n") {
+			t.Fatalf("budget %d produced a multiline location: %q", budget, joined)
+		}
+		if budget < len(minimum) && strings.Contains(joined, "line.go") {
+			t.Fatalf("budget %d rendered a location without room for its basename: %q", budget, joined)
+		}
+		if budget == len(minimum) && (len(lines) != 1 || lines[0] != minimum) {
+			t.Fatalf("minimum budget %d produced %q, want %q", budget, lines, minimum)
+		}
+	}
+	summary := reduceSearchLikeOutputSummary(ctx)
+	if strings.Count(summary, "\n") != 1 {
+		t.Fatalf("direct location summary split a filename across lines: %q", summary)
+	}
+}
+
+func TestGrepSummaryWarningDoesNotAffectLocationBudgetCounts(t *testing.T) {
+	const note = `Note: pattern "a.go:91:[" was invalid regex; searched as literal text.`
+	var content strings.Builder
+	for i := range 80 {
+		fmt.Fprintf(&content, "src/file%d.go:%d:hit\n", i, i+1)
+	}
+	content.WriteString(note)
+
+	lines, matches := summarizeSearchResultLocations(Context{ToolName: tools.NameGrep, Content: content.String()}, searchSummaryByteBudget)
+	joined := strings.Join(lines, "\n")
+	if matches != 80 {
+		t.Fatalf("matches = %d, want 80: %q", matches, joined)
+	}
+	if !strings.Contains(joined, note) {
+		t.Fatalf("missing literal fallback note: %q", joined)
+	}
+	if strings.Contains(joined, "other lines omitted") {
+		t.Fatalf("warning was counted as a location or spurious omission: %q", joined)
+	}
+	var renderedFiles int
+	for _, line := range lines {
+		if strings.HasPrefix(line, "- src/file") {
+			renderedFiles++
+		}
+	}
+	wantOmitted := 80 - renderedFiles
+	want := fmt.Sprintf("+%d files, %d matches omitted", wantOmitted, wantOmitted)
+	if renderedFiles == 0 || wantOmitted == 0 || !strings.Contains(joined, want) {
+		t.Fatalf("omission counts should exclude the warning, want %q in %q", want, joined)
+	}
+	if got := len(joined); got > searchSummaryByteBudget {
+		t.Fatalf("summary bytes = %d, budget = %d", got, searchSummaryByteBudget)
+	}
+}
+
+func TestGrepSummaryLiteralFallbackByteBudget(t *testing.T) {
+	const note = `Note: patterns "[", "(" were invalid regex; searched as literal text.`
+	const warning = "- " + note
+	ctx := Context{ToolName: tools.NameGrep, Content: note + "\n" + strings.Repeat("界", 100) + ".go:42:hit"}
+	for budget := 1; budget <= len(warning)+32; budget++ {
+		lines, matches := summarizeSearchResultLocations(ctx, budget)
+		joined := strings.Join(lines, "\n")
+		if matches != 1 || len(joined) > budget || !utf8.ValidString(joined) {
+			t.Fatalf("budget %d produced %d matches, %q", budget, matches, joined)
+		}
+		if budget >= len(warning) && !strings.Contains(joined, note) {
+			t.Fatalf("budget %d lost the warning in %q", budget, joined)
+		}
+		if budget >= len(warning)+16 && !strings.Contains(joined, "…: 42") {
+			t.Fatalf("budget %d lost the compact location in %q", budget, joined)
+		}
+	}
+	ctx.Content = note + "\n" + strings.Repeat("plain line\n", 80)
+	const marker = "- ... (+80 lines omitted) ..."
+	lines, matches := summarizeSearchResultLocations(ctx, len(warning)+1+len(marker))
+	if matches != 0 || strings.Join(lines, "\n") != warning+"\n"+marker {
+		t.Fatalf("warning with plain lines produced %d matches, %q", matches, lines)
+	}
+}
+
+func TestGenericStaleSummaryBoundsLiteralFallbackWarning(t *testing.T) {
+	pattern := strings.Repeat("x", searchSummaryByteBudget*2)
+	note := `Note: pattern "` + pattern + `" was invalid regex; searched as literal text.`
+	content := "@@ malformed structured header\n" + note + "\n" + bigSearchOutput(5, 2)
+	summary := reduceGenericStaleOutputSummary(Context{ToolName: "custom_tool", Content: content})
+	const truncated = "Note: invalid regex; searched as literal text (pattern truncated)."
+	if !strings.Contains(summary, truncated) || strings.Contains(summary, pattern) || !strings.Contains(summary, "(+2 files)") || strings.Count(summary, "\n") != 4 {
+		t.Fatalf("generic stale summary did not bound the literal fallback warning: %q", summary)
+	}
+	for _, content := range []string{note, note + "\nsrc/a.go:42:hit"} {
+		lines, _ := summarizeSearchResultLocations(Context{ToolName: tools.NameGrep, Content: content}, searchSummaryByteBudget)
+		joined := strings.Join(lines, "\n")
+		if len(joined) > searchSummaryByteBudget || !strings.Contains(joined, truncated) || strings.Contains(joined, pattern) {
+			t.Fatalf("direct grep summary did not bound the literal fallback warning: %q", joined)
+		}
+	}
+}
+
+func TestGenericStaleSummaryBoundsLongSearchPaths(t *testing.T) {
+	const warning = `Note: pattern "[" was invalid regex; searched as literal text.`
+	paths := []string{
+		strings.Repeat("segment/", 220) + "ascii.go",
+		strings.Repeat("目录/", 220) + "unicode.go",
+		strings.Repeat("part/", 220) + "third.go",
+		strings.Repeat("piece/", 220) + "fourth.go",
+		strings.Repeat("chunk/", 220) + "fifth.go",
+	}
+	var content strings.Builder
+	content.WriteString(warning + "\n")
+	for i, path := range paths {
+		fmt.Fprintf(&content, "%s:%d:hit %d\n", path, i+1, i+1)
+	}
+	summary := reduceGenericStaleOutputSummary(Context{ToolName: "custom_tool", Content: content.String()})
+	body := strings.SplitN(summary, "\n", 2)
+	if len(body) != 2 {
+		t.Fatalf("generic search summary has no body: %q", summary)
+	}
+	lines := strings.Split(body[1], "\n")
+	if len(lines) > 4 {
+		t.Fatalf("generic search summary has %d body lines, want at most 4: %q", len(lines), summary)
+	}
+	if got := len(body[1]); got > searchSummaryByteBudget {
+		t.Fatalf("generic search summary body bytes = %d, budget = %d: %q", got, searchSummaryByteBudget, summary)
+	}
+	if !utf8.ValidString(body[1]) || !strings.Contains(body[1], warning) {
+		t.Fatalf("generic search summary lost valid warning: %q", summary)
+	}
+	for _, suffix := range []string{"ascii.go", "unicode.go"} {
+		if !strings.Contains(body[1], suffix) {
+			t.Fatalf("generic search summary lost path suffix %q: %q", suffix, summary)
+		}
+	}
+	if !strings.Contains(body[1], "(+2 files)") {
+		t.Fatalf("generic search summary lost accurate omission count: %q", summary)
+	}
+}
+
+func TestGrepSummaryGenericStaleBoundsLongWarningAndPaths(t *testing.T) {
+	pattern := strings.Repeat("x", searchSummaryByteBudget*2)
+	note := `Note: pattern "` + pattern + `" was invalid regex; searched as literal text.`
+	const truncated = "Note: invalid regex; searched as literal text (pattern truncated)."
+	paths := []string{
+		strings.Repeat("segment/", 400) + "ascii.go",
+		strings.Repeat("目录/", 220) + "unicode.go",
+		strings.Repeat("part/", 300) + "third.go",
+		strings.Repeat("piece/", 300) + "fourth.go",
+		strings.Repeat("chunk/", 300) + "fifth.go",
+	}
+	var content strings.Builder
+	content.WriteString(note)
+	content.WriteByte('\n')
+	for i, path := range paths {
+		fmt.Fprintf(&content, "%s:%d:first\n%s:%d:second\n", path, i*2+1, path, i*2+2)
+	}
+	summary := reduceGenericStaleOutputSummary(Context{ToolName: "custom_tool", Content: content.String()})
+	body := strings.SplitN(summary, "\n", 2)
+	if len(body) != 2 || len(body[1]) > searchSummaryByteBudget || !utf8.ValidString(body[1]) {
+		t.Fatalf("generic summary exceeded its rendered byte budget: %q", summary)
+	}
+	if !strings.Contains(body[0], "matches=10]") {
+		t.Fatalf("generic summary did not count every hit, including omitted paths: %q", summary)
+	}
+	for _, want := range []string{truncated, "ascii.go", "unicode.go", ": 1", "(+2 files)"} {
+		if !strings.Contains(body[1], want) {
+			t.Fatalf("generic summary lost %q under its byte budget: %q", want, summary)
+		}
+	}
+	if strings.Contains(body[1], pattern) {
+		t.Fatalf("generic summary retained the unbounded pattern: %q", summary)
+	}
+
+	warningOnly := summarizeSearchResultLines(note, 4)
+	if len(warningOnly) != 1 || warningOnly[0] != "- "+truncated || len(warningOnly[0]) > searchSummaryByteBudget {
+		t.Fatalf("warning-only search summary was not bounded: %q", warningOnly)
 	}
 }
 

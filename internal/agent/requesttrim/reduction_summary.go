@@ -137,7 +137,7 @@ func reduceGenericStaleOutputSummary(ctx Context) string {
 		if len(lines) == 0 {
 			break
 		}
-		return fmt.Sprintf("[Older %s output summarized as search-like content for this request; matches=%d]\n%s", toolName, countMeaningfulLines(ctx.Content), strings.Join(lines, "\n"))
+		return fmt.Sprintf("[Older %s output summarized as search-like content for this request; matches=%d]\n%s", toolName, countSearchResultMatches(ctx.Content), strings.Join(lines, "\n"))
 	case looksLikeNumberedSourceOutput(ctx.Content):
 		return reduceNumberedSourceOutputSummary(ctx)
 	case looksLikePathListOutput(ctx.Content):

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/keakon/chord/internal/texttruncate"
 	"github.com/keakon/chord/internal/tooloutput"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -40,6 +42,17 @@ func looksLikeSearchResultContent(content string) bool {
 		return true
 	})
 	return matches >= 2
+}
+
+func countSearchResultMatches(content string) int {
+	matches := 0
+	forEachLine(content, func(line string) bool {
+		if _, _, _, ok := parseSearchResultLine(line); ok {
+			matches++
+		}
+		return true
+	})
+	return matches
 }
 
 func parseSearchResultLine(line string) (path, lineNo, snippet string, ok bool) {
@@ -80,10 +93,7 @@ func isASCIIDigit(b byte) bool {
 }
 
 func isCanonicalRawGrepPath(line, path string) bool {
-	if strings.HasPrefix(line, `"`) {
-		return strings.HasPrefix(line, tooloutput.GrepDisplayPath(path)+":")
-	}
-	return path != "" && !strings.ContainsAny(path, " \t\n\r")
+	return path != "" && strings.HasPrefix(line, tooloutput.GrepDisplayPath(path)+":")
 }
 
 func reduceSearchLikeOutputSummary(ctx Context) string {
@@ -105,10 +115,66 @@ const (
 	// path:line list — not the snippets — is what a multi-site task acts on,
 	// and session data shows >3000B search outputs carry ~75 matches at the
 	// median, which fits comfortably as locations but not as snippet groups.
-	searchSummaryByteBudget      = 1400
-	searchSummaryMaxLinesPerFile = 8
-	searchSummarySnippetGroups   = 3
+	searchSummaryByteBudget          = 1400
+	searchSummaryMaxLinesPerFile     = 8
+	searchSummarySnippetGroups       = 3
+	searchSummaryMaxGrepWarningBytes = 240
 )
+
+func isGrepLiteralFallbackNote(line string) bool {
+	return strings.HasPrefix(line, "Note: pattern \"") &&
+		strings.HasSuffix(line, " was invalid regex; searched as literal text.") ||
+		strings.HasPrefix(line, "Note: patterns \"") &&
+			strings.HasSuffix(line, " were invalid regex; searched as literal text.")
+}
+
+func boundedGrepLiteralFallbackNote(note string, maxBytes int) string {
+	const truncated = "Note: invalid regex; searched as literal text (pattern truncated)."
+	if len(note) > searchSummaryMaxGrepWarningBytes || len(note)+2 > maxBytes || !utf8.ValidString(note) {
+		note = truncated
+	}
+	if len(note)+2 > maxBytes {
+		return ""
+	}
+	return "- " + note
+}
+
+func compactSearchLocationLine(group searchLocationGroup, maxBytes int) (string, int) {
+	path := normalizedSearchSummaryText(group.path)
+	basename := path
+	hasDirectory := false
+	if at := strings.LastIndexAny(path, `/\`); at >= 0 {
+		basename = path[at+1:]
+		hasDirectory = basename != ""
+	}
+	appendLine := func(shown int) (string, int) {
+		suffix := ": " + strings.Join(group.lines[:shown], ", ")
+		if omitted := group.matches - shown; omitted > 0 {
+			suffix += fmt.Sprintf(" (+%d more)", omitted)
+		}
+		pathBytes := maxBytes - len("- ") - len(suffix)
+		if pathBytes < 0 {
+			return "", 0
+		}
+		compactPath := compactSearchSummaryPath(path, pathBytes)
+		if hasDirectory && len(path) > pathBytes {
+			if len(basename)+len("…") > pathBytes || !strings.HasSuffix(compactPath, basename) {
+				return "", 0
+			}
+		}
+		line := "- " + compactPath + suffix
+		if len(line) <= maxBytes {
+			return line, group.matches
+		}
+		return "", 0
+	}
+	for shown := len(group.lines); shown > 0; shown-- {
+		if line, represented := appendLine(shown); line != "" {
+			return line, represented
+		}
+	}
+	return "", 0
+}
 
 type searchLocationGroup struct {
 	path    string
@@ -131,6 +197,7 @@ func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int)
 	var plain []string
 	plainTotal := 0
 	totalMatches := 0
+	var warning string
 	addMatch := func(path, lineNo, snippet string) {
 		totalMatches++
 		idx, seen := groupByPath[path]
@@ -152,10 +219,12 @@ func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int)
 		}
 	}
 	var groupPath string
+	rejectAmbiguousGroupedRows := false
 	forEachLine(ctx.Content, func(line string) bool {
 		if ctx.ToolName == tools.NameGrep {
 			if path, ok := tooloutput.ParseGrepGroupedPathHeader(line); ok {
 				groupPath = path
+				rejectAmbiguousGroupedRows = false
 				return true
 			}
 			if groupPath != "" {
@@ -167,15 +236,29 @@ func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int)
 				}
 				// Even a blank line ends the run. Reconsider this line on its own.
 				groupPath = ""
+				rejectAmbiguousGroupedRows = true
+			}
+			if strings.HasPrefix(strings.TrimSpace(line), "@@") {
+				rejectAmbiguousGroupedRows = true
 			}
 			if strings.HasPrefix(line, tooloutput.GrepContextLinePrefix) {
 				return true
 			}
+			path, lineNo, snippet, rawMatch := tooloutput.ParseGrepMatchLine(line)
+			canonicalRawMatch := rawMatch && isCanonicalRawGrepPath(line, path)
 			// Built-in grep quotes paths with spaces and can return bare names
 			// such as Makefile. A pathless grouped match has no file path to
 			// recover, so do not reparse its snippet as one.
-			path, lineNo, snippet, ok := tooloutput.ParseGrepMatchLine(line)
-			if ok && isCanonicalRawGrepPath(line, path) {
+			if rejectAmbiguousGroupedRows {
+				if _, _, _, detached := tooloutput.ParseGrepGroupedLine("requesttrim", line); detached {
+					ambiguousColonPath := strings.HasPrefix(path, ":") && strings.Contains(path[1:], ":")
+					if !canonicalRawMatch || ambiguousColonPath {
+						return true
+					}
+				}
+			}
+			if canonicalRawMatch {
+				rejectAmbiguousGroupedRows = false
 				addMatch(path, lineNo, strings.TrimSpace(snippet))
 				return true
 			}
@@ -184,6 +267,16 @@ func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int)
 			return true
 		}
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			if ctx.ToolName == tools.NameGrep && isGrepLiteralFallbackNote(trimmed) {
+				if warning == "" {
+					warning = boundedGrepLiteralFallbackNote(trimmed, byteBudget)
+					if warning != "" {
+						return true
+					}
+				}
+				plainTotal++
+				return true
+			}
 			plainTotal++
 			if len(plain) < 64 {
 				plain = append(plain, TextSnippet(trimmed, SummaryLineSnippetChars))
@@ -191,67 +284,71 @@ func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int)
 		}
 		return true
 	})
-	if len(groups) == 0 {
-		if len(plain) == 0 {
-			return nil, 0
+	// Count a separator per line except the first. Keep the warning outside
+	// the removable prefix of locations so it never counts as a file.
+	out := make([]string, 0, min(len(groups)+len(plain)+2, 32))
+	used := -1
+	if warning != "" {
+		out = append(out, warning)
+		used = len(warning)
+	}
+	start := len(out)
+	appendLine := func(line string) bool {
+		if used+len(line)+1 > byteBudget {
+			return false
 		}
+		out = append(out, line)
+		used += len(line) + 1
+		return true
+	}
+	removeLast := func() {
+		used -= len(out[len(out)-1]) + 1
+		out = out[:len(out)-1]
+	}
+	if len(groups) == 0 {
 		if ctx.ToolName != tools.NameGrep {
 			totalMatches = plainTotal
 		}
-		out := make([]string, 0, len(plain))
-		used := 0
 		for _, line := range plain {
-			cost := len(line) + 3
-			if used+cost > byteBudget {
+			if !appendLine("- " + strings.ReplaceAll(line, "\n", " ")) {
 				break
 			}
-			out = append(out, "- "+strings.ReplaceAll(line, "\n", " "))
-			used += cost
 		}
-		for omitted := plainTotal - len(out); omitted > 0; omitted++ {
-			marker := fmt.Sprintf("- ... (+%d lines omitted) ...", omitted)
-			if used+len(marker)+1 <= byteBudget {
-				out = append(out, marker)
+		for omitted := plainTotal - (len(out) - start); omitted > 0; omitted++ {
+			if appendLine(fmt.Sprintf("- ... (+%d lines omitted) ...", omitted)) || len(out) == start {
 				break
 			}
-			if len(out) == 0 {
-				break
-			}
-			last := out[len(out)-1]
-			out = out[:len(out)-1]
-			used -= len(last) + 1
+			removeLast()
 		}
 		return out, totalMatches
 	}
-	out := make([]string, 0, min(len(groups), 32))
-	used := 0
 	renderedMatches := 0
 	for i := range groups {
 		g := &groups[i]
-		line := "- " + g.path + ": " + strings.Join(g.lines, ", ")
+		representedMatches := g.matches
+		line := "- " + normalizedSearchSummaryText(g.path) + ": " + strings.Join(g.lines, ", ")
 		if extra := g.matches - len(g.lines); extra > 0 {
 			line += fmt.Sprintf(" (+%d more)", extra)
 		}
-		if len(out) < searchSummarySnippetGroups && g.snippet != "" {
-			line += " — " + strings.ReplaceAll(g.snippet, "\n", " ")
+		if g.snippet != "" {
+			line += " — " + normalizedSearchSummaryText(g.snippet)
 		}
-		cost := len(line) + 1
-		if used+cost > byteBudget {
+		if i == 0 && used+len(line)+1 > byteBudget {
+			line, representedMatches = compactSearchLocationLine(*g, byteBudget-used-1)
+		}
+		if line == "" || !appendLine(line) {
 			break
 		}
-		out = append(out, line)
-		used += cost
-		renderedMatches += g.matches
+		renderedMatches += representedMatches
 	}
-	// Non-match lines mixed into a path:line output (tool truncation notes,
-	// invalid-regex warnings) are not rendered; account for them in the tail
-	// so the reader cannot mistake the listed matches for the complete output.
+	// Account for non-match lines such as a tool-level truncation notice.
 	otherLinesNote := ""
 	if plainTotal > 0 {
 		otherLinesNote = fmt.Sprintf(", %d other lines", plainTotal)
 	}
 	for {
-		omittedFiles := len(groups) - len(out)
+		renderedGroups := len(out) - start
+		omittedFiles := len(groups) - renderedGroups
 		if omittedFiles == 0 && plainTotal == 0 {
 			return out, totalMatches
 		}
@@ -261,17 +358,11 @@ func summarizeSearchResultLocations(ctx Context, byteBudget int) ([]string, int)
 		} else {
 			marker = fmt.Sprintf("- ... (+%d other lines omitted) ...", plainTotal)
 		}
-		if used+len(marker)+1 <= byteBudget {
-			out = append(out, marker)
+		if appendLine(marker) || renderedGroups == 0 {
 			return out, totalMatches
 		}
-		if len(out) == 0 {
-			return out, totalMatches
-		}
-		last := out[len(out)-1]
-		out = out[:len(out)-1]
-		used -= len(last) + 1
-		renderedMatches -= groups[len(out)].matches
+		removeLast()
+		renderedMatches -= groups[renderedGroups-1].matches
 	}
 }
 
@@ -321,16 +412,114 @@ type searchSummaryGroup struct {
 	Matches []string
 }
 
+func boundedSearchSummaryText(value string, maxBytes int) string {
+	value = normalizedSearchSummaryText(value)
+	if len(value) <= maxBytes {
+		return value
+	}
+	if maxBytes <= len("…") {
+		return texttruncate.Bytes(value, maxBytes)
+	}
+	return texttruncate.Bytes(value, maxBytes-len("…")) + "…"
+}
+
+func normalizedSearchSummaryText(value string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r", " "), "\n", " ")
+	return strings.ToValidUTF8(value, "\uFFFD")
+}
+
+func compactSearchSummaryPath(path string, maxBytes int) string {
+	path = normalizedSearchSummaryText(path)
+	if len(path) <= maxBytes {
+		return path
+	}
+	if maxBytes <= len("…") {
+		return texttruncate.Bytes(path, maxBytes)
+	}
+	base := path
+	if at := strings.LastIndexAny(path, `/\`); at >= 0 {
+		base = path[at+1:]
+	}
+	if len(base)+len("…") <= maxBytes {
+		prefixBytes := maxBytes - len(base) - len("…")
+		return texttruncate.Bytes(path, prefixBytes) + "…" + base
+	}
+	return boundedSearchSummaryText(path, maxBytes)
+}
+
+func renderSearchSummaryGroup(group searchSummaryGroup, maxBytes, omittedFiles int) string {
+	omission := ""
+	if omittedFiles > 0 {
+		omission = fmt.Sprintf("; ... (+%d files)", omittedFiles)
+	}
+	type matchParts struct {
+		lineNo  string
+		snippet string
+	}
+	matches := make([]matchParts, 0, len(group.Matches))
+	fixedBytes := len("- ") + len(": ") + len(omission)
+	for _, match := range group.Matches {
+		lineNo, snippet, ok := strings.Cut(match, ": ")
+		if !ok {
+			lineNo, snippet = match, ""
+		}
+		matches = append(matches, matchParts{lineNo: lineNo, snippet: snippet})
+		fixedBytes += len(lineNo)
+		if snippet != "" {
+			fixedBytes += len(": ")
+		}
+	}
+	if len(matches) > 1 {
+		fixedBytes += (len(matches) - 1) * len("; ")
+	}
+	pathAndSnippetsBudget := maxBytes - fixedBytes
+	if pathAndSnippetsBudget < 0 {
+		pathAndSnippetsBudget = 0
+	}
+	pathBudget := min(len(group.Path), max(32, pathAndSnippetsBudget/2))
+	pathBudget = min(pathBudget, pathAndSnippetsBudget)
+	path := compactSearchSummaryPath(group.Path, pathBudget)
+	snippetsBudget := max(0, pathAndSnippetsBudget-len(path))
+	var renderedMatches strings.Builder
+	for i, match := range matches {
+		if i > 0 {
+			renderedMatches.WriteString("; ")
+		}
+		renderedMatches.WriteString(match.lineNo)
+		if match.snippet == "" || snippetsBudget == 0 {
+			continue
+		}
+		remainingMatches := len(matches) - i
+		perSnippet := snippetsBudget / remainingMatches
+		snippet := boundedSearchSummaryText(match.snippet, perSnippet)
+		if snippet == "" {
+			continue
+		}
+		renderedMatches.WriteString(": ")
+		renderedMatches.WriteString(snippet)
+		snippetsBudget -= len(snippet) + len(": ")
+	}
+	line := "- " + path + ": " + renderedMatches.String() + omission
+	return boundedSearchSummaryText(line, maxBytes)
+}
+
 func summarizeSearchResultLines(content string, limit int) []string {
 	if limit <= 0 {
 		return nil
 	}
+	var warning string
 	groups := make([]searchSummaryGroup, 0)
 	groupByPath := make(map[string]int)
 	fallback := make([]string, 0, limit)
 	forEachLine(content, func(line string) bool {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
+			return true
+		}
+		if isGrepLiteralFallbackNote(trimmed) {
+			if warning == "" {
+				warning = boundedGrepLiteralFallbackNote(trimmed, searchSummaryByteBudget)
+			}
 			return true
 		}
 		path, lineNo, snippet, ok := parseSearchResultLine(trimmed)
@@ -351,21 +540,46 @@ func summarizeSearchResultLines(content string, limit int) []string {
 		}
 		return true
 	})
+	out := make([]string, 0, min(limit, len(groups)+len(fallback)+1))
+	if warning != "" {
+		out = append(out, warning)
+		limit--
+	}
 	if len(groups) == 0 {
-		return fallback
-	}
-	out := make([]string, 0, limit)
-	for _, group := range groups {
-		if len(group.Matches) == 0 {
-			continue
+		if limit <= 0 {
+			return out
 		}
-		out = append(out, fmt.Sprintf("- %s: %s", group.Path, strings.Join(group.Matches, "; ")))
-		if len(out) >= limit {
-			break
+		count := min(len(fallback), limit)
+		remaining := searchSummaryByteBudget - len(strings.Join(out, "\n"))
+		if len(out) > 0 {
+			remaining--
 		}
+		for i := 0; i < count; i++ {
+			lineBudget := (remaining - (count - i - 1)) / (count - i)
+			line := boundedSearchSummaryText(fallback[i], lineBudget)
+			if line == "" {
+				break
+			}
+			out = append(out, line)
+			remaining -= len(line) + 1
+		}
+		return out
 	}
-	if omitted := len(groups) - len(out); omitted > 0 && len(out) > 0 {
-		out[len(out)-1] += fmt.Sprintf("; ... (+%d files)", omitted)
+	count := min(len(groups), limit)
+	if count <= 0 {
+		return out
+	}
+	budgetForGroups := searchSummaryByteBudget - len(strings.Join(out, "\n"))
+	if len(out) > 0 {
+		budgetForGroups--
+	}
+	groupLineBudget := (budgetForGroups - (count - 1)) / count
+	for i := 0; i < count; i++ {
+		omitted := 0
+		if i == count-1 {
+			omitted = len(groups) - count
+		}
+		out = append(out, renderSearchSummaryGroup(groups[i], groupLineBudget, omitted))
 	}
 	return out
 }

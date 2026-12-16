@@ -114,6 +114,50 @@ func TestGroupGrepOutputForRequestPreservesNonCanonicalAndAmbiguousLines(t *test
 	}
 }
 
+func TestGroupGrepOutputForRequestPreservesAmbiguousContextAssociation(t *testing.T) {
+	path := "long/path/to/long_filename.go"
+	ambiguousContext := "| " + path + "-10-before-2-middle-3-after"
+	raw := strings.Join([]string{
+		"| " + path + "-8-before first group",
+		path + ":9:first match",
+		path + ":10:second match",
+		ambiguousContext,
+		"| " + path + "-11-after second group",
+		path + ":12:second match",
+		path + ":13:third match",
+	}, "\n")
+
+	if _, ok := parseGrepContextLineForGrouping(ambiguousContext); ok {
+		t.Fatal("fixture context line unexpectedly had an unambiguous association")
+	}
+	if got := GroupGrepOutputForRequest(raw); got != raw {
+		t.Fatalf("ambiguous context changed the result:\n got: %q\nwant: %q", got, raw)
+	}
+
+	wantMatches := []string{"9", "10", "12", "13"}
+	matchIndex := 0
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(line, GrepContextLinePrefix) {
+			if line == ambiguousContext {
+				continue
+			}
+			contextLine, ok := parseGrepContextLineForGrouping(line)
+			if !ok || contextLine.pathToken != path {
+				t.Fatalf("context association = (%q, %v), want %q", contextLine.pathToken, ok, path)
+			}
+			continue
+		}
+		gotPath, lineNo, _, ok := ParseGrepMatchLine(line)
+		if !ok || gotPath != path || matchIndex >= len(wantMatches) || lineNo != wantMatches[matchIndex] {
+			t.Fatalf("match association = (%q, %q, %v), want (%q, %q)", gotPath, lineNo, ok, path, wantMatches[matchIndex])
+		}
+		matchIndex++
+	}
+	if matchIndex != len(wantMatches) {
+		t.Fatalf("matches = %d, want %d", matchIndex, len(wantMatches))
+	}
+}
+
 func TestGroupGrepOutputForRequestPreservesAmbiguousUnquotedSeparators(t *testing.T) {
 	for _, path := range []string{
 		"src/long_directory:12:file.go",

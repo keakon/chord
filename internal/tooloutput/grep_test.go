@@ -40,3 +40,14 @@ func TestParseGrepMatchLinePreservesUnquotedSnippetSeparators(t *testing.T) {
 		t.Fatalf("quoted match = (%q, %q, %q, %v), want (%q, %q, %q, true)", gotPath, lineNo, snippet, ok, path, "1", "hit:7:value")
 	}
 }
+
+func TestGrepDisplayPathPreservesColonNumericRawPath(t *testing.T) {
+	const path = ":3:other.go"
+	if got := GrepDisplayPath(path); got != path {
+		t.Fatalf("GrepDisplayPath(%q) = %q, want original path", path, got)
+	}
+	gotPath, lineNo, snippet, ok := ParseGrepMatchLine(":1:foo.go:2:hit")
+	if !ok || gotPath != ":1:foo.go" || lineNo != "2" || snippet != "hit" {
+		t.Fatalf("ParseGrepMatchLine() = (%q, %q, %q, %v), want raw numeric-colon path", gotPath, lineNo, snippet, ok)
+	}
+}

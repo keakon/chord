@@ -36,6 +36,11 @@ func GroupGrepOutputForRequest(content string) string {
 		if _, ok := ParseGrepGroupedPathHeader(line); ok {
 			return content
 		}
+		if strings.HasPrefix(line, GrepContextLinePrefix) {
+			if _, ok := parseGrepContextLineForGrouping(line); !ok {
+				return content
+			}
+		}
 		group, runNext, ok := findGrepRequestGroup(content, pos)
 		if ok {
 			savings += group.savings
