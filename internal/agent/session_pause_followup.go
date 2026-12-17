@@ -127,7 +127,7 @@ func (a *MainAgent) resumePausedFollowupTask(taskID, summary string) (tools.Task
 	previous := ""
 	var err error
 	if sub == nil {
-		sub, previous, rehydrated, err = a.getOrRehydrateTask(record)
+		sub, previous, rehydrated, err = a.getOrRehydrateTaskForTrigger(record, taskResumeByTargetedNotify)
 	}
 	if err != nil {
 		return tools.TaskHandle{}, err

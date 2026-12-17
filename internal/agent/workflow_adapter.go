@@ -26,13 +26,14 @@ var errWorkflowRuntimeCapacity = errors.New("max concurrent agents reached")
 // the Delegate tool so a workflow node cannot gain capabilities a plain
 // delegation would not have.
 type workflowExecutor struct {
-	agent               *MainAgent
-	approvals           map[string]*workflowApproval
-	taskRetries         map[string]time.Duration
-	dispatchRetryDelay  time.Duration
-	dispatchRetryQueued bool
-	reconcilePending    bool
-	restoringProgress   bool
+	agent                  *MainAgent
+	approvals              map[string]*workflowApproval
+	taskRetries            map[string]time.Duration
+	dispatchRetryDelay     time.Duration
+	dispatchRetryQueued    bool
+	reconcilePending       bool
+	restoringProgress      bool
+	cancelTaskSnapshotHook func() // test-only barrier after reading the workflow task record
 }
 
 type workflowApproval struct {
@@ -176,13 +177,13 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 
 func (e *workflowExecutor) CancelTask(taskID, reason string) (workflow.TaskState, error) {
 	a := e.agent
-	root, err := a.canCallerControlTask("", "", taskID)
+	_, err := a.canCallerControlTask("", "", taskID)
 	if err != nil {
 		return workflow.TaskState{}, err
 	}
 	ref := workflow.TaskRef{TaskID: taskID}
-	if root.Attempt != workflowTaskAttempt {
-		return a.workflowTaskState(ref, true)
+	if e.cancelTaskSnapshotHook != nil {
+		e.cancelTaskSnapshotHook()
 	}
 	// Keep the ownership chain intact until all of its workers have settled.
 	for _, id := range slices.Backward(a.workflowTaskTree(taskID)) {
@@ -202,7 +203,23 @@ func (e *workflowExecutor) CancelTask(taskID, reason string) (workflow.TaskState
 			}
 		}
 	}
-	return a.workflowTaskState(ref, true)
+	current := a.taskRecordByTaskID(taskID)
+	if current == nil {
+		return pending, nil
+	}
+	cancelAttempt := current.Attempt
+	if cancelAttempt == 0 {
+		cancelAttempt = workflowTaskAttempt
+	}
+	state, err := a.workflowTaskStateForAttempt(ref, cancelAttempt, true)
+	if err != nil {
+		return workflow.TaskState{}, err
+	}
+	current = a.taskRecordByTaskID(taskID)
+	if current == nil || current.Attempt != cancelAttempt {
+		return pending, nil
+	}
+	return state, nil
 }
 
 func (a *MainAgent) workflowTaskTree(root string) []string {

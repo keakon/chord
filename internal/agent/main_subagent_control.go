@@ -291,7 +291,7 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 		if err := a.preflightMailboxReplyAck(mailboxTarget{taskID: record.TaskID, lastMailboxID: record.LastMailboxID}, ""); err != nil {
 			return tools.TaskHandle{}, err
 		}
-		sub, previousAgentID, rehydrated, err = a.getOrRehydrateTask(record)
+		sub, previousAgentID, rehydrated, err = a.getOrRehydrateTaskForTrigger(record, trigger)
 		if err != nil {
 			return tools.TaskHandle{}, err
 		}
@@ -696,10 +696,14 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 }
 
 func (a *MainAgent) getOrRehydrateTask(record *DurableTaskRecord) (*SubAgent, string, bool, error) {
-	return a.activateTask(record, false)
+	return a.activateTask(record, "")
 }
 
-func (a *MainAgent) activateTask(record *DurableTaskRecord, descendantWake bool) (*SubAgent, string, bool, error) {
+func (a *MainAgent) getOrRehydrateTaskForTrigger(record *DurableTaskRecord, trigger taskResumeTrigger) (*SubAgent, string, bool, error) {
+	return a.activateTask(record, trigger)
+}
+
+func (a *MainAgent) activateTask(record *DurableTaskRecord, trigger taskResumeTrigger) (*SubAgent, string, bool, error) {
 	finish, err := a.beginSessionStructural(a.parentCtx, false)
 	if err != nil {
 		return nil, "", false, err
@@ -729,7 +733,7 @@ func (a *MainAgent) activateTask(record *DurableTaskRecord, descendantWake bool)
 			return nil, "", false, a.parentCtx.Err()
 		}
 	} else {
-		return a.rehydrateTaskAsActivationLeader(record, activation, admissionEpoch, descendantWake)
+		return a.rehydrateTaskAsActivationLeader(record, activation, admissionEpoch, trigger)
 	}
 }
 
@@ -738,7 +742,7 @@ func (a *MainAgent) rehydrateTask(record *DurableTaskRecord) (*SubAgent, string,
 	return sub, previousAgentID, err
 }
 
-func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, activation *subAgentActivation, admissionEpoch uint64, descendantWake bool) (sub *SubAgent, previousAgentID string, rehydrated bool, err error) {
+func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, activation *subAgentActivation, admissionEpoch uint64, trigger taskResumeTrigger) (sub *SubAgent, previousAgentID string, rehydrated bool, err error) {
 	taskID := strings.TrimSpace(record.TaskID)
 	defer func() {
 		a.subs.completeTaskActivation(taskID, activation, sub, previousAgentID, err)
@@ -953,7 +957,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		cancel()
 		return nil, "", false, fmt.Errorf("task reactivation invalidated by session or lifecycle change")
 	}
-	if err := a.acquireSubAgentSlotWithBypass(sub, descendantWake); err != nil {
+	if err := a.acquireSubAgentSlotWithBypass(sub, trigger == taskResumeByDescendantMailbox); err != nil {
 		a.admissionMu.Unlock()
 		cancel()
 		return nil, "", false, err
@@ -977,18 +981,28 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	// point, and deciding the attempt from the snapshot would resurrect an
 	// attempt that already has a terminal settlement — its real completion
 	// could then never be recorded. Decide from the current record instead.
-	baseRecord := a.subs.taskRecords[taskID]
+	currentRecord := a.subs.taskRecords[taskID]
+	baseRecord := currentRecord
 	if baseRecord == nil {
 		baseRecord = record
 	}
-	baseWasTerminal := isTerminalSubAgentState(SubAgentState(strings.TrimSpace(baseRecord.State)))
-	if descendantWake && !baseRecord.allowsRehydrate(taskResumeByDescendantMailbox) {
+	triggerAttemptChanged := currentRecord == nil || baseRecord.Attempt != record.Attempt
+	triggerAllowed := currentRecord != nil && baseRecord.allowsRehydrate(trigger)
+	if trigger != "" && (triggerAttemptChanged || !triggerAllowed) {
 		a.subs.mu.Unlock()
 		a.releaseSubAgentSlot(sub)
 		a.admissionMu.Unlock()
 		cancel()
-		return nil, "", false, fmt.Errorf("task %s no longer accepts a descendant wake", taskID)
+		if triggerAttemptChanged {
+			return nil, "", false, fmt.Errorf("task %s attempt changed while reactivating", taskID)
+		}
+		if trigger == taskResumeByDescendantMailbox {
+			return nil, "", false, fmt.Errorf("task %s no longer accepts a descendant wake", taskID)
+		}
+		return nil, "", false, fmt.Errorf("task %s no longer accepts a targeted notification", taskID)
 	}
+	baseAttempt := baseRecord.Attempt
+	baseWasTerminal := isTerminalSubAgentState(SubAgentState(strings.TrimSpace(baseRecord.State)))
 	rehydratedRecord := buildTaskRecordFromSub(sub, a.subs.taskRecords[taskID], "", a.explicitUserTurnCount.Load(), time.Now())
 	if baseWasTerminal {
 		rehydratedRecord.Attempt = baseRecord.Attempt + 1
@@ -1024,20 +1038,25 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	// Publishing the runtime then would overwrite a terminal record whose
 	// settlement already exists, so back off and let the caller retry — the
 	// retry sees the terminal record and starts a fresh attempt.
+	currentRecord = a.subs.taskRecords[taskID]
 	settledDuringRehydrate := false
-	if current := a.subs.taskRecords[taskID]; !baseWasTerminal && current != nil &&
-		isTerminalSubAgentState(SubAgentState(strings.TrimSpace(current.State))) {
+	if !baseWasTerminal && currentRecord != nil &&
+		isTerminalSubAgentState(SubAgentState(strings.TrimSpace(currentRecord.State))) {
 		settledDuringRehydrate = true
 	}
-	if a.subs.activations[taskID] != activation || activation.cancelled || a.subs.subAgentByTaskIDLocked(taskID) != nil || settledDuringRehydrate {
+	triggerAttemptChanged = currentRecord == nil || currentRecord.Attempt != baseAttempt
+	triggerInvalidated := trigger != "" && (triggerAttemptChanged || !currentRecord.allowsRehydrate(trigger))
+	if a.subs.activations[taskID] != activation || activation.cancelled || a.subs.subAgentByTaskIDLocked(taskID) != nil || settledDuringRehydrate || triggerInvalidated {
 		live := a.subs.subAgentByTaskIDLocked(taskID)
 		restoreRecord := record
-		if settledDuringRehydrate {
-			restoreRecord = cloneDurableTaskRecord(a.subs.taskRecords[taskID])
+		if settledDuringRehydrate || triggerInvalidated {
+			restoreRecord = cloneDurableTaskRecord(currentRecord)
 		}
 		a.subs.mu.Unlock()
 		_ = os.Remove(subAgentMetaPath(registrationSessionDir, sub.instanceID))
-		_ = a.persistTaskRegistryRecord(registrationSessionDir, taskID, restoreRecord)
+		if restoreRecord != nil {
+			_ = a.persistTaskRegistryRecord(registrationSessionDir, taskID, restoreRecord)
+		}
 		a.releaseSubAgentSlot(sub)
 		a.admissionMu.Unlock()
 		cancel()
@@ -1046,6 +1065,15 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		}
 		if settledDuringRehydrate {
 			return nil, "", false, fmt.Errorf("task %s settled as %s while reactivating; retry to start a new attempt", taskID, restoreRecord.State)
+		}
+		if triggerInvalidated {
+			if triggerAttemptChanged {
+				return nil, "", false, fmt.Errorf("task %s attempt changed while reactivating", taskID)
+			}
+			if trigger == taskResumeByDescendantMailbox {
+				return nil, "", false, fmt.Errorf("task %s no longer accepts a descendant wake", taskID)
+			}
+			return nil, "", false, fmt.Errorf("task %s no longer accepts a targeted notification", taskID)
 		}
 		return nil, "", false, fmt.Errorf("task %s activation was superseded after persistence", taskID)
 	}
@@ -1057,7 +1085,6 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	if baseWasTerminal {
 		a.fireTaskStartHook(registrationSessionDir, rehydratedRecord, false)
 	}
-	a.admissionMu.Unlock()
 	a.migrateSubAgentOwnerIdentity(previousAgentID, sub.instanceID)
 	a.focusedTaskMu.RLock()
 	focusedTaskID := a.focusedTaskID
@@ -1076,6 +1103,11 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		ParentTaskID:    sub.OwnerTaskID(),
 	})
 	a.orchestrationMetrics.recordRehydrate(taskID, time.Now())
+	a.subs.completeTaskActivation(taskID, activation, sub, previousAgentID, nil)
+	a.admissionMu.Unlock()
+	if a.rehydratePublishedHook != nil {
+		a.rehydratePublishedHook()
+	}
 	return sub, previousAgentID, true, nil
 }
 

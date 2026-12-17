@@ -280,11 +280,15 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 // workflowTaskState copies only the fields used by the scheduler. Result
 // files and journal repair must not hold the task registry lock.
 func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workflow.TaskState, error) {
+	return a.workflowTaskStateForAttempt(ref, workflowTaskAttempt, repair)
+}
+
+func (a *MainAgent) workflowTaskStateForAttempt(ref workflow.TaskRef, attempt uint64, repair bool) (workflow.TaskState, error) {
 	state := workflow.TaskState{TaskID: ref.TaskID, SemanticKey: ref.SemanticKey, NeedsResume: true}
-	key := taskAttemptKey{TaskID: ref.TaskID, Attempt: workflowTaskAttempt}
+	key := taskAttemptKey{TaskID: ref.TaskID, Attempt: attempt}
 	a.subs.mu.RLock()
 	rec := a.subs.taskRecords[ref.TaskID]
-	current := rec != nil && rec.Attempt == workflowTaskAttempt
+	current := rec != nil && rec.Attempt == attempt
 	settlement := a.subs.settlements[key]
 	var durable, terminal bool
 	var externalRecord *DurableTaskRecord
@@ -304,7 +308,7 @@ func (a *MainAgent) workflowTaskState(ref workflow.TaskRef, repair bool) (workfl
 		if _, err := a.retryTaskSettlementDurability(key); err != nil {
 			return state, err
 		}
-		return a.workflowTaskState(ref, false)
+		return a.workflowTaskStateForAttempt(ref, attempt, false)
 	}
 	if externalRecord != nil && a.workflowExternalTerminationPending(externalRecord) {
 		state.Summary = "external process termination is not proven"

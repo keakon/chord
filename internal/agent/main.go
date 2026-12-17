@@ -673,6 +673,7 @@ type MainAgent struct {
 	taskRegistryPersistHook      func()                   // test-only barrier after snapshot, before durable write
 	taskRegistryCommitHook       func()                   // test-only barrier after durable write, before the registry memory commit, with taskRegistryPersistMu held
 	rehydrateCommitHook          func()                   // test-only barrier between rehydrate attempt decision and final commit
+	rehydratePublishedHook       func()                   // test-only barrier after publication and admission unlock
 	terminalCommitGuardHook      func()                   // test-only barrier between settlement journal append and runtime CAS
 	sem                          chan struct{}            // compatibility view of governor normal runtime slots
 	fileTrack                    *filelock.FileTracker    // file write conflict detection

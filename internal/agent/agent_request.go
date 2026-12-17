@@ -377,7 +377,7 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		if err := a.preflightMailboxReplyAck(mailboxTarget{taskID: record.TaskID, lastMailboxID: record.LastMailboxID}, replyPreferredMailboxID(metadata)); err != nil {
 			return tools.TaskHandle{}, err
 		}
-		sub, previousAgentID, rehydrated, err = a.getOrRehydrateTask(record)
+		sub, previousAgentID, rehydrated, err = a.getOrRehydrateTaskForTrigger(record, taskResumeByTargetedNotify)
 		if err != nil {
 			return tools.TaskHandle{}, err
 		}

@@ -158,12 +158,12 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 	case ownedMailboxRouteLiveOwner:
 	case ownedMailboxRouteWakeParkedOwner:
 		var err error
-		if owner, _, _, err = a.activateTask(rec, true); err != nil {
+		if owner, _, _, err = a.activateTask(rec, taskResumeByDescendantMailbox); err != nil {
 			return false
 		}
 	case ownedMailboxRouteWakeOwnJob:
 		var err error
-		if owner, _, _, err = a.activateTask(rec, false); err != nil {
+		if owner, _, _, err = a.activateTask(rec, ""); err != nil {
 			log.Warnf("failed to wake waiting_job task task_id=%v error=%v", rec.TaskID, err)
 			return false
 		}

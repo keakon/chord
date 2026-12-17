@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -888,6 +889,304 @@ func TestWorkflowCancellationAfterRestoreWaitsForDetachedChild(t *testing.T) {
 	if got := a.taskRecordByTaskID(child); !got.SettlementDurable {
 		t.Fatalf("workflow settled before the child outcome became durable: %+v", got)
 	}
+}
+
+func TestWorkflowCancelStopsTargetedNotifyRehydrateFromStaleEligibility(t *testing.T) {
+	a, record := newRevivalRaceTestMainAgent(t)
+	record.Attempt = workflowTaskAttempt
+	record.SemanticTaskKey = "chordwf:cancel-race:inspect:1:restorer"
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: cloneDurableTaskRecord(record)})
+	restoreWorkflowCancelRun(t, a, record)
+
+	factoryStarted := make(chan struct{})
+	releaseFactoryCh := make(chan struct{})
+	var releaseFactoryOnce sync.Once
+	releaseFactory := func() { releaseFactoryOnce.Do(func() { close(releaseFactoryCh) }) }
+	a.SetLLMFactory(func(string, []string, string) *llm.Client {
+		close(factoryStarted)
+		<-releaseFactoryCh
+		return newTestLLMClient()
+	})
+
+	notificationResult := make(chan error, 1)
+	notificationDone := make(chan struct{})
+	go func() {
+		_, err := a.sendMessageToSubAgentWithTrigger("", "", record.TaskID, "continue the work", "follow_up", taskResumeByTargetedNotify)
+		notificationResult <- err
+		close(notificationDone)
+	}()
+	t.Cleanup(func() {
+		releaseFactory()
+		select {
+		case <-notificationDone:
+		case <-time.After(2 * time.Second):
+			t.Error("targeted notification did not finish after releasing the rehydrate barrier")
+		}
+	})
+
+	select {
+	case <-factoryStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("targeted notification did not reach the rehydrate barrier")
+	}
+
+	if err := a.workflowEngine.Cancel("cancel-race", "stop workflow"); err != nil {
+		t.Fatalf("workflow Cancel: %v", err)
+	}
+	if run := a.workflowEngine.Snapshot("cancel-race"); run == nil || run.Status != workflow.RunStatusCancelled {
+		t.Fatalf("workflow run after cancellation = %+v, want cancelled", run)
+	}
+	releaseFactory()
+	select {
+	case <-notificationDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("targeted notification did not finish after cancellation")
+	}
+	if err := <-notificationResult; err == nil {
+		t.Fatal("targeted notification rehydrated a workflow task after root cancellation")
+	}
+
+	current := a.taskRecordByTaskID(record.TaskID)
+	if current == nil || current.State != string(SubAgentStateCancelled) || current.Attempt != workflowTaskAttempt ||
+		!current.SettlementDurable || current.LatestSettlement == nil ||
+		current.LatestSettlement.Outcome != string(SubAgentStateCancelled) {
+		t.Fatalf("workflow task after cancellation race = %+v, want durable cancelled attempt %d", current, workflowTaskAttempt)
+	}
+	if live := a.subAgentByTaskID(record.TaskID); live != nil {
+		t.Fatalf("workflow task retained live runtime %q after cancellation", live.instanceID)
+	}
+	if snapshot := a.runtimeGovernorSnapshot(); snapshot.RuntimeInUse != 0 {
+		t.Fatalf("runtime slots after cancellation race = %+v, want none", snapshot)
+	}
+}
+
+func TestWorkflowCancelStopsPublishedNotifyRehydrateBeforeActivationCleanup(t *testing.T) {
+	a, record := newRevivalRaceTestMainAgent(t)
+	record.Attempt = workflowTaskAttempt
+	record.SemanticTaskKey = "chordwf:cancel-race:published:1:restorer"
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: cloneDurableTaskRecord(record)})
+	restoreWorkflowCancelRun(t, a, record)
+
+	published := make(chan struct{})
+	releasePublish := make(chan struct{})
+	a.rehydratePublishedHook = func() {
+		close(published)
+		<-releasePublish
+	}
+	type notifyResult struct {
+		handle tools.TaskHandle
+		err    error
+	}
+	notificationResult := make(chan notifyResult, 1)
+	notificationDone := make(chan struct{})
+	go func() {
+		handle, err := a.sendMessageToSubAgentWithTrigger("", "", record.TaskID, "continue the work", "follow_up", taskResumeByTargetedNotify)
+		notificationResult <- notifyResult{handle: handle, err: err}
+		close(notificationDone)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-releasePublish:
+		default:
+			close(releasePublish)
+		}
+		select {
+		case <-notificationDone:
+		case <-time.After(2 * time.Second):
+			t.Error("targeted notification did not finish after releasing publication barrier")
+		}
+	})
+
+	select {
+	case <-published:
+	case <-time.After(2 * time.Second):
+		t.Fatal("targeted notification did not reach the post-publication barrier")
+	}
+	if err := a.workflowEngine.Cancel("cancel-race", "stop workflow"); err != nil {
+		t.Fatalf("workflow Cancel: %v", err)
+	}
+	if run := a.workflowEngine.Snapshot("cancel-race"); run == nil || run.Status != workflow.RunStatusCancelled {
+		t.Fatalf("workflow run after cancellation = %+v, want cancelled", run)
+	}
+	close(releasePublish)
+	select {
+	case <-notificationDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("targeted notification did not finish after cancellation")
+	}
+	result := <-notificationResult
+	if result.err == nil {
+		t.Fatalf("targeted notification unexpectedly succeeded after cancellation: %+v", result.handle)
+	}
+	current := a.taskRecordByTaskID(record.TaskID)
+	if current == nil || current.State != string(SubAgentStateCancelled) ||
+		current.Attempt != workflowTaskAttempt || !current.SettlementDurable ||
+		current.LatestSettlement == nil || current.LatestSettlement.Outcome != string(SubAgentStateCancelled) {
+		t.Fatalf("workflow task after publication race = %+v, want durable cancelled attempt %d", current, workflowTaskAttempt)
+	}
+	if live := a.subAgentByTaskID(record.TaskID); live != nil {
+		t.Fatalf("workflow task retained live runtime %q after cancellation", live.instanceID)
+	}
+	if snapshot := a.runtimeGovernorSnapshot(); snapshot.RuntimeInUse != 0 {
+		t.Fatalf("runtime slots after publication race = %+v, want none", snapshot)
+	}
+}
+
+func TestWorkflowCancelStopsCurrentAttemptAfterRehydrate(t *testing.T) {
+	a, record := newRevivalRaceTestMainAgent(t)
+	record.Attempt = workflowTaskAttempt
+	record.SemanticTaskKey = "chordwf:cancel-race:inspect:1:restorer"
+	record.State = string(SubAgentStateCompleted)
+	record.LastSummary = "earlier attempt completed"
+	record.RuntimeParked = true
+	record.ResumePolicy = taskResumePolicyNotify
+	settlement := &TaskSettlement{
+		TaskID: record.TaskID, Attempt: workflowTaskAttempt, Outcome: string(SubAgentStateCompleted),
+		Summary: record.LastSummary, TerminalRevision: 1, SettledAt: time.Now(),
+	}
+	record.LatestSettlement = cloneTaskSettlement(settlement)
+	record.SettlementDurable = true
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: cloneDurableTaskRecord(record)})
+	if _, err := appendTaskSettlementWithRollbackOffset(a.sessionDir, settlement); err != nil {
+		t.Fatalf("persist previous attempt settlement: %v", err)
+	}
+	a.subs.mu.Lock()
+	a.subs.settlements[taskAttemptKey{TaskID: record.TaskID, Attempt: workflowTaskAttempt}] = settlement
+	a.subs.mu.Unlock()
+	restoreWorkflowCancelRun(t, a, record)
+
+	cancelSnapshot := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	a.workflowAdapter.cancelTaskSnapshotHook = func() {
+		close(cancelSnapshot)
+		<-releaseCancel
+	}
+	providerStarted := make(chan struct{})
+	a.SetLLMFactory(func(string, []string, string) *llm.Client {
+		providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
+			Type: config.ProviderTypeMessages,
+			Models: map[string]config.ModelConfig{
+				"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
+			},
+		}, []string{"test-key"})
+		return llm.NewClient(providerCfg, &workflowCancelBlockingProvider{started: providerStarted}, "test-model", 1024, "")
+	})
+	cancelResult := make(chan error, 1)
+	cancelDone := make(chan struct{})
+	go func() {
+		cancelResult <- a.workflowEngine.Cancel("cancel-race", "stop workflow")
+		close(cancelDone)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-releaseCancel:
+		default:
+			close(releaseCancel)
+		}
+		select {
+		case <-cancelDone:
+		case <-time.After(2 * time.Second):
+			t.Error("workflow cancellation did not finish after releasing snapshot barrier")
+		}
+	})
+	select {
+	case <-cancelSnapshot:
+	case <-time.After(2 * time.Second):
+		t.Fatal("workflow cancellation did not read the initial task snapshot")
+	}
+
+	handle, err := a.sendMessageToSubAgentWithTrigger("", "", record.TaskID, "continue the work", "follow_up", taskResumeByTargetedNotify)
+	if err != nil || !handle.Rehydrated {
+		t.Fatalf("targeted notification did not rehydrate a new attempt: handle=%+v err=%v", handle, err)
+	}
+	current := a.taskRecordByTaskID(record.TaskID)
+	if current == nil || current.Attempt != workflowTaskAttempt+1 {
+		t.Fatalf("targeted notification attempt = %+v, want attempt %d", current, workflowTaskAttempt+1)
+	}
+	select {
+	case <-providerStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("rehydrated task did not start its blocked LLM request")
+	}
+	close(releaseCancel)
+	select {
+	case <-cancelDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("workflow cancellation did not finish")
+	}
+	if err := <-cancelResult; err != nil {
+		t.Fatalf("workflow Cancel: %v", err)
+	}
+	run := a.workflowEngine.Snapshot("cancel-race")
+	if run == nil || run.Status != workflow.RunStatusCancelled {
+		t.Fatalf("workflow run after repeated cancellation = %+v, want cancelled", run)
+	}
+	if node := run.Nodes["inspect"]; node == nil || node.Status != workflow.NodeStatusCancelled {
+		t.Fatalf("workflow node after cancellation = %+v, want cancelled from the current attempt", node)
+	}
+	current = a.taskRecordByTaskID(record.TaskID)
+	if current == nil || current.State != string(SubAgentStateCancelled) ||
+		current.Attempt != workflowTaskAttempt+1 || !current.SettlementDurable ||
+		current.LatestSettlement == nil || current.LatestSettlement.Attempt != workflowTaskAttempt+1 ||
+		current.LatestSettlement.Outcome != string(SubAgentStateCancelled) {
+		t.Fatalf("current workflow task attempt after cancellation = %+v, want durable cancelled attempt %d", current, workflowTaskAttempt+1)
+	}
+	if live := a.subAgentByTaskID(record.TaskID); live != nil {
+		t.Fatalf("workflow cancellation retained live runtime %q", live.instanceID)
+	}
+}
+
+func restoreWorkflowCancelRun(t *testing.T, a *MainAgent, record *DurableTaskRecord) {
+	t.Helper()
+	capture, err := a.workflowAdapter.ResolveAgentSnapshot(record.AgentDefName, "")
+	if err != nil {
+		t.Fatalf("ResolveAgentSnapshot: %v", err)
+	}
+	if err := a.workflowEngine.RestoreRuns(map[string]*workflow.RunRecord{"cancel-race": {
+		RunID: "cancel-race", Status: workflow.RunStatusRunning,
+		Definition: &workflow.Definition{Nodes: []workflow.Node{{ID: "inspect", Agent: record.AgentDefName}}},
+		Agents:     map[string]workflow.AgentCapture{record.AgentDefName: capture},
+		Nodes: map[string]*workflow.NodeRun{"inspect": {
+			ID: "inspect", Agent: record.AgentDefName, TaskID: record.TaskID,
+			SemanticKey: record.SemanticTaskKey, Status: workflow.NodeStatusRunning,
+		}},
+	}}, nil); err != nil {
+		t.Fatalf("RestoreRuns: %v", err)
+	}
+}
+
+type workflowCancelBlockingProvider struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (p *workflowCancelBlockingProvider) CompleteStream(
+	ctx context.Context,
+	_ string,
+	_ string,
+	_ string,
+	_ []message.Message,
+	_ []message.ToolDefinition,
+	_ int,
+	_ llm.RequestTuning,
+	_ llm.StreamCallback,
+) (*message.Response, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (p *workflowCancelBlockingProvider) Complete(
+	ctx context.Context,
+	apiKey string,
+	model string,
+	systemPrompt string,
+	messages []message.Message,
+	tools []message.ToolDefinition,
+	maxTokens int,
+	tuning llm.RequestTuning,
+) (*message.Response, error) {
+	return p.CompleteStream(ctx, apiKey, model, systemPrompt, messages, tools, maxTokens, tuning, nil)
 }
 
 func TestWorkflowDispatchesAfterSessionThaw(t *testing.T) {
