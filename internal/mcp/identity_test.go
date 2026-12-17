@@ -2,12 +2,15 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/permission"
+	"github.com/keakon/chord/internal/worktree"
 )
 
 func TestCanonicalEndpoint(t *testing.T) {
@@ -114,5 +117,62 @@ func TestTargetIdentitySlotsAndCopies(t *testing.T) {
 	opts.Main["one"].Headers["X-Test"] = "changed"
 	if byName["one"].Config.Headers["X-Test"] != "value" {
 		t.Fatal("target retained mutable configuration")
+	}
+}
+
+func TestResolveTargetsWithoutEntriesDoesNotRequireGit(t *testing.T) {
+	denyAll := permission.Ruleset{{Permission: "*", Pattern: "*", Action: permission.ActionDeny}}
+	for name, opts := range map[string]ResolveTargetOptions{
+		"selected agent has no MCP entries": {
+			Agent:  "worker",
+			Agents: map[string]*config.AgentConfig{"worker": {}},
+		},
+		"unselected agent MCP entries": {
+			Agents: map[string]*config.AgentConfig{"worker": {MCP: config.MCPConfig{"sample": {URL: "https://example.invalid/mcp"}}}},
+		},
+		"main MCP entry denied": {
+			Main:    config.MCPConfig{"sample": {URL: "https://example.invalid/mcp"}},
+			Ruleset: denyAll,
+		},
+		"selected agent MCP entry denied": {
+			Agent:   "worker",
+			Agents:  map[string]*config.AgentConfig{"worker": {MCP: config.MCPConfig{"sample": {URL: "https://example.invalid/mcp"}}}},
+			Ruleset: denyAll,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir())
+			opts.ContentRoot = t.TempDir()
+
+			targets, err := ResolveTargets(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("ResolveTargets() error = %v", err)
+			}
+			if len(targets) != 0 {
+				t.Fatalf("ResolveTargets() returned %d targets, want none", len(targets))
+			}
+		})
+	}
+}
+
+func TestResolveTargetsWithConfiguredEntriesRequiresGit(t *testing.T) {
+	for name, opts := range map[string]ResolveTargetOptions{
+		"main": {
+			Main: config.MCPConfig{"sample": {URL: "https://example.invalid/mcp"}},
+		},
+		"selected agent": {
+			Agent:  "worker",
+			Agents: map[string]*config.AgentConfig{"worker": {MCP: config.MCPConfig{"sample": {URL: "https://example.invalid/mcp"}}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir())
+			opts.ContentRoot = t.TempDir()
+
+			_, err := ResolveTargets(context.Background(), opts)
+			if !errors.Is(err, worktree.ErrGitUnavailable) {
+				t.Fatalf("ResolveTargets() error = %v, want ErrGitUnavailable", err)
+			}
+		})
 	}
 }

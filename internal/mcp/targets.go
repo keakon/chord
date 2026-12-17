@@ -63,10 +63,6 @@ func ResolveTargets(ctx context.Context, opts ResolveTargetOptions) ([]Target, e
 	if opts.Agent != "" && opts.Agents[opts.Agent] == nil {
 		return nil, fmt.Errorf("unknown MCP agent %q", opts.Agent)
 	}
-	workspace, err := ResolveWorkspaceID(ctx, opts.ContentRoot)
-	if err != nil {
-		return nil, err
-	}
 	type ownedConfig struct {
 		owner, name string
 		cfg         config.MCPServerConfig
@@ -80,14 +76,21 @@ func ResolveTargets(ctx context.Context, opts ResolveTargetOptions) ([]Target, e
 			entries = append(entries, ownedConfig{"agent:" + opts.Agent, name, cfg})
 		}
 	}
+	if len(entries) == 0 {
+		return []Target{}, nil
+	}
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].owner != entries[j].owner {
 			return entries[i].owner < entries[j].owner
 		}
 		return entries[i].name < entries[j].name
 	})
-	generation := targetGeneration.Add(1)
-	targets := make([]Target, 0, len(entries))
+	type pendingTarget struct {
+		entry    ownedConfig
+		config   ServerConfig
+		endpoint string
+	}
+	pending := make([]pendingTarget, 0, len(entries))
 	for _, entry := range entries {
 		prefix := strings.TrimSuffix(RegisteredMCPToolName(entry.name, ""), "tool")
 		var nested []string
@@ -105,16 +108,34 @@ func ResolveTargets(ctx context.Context, opts ResolveTargetOptions) ([]Target, e
 			return nil, err
 		}
 		converted := ServerConfigsFromConfig(config.MCPConfig{entry.name: cfg})[0]
-		t := Target{Ref: ServerRef{workspace, entry.owner, entry.name}, Config: converted, ConfigGeneration: generation}
+		endpoint := ""
 		if cfg.URL != "" {
-			endpoint, err := CanonicalEndpoint(cfg.URL)
+			endpoint, err = CanonicalEndpoint(cfg.URL)
 			if err != nil {
 				return nil, fmt.Errorf("MCP server %q: %w", entry.name, err)
 			}
-			t.Config.URL = endpoint
-			t.TargetID = identityHash(struct{ Workspace, Owner, Endpoint string }{workspace, entry.owner, endpoint})
-			p := profileForTarget(t)
-			t.ProfileID = identityHash(p)
+			converted.URL = endpoint
+		}
+		pending = append(pending, pendingTarget{entry, converted, endpoint})
+	}
+	if len(pending) == 0 {
+		return []Target{}, nil
+	}
+	workspace, err := ResolveWorkspaceID(ctx, opts.ContentRoot)
+	if err != nil {
+		return nil, err
+	}
+	generation := targetGeneration.Add(1)
+	targets := make([]Target, 0, len(pending))
+	for _, candidate := range pending {
+		t := Target{
+			Ref:              ServerRef{workspace, candidate.entry.owner, candidate.entry.name},
+			Config:           candidate.config,
+			ConfigGeneration: generation,
+		}
+		if candidate.endpoint != "" {
+			t.TargetID = identityHash(struct{ Workspace, Owner, Endpoint string }{workspace, candidate.entry.owner, candidate.endpoint})
+			t.ProfileID = identityHash(profileForTarget(t))
 		}
 		targets = append(targets, t)
 	}
