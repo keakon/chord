@@ -157,10 +157,15 @@ compact_*: `+tc.rule)
 
 func TestContextPressureReminderSelfContained(t *testing.T) {
 	// Each retained notice states its action without referring to another notice.
-	if strings.Contains(buildContextPressureReminderText(), "earlier notice") {
-		t.Fatalf("reminder must not reference the transient earlier notice: %q", buildContextPressureReminderText())
-	}
-	for _, want := range []string{"compact_context", "If the recovery state is small or file writing is unavailable, preserve it in structured arguments.", "final response", "user input"} {
+	for _, want := range []string{
+		"compact_context",
+		"prepare the checkpoint as soon as possible",
+		"Request a provisional checkpoint with compact_context alone",
+		"register the saved file in state_files",
+		"If the recovery state is small or file writing is unavailable, preserve it in structured arguments.",
+		"final response",
+		"user input",
+	} {
 		if !strings.Contains(buildContextPressureReminderText(), want) {
 			t.Fatalf("reminder must restate the action (mention %q), got %q", want, buildContextPressureReminderText())
 		}

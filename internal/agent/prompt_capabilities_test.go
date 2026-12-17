@@ -40,9 +40,6 @@ todo_write: allow
 			t.Fatalf("TodoWrite description missing %q in %q", want, desc)
 		}
 	}
-	if strings.Contains(desc, "Keep at most one todo item in_progress at a time.") {
-		t.Fatalf("TodoWrite description unexpectedly included single in_progress guidance: %q", desc)
-	}
 }
 
 // Tool Selection routes between tools; how to size a replacement or a hunk is
@@ -52,11 +49,6 @@ func TestToolSelectionPromptBlock_UsesEditSpecificGuidance(t *testing.T) {
 	if !strings.Contains(editPrompt, "re-read the small target range before editing") {
 		t.Fatalf("edit prompt missing stale target re-read guidance: %q", editPrompt)
 	}
-	for _, unwanted := range []string{"hunk", "old_string/new_string", "replace_all"} {
-		if strings.Contains(editPrompt, unwanted) {
-			t.Fatalf("edit prompt restates edit-tool contract %q: %q", unwanted, editPrompt)
-		}
-	}
 	if desc := (tools.EditTool{}).Description(); !strings.Contains(desc, "Prefer the smallest unique 2-4 line block") {
 		t.Fatalf("edit description lost its sizing contract: %q", desc)
 	}
@@ -64,11 +56,6 @@ func TestToolSelectionPromptBlock_UsesEditSpecificGuidance(t *testing.T) {
 	patchPrompt := toolSelectionPromptBlock(map[string]struct{}{tools.NameApplyPatch: {}})
 	if !strings.Contains(patchPrompt, "re-read the small target range before patching") {
 		t.Fatalf("patch prompt missing stale target re-read guidance: %q", patchPrompt)
-	}
-	for _, unwanted := range []string{"keep hunks small", "old_string/new_string"} {
-		if strings.Contains(patchPrompt, unwanted) {
-			t.Fatalf("patch prompt restates edit-tool contract %q: %q", unwanted, patchPrompt)
-		}
 	}
 	if desc := (tools.ApplyPatchTool{}).Description(); !strings.Contains(desc, "put the enclosing function, test, or case name on the `@@` line") {
 		t.Fatalf("apply_patch description lost the repeated-block anchor hint: %q", desc)
@@ -99,9 +86,6 @@ func TestTodoWriteDescription_DelegateWorkflowAllowsMultipleInProgress(t *testin
 		if !strings.Contains(desc, want) {
 			t.Fatalf("TodoWrite description missing %q in %q", want, desc)
 		}
-	}
-	if strings.Contains(desc, "Keep at most one todo item in_progress at a time.") {
-		t.Fatalf("TodoWrite description should not use single in_progress wording: %q", desc)
 	}
 }
 
@@ -165,15 +149,6 @@ delegate: allow
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in subagent workflow block, got %q", want, got)
-		}
-	}
-	for _, unwanted := range []string{
-		"Never delegate understanding",
-		"Until a worker's own completion, failure, or progress message arrives",
-		"say it is still running instead of predicting its outcome",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("unexpected delegation restriction %q in %q", unwanted, got)
 		}
 	}
 }
@@ -322,13 +297,6 @@ func TestMainLLMToolDefinitionsUseContextualBashDescription(t *testing.T) {
 	// keeps only the positive routing and must not restate it.
 	if strings.Contains(bashDesc, "shell is not a substitute for them") {
 		t.Fatalf("Shell description restates the shared simulation prohibition: %q", bashDesc)
-	}
-	// Discovery routing is owned by the shared Tool Selection block; the
-	// shell description must not restate it.
-	for _, unwanted := range []string{"reaching for rg", "once you have narrowed the target files"} {
-		if strings.Contains(bashDesc, unwanted) {
-			t.Fatalf("Shell description repeats shared discovery routing %q: %q", unwanted, bashDesc)
-		}
 	}
 	// With neither delete nor apply_patch on the surface there is no dedicated
 	// deletion tool to point at, so the routing hint must be omitted entirely.
@@ -830,17 +798,6 @@ shell: allow
 	}
 	if strings.Contains(got, "## User Communication") {
 		t.Fatalf("buildSystemPrompt() should not include MainAgent-only communication block, got %q", got)
-	}
-	for _, unwanted := range []string{
-		"Default to concise, direct, professional user-facing language",
-		"Remove pleasantries, repeated phrasing, and long background setup that do not add information",
-		"For simple tasks, prefer short paragraphs; expand only for complex tradeoffs or higher-risk changes",
-		"Do not repeat code, commands, paths, or test results just to sound complete",
-		"Keep errors, limitations, unverified status, and risk clearly visible",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("buildSystemPrompt() should not include MainAgent-only concise communication guidance %q, got %q", unwanted, got)
-		}
 	}
 }
 

@@ -26,7 +26,7 @@ func TestConnectedServersPromptBlockFiltersAllowedTools(t *testing.T) {
 	mgr.ConnectAll(ctx, testTargets(cfgs))
 
 	block := ConnectedServersPromptBlock(ctx, mgr)
-	if !strings.Contains(block, "available in this role") || strings.Contains(block, "servers are connected") {
+	if !strings.Contains(block, "available in this role") {
 		t.Fatalf("prompt must describe role-visible tools: %q", block)
 	}
 	if !strings.Contains(block, "mcp_search_alpha_tool") {

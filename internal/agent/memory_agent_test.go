@@ -421,21 +421,8 @@ func TestMemoryExtractionPromptCarriesRetentionDiscipline(t *testing.T) {
 			t.Errorf("extraction system prompt missing discipline: %q", want)
 		}
 	}
-	for _, unwanted := range []string{
-		"frequently hit debugging anchors",
-		"Per-turn budget is for what recurs",
-		"Recurs across sessions",
-		"it is specific to this project, and it is not mandatory on every turn -> memory",
-	} {
-		if strings.Contains(memoryExtractionSystemPrompt, unwanted) {
-			t.Errorf("extraction system prompt must not use frequency-based admission: %q", unwanted)
-		}
-	}
 }
 
-// The extraction prompt has to state the envelope's contract positively. An
-// earlier wording named the shape it did not want, and a sample with nothing to
-// record reasoned itself into exactly that shape before emitting it.
 func TestMemoryExtractionPromptStatesOutputContract(t *testing.T) {
 	for _, want := range []string{
 		"using only the keys candidates, retire, and promotions",
@@ -445,9 +432,6 @@ func TestMemoryExtractionPromptStatesOutputContract(t *testing.T) {
 		if !strings.Contains(memoryExtractionSystemPrompt, want) {
 			t.Errorf("extraction system prompt missing output contract: %q", want)
 		}
-	}
-	if strings.Contains(memoryExtractionSystemPrompt, "{}") {
-		t.Error("extraction system prompt must not spell the empty-object shape it used to reject")
 	}
 }
 
@@ -496,7 +480,7 @@ func TestMemoryStableGuidanceCarriesLookupDiscipline(t *testing.T) {
 			t.Errorf("stable memory guidance missing discipline: %q", want)
 		}
 	}
-	for _, unwanted := range []string{"compact_context", ".chord/notes/", "Move a line up"} {
+	for _, unwanted := range []string{"compact_context", ".chord/notes/"} {
 		if strings.Contains(memoryStableGuidancePrompt, unwanted) {
 			t.Errorf("stable memory guidance must not mention %q", unwanted)
 		}

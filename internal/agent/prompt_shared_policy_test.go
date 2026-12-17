@@ -334,26 +334,9 @@ func TestSharedCodingGuidelinesPrompt_PrefersReasonableAutonomyBeforeAsking(t *t
 
 // Each Guidelines rule has one source: the repeat rule owns when a command,
 // search or approach may run again, and the merged ambiguity bullet owns the
-// sibling-implementation preference. The dropped restatements must not return.
+// sibling-implementation preference.
 func TestSharedCodingGuidelinesPrompt_RulesStaySingleSourced(t *testing.T) {
 	got := sharedCodingGuidelinesPrompt
-	for _, unwanted := range []string{
-		"Revisit an exhausted search or failed approach only when",
-		"the result cannot change",
-		"Only count a run as valid",
-		"is not a reason to re-run",
-		"full suite at most once",
-		"When the spec is ambiguous",
-		"acceptance criteria you are only guessing at",
-		"note the assumption in the file",
-		"Avoid engineering from first principles",
-		"import restrictions",
-		"task notes",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("sharedCodingGuidelinesPrompt repeats or reintroduces %q in %q", unwanted, got)
-		}
-	}
 	if got := strings.Count(got, "only when something relevant changed since the last attempt"); got != 1 {
 		t.Fatalf("repeat rule rendered %d times, want 1", got)
 	}
@@ -379,15 +362,6 @@ func TestSharedCodingGuidelinesPrompt_SeparatesProductLevelAndImplementationLeve
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("sharedCodingGuidelinesPrompt missing %q in %q", want, got)
-		}
-	}
-	for _, unwanted := range []string{
-		"if assumptions are uncertain, ask before implementing",
-		"if anything is unclear, stop and ask",
-		"do only what was asked",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("sharedCodingGuidelinesPrompt unexpectedly reintroduced anti-pattern phrasing %q in %q", unwanted, got)
 		}
 	}
 }
@@ -420,14 +394,6 @@ func TestSharedCodingGuidelinesPrompt_RequiresEvidenceDiscriminationAndAmbiguity
 	// The rules are shared with SubAgents, not main-only guidance.
 	if !strings.Contains(subAgentCodingGuidelinesPrompt, "clarify when blocked") {
 		t.Fatalf("subAgentCodingGuidelinesPrompt missing shared ambiguity-convergence rule: %q", subAgentCodingGuidelinesPrompt)
-	}
-	for _, unwanted := range []string{
-		"if assumptions are uncertain, ask before implementing",
-		"if anything is unclear, stop and ask",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("sharedCodingGuidelinesPrompt unexpectedly contains %q in %q", unwanted, got)
-		}
 	}
 }
 

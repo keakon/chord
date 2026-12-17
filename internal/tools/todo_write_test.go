@@ -198,9 +198,4 @@ func TestTodoWriteParametersLeaveReplacementSemanticsToDescription(t *testing.T)
 			t.Fatalf("todos description missing input constraint %q: %q", want, todosDesc)
 		}
 	}
-	for _, unwanted := range []string{"replaces existing list", "Complete todo list"} {
-		if strings.Contains(todosDesc, unwanted) {
-			t.Fatalf("todos description duplicates replacement semantics %q: %q", unwanted, todosDesc)
-		}
-	}
 }

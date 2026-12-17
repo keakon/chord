@@ -27,12 +27,6 @@ func TestMainAgentRolePromptBlock_UsesPlannerPromptOnlyForPlannerRole(t *testing
 			t.Fatalf("planner prompt missing %q in %q", want, got)
 		}
 	}
-	for _, unwanted := range []string{"Use Read, Grep, Glob to explore the codebase", "Write the plan document using the Write tool", "Call Handoff with the plan file path.", "## Guidelines", "just do the task directly"} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("planner prompt should avoid static tool references %q in %q", unwanted, got)
-		}
-	}
-
 	a.activeConfig = &config.AgentConfig{Name: "reviewer"}
 	if got := a.mainAgentRolePromptBlock(); got != "" {
 		t.Fatalf("non-planner role should not add extra role body, got %q", got)
@@ -64,8 +58,14 @@ handoff: allow
 `)}
 	a.rebuildRuleset()
 	got = a.mainAgentRolePromptBlock()
+	if !strings.Contains(got, "Write the plan document with the visible file tools available in this role.") {
+		t.Fatalf("planner prompt with Write should allow creating the plan document, got %q", got)
+	}
 	if strings.Contains(got, "If this role cannot write the plan file") {
 		t.Fatalf("planner prompt with Write should not emit write-limitation fallback, got %q", got)
+	}
+	if strings.Contains(got, "This role cannot create a new plan document") {
+		t.Fatalf("planner prompt with Write should allow plan creation, got %q", got)
 	}
 	if strings.Contains(got, "Handoff is unavailable in this role.") {
 		t.Fatalf("planner prompt with Handoff should not claim it is unavailable, got %q", got)
@@ -99,10 +99,9 @@ apply_patch: allow
 	if !strings.Contains(got, "Write the plan document with the visible file tools available in this role.") {
 		t.Fatalf("planner prompt with apply_patch should allow creating the plan document, got %q", got)
 	}
-	for _, unwanted := range []string{"If this role cannot write the plan file", "cannot create a new plan document"} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("planner prompt with apply_patch must not claim the plan is unwritable, got %q", got)
-		}
+	if strings.Contains(got, "This role cannot create a new plan document") ||
+		strings.Contains(got, "If this role cannot write the plan file") {
+		t.Fatalf("planner prompt with apply_patch must not claim plan creation is unavailable, got %q", got)
 	}
 
 	// edit can revise an existing plan but cannot create a new one.
@@ -127,13 +126,9 @@ question: allow
 			t.Fatalf("planner prompt with edit should include %q, got %q", want, got)
 		}
 	}
-	for _, unwanted := range []string{
-		"If this role cannot write the plan file",
-		"Write the plan document with the visible file tools available in this role.",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("planner prompt with edit must not treat edit as creation or claim the plan cannot be revised, got %q", got)
-		}
+	if strings.Contains(got, "Write the plan document with the visible file tools available in this role.") ||
+		strings.Contains(got, "If this role cannot write the plan file") {
+		t.Fatalf("planner prompt with edit should distinguish revision from creation, got %q", got)
 	}
 }
 
@@ -154,10 +149,7 @@ func TestMainAgentRolePromptBlock_PlanningPresetDecidesInsteadOfRoleName(t *test
 		t.Fatalf("planner role with prompt_preset none should emit no block, got %q", got)
 	}
 
-	// The name alone selects nothing: a role named planner with no preset gets
-	// no block. The built-in planner ships with the preset declared; the
-	// name-based fallback it once relied on is gone (and pinned gone here, so
-	// it cannot silently come back as an implicit capability for other names).
+	// The name alone does not select a block; a preset must be configured.
 	a.activeConfig = &config.AgentConfig{Name: "planner"}
 	if got := a.mainAgentRolePromptBlock(); got != "" {
 		t.Fatalf("planner role without an explicit preset must not get the planning block by name, got %q", got)

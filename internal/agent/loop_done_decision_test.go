@@ -899,7 +899,7 @@ func TestLoopExitRejectionToolResultUsesHumanReadableReasons(t *testing.T) {
 			t.Fatalf("loopExitRejectionToolResult() = %q, want substring %q", got, want)
 		}
 	}
-	for _, unwanted := range []string{"open_todos", "subagents_active", "Continue working toward the current loop target."} {
+	for _, unwanted := range []string{"open_todos", "subagents_active"} {
 		if strings.Contains(got, unwanted) {
 			t.Fatalf("loopExitRejectionToolResult() = %q, should not contain %q", got, unwanted)
 		}

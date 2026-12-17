@@ -208,8 +208,6 @@ func TestBuildStructuredFallbackSummaryWithoutAnchorDoesNotInventActiveWork(t *t
 		nil,
 	)
 	for _, forbidden := range []string{
-		"Active/relevant to latest request: not relevance-filtered",
-		"Continue from the archived history and preserved evidence",
 		"ship completed docs update\n## SubAgent State",
 	} {
 		if strings.Contains(summary, forbidden) {

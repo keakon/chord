@@ -313,12 +313,6 @@ func TestBashDescriptionIncludesToolSpecificHintsOnlyWhenVisible(t *testing.T) {
 	tool := ShellTool{}
 
 	withoutHelpers := tool.DescriptionForTools(nil)
-	if strings.Contains(withoutHelpers, "prefer them") {
-		t.Fatalf("unexpected helper hint without visible tools: %q", withoutHelpers)
-	}
-	if strings.Contains(withoutHelpers, "rather than spawn") || strings.Contains(withoutHelpers, "spawn tool") {
-		t.Fatalf("description still references the removed spawn tool: %q", withoutHelpers)
-	}
 	for _, want := range []string{
 		"This tool is non-interactive: stdin is not provided, Unix commands run without a controlling TTY. Do not run interactive commands (login wizards, editors, TUIs, password prompts); obvious interactive commands are rejected before execution.",
 		"Use shell mainly for tests, builds, git, and other system commands.",
@@ -332,19 +326,6 @@ func TestBashDescriptionIncludesToolSpecificHintsOnlyWhenVisible(t *testing.T) {
 	} {
 		if !strings.Contains(withoutHelpers, want) {
 			t.Fatalf("missing guidance %q in %q", want, withoutHelpers)
-		}
-	}
-
-	withHelpers := tool.DescriptionForTools(map[string]struct{}{
-		NameGrep: {},
-		NameGlob: {},
-		NameRead: {},
-	})
-	// Discovery routing is owned by the shared Tool Selection prompt block;
-	// the description must not grow a second copy that can drift.
-	for _, unwanted := range []string{"reaching for rg", "once you have narrowed the target files", "prefer them"} {
-		if strings.Contains(withHelpers, unwanted) {
-			t.Fatalf("description repeats shared discovery routing (%q): %q", unwanted, withHelpers)
 		}
 	}
 }

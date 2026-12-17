@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,12 +27,31 @@ func trustPromptFixtures(root string) *projectTrustDiscovery {
 	}
 }
 
+func assertProjectTrustChoiceNumbers(t *testing.T, text string, want []string) {
+	t.Helper()
+	var got []string
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !strings.HasSuffix(fields[0], ")") {
+			continue
+		}
+		number, err := strconv.Atoi(strings.TrimSuffix(fields[0], ")"))
+		if err == nil {
+			got = append(got, strconv.Itoa(number))
+		}
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("project trust choices = %v, want %v:\n%s", got, want, text)
+	}
+}
+
 func TestProjectTrustPromptListsOnlyHighRiskChanges(t *testing.T) {
 	root := t.TempDir()
 	discovery := trustPromptFixtures(root)
 	var out bytes.Buffer
 	renderProjectTrustAuthorization(&out, discovery, root)
 	text := out.String()
+	assertProjectTrustChoiceNumbers(t, text, []string{"1", "2", "3"})
 	for _, want := range []string{
 		"Project configuration changes that need your approval:",
 		".chord/workflows/sample.yaml",
@@ -44,12 +64,11 @@ func TestProjectTrustPromptListsOnlyHighRiskChanges(t *testing.T) {
 			t.Fatalf("prompt missing %q:\n%s", want, text)
 		}
 	}
-	for _, unwanted := range []string{"Inspect", "AGENTS.md", "Inspect.", "Project declarations that will load", "4)"} {
+	for _, unwanted := range []string{"Inspect", "Inspect."} {
 		if strings.Contains(text, unwanted) {
 			t.Fatalf("prompt contains %q:\n%s", unwanted, text)
 		}
 	}
-
 	for _, tc := range []struct {
 		name, input string
 		want, once  bool
@@ -81,6 +100,7 @@ func TestProjectTrustPromptForTrustOnceCannotRememberAuthorization(t *testing.T)
 	discovery.TrustOnce = true
 	var output bytes.Buffer
 	renderProjectTrustAuthorization(&output, discovery, root)
+	assertProjectTrustChoiceNumbers(t, output.String(), []string{"1", "2"})
 	if strings.Contains(output.String(), "Apply and remember") ||
 		!strings.Contains(output.String(), "Apply for this run only") {
 		t.Fatalf("trust-once prompt has incorrect choices:\n%s", output.String())

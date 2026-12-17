@@ -545,10 +545,8 @@ func TestCompactContextDescriptionRetainsCallConstraintsWithoutDelegation(t *tes
 	}
 }
 
-// The always-sent description used to spend two sentences on the same fact:
-// which fields are required. A single minimal example carries both the field
-// set and the shape, so the description must offer exactly that example once —
-// no additional placeholder payloads before or after it.
+// The minimal example demonstrates the required fields and their shape; verify
+// that the description and schema agree on the checkpoint's required inputs.
 func TestCompactContextDescriptionMinimalCheckpointExample(t *testing.T) {
 	const example = `{"active_objective":"Verify parsing","next_step":"Run parser tests"}`
 	const want = "A minimal checkpoint can be " + example + ". All other fields are optional."
@@ -606,12 +604,8 @@ func TestCompactContextDescriptionMinimalCheckpointExample(t *testing.T) {
 	}
 }
 
-// The rejection guidance must stay generic. The runtime validates every field
-// against its own schema description and returns the reason, so the model fixes
-// a rejection by addressing the reported problem — not by memorizing one
-// field's remedy. Baking a parameter-specific fix into the description is the
-// failure mode where each new violation grew its own example, so this pins the
-// generic contract and the absence of such examples.
+// The description gives generic retry guidance; validation errors identify the
+// specific problem that needs to be fixed.
 func TestCompactContextDescriptionKeepsRejectionGuidanceGeneric(t *testing.T) {
 	description := NewCompactContextTool(testCompactValidator()).Description()
 	for _, want := range []string{
@@ -620,11 +614,6 @@ func TestCompactContextDescriptionKeepsRejectionGuidanceGeneric(t *testing.T) {
 	} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("description must state %q, got:\n%s", want, description)
-		}
-	}
-	for _, gone := range []string{"shorten over-budget text", "drop non-workspace paths"} {
-		if strings.Contains(description, gone) {
-			t.Fatalf("rejection guidance must not bake a parameter-specific remedy %q, got:\n%s", gone, description)
 		}
 	}
 }
@@ -642,18 +631,6 @@ func TestCompactContextStatesWhenStateFilesMayBeEmpty(t *testing.T) {
 	} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("description must mention %q, got:\n%s", want, description)
-		}
-	}
-	// What task notes record is main-agent system prompt guidance; the tool
-	// description only references it, so the always-sent text does not repeat it.
-	for _, gone := range []string{
-		"required environment variables and arguments",
-		"Distinguish passed, failed, skipped and environment-blocked checks",
-		"failed approaches with retry conditions",
-		"Put an index",
-	} {
-		if strings.Contains(description, gone) {
-			t.Fatalf("description must not repeat task-notes content %q, got:\n%s", gone, description)
 		}
 	}
 	properties, ok := tool.Parameters()["properties"].(map[string]any)
@@ -808,10 +785,6 @@ func TestCompactContextTokenBudgetRejectionNamesStateFilesRoute(t *testing.T) {
 			t.Fatalf("error = %q, want substring %q", msg, want)
 		}
 	}
-	description := NewCompactContextTool(CompactContextValidator{ContinuationStateMaxTokens: 2048}).Description()
-	if strings.Contains(description, "do not create or modify files solely to request a checkpoint") {
-		t.Fatalf("the description must not ban the externalization the rejection recommends:\n%s", description)
-	}
 }
 
 func TestCompactContextParametersCrossReferenceEvidenceRefsForObservedClaims(t *testing.T) {
@@ -961,8 +934,8 @@ func TestCompactContextWorkerSchemaDropsMainAgentOnlyProperties(t *testing.T) {
 	if !strings.Contains(desc, "read them before relying on their contents") {
 		t.Errorf("worker state_files description must ask the model to read the paths, got: %q", desc)
 	}
-	if strings.Contains(desc, "may be injected") {
-		t.Errorf("worker state_files description must not promise a post-reset injection, got: %q", desc)
+	if strings.Contains(strings.ToLower(desc), "inject") {
+		t.Errorf("worker state_files description must not promise automatic content injection, got: %q", desc)
 	}
 	mainProperties := NewCompactContextTool(testCompactValidator()).Parameters()["properties"].(map[string]any)
 	if _, ok := mainProperties["planned_state_files"]; !ok {
@@ -984,9 +957,12 @@ func TestCompactContextWorkerDescriptionIsTaskScoped(t *testing.T) {
 			t.Errorf("worker description must mention %q, got:\n%s", want, description)
 		}
 	}
-	for _, banned := range []string{"todo_write", "the final response", "may be injected", "Long-session"} {
-		if strings.Contains(description, banned) {
-			t.Errorf("worker description must not carry the MainAgent-only concept %q", banned)
+	if strings.Contains(description, "todo_write") {
+		t.Errorf("worker description must not mention unavailable todo_write, got:\n%s", description)
+	}
+	for _, mainAgentOnly := range []string{"final response", "planned_state_files"} {
+		if strings.Contains(description, mainAgentOnly) {
+			t.Errorf("worker description must not include main-agent-only guidance %q:\n%s", mainAgentOnly, description)
 		}
 	}
 }

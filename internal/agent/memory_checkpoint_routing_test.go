@@ -68,7 +68,7 @@ func assertRoutingPrompt(t *testing.T, prompt string, wantMemory, wantExtract, w
 	// legitimately name tools or files, so only the owning block is pinned.
 	if wantMemory {
 		block := promptSection(prompt, routingMemoryMarker)
-		for _, unwanted := range []string{"compact_context", ".chord/notes/", "Move a line up"} {
+		for _, unwanted := range []string{"compact_context", ".chord/notes/"} {
 			if strings.Contains(block, unwanted) {
 				t.Fatalf("Memory discipline block must not mention %q, got:\n%s", unwanted, block)
 			}

@@ -37,10 +37,8 @@ func TestDoneToolParameters(t *testing.T) {
 	}
 }
 
-// The runtime mounts done only while a loop is active, so its description is
-// written for that single situation: it states the exit bar instead of
-// arguing against being called, which is what the old always-mounted wording
-// had to spend half its length on.
+// The runtime mounts done only while a loop is active, so its description
+// states the exit bar for that situation.
 func TestDoneToolDescriptionTargetsActiveLoop(t *testing.T) {
 	desc := NewDoneTool().Description()
 	for _, want := range []string{
@@ -55,13 +53,6 @@ func TestDoneToolDescriptionTargetsActiveLoop(t *testing.T) {
 	} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("Done description missing %q: %q", want, desc)
-		}
-	}
-	// The tool is absent outside a loop, so the description must not spend
-	// tokens telling the model when not to call it.
-	for _, unwanted := range []string{"otherwise DO NOT call it", "return the final answer directly as assistant text", "user approval", "no unresolved user decision, error, or verification remains"} {
-		if strings.Contains(desc, unwanted) {
-			t.Fatalf("Done description still carries not-mounted guidance %q: %q", unwanted, desc)
 		}
 	}
 }

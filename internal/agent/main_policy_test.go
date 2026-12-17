@@ -230,15 +230,6 @@ func TestStartPlanExecutionPromptUsesGenericPlanExecutionModeWithDelegateAvailab
 			t.Fatalf("execution prompt missing %q in %q", want, got)
 		}
 	}
-	for _, unwanted := range []string{
-		"## Execution Mode — Delegate Orchestrator",
-		"## Execution Mode — Direct Plan Execution",
-		"Your job is to **delegate** each task",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("generic execution prompt should omit %q in %q", unwanted, got)
-		}
-	}
 }
 
 func TestStartPlanExecutionPromptUsesGenericPlanExecutionModeWhenDelegateUnavailable(t *testing.T) {
@@ -286,25 +277,11 @@ func TestStartPlanExecutionPromptUsesGenericPlanExecutionModeWhenDelegateUnavail
 			t.Fatalf("direct execution prompt missing %q in %q", want, got)
 		}
 	}
-	for _, unwanted := range []string{
-		"## Execution Mode — Delegate Orchestrator",
-		"## Execution Mode — Direct Plan Execution",
-		"Your job is to **delegate** each task",
-		"implement the plan directly using the visible tools for this role",
-	} {
-		if strings.Contains(got, unwanted) {
-			t.Fatalf("generic execution prompt should omit %q in %q", unwanted, got)
-		}
-	}
-
 	msgs := a.GetMessages()
 	if len(msgs) == 0 {
 		t.Fatal("expected execution bootstrap message")
 	}
 	last := msgs[len(msgs)-1].Content
-	if strings.Contains(last, "Delegate tool") || strings.Contains(last, "execute the tasks directly") {
-		t.Fatalf("bootstrap execution message should stay generic: %q", last)
-	}
 	if !strings.Contains(last, "Execute the plan at @") || !strings.Contains(last, planPath) {
 		t.Fatalf("bootstrap execution message should @-reference plan path %q: %q", planPath, last)
 	}

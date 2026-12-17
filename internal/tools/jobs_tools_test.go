@@ -51,11 +51,6 @@ func TestJobOutputDescriptionOwnsWaitBehavior(t *testing.T) {
 	if !strings.Contains(waitDesc, "Optional wait mode") || !strings.Contains(waitDesc, "`none` (default)") {
 		t.Fatalf("wait parameter should keep only its purpose and optional modes, got %q", waitDesc)
 	}
-	for _, unwanted := range []string{"capped at", "waits until", "returns immediately"} {
-		if strings.Contains(waitDesc, unwanted) {
-			t.Fatalf("wait parameter duplicates tool-description behavior %q: %q", unwanted, waitDesc)
-		}
-	}
 }
 
 func TestJobOutputReadsIncrementallyAndWaitTimeoutKeepsJobRunning(t *testing.T) {

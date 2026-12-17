@@ -1018,6 +1018,8 @@ const contextStateFileTargetHint = "a task-notes file under .chord/notes/ or a p
 // the checkpoint is requested. The urgency above it differs by stage.
 const contextCheckpointPreparation = "Update the reusable working details in " + contextStateFileTargetHint + " when permitted; register the saved file in state_files and keep structured arguments a concise handoff with the next action and relevant notes section. If the recovery state is small or file writing is unavailable, preserve it in structured arguments. Request a provisional checkpoint with compact_context alone when its preparation requirements are met; do not claim unfinished work is complete."
 
+const contextPressureIndependentWorkProtection = "A checkpoint is not a cancellation request and does not itself cancel, stop, or reassign independent delegated tasks or background jobs; preserve their task IDs, current status, and completed results. Cancel them only when the latest user goal or the task state itself requires it. "
+
 // contextPressureAudience adapts the shared pressure-notice contract to the
 // agent kind: the main agent hands off to the user and can ask questions, a
 // SubAgent checkpoints its delegated task and reports to its owner. The
@@ -1040,28 +1042,28 @@ var contextPressureAudienceMain = contextPressureAudience{
 	scope:           "the latest user request",
 	deliverable:     "the final response",
 	inputWait:       "If user input is required, use the normal question or waiting mechanism. ",
-	handoffReminder: "finish the smallest in-flight unit of work and hand off as soon as possible; keep working on the remaining task first only if it can be completed immediately. ",
-	handoffUrgent:   "stop all in-flight work and hand off immediately; finish the current step first only if it can be completed immediately. ",
+	handoffReminder: "prepare the checkpoint as soon as possible; do not continue the current task or begin unrelated work. ",
+	handoffUrgent:   "prepare the checkpoint immediately; do not continue the current task or begin unrelated work. ",
 }
 
 var contextPressureAudienceWorker = contextPressureAudience{
 	scope:           "the delegated task",
 	deliverable:     "the final report",
 	inputWait:       "If owner input is required, report to the owner and wait; use the question tool only when it is available in your tool list. ",
-	handoffReminder: "finish the smallest in-flight unit of work and request the checkpoint as soon as possible; keep working on the remaining task first only if it can be completed immediately. ",
-	handoffUrgent:   "stop all in-flight work and request the checkpoint immediately; finish the current step first only if it can be completed immediately. ",
+	handoffReminder: "prepare the checkpoint as soon as possible; do not continue the current task or begin unrelated work. ",
+	handoffUrgent:   "prepare the checkpoint immediately; do not continue the current task or begin unrelated work. ",
 }
 
 func contextPressureFinalResponseExceptionFor(audience contextPressureAudience) string {
-	return "Skip the checkpoint only when every part of " + audience.scope + " is done and only " + audience.deliverable + " remains; write a long conclusion to " + contextStateFileTargetHint + " before sending it. " + audience.inputWait
+	return "Skip the checkpoint only when every part of " + audience.scope + " is done and only " + audience.deliverable + " remains. " + audience.inputWait
 }
 
 func contextPressureReminderActionFor(audience contextPressureAudience) string {
-	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffReminder + contextCheckpointPreparation
+	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffReminder + contextPressureIndependentWorkProtection + contextCheckpointPreparation
 }
 
 func compactionThresholdNoticeActionFor(audience contextPressureAudience) string {
-	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffUrgent + contextCheckpointPreparation
+	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffUrgent + contextPressureIndependentWorkProtection + contextCheckpointPreparation
 }
 
 func compactionThresholdNoticeTextFor(audience contextPressureAudience) string {
@@ -1075,8 +1077,7 @@ func compactionThresholdNoticeTextFor(audience contextPressureAudience) string {
 // on that number (compaction is already scheduled), and stating how much space
 // is left would invite it to reason about deferring instead of preparing. It
 // only ever runs while compact_context is visible, so it names the tool
-// directly and asks for the smallest handoff unit instead of treating the
-// reminder as a completed phase. The text is
+// directly and makes checkpoint preparation the next priority. The text is
 // bare content; the turn-overlay injector wraps it in a <system-reminder>
 // block.
 func buildContextPressureReminderText() string {

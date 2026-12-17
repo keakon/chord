@@ -197,9 +197,9 @@ func TestCompactionPromptCarriesSessionAnchors(t *testing.T) {
 	}
 
 	empty := buildCompactionPromptWithKeyFiles(&compactionInput{Transcript: "t"}, "history-1.md", nil, nil, nil, nil)
-	// Empty anchors do not prove this is the first compaction, so the
-	// placeholder states only the fact.
-	if !strings.Contains(empty, "Durable session anchors (carried forward verbatim in the checkpoint):\n- (none)") || strings.Contains(empty, "this is the first compaction") {
+	// Empty anchors only establish that there is no durable anchor to carry forward.
+	if !strings.Contains(empty, "Durable session anchors (carried forward verbatim in the checkpoint):\n- (none)") ||
+		strings.Contains(empty, "this is the first compaction") {
 		t.Fatalf("prompt missing the factual empty-anchor placeholder:\n%s", empty)
 	}
 }

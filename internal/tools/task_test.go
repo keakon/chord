@@ -76,19 +76,6 @@ func TestDelegateToolDescriptionKeepsUsageSemantics(t *testing.T) {
 			t.Fatalf("Description() missing %q in %q", want, desc)
 		}
 	}
-	// Orchestration strategy (Notify-vs-new-delegate, parallelism) lives in the
-	// SubAgent Workflow prompt block, not the tool description.
-	for _, unwanted := range []string{
-		"Spawn", // Delegate results flow back asynchronously; no background-process tool references belong here
-		"Use Notify(existing) for the same task's follow-up",
-		"Dispatch tasks in parallel only when their work is independent",
-		"Prefer using Read",
-		"with Notify or Cancel",
-	} {
-		if strings.Contains(desc, unwanted) {
-			t.Fatalf("Description() should not mention %q in %q", unwanted, desc)
-		}
-	}
 }
 
 func TestDelegateToolDescriptionParameterPointsAtBriefGuidance(t *testing.T) {

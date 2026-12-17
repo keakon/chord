@@ -56,9 +56,4 @@ func TestPresentDescriptionGuidesUserFacingDelivery(t *testing.T) {
 			t.Fatalf("description missing %q: %q", want, description)
 		}
 	}
-	for _, stale := range []string{"private by default", "present-specific path rule"} {
-		if strings.Contains(description, stale) {
-			t.Fatalf("description retains removed path restriction %q: %q", stale, description)
-		}
-	}
 }

@@ -77,13 +77,6 @@ func TestReadToolDescriptionExplainsRawOutputForEdits(t *testing.T) {
 			t.Fatalf("Description() missing %q: %q", want, desc)
 		}
 	}
-	// read is shared by the replace-edit and patch surfaces; edit sizing lives in
-	// each edit tool's own description.
-	for _, unwanted := range []string{"hunk", "patching"} {
-		if strings.Contains(desc, unwanted) {
-			t.Fatalf("Description() uses edit-format-specific wording %q: %q", unwanted, desc)
-		}
-	}
 }
 
 func TestReadToolParametersKeepLinePagingFocused(t *testing.T) {

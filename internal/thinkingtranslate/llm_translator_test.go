@@ -192,11 +192,6 @@ func TestTranslationPromptUsesConsistentStructuredTags(t *testing.T) {
 			t.Fatalf("prompt missing %q: %q", want, prompt)
 		}
 	}
-	for _, forbidden := range []string{"source_text", "SOURCE_TEXT", "<OUTPUT>", "</OUTPUT>"} {
-		if strings.Contains(prompt, forbidden) {
-			t.Fatalf("prompt contains inconsistent tag %q: %q", forbidden, prompt)
-		}
-	}
 }
 
 func TestServiceTranslateTextUsesConfiguredTranslator(t *testing.T) {

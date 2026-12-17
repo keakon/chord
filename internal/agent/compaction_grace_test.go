@@ -46,7 +46,8 @@ func TestCompactionGraceDefersTwoBatchesThenExpires(t *testing.T) {
 		t.Fatalf("grace start batch = %d, want 1", a.compactionGraceStartBatch)
 	}
 	notice := a.pendingCompactionImminent
-	if notice == "" || !strings.Contains(notice, "compact_context") || notice != compactionThresholdNoticeText || strings.Contains(notice, "<") {
+	if notice == "" || !strings.Contains(notice, "compact_context") || notice != compactionThresholdNoticeText ||
+		strings.Contains(notice, "<system-reminder>") || strings.Contains(notice, "</system-reminder>") {
 		t.Fatalf("imminent notice = %q, want bare text naming compact_context and the 2-request window", notice)
 	}
 	// The retention semantics must stay in this notice: the checkpoint wrapper
@@ -100,53 +101,79 @@ func TestCompactionGraceDefersTwoBatchesThenExpires(t *testing.T) {
 }
 
 func TestCheckpointPressureNoticesSharePreparationContract(t *testing.T) {
-	for _, notice := range []string{buildContextPressureReminderText(), compactionThresholdNoticeText} {
-		if strings.Count(notice, contextCheckpointPreparation) != 1 {
-			t.Fatal("pressure notices must share one self-contained preparation contract")
-		}
-		for _, forbidden := range []string{"Otherwise write", "otherwise keep writing", "never interrupt an in-flight", "read or wrote"} {
-			if strings.Contains(notice, forbidden) {
-				t.Fatalf("pressure notice contains conflicting requirement %q", forbidden)
+	for _, audience := range []contextPressureAudience{contextPressureAudienceMain, contextPressureAudienceWorker} {
+		for _, notice := range []string{
+			buildContextPressureReminderTextFor(audience),
+			compactionThresholdNoticeTextFor(audience),
+		} {
+			if strings.Count(notice, contextCheckpointPreparation) != 1 {
+				t.Fatal("pressure notices must share one self-contained preparation contract")
+			}
+			for _, protected := range []string{
+				"not a cancellation request",
+				"does not itself cancel, stop, or reassign independent delegated tasks or background jobs",
+				"preserve their task IDs, current status, and completed results",
+				"Cancel them only when the latest user goal or the task state itself requires it.",
+			} {
+				if !strings.Contains(notice, protected) {
+					t.Fatalf("pressure notice must include protection %q, got %q", protected, notice)
+				}
 			}
 		}
 	}
 }
 
 func TestCheckpointPressureUrgencyEscalates(t *testing.T) {
-	reminder := buildContextPressureReminderText()
-	warning := compactionThresholdNoticeText
-	for _, want := range []string{"smallest in-flight unit of work", "as soon as possible"} {
-		if !strings.Contains(reminder, want) {
-			t.Fatalf("approaching-threshold reminder must mention %q, got %q", want, reminder)
-		}
-	}
-	for _, want := range []string{"stop all in-flight work", "hand off immediately"} {
-		if !strings.Contains(warning, want) {
-			t.Fatalf("reached-threshold notice must mention %q, got %q", want, warning)
-		}
-	}
-	if strings.Contains(reminder, "stop all in-flight work") {
-		t.Fatalf("approaching-threshold reminder must not use the reached-threshold stop: %q", reminder)
-	}
-	if strings.Contains(warning, "smallest in-flight unit of work") {
-		t.Fatalf("reached-threshold notice must not keep wrapping up work: %q", warning)
-	}
-	for _, notice := range []string{reminder, warning} {
-		if !strings.Contains(notice, "can be completed immediately") {
-			t.Fatalf("pressure notice must keep the immediate-completion exception, got %q", notice)
-		}
-		if strings.Count(notice, contextPressureFinalResponseExceptionFor(contextPressureAudienceMain)) != 1 {
-			t.Fatalf("pressure notice must limit the no-checkpoint exit to a fully answered request, got %q", notice)
-		}
-		if strings.Contains(notice, "If only the final response remains") {
-			t.Fatalf("pressure notice must not let a sub-conclusion skip the checkpoint: %q", notice)
-		}
-	}
-	if !strings.Contains(reminder, "remaining task") {
-		t.Fatalf("approaching-threshold exception must refer to the remaining task, got %q", reminder)
-	}
-	if strings.Contains(warning, "safe continuation window") {
-		t.Fatalf("reached-threshold notice must not soften the handoff: %q", warning)
+	for _, test := range []struct {
+		name      string
+		audience  contextPressureAudience
+		finalOnly string
+	}{
+		{
+			name: "main", audience: contextPressureAudienceMain,
+			finalOnly: "Skip the checkpoint only when every part of the latest user request is done and only the final response remains.",
+		},
+		{
+			name: "worker", audience: contextPressureAudienceWorker,
+			finalOnly: "Skip the checkpoint only when every part of the delegated task is done and only the final report remains.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reminder := buildContextPressureReminderTextFor(test.audience)
+			warning := compactionThresholdNoticeTextFor(test.audience)
+			if !strings.Contains(reminder, "prepare the checkpoint as soon as possible; do not continue the current task or begin unrelated work.") {
+				t.Fatalf("approaching-threshold notice must prioritize checkpoint preparation, got %q", reminder)
+			}
+			if !strings.Contains(warning, "prepare the checkpoint immediately; do not continue the current task or begin unrelated work.") {
+				t.Fatalf("reached-threshold notice must prioritize checkpoint preparation, got %q", warning)
+			}
+			for _, notice := range []string{reminder, warning} {
+				_, action, ok := strings.Cut(notice, "\n")
+				if !ok {
+					t.Fatalf("pressure notice must separate its heading from the action contract, got %q", notice)
+				}
+				finalOnlyPrefix := test.finalOnly + " " + test.audience.inputWait + "Otherwise "
+				if !strings.HasPrefix(action, finalOnlyPrefix) {
+					t.Fatalf("pressure notice must enter the Otherwise checkpoint path immediately after its final-only exception, got %q", notice)
+				}
+				for _, protected := range []string{
+					"not a cancellation request",
+					"does not itself cancel, stop, or reassign independent delegated tasks or background jobs",
+					"preserve their task IDs, current status, and completed results",
+					"Cancel them only when the latest user goal or the task state itself requires it.",
+				} {
+					if !strings.Contains(notice, protected) {
+						t.Fatalf("pressure notice must state %q, got %q", protected, notice)
+					}
+				}
+				if !strings.Contains(notice, test.finalOnly) {
+					t.Fatalf("pressure notice must allow skipping only when the task is complete and only its final deliverable remains, got %q", notice)
+				}
+				if !strings.Contains(notice, test.audience.inputWait) {
+					t.Fatalf("pressure notice must preserve input-wait behavior, got %q", notice)
+				}
+			}
+		})
 	}
 }
 
