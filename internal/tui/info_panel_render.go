@@ -389,11 +389,21 @@ func (m *Model) renderInfoPanel(width int, height int) string {
 
 		stats := m.agent.GetSidebarUsageStats()
 		appendBlock("", m.buildInfoPanelBackendBlock(lineW))
-		appendBlock("", m.buildInfoPanelModelBlock(lineW, stats))
+		modelBlock, poolRow := m.buildInfoPanelModelBlockWithPoolRow(lineW, stats)
+		modelBaseY := m.infoPanelRenderCursorY
+		appendBlock("", modelBlock)
+		if poolRow >= 0 {
+			m.recordInfoPanelClickAction(infoPanelClickOpenModelPool, modelBaseY+poolRow)
+		}
 		if snap := m.focusedModelState().RateLimit; snap != nil {
 			appendBlock("", m.renderRateLimitBlock(snap, lineW))
 		}
-		appendBlock("", m.buildInfoPanelUsageBlock(width, lineW, stats, payloadStats))
+		usageBlock, tokenRows := m.buildInfoPanelUsageBlockWithTokenRows(width, lineW, stats, payloadStats)
+		usageBaseY := m.infoPanelRenderCursorY
+		appendBlock("", usageBlock)
+		for _, row := range tokenRows {
+			m.recordInfoPanelClickAction(infoPanelClickOpenUsageStats, usageBaseY+row)
+		}
 		appendBlock("", m.buildInfoPanelTimeBlock(lineW))
 		appendBlock(infoPanelSectionLSP, m.buildInfoPanelLSPBlock(lineW, integrations))
 		appendBlock(infoPanelSectionMCP, m.buildInfoPanelMCPBlock(lineW, integrations))

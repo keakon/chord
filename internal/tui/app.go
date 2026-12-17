@@ -157,12 +157,15 @@ const (
 )
 
 type infoPanelSectionHitBox struct {
-	filePath string
-	section  infoPanelSectionID
-	agentID  string
-	jobID    string
-	startY   int
-	endY     int
+	filePath    string
+	section     infoPanelSectionID
+	agentID     string
+	jobID       string
+	clickAction infoPanelClickAction
+	startX      int
+	endX        int
+	startY      int
+	endY        int
 	// stopZoneStartX/stopZoneEndX bound the row's stop affordance ("x") in
 	// panel-local columns; both are zero for rows without one.
 	stopZoneStartX int

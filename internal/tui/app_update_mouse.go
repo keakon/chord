@@ -577,6 +577,17 @@ func (m *Model) handleInfoPanelMouseClick(mouse tea.Mouse) tea.Cmd {
 		}
 		return nil
 	}
+	if action, ok := m.infoPanelClickActionAtPoint(mouse.X, mouse.Y); ok {
+		switch action {
+		case infoPanelClickOpenModelPool:
+			return m.openModelSelect()
+		case infoPanelClickOpenMCP:
+			m.openMCPSelect()
+		case infoPanelClickOpenUsageStats:
+			m.openUsageStats()
+		}
+		return nil
+	}
 	if section, ok := m.infoPanelSectionAtPoint(mouse.X, mouse.Y); ok {
 		m.toggleInfoPanelSection(section)
 	}

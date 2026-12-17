@@ -99,13 +99,14 @@ func (m *Model) buildInfoPanelBackendBlock(lineW int) string {
 	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(lines))
 }
 
-func (m *Model) buildInfoPanelModelBlock(lineW int, stats analytics.SessionStats) string {
+func (m *Model) buildInfoPanelModelBlockWithPoolRow(lineW int, stats analytics.SessionStats) (string, int) {
+	poolRow := -1
 	modelState := m.focusedModelState()
 	if strings.TrimSpace(modelState.Backend) != "" {
 		// The external CLI picks and calls its own model; the BACKEND section
 		// names the backend instead. Omit MODEL entirely rather than render a
 		// placeholder or leak the main agent's model.
-		return ""
+		return "", poolRow
 	}
 	provider, model, variant := modelref.SplitRunningModelRef(modelState.DisplayRef)
 	modelShown := modelref.FormatModelVariantForDisplay(model, variant, lineW)
@@ -132,6 +133,7 @@ func (m *Model) buildInfoPanelModelBlock(lineW int, stats analytics.SessionStats
 		pool := strings.TrimSpace(modelState.PoolName)
 		pool = m.pendingPoolSwitchForTarget(m.focusedModelPoolTarget()).display(pool, m.isFocusedAgentBusy())
 		if pool != "" {
+			poolRow = len(modelLines)
 			modelLines = append(modelLines, renderInfoPanelKVLine(lineW, "Pool", currentStyles.InfoPanelValue.Render(pool)))
 		}
 	}
@@ -145,7 +147,7 @@ func (m *Model) buildInfoPanelModelBlock(lineW int, stats analytics.SessionStats
 	if speedLine := renderModelSpeedLine(lineW, stats, modelState.DisplayRef); speedLine != "" {
 		modelLines = append(modelLines, speedLine)
 	}
-	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(modelLines))
+	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(modelLines)), poolRow
 }
 
 type keyPoolSeverity uint8
@@ -171,10 +173,11 @@ func keyPoolHealthSeverity(healthy, total int) keyPoolSeverity {
 	}
 }
 
-func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.SessionStats, payloadStats agent.ContextPayloadStats) string {
+func (m *Model) buildInfoPanelUsageBlockWithTokenRows(width, lineW int, stats analytics.SessionStats, payloadStats agent.ContextPayloadStats) (string, []int) {
+	tokenRows := make([]int, 0, 2)
 	if m.focusedModelState().Backend != "" {
 		// Context and token usage belong to a model Chord sent requests to.
-		return ""
+		return "", tokenRows
 	}
 	// current is the usage-only display reading: the latest observed
 	// post-response baseline, a frozen estimate when the latest response missed
@@ -243,7 +246,9 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 		if len(usageLines) > 1 {
 			usageLines = append(usageLines, currentStyles.InfoPanelLineBg.Width(lineW).Render(""))
 		}
+		tokenRows = append(tokenRows, len(usageLines))
 		usageLines = append(usageLines, currentStyles.InfoPanelLineBg.Width(lineW).Render(currentStyles.InfoPanelDim.Render("TOKENS")))
+		tokenRows = append(tokenRows, len(usageLines))
 		usageLines = append(usageLines, usageSummary)
 		if reasoningLine := renderUsageReasoningLine(lineW, stats); reasoningLine != "" {
 			usageLines = append(usageLines, reasoningLine)
@@ -259,9 +264,9 @@ func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.Sessi
 		}
 	}
 	if len(usageLines) <= 1 {
-		return ""
+		return "", nil
 	}
-	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(usageLines))
+	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(usageLines)), tokenRows
 }
 
 func (m *Model) buildInfoPanelTimeBlock(lineW int) string {

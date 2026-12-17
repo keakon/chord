@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/keakon/bubbletea/v2"
+	"github.com/keakon/lipgloss/v2"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/identity"
@@ -112,6 +113,297 @@ func TestClickInfoPanelMCPHeaderTogglesCollapse(t *testing.T) {
 	plain := terminaltext.StripANSI(model.renderInfoPanel(model.layout.infoPanel.Dx(), model.viewport.height))
 	if !strings.Contains(plain, "▶ MCP") || !strings.Contains(plain, "2") {
 		t.Fatalf("collapsed info panel should show collapsed MCP header with count, got %q", plain)
+	}
+}
+
+func TestClickInfoPanelMCPTitleAndSummaryOpenSelector(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		x    func(string, infoPanelSectionHitBox) int
+	}{
+		{
+			name: "title",
+			x: func(header string, hit infoPanelSectionHitBox) int {
+				titleColumn := strings.Index(header, "MCP")
+				if titleColumn < 0 {
+					return -1
+				}
+				return infoPanelContentHorizontalPadding + lipgloss.Width(header[:titleColumn])
+			},
+		},
+		{
+			name: "summary",
+			x: func(header string, hit infoPanelSectionHitBox) int {
+				summaryColumn := strings.Index(header, "·")
+				if summaryColumn < 0 {
+					return -1
+				}
+				return infoPanelContentHorizontalPadding + lipgloss.Width(header[:summaryColumn]) + lipgloss.Width("· ")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := newInfoPanelAgent()
+			backend.mcpRows = []agent.MCPServerDisplay{{Name: "exa", OK: true, Enabled: true}}
+			m := NewModelWithSize(backend, 140, 24)
+			m.layout = m.generateLayout(m.width, m.height)
+			_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy())
+
+			var hit infoPanelSectionHitBox
+			found := false
+			for _, candidate := range m.infoPanelHitBoxes {
+				if candidate.clickAction == infoPanelClickOpenMCP {
+					hit = candidate
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatal("expected MCP title action hitbox")
+			}
+			header := terminaltext.StripANSI(m.cachedInfoPanelLines[hit.startY])
+			clickX := tc.x(header, hit)
+			if clickX < 0 {
+				t.Fatalf("MCP %s is not visible in header %q", tc.name, header)
+			}
+			if clickX <= hit.startX {
+				t.Fatalf("MCP %s click column %d is not past triangle range ending at %d", tc.name, clickX, hit.startX)
+			}
+
+			updated, cmd := m.Update(tea.MouseClickMsg{
+				X:      m.layout.infoPanel.Min.X + clickX,
+				Y:      m.layout.infoPanel.Min.Y + hit.startY,
+				Button: tea.MouseLeft,
+			})
+			model, ok := updated.(*Model)
+			if !ok {
+				t.Fatalf("Update returned %T, want *Model", updated)
+			}
+			if cmd != nil {
+				t.Fatalf("MCP %s click should not schedule a command, got %#v", tc.name, cmd)
+			}
+			if model.mode != ModeMCPSelect {
+				t.Fatalf("mode after MCP %s click = %v, want ModeMCPSelect", tc.name, model.mode)
+			}
+			if model.infoPanelCollapsedSections[infoPanelSectionMCP] {
+				t.Fatalf("MCP %s click also toggled collapse", tc.name)
+			}
+		})
+	}
+}
+
+func TestClickInfoPanelPoolRowOpensCurrentPoolSelector(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.poolNamesByFocus = map[string][]string{"": {"fast", "safe"}}
+	backend.currentPoolByFocus = map[string]string{"": "fast"}
+	backend.mainModelPoolNames = []string{"fast", "safe"}
+	backend.mainModelPool = "fast"
+	m := NewModelWithSize(backend, 140, 24)
+	m.layout = m.generateLayout(m.width, m.height)
+	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy())
+
+	var hit infoPanelSectionHitBox
+	found := false
+	for _, candidate := range m.infoPanelHitBoxes {
+		if candidate.clickAction == infoPanelClickOpenModelPool {
+			hit = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected Pool row action hitbox")
+	}
+
+	updated, _ := m.Update(tea.MouseClickMsg{
+		X:      m.layout.infoPanel.Min.X + hit.startX,
+		Y:      m.layout.infoPanel.Min.Y + hit.startY,
+		Button: tea.MouseLeft,
+	})
+	model, ok := updated.(*Model)
+	if !ok {
+		t.Fatalf("Update returned %T, want *Model", updated)
+	}
+	if model.mode != ModeModelSelect {
+		t.Fatalf("mode after Pool click = %v, want ModeModelSelect", model.mode)
+	}
+	if model.modelSelect.target.Kind != agent.ModelPoolSelectorTargetMainRole {
+		t.Fatalf("model pool target = %+v, want main role", model.modelSelect.target)
+	}
+	if got := strings.Join(model.modelSelect.poolNames, ","); got != "fast,safe" {
+		t.Fatalf("model pool names = %q, want fast,safe", got)
+	}
+}
+
+func TestClickInfoPanelTokenSummaryOpensSessionOverview(t *testing.T) {
+	for _, rowIndex := range []int{0, 1} {
+		t.Run(fmt.Sprintf("row-%d", rowIndex), func(t *testing.T) {
+			backend := newInfoPanelAgent()
+			backend.usage.InputTokens = 12
+			backend.usage.OutputTokens = 8
+			m := NewModelWithSize(backend, 140, 24)
+			m.layout = m.generateLayout(m.width, m.height)
+			plain := terminaltext.StripANSI(m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy()))
+			if !strings.Contains(plain, "TOKENS") {
+				t.Fatalf("token summary title is missing: %q", plain)
+			}
+
+			var hits []infoPanelSectionHitBox
+			for _, hit := range m.infoPanelHitBoxes {
+				if hit.clickAction == infoPanelClickOpenUsageStats {
+					hits = append(hits, hit)
+				}
+			}
+			if len(hits) != 2 {
+				t.Fatalf("token summary action rows = %d, want title and summary", len(hits))
+			}
+
+			hit := hits[rowIndex]
+			updated, _ := m.Update(tea.MouseClickMsg{
+				X:      m.layout.infoPanel.Min.X + hit.startX,
+				Y:      m.layout.infoPanel.Min.Y + hit.startY,
+				Button: tea.MouseLeft,
+			})
+			model, ok := updated.(*Model)
+			if !ok {
+				t.Fatalf("Update returned %T, want *Model", updated)
+			}
+			if model.mode != ModeUsageStats {
+				t.Fatalf("mode after token summary click = %v, want ModeUsageStats", model.mode)
+			}
+			if model.usageStats.scope != statsScopeSession || model.usageStats.view != statsViewOverview {
+				t.Fatalf("Stats destination = scope %v, view %v; want Session Overview", model.usageStats.scope, model.usageStats.view)
+			}
+		})
+	}
+}
+
+func TestInfoPanelClickActionsRespectHeaderBoundsAndScroll(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.mcpRows = []agent.MCPServerDisplay{{Name: "exa", OK: true, Enabled: true}}
+	m := NewModelWithSize(backend, 18, 12)
+	m.mode = ModeStatus
+	m.refreshSidebar()
+	m.layout = m.generateLayout(m.width, m.height)
+	for i := range 30 {
+		m.sidebar.AddFileEdit("main", fmt.Sprintf("/tmp/file-%02d.go", i), i+1, 0)
+	}
+	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy())
+
+	var header, action infoPanelSectionHitBox
+	foundHeader, foundAction := false, false
+	for _, hit := range m.infoPanelHitBoxes {
+		if hit.section == infoPanelSectionMCP {
+			header = hit
+			foundHeader = true
+		}
+		if hit.clickAction == infoPanelClickOpenMCP {
+			action = hit
+			foundAction = true
+		}
+	}
+	if !foundHeader || !foundAction {
+		t.Fatalf("MCP header hitboxes found: toggle=%t action=%t", foundHeader, foundAction)
+	}
+	if action.startX != header.endX || action.endX != m.layout.infoPanel.Dx()-1 {
+		t.Fatalf("MCP action range = [%d,%d), toggle range = [%d,%d), panel width = %d",
+			action.startX, action.endX, header.startX, header.endX, m.layout.infoPanel.Dx())
+	}
+	headerText := terminaltext.StripANSI(m.cachedInfoPanelLines[header.startY])
+	if lipgloss.Width(headerText) > m.layout.infoPanel.Dx()-2 {
+		t.Fatalf("narrow MCP header width = %d, want at most %d", lipgloss.Width(headerText), m.layout.infoPanel.Dx()-2)
+	}
+	m.infoPanelScrollOffset = header.startY
+	m.clearInfoPanelViewportCache()
+	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy())
+	if m.infoPanelScrollOffset != header.startY {
+		t.Fatalf("scroll offset = %d, want visible MCP header at %d", m.infoPanelScrollOffset, header.startY)
+	}
+	headerY := m.layout.infoPanel.Min.Y
+	if _, ok := m.infoPanelSectionAtPoint(m.layout.infoPanel.Min.X+header.startX, headerY); !ok {
+		t.Fatal("MCP triangle is not clickable")
+	}
+	if _, ok := m.infoPanelSectionAtPoint(m.layout.infoPanel.Min.X+action.startX, headerY); ok {
+		t.Fatal("MCP title action overlaps the collapse triangle")
+	}
+	if _, ok := m.infoPanelClickActionAtPoint(m.layout.infoPanel.Min.X, headerY); ok {
+		t.Fatal("MCP title action includes the panel's left padding")
+	}
+	if _, ok := m.infoPanelClickActionAtPoint(m.layout.infoPanel.Min.X+action.endX, headerY); ok {
+		t.Fatal("MCP title action includes the panel's right padding")
+	}
+
+	if m.infoPanelContentHeight <= m.infoPanelViewportHeight {
+		t.Fatalf("test setup did not overflow info panel: content=%d viewport=%d", m.infoPanelContentHeight, m.infoPanelViewportHeight)
+	}
+	m.infoPanelScrollOffset = action.startY + 1
+	m.clearInfoPanelViewportCache()
+	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy())
+	if m.infoPanelScrollOffset != action.startY+1 {
+		t.Fatalf("scroll offset = %d, want %d", m.infoPanelScrollOffset, action.startY+1)
+	}
+	if _, ok := m.infoPanelClickActionAtPoint(m.layout.infoPanel.Min.X+action.startX, m.layout.infoPanel.Min.Y); ok {
+		t.Fatal("scrolled-out MCP title remains clickable")
+	}
+}
+
+func TestInfoPanelContentRowsDoNotOpenManagementPanels(t *testing.T) {
+	backend := newInfoPanelAgent()
+	backend.mcpRows = []agent.MCPServerDisplay{{Name: "exa", OK: true, Enabled: true}}
+	backend.contextCurrent = 1_000
+	backend.usage.InputTokens = 12
+	m := NewModelWithSize(backend, 140, 40)
+	m.infoPanelCollapsedSections = map[infoPanelSectionID]bool{infoPanelSectionMCP: false}
+	m.layout = m.generateLayout(m.width, m.height)
+	_ = m.renderInfoPanel(m.layout.infoPanel.Dx(), m.layout.infoPanel.Dy())
+
+	var mcpHeader infoPanelSectionHitBox
+	for _, hit := range m.infoPanelHitBoxes {
+		if hit.section == infoPanelSectionMCP {
+			mcpHeader = hit
+			break
+		}
+	}
+	if mcpHeader.section == "" {
+		t.Fatal("expected MCP header hitbox")
+	}
+	updated, _ := m.Update(tea.MouseClickMsg{
+		X:      m.layout.infoPanel.Min.X + mcpHeader.endX,
+		Y:      m.layout.infoPanel.Min.Y + mcpHeader.startY + 1,
+		Button: tea.MouseLeft,
+	})
+	model, ok := updated.(*Model)
+	if !ok {
+		t.Fatalf("Update returned %T, want *Model", updated)
+	}
+	if model.mode == ModeMCPSelect {
+		t.Fatal("clicking MCP content opened the selector")
+	}
+	if model.infoPanelCollapsedSections[infoPanelSectionMCP] {
+		t.Fatal("clicking MCP content changed its collapsed state")
+	}
+
+	contextRow := -1
+	for i, line := range model.cachedInfoPanelLines {
+		if strings.Contains(terminaltext.StripANSI(line), "Context:") {
+			contextRow = i
+			break
+		}
+	}
+	if contextRow < 0 {
+		t.Fatal("expected read-only Context row")
+	}
+	updated, _ = model.Update(tea.MouseClickMsg{
+		X:      model.layout.infoPanel.Min.X + infoPanelContentHorizontalPadding,
+		Y:      model.layout.infoPanel.Min.Y + contextRow,
+		Button: tea.MouseLeft,
+	})
+	model, ok = updated.(*Model)
+	if !ok {
+		t.Fatalf("Update returned %T, want *Model", updated)
+	}
+	if model.mode == ModeUsageStats {
+		t.Fatal("clicking the Context observation opened Stats")
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/keakon/x/ansi"
 
+	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/config"
 )
@@ -184,4 +185,14 @@ func TestInfoPanelModelSpeedInvalidatesCachedPanel(t *testing.T) {
 	if text := ansi.Strip(m.renderInfoPanel(40, 40)); strings.Contains(text, "TTFT") {
 		t.Fatalf("panel without TTFT samples = %q, want TTFT hidden", text)
 	}
+}
+
+func (m *Model) buildInfoPanelModelBlock(lineW int, stats analytics.SessionStats) string {
+	block, _ := m.buildInfoPanelModelBlockWithPoolRow(lineW, stats)
+	return block
+}
+
+func (m *Model) buildInfoPanelUsageBlock(width, lineW int, stats analytics.SessionStats, payloadStats agent.ContextPayloadStats) string {
+	block, _ := m.buildInfoPanelUsageBlockWithTokenRows(width, lineW, stats, payloadStats)
+	return block
 }
