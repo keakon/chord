@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/keakon/golog/log"
@@ -728,6 +729,13 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		return
 	}
 	prefix = seeded
+	if floor := forkJobIDSequenceFloor(prefix); floor > 0 {
+		if seedErr := tools.EnsureJobIDCounterAtLeast(a.parentCtx, newSessionDir, floor); seedErr != nil {
+			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: seed job id sequence: %w", seedErr)})
+			a.setIdleAndDrainPending()
+			return
+		}
+	}
 	seededMessages := len(prefix)
 
 	oldRecovery, _, err := a.prepareSessionSwitch()
@@ -798,4 +806,22 @@ func forkMsgParts(msg message.Message) []message.ContentPart {
 		return []message.ContentPart{{Type: "text", Text: msg.Content}}
 	}
 	return nil
+}
+
+func forkJobIDSequenceFloor(messages []message.Message) uint64 {
+	var floor uint64
+	for _, msg := range messages {
+		if msg.Kind != message.KindBackgroundResult || msg.Mailbox == nil {
+			continue
+		}
+		id, ok := strings.CutPrefix(strings.TrimSpace(msg.Mailbox.MessageID), tools.JobResultMessageIDPrefix)
+		if !ok {
+			continue
+		}
+		value, err := strconv.ParseUint(id, 10, 64)
+		if err == nil && value > floor {
+			floor = value
+		}
+	}
+	return floor
 }

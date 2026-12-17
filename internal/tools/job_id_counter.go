@@ -54,6 +54,60 @@ func nextPersistentJobID(ctx context.Context, sessionDir string) (string, error)
 	return nextPersistentJobIDLocked(ctx, sessionDir)
 }
 
+// EnsureJobIDCounterAtLeast advances a session's persistent job ID sequence
+// without allocating the ID at the floor.
+func EnsureJobIDCounterAtLeast(ctx context.Context, sessionDir string, floor uint64) error {
+	sessionDir = strings.TrimSpace(sessionDir)
+	if sessionDir == "" {
+		return fmt.Errorf("session job id counter has no session directory")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if floor == 0 {
+		return nil
+	}
+	unlock, err := acquireJobIDCounter(ctx, sessionDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	counterPath := filepath.Join(sessionDir, jobIDCounterFileName)
+	data, err := readJobIDCounterFile(sessionDir, counterPath)
+	counterMissing := errors.Is(err, os.ErrNotExist)
+	var current uint64
+	switch {
+	case counterMissing:
+		current, err = legacyJobIDCounter(ctx, sessionDir)
+		if err != nil {
+			return fmt.Errorf("read session job id counter: %w", err)
+		}
+	case err != nil:
+		return fmt.Errorf("read session job id counter: %w", err)
+	default:
+		current, err = parseJobIDCounter(data)
+		if err != nil {
+			return fmt.Errorf("read session job id counter: %w", err)
+		}
+	}
+	if current < floor {
+		current = floor
+	} else if !counterMissing {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := privatefs.WriteFileAtomic(sessionDir, counterPath, []byte(strconv.FormatUint(current, 10)+"\n")); err != nil {
+		return fmt.Errorf("write session job id counter: %w", err)
+	}
+	if err := privatefs.SyncDir(sessionDir); err != nil {
+		return fmt.Errorf("sync session job id counter directory: %w", err)
+	}
+	return nil
+}
+
 func nextPersistentJobIDLocked(ctx context.Context, sessionDir string) (id string, err error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr

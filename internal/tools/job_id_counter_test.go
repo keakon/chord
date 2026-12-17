@@ -52,6 +52,39 @@ func TestNextPersistentJobIDInitializesSessionSequence(t *testing.T) {
 	}
 }
 
+func TestEnsureJobIDCounterAtLeastAdvancesWithoutAllocating(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		current    uint64
+		floor      uint64
+		wantNextID string
+	}{
+		{name: "initialize from floor", floor: 7, wantNextID: "8"},
+		{name: "raise existing counter", current: 5, floor: 7, wantNextID: "8"},
+		{name: "preserve higher counter", current: 8, floor: 7, wantNextID: "9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.current > 0 {
+				counter := filepath.Join(dir, jobIDCounterFileName)
+				if err := os.WriteFile(counter, []byte(strconv.FormatUint(tc.current, 10)+"\n"), 0o600); err != nil {
+					t.Fatalf("write initial counter: %v", err)
+				}
+			}
+			if err := EnsureJobIDCounterAtLeast(t.Context(), dir, tc.floor); err != nil {
+				t.Fatalf("EnsureJobIDCounterAtLeast: %v", err)
+			}
+			got, err := nextPersistentJobID(t.Context(), dir)
+			if err != nil {
+				t.Fatalf("nextPersistentJobID: %v", err)
+			}
+			if got != tc.wantNextID {
+				t.Fatalf("next job id = %q, want %q", got, tc.wantNextID)
+			}
+		})
+	}
+}
+
 func TestNextPersistentJobIDSerializesConcurrentAllocations(t *testing.T) {
 	const count = 32
 	dir := t.TempDir()
