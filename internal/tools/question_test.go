@@ -48,6 +48,23 @@ func TestQuestionArgumentModesAndPolicies(t *testing.T) {
 	}
 }
 
+func TestSynchronousQuestionExecuteRejectsCreateAndWaitBeforeCallback(t *testing.T) {
+	called := false
+	tool := NewQuestionTool(func(context.Context, QuestionArgs) (QuestionResult, error) {
+		called = true
+		return QuestionResult{}, nil
+	}).Synchronous()
+	raw := json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice"}],"wait_for":["q-1"]}`)
+
+	if err := ValidateToolArgs(tool, raw); err != nil {
+		t.Fatalf("schema rejected the ambiguous call instead of leaving it to execution validation: %v", err)
+	}
+	_, err := tool.Execute(context.Background(), raw)
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") || called {
+		t.Fatalf("called=%v error=%v, want mutual-exclusion rejection before callback", called, err)
+	}
+}
+
 // TestDecodeQuestionArgsBlankWaitFor pins the tolerance for the shape models
 // kept producing in practice: a valid questions payload padded with an empty
 // wait_for placeholder (the call never reached the dialog because the old XOR

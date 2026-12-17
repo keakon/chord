@@ -18,6 +18,7 @@ func TestBuiltInSchemasAvoidTopLevelCombinators(t *testing.T) {
 		{NameComplete, CompleteTool{}.Parameters()},
 		{NameDone, NewDoneTool().Parameters()},
 		{NameQuestion, NewQuestionTool(nil).Parameters()},
+		{NameQuestion + " (synchronous)", NewQuestionTool(nil).Synchronous().Parameters()},
 	} {
 		for _, key := range []string{"anyOf", "oneOf", "allOf", "not"} {
 			if value, ok := tc.params[key]; ok {

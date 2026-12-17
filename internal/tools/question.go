@@ -98,7 +98,7 @@ func (t *QuestionTool) Description() string {
 		// decision in the task arrives.
 		s += " Supply questions to create and wait, set wait=false to create and continue independent work, or supply wait_for IDs to block for those decisions. During the wait, mailbox notifications are queued for the next request. wait_for is an argument of this tool, never a field of a question object; questions and wait_for are exclusive; wait applies only to creation. A wait for questions this call did not ask reports only their outcome, because the chosen values were delivered when each decision was made; a wait also returns early with pending_ids when another decision in the task arrives. Never poll or recreate pending questions."
 	} else {
-		s += " wait_for may reference only existing questions owned by this task; do not recreate pending questions."
+		s += " questions and wait_for are mutually exclusive; provide only one. wait_for may reference only existing questions owned by this task; do not recreate pending questions."
 	}
 	return s
 }
@@ -135,7 +135,6 @@ func (t *QuestionTool) Parameters() map[string]any {
 	}
 	schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 	if t.synchronous {
-		schema["anyOf"] = []map[string]any{{"required": []string{"questions"}}, {"required": []string{"wait_for"}}}
 		properties["wait_for"] = map[string]any{"type": "array", "minItems": 1, "maxItems": MaxPendingQuestions, "items": map[string]any{"type": "string"}, "description": "Existing question IDs owned by the current task"}
 	} else {
 		properties["wait"] = map[string]any{"type": "boolean", "description": "Creation only; default true"}
