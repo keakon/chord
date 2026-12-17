@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/keakon/golog/log"
@@ -11,6 +12,16 @@ import (
 
 // ownedMailboxRoute is where an owned-queue message can go right now.
 type ownedMailboxRoute uint8
+
+const ownedMailboxDrainMarkerPrefix = "\x00owned-mailbox-drain:"
+
+func ownedMailboxDrainMarker(messageID string) bool {
+	return strings.HasPrefix(messageID, ownedMailboxDrainMarkerPrefix)
+}
+
+func (a *MainAgent) nextOwnedMailboxDrainMarker() string {
+	return ownedMailboxDrainMarkerPrefix + strconv.FormatUint(a.subAgentMailboxSeq.Add(1), 10)
+}
 
 const (
 	// ownedMailboxRouteNone covers the only-temporarily-unroutable case: a
@@ -300,7 +311,8 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 		return enqueueContext(text)
 	case SubAgentMailboxKindCompleted:
 		remaining := a.outstandingJoinChildTaskIDs(owner.taskID)
-		if owner.State() == SubAgentStateWaitingDescendant && len(remaining) == 0 && msg.AgentID != "" {
+		finalChildCompletion := len(remaining) == 0 && msg.AgentID != ""
+		if owner.State() == SubAgentStateWaitingDescendant && finalChildCompletion {
 			var transferredFrom *SubAgent
 			if child := a.subAgentByID(msg.AgentID); child != nil {
 				childHeld, _ := child.slotState()
@@ -309,29 +321,7 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 					transferredFrom = child
 				}
 			}
-			pendingComplete := owner.PendingCompleteIntent()
-			if pendingComplete != nil && strings.TrimSpace(pendingComplete.Summary) != "" {
-				pendingText := "Parent pending completion intent (worker report, not final file evidence):\n- summary: " + pendingComplete.Summary
-				if env := normalizeCompletionEnvelope(pendingComplete.Envelope); env != nil {
-					if len(env.ReportedFilesChanged) > 0 {
-						pendingText += "\n- reported_files_changed: " + strings.Join(env.ReportedFilesChanged, ", ")
-					}
-					if len(env.Artifacts) > 0 {
-						refs := make([]string, 0, len(env.Artifacts))
-						for _, ref := range env.Artifacts {
-							ref = tools.NormalizeArtifactRef(ref)
-							if ref.RelPath != "" {
-								refs = append(refs, ref.RelPath)
-							}
-						}
-						if len(refs) > 0 {
-							pendingText += "\n- artifact_refs: " + strings.Join(refs, ", ")
-						}
-					}
-				}
-				text = pendingText + "\n\n" + text
-				owner.clearPendingCompleteIntent()
-			}
+			a.attachPendingCompleteIntent(owner, &text)
 			if reactivateOwner(text, "Child task completed; resuming", true) {
 				return true
 			}
@@ -339,6 +329,9 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 				a.transferSubAgentSlot(owner, transferredFrom)
 			}
 			return false
+		}
+		if finalChildCompletion {
+			a.attachPendingCompleteIntent(owner, &text)
 		}
 		return enqueueForProcessing(text, "Child task completed; resuming")
 	case SubAgentMailboxKindBlocked, SubAgentMailboxKindDecisionRequired, SubAgentMailboxKindRiskAlert, SubAgentMailboxKindDirectionChange:
@@ -349,6 +342,33 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 	default:
 		return enqueueForProcessing(text, "Child task sent an update")
 	}
+}
+
+func (a *MainAgent) attachPendingCompleteIntent(owner *SubAgent, text *string) {
+	pendingComplete := owner.PendingCompleteIntent()
+	if pendingComplete == nil || strings.TrimSpace(pendingComplete.Summary) == "" {
+		return
+	}
+	pendingText := "Parent pending completion intent (worker report, not final file evidence):\n- summary: " + pendingComplete.Summary
+	if env := normalizeCompletionEnvelope(pendingComplete.Envelope); env != nil {
+		if len(env.ReportedFilesChanged) > 0 {
+			pendingText += "\n- reported_files_changed: " + strings.Join(env.ReportedFilesChanged, ", ")
+		}
+		if len(env.Artifacts) > 0 {
+			refs := make([]string, 0, len(env.Artifacts))
+			for _, ref := range env.Artifacts {
+				ref = tools.NormalizeArtifactRef(ref)
+				if ref.RelPath != "" {
+					refs = append(refs, ref.RelPath)
+				}
+			}
+			if len(refs) > 0 {
+				pendingText += "\n- artifact_refs: " + strings.Join(refs, ", ")
+			}
+		}
+	}
+	*text = pendingText + "\n\n" + *text
+	owner.clearPendingCompleteIntent()
 }
 
 // ownedMailboxIsFromDescendant reports whether an owned mailbox message is a
@@ -379,6 +399,69 @@ func (a *MainAgent) ownedMailboxMessageRoutable(msg SubAgentMailboxMessage) bool
 	return route != ownedMailboxRouteNone
 }
 
+func (a *MainAgent) ownedMailboxHasQueuedMessages(ownerAgentID string) bool {
+	ownerAgentID = strings.TrimSpace(ownerAgentID)
+	if ownerAgentID == "" {
+		return false
+	}
+	a.subAgentMailboxIDsMu.Lock()
+	defer a.subAgentMailboxIDsMu.Unlock()
+	return len(a.ownedSubAgentMailboxes[ownerAgentID]) > 0 || len(a.ownedMailboxSpool[ownerAgentID]) > 0
+}
+
+func (a *MainAgent) releaseWaitingDescendantOwnerForMailbox(msg SubAgentMailboxMessage) bool {
+	if msg.Kind != SubAgentMailboxKindCompleted || strings.TrimSpace(msg.AgentID) == "" {
+		return false
+	}
+	owner := a.subAgentByID(strings.TrimSpace(msg.OwnerAgentID))
+	if owner == nil || owner.State() != SubAgentStateWaitingDescendant ||
+		len(a.outstandingJoinChildTaskIDs(owner.taskID)) != 0 {
+		return false
+	}
+	finish, err := a.beginSessionStructural(a.parentCtx, false)
+	if err != nil {
+		return false
+	}
+	defer finish()
+
+	var transferredFrom *SubAgent
+	if child := a.subAgentByID(msg.AgentID); child != nil {
+		childHeld, _ := child.slotState()
+		ownerHeld, _ := owner.slotState()
+		if childHeld && !ownerHeld && a.transferSubAgentSlot(child, owner) {
+			transferredFrom = child
+		}
+	}
+	const statusMsg = "Child task completed; resuming"
+	released := a.withRegisteredSubAgent(owner, func(live *SubAgent) bool {
+		if live.State() != SubAgentStateWaitingDescendant {
+			return false
+		}
+		held, _ := live.slotState()
+		if !held {
+			if err := a.acquireWakeReactivationSlot(live); err != nil {
+				log.Warnf("failed to acquire runtime slot for waiting_descendant task task_id=%v error=%v", live.taskID, err)
+				return false
+			}
+		}
+		if !live.setState(SubAgentStateRunning, statusMsg) {
+			if !held {
+				a.releaseSubAgentSlot(live)
+			}
+			return false
+		}
+		a.emitSubAgentReactivated(live, statusMsg)
+		live.armStartupWatchdog()
+		a.syncSubAgentPersists(live, "")
+		a.saveRecoverySnapshot()
+		return true
+	})
+	if !released && transferredFrom != nil {
+		a.transferSubAgentSlot(owner, transferredFrom)
+	}
+	return released
+}
+
 func (a *MainAgent) enqueueOwnedSubAgentMailbox(msg SubAgentMailboxMessage) {
 	ownerAgentID := strings.TrimSpace(msg.OwnerAgentID)
 	if ownerAgentID == "" {
@@ -398,7 +481,8 @@ func (a *MainAgent) enqueueOwnedSubAgentMailbox(msg SubAgentMailboxMessage) {
 	size := mailboxMessageBytes(msg)
 	// FIFO per owner: once anything is spooled for this owner, later messages
 	// must join the spool behind it rather than jump ahead through memory.
-	if len(a.ownedMailboxSpool[ownerAgentID]) == 0 && a.mailboxMemoryCount() < messageLimit && a.subAgentInbox.memoryBytes+size <= byteLimit {
+	if len(a.ownedMailboxSpool[ownerAgentID]) == 0 &&
+		a.mailboxMemoryCount() < messageLimit && a.subAgentInbox.memoryBytes+size <= byteLimit {
 		a.ownedSubAgentMailboxes[ownerAgentID] = append(a.ownedSubAgentMailboxes[ownerAgentID], msg)
 		a.subAgentInbox.memoryBytes += size
 		return
@@ -417,15 +501,19 @@ func (a *MainAgent) migrateSubAgentOwnerIdentity(previousAgentID, nextAgentID st
 		return
 	}
 	a.subAgentMailboxIDsMu.Lock()
-	if queued := a.ownedSubAgentMailboxes[previousAgentID]; len(queued) > 0 {
-		for i := range queued {
-			queued[i].OwnerAgentID = nextAgentID
+	if queued, exists := a.ownedSubAgentMailboxes[previousAgentID]; exists {
+		if len(queued) > 0 {
+			for i := range queued {
+				queued[i].OwnerAgentID = nextAgentID
+			}
+			a.ownedSubAgentMailboxes[nextAgentID] = append(a.ownedSubAgentMailboxes[nextAgentID], queued...)
 		}
-		a.ownedSubAgentMailboxes[nextAgentID] = append(a.ownedSubAgentMailboxes[nextAgentID], queued...)
 		delete(a.ownedSubAgentMailboxes, previousAgentID)
 	}
-	if queued := a.ownedMailboxSpool[previousAgentID]; len(queued) > 0 {
-		a.ownedMailboxSpool[nextAgentID] = append(a.ownedMailboxSpool[nextAgentID], queued...)
+	if queued, exists := a.ownedMailboxSpool[previousAgentID]; exists {
+		if len(queued) > 0 {
+			a.ownedMailboxSpool[nextAgentID] = append(a.ownedMailboxSpool[nextAgentID], queued...)
+		}
 		delete(a.ownedMailboxSpool, previousAgentID)
 	}
 	a.subAgentMailboxIDsMu.Unlock()
@@ -458,6 +546,9 @@ func (a *MainAgent) ownedSubAgentMailboxHasRetained(ownerAgentID string) bool {
 		}
 	}
 	for _, messageID := range spooled {
+		if ownedMailboxDrainMarker(messageID) {
+			continue
+		}
 		msg, found, err := a.loadSpooledMailbox(messageID)
 		if err != nil {
 			log.Warnf("failed to inspect spooled SubAgent mailbox owner_agent_id=%v message_id=%v error=%v", ownerAgentID, messageID, err)
@@ -472,12 +563,9 @@ func (a *MainAgent) ownedSubAgentMailboxHasRetained(ownerAgentID string) bool {
 	return false
 }
 
-// drainOwnedSubAgentMailboxes routes every deliverable message queued under an
-// owner and drops the ones routing accepted. The per-owner queues are also
-// touched by TUI-facing APIs and the diagnostics goroutine, so the queue state
-// is claimed and mutated only under subAgentMailboxIDsMu; routing happens
-// outside that lock because it can re-enter delivery (for example forwarding a
-// settled owner's mailbox to the main inbox).
+// drainOwnedSubAgentMailboxes routes each owner's queue in order. A later
+// completion may release a waiting-descendant owner, but remains queued until
+// every older message has been delivered.
 func (a *MainAgent) drainOwnedSubAgentMailboxes(ownerAgentID string) bool {
 	if a.mailboxDeliveryPaused.Load() || a.sessionExecutionPaused() {
 		return false
@@ -487,70 +575,131 @@ func (a *MainAgent) drainOwnedSubAgentMailboxes(ownerAgentID string) bool {
 		return false
 	}
 	a.subAgentMailboxIDsMu.Lock()
+	for _, messageID := range a.ownedMailboxSpool[ownerAgentID] {
+		if ownedMailboxDrainMarker(messageID) {
+			a.subAgentMailboxIDsMu.Unlock()
+			return false
+		}
+	}
 	queue := append([]SubAgentMailboxMessage(nil), a.ownedSubAgentMailboxes[ownerAgentID]...)
-	delete(a.ownedSubAgentMailboxes, ownerAgentID)
 	spooled := append([]string(nil), a.ownedMailboxSpool[ownerAgentID]...)
-	delete(a.ownedMailboxSpool, ownerAgentID)
+	if a.ownedSubAgentMailboxes == nil {
+		a.ownedSubAgentMailboxes = make(map[string][]SubAgentMailboxMessage)
+	}
+	a.ownedSubAgentMailboxes[ownerAgentID] = nil
+	if a.ownedMailboxSpool == nil {
+		a.ownedMailboxSpool = make(map[string][]string)
+	}
+	drainMarker := a.nextOwnedMailboxDrainMarker()
+	a.ownedMailboxSpool[ownerAgentID] = []string{drainMarker}
 	a.subAgentMailboxIDsMu.Unlock()
 
 	progressed := false
-	remaining := queue[:0]
-	for _, msg := range queue {
-		if a.routeOwnedSubAgentMailbox(msg) {
-			a.subAgentMailboxIDsMu.Lock()
-			a.releaseMailboxMemory(msg)
-			a.subAgentMailboxIDsMu.Unlock()
-			progressed = true
-			continue
-		}
-		remaining = append(remaining, msg)
-	}
-	spoolRemaining := spooled[:0]
-	for i, messageID := range spooled {
-		msg, found, err := a.loadSpooledMailbox(messageID)
-		if err != nil {
-			log.Warnf("failed to reload owned spooled SubAgent mailbox message owner_agent_id=%v message_id=%v error=%v", ownerAgentID, messageID, err)
-			spoolRemaining = append(spoolRemaining, spooled[i:]...)
-			break
-		}
-		if !found {
-			// A missing spool row is benign only when the message was already
-			// consumed (the delivery path removed its waiting row). Otherwise
-			// the index is ready and the row really is gone: this process can
-			// no longer deliver it, so the drop is reported instead of the
-			// silent skip that left the waiting row stuck forever.
-			if a.isSubAgentMailboxConsumed(messageID) {
-				log.Debugf("skipping consumed owned spooled SubAgent mailbox message owner_agent_id=%v message_id=%v", ownerAgentID, messageID)
+	var remaining []SubAgentMailboxMessage
+	var spoolRemaining []string
+	for {
+		passProgress := false
+		blocked := false
+		remaining = queue[:0]
+		for _, msg := range queue {
+			if blocked {
+				if a.releaseWaitingDescendantOwnerForMailbox(msg) {
+					passProgress = true
+					progressed = true
+				}
+				remaining = append(remaining, msg)
 				continue
 			}
-			a.reportSubAgentMailboxDropped(messageID, ownerAgentID, "", "spooled owned mailbox row is missing and not consumed")
-			continue
+			if a.routeOwnedSubAgentMailbox(msg) {
+				a.subAgentMailboxIDsMu.Lock()
+				a.releaseMailboxMemory(msg)
+				a.subAgentMailboxIDsMu.Unlock()
+				passProgress = true
+				progressed = true
+				continue
+			}
+			remaining = append(remaining, msg)
+			blocked = true
 		}
-		if a.routeOwnedSubAgentMailbox(*msg) {
-			progressed = true
-			continue
+		queue = remaining
+		spoolRemaining = spooled[:0]
+		for i, messageID := range spooled {
+			msg, found, err := a.loadSpooledMailbox(messageID)
+			if err != nil {
+				log.Warnf("failed to reload owned spooled SubAgent mailbox message owner_agent_id=%v message_id=%v error=%v", ownerAgentID, messageID, err)
+				spoolRemaining = append(spoolRemaining, spooled[i:]...)
+				break
+			}
+			if !found {
+				// A missing spool row is benign only when the message was already
+				// consumed (the delivery path removed its waiting row). Otherwise
+				// the index is ready and the row really is gone: this process can
+				// no longer deliver it, so the drop is reported instead of the
+				// silent skip that left the waiting row stuck forever.
+				if a.isSubAgentMailboxConsumed(messageID) {
+					log.Debugf("skipping consumed owned spooled SubAgent mailbox message owner_agent_id=%v message_id=%v", ownerAgentID, messageID)
+					continue
+				}
+				a.reportSubAgentMailboxDropped(messageID, ownerAgentID, "", "spooled owned mailbox row is missing and not consumed")
+				continue
+			}
+			if blocked {
+				if a.releaseWaitingDescendantOwnerForMailbox(*msg) {
+					passProgress = true
+					progressed = true
+				}
+				spoolRemaining = append(spoolRemaining, messageID)
+				continue
+			}
+			if a.routeOwnedSubAgentMailbox(*msg) {
+				passProgress = true
+				progressed = true
+				continue
+			}
+			spoolRemaining = append(spoolRemaining, messageID)
+			blocked = true
 		}
-		spoolRemaining = append(spoolRemaining, messageID)
+		spooled = spoolRemaining
+		if !passProgress {
+			break
+		}
 	}
-	if len(remaining) > 0 || len(spoolRemaining) > 0 {
-		a.subAgentMailboxIDsMu.Lock()
-		// Keep the un-routed remainder ahead of anything another delivery path
-		// enqueued while this drain was routing, so per-owner FIFO order holds.
-		if len(remaining) > 0 {
-			current := a.ownedSubAgentMailboxes[ownerAgentID]
-			merged := make([]SubAgentMailboxMessage, 0, len(remaining)+len(current))
-			merged = append(merged, remaining...)
-			merged = append(merged, current...)
-			a.ownedSubAgentMailboxes[ownerAgentID] = merged
+	a.subAgentMailboxIDsMu.Lock()
+	drainOwnerID := ownerAgentID
+	for candidateOwnerID, candidateQueue := range a.ownedMailboxSpool {
+		for _, messageID := range candidateQueue {
+			if messageID == drainMarker {
+				drainOwnerID = candidateOwnerID
+				break
+			}
 		}
-		if len(spoolRemaining) > 0 {
-			current := a.ownedMailboxSpool[ownerAgentID]
-			merged := make([]string, 0, len(spoolRemaining)+len(current))
-			merged = append(merged, spoolRemaining...)
-			merged = append(merged, current...)
-			a.ownedMailboxSpool[ownerAgentID] = merged
+		if drainOwnerID != ownerAgentID {
+			break
 		}
-		a.subAgentMailboxIDsMu.Unlock()
 	}
+	current := a.ownedSubAgentMailboxes[drainOwnerID]
+	merged := make([]SubAgentMailboxMessage, 0, len(remaining)+len(current))
+	merged = append(merged, remaining...)
+	merged = append(merged, current...)
+	if len(merged) == 0 {
+		delete(a.ownedSubAgentMailboxes, drainOwnerID)
+	} else {
+		a.ownedSubAgentMailboxes[drainOwnerID] = merged
+	}
+	var currentSpooled []string
+	for _, messageID := range a.ownedMailboxSpool[drainOwnerID] {
+		if messageID != drainMarker {
+			currentSpooled = append(currentSpooled, messageID)
+		}
+	}
+	mergedSpooled := make([]string, 0, len(spoolRemaining)+len(currentSpooled))
+	mergedSpooled = append(mergedSpooled, spoolRemaining...)
+	mergedSpooled = append(mergedSpooled, currentSpooled...)
+	if len(mergedSpooled) == 0 {
+		delete(a.ownedMailboxSpool, drainOwnerID)
+	} else {
+		a.ownedMailboxSpool[drainOwnerID] = mergedSpooled
+	}
+	a.subAgentMailboxIDsMu.Unlock()
 	return progressed
 }

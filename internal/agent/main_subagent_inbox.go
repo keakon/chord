@@ -127,10 +127,19 @@ func (a *MainAgent) releaseMailboxRestoreHold() {
 // persisted it first, either through prepareSubAgentMailboxMessage or because
 // the message was loaded from the durable mailbox log.
 func (a *MainAgent) deliverSubAgentMailbox(msg SubAgentMailboxMessage) {
+	ownerAgentID := strings.TrimSpace(msg.OwnerAgentID)
+	if ownerAgentID != "" && a.ownedMailboxHasQueuedMessages(ownerAgentID) {
+		a.enqueueOwnedSubAgentMailbox(msg)
+		if !a.mailboxDeliveryPaused.Load() {
+			a.releaseWaitingDescendantOwnerForMailbox(msg)
+		}
+		a.refreshSubAgentInboxSummary()
+		return
+	}
 	if !a.mailboxDeliveryPaused.Load() && a.routeOwnedSubAgentMailbox(msg) {
 		return
 	}
-	if strings.TrimSpace(msg.OwnerAgentID) != "" {
+	if ownerAgentID != "" {
 		a.enqueueOwnedSubAgentMailbox(msg)
 		a.refreshSubAgentInboxSummary()
 		return

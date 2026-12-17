@@ -1316,6 +1316,9 @@ func TestHandleJobFinishedDefersLiveOwnerResultDuringWaitingDescendant(t *testin
 	child.SettlementDurable = true
 	a.subs.settlements[taskAttemptKey{TaskID: childTaskID, Attempt: 1}] = cloneTaskSettlement(child.LatestSettlement)
 	a.subs.mu.Unlock()
+	if rec := a.taskRecordByTaskID(childTaskID); rec == nil || rec.State != string(SubAgentStateCompleted) || !rec.SettlementDurable {
+		t.Fatalf("child record after settlement = %#v, want durable completed settlement", rec)
+	}
 	a.enqueueSubAgentMailbox(SubAgentMailboxMessage{
 		MessageID:    "mailbox-live-descendant-child-completed",
 		AgentID:      childAgentID,
@@ -1329,6 +1332,9 @@ func TestHandleJobFinishedDefersLiveOwnerResultDuringWaitingDescendant(t *testin
 		Summary:      "child task finished",
 		Payload:      "child task finished",
 	})
+	if got := len(live.inputCh); got != 0 {
+		t.Fatalf("child completion became owner-visible with %d queued inputs before the older job result was delivered", got)
+	}
 	if got := live.State(); got != SubAgentStateRunning {
 		t.Fatalf("live state after child completion = %q, want running", got)
 	}
@@ -1341,6 +1347,253 @@ func TestHandleJobFinishedDefersLiveOwnerResultDuringWaitingDescendant(t *testin
 	}
 	if !strings.Contains(delivered[0].Content, "sample live owner result") {
 		t.Fatalf("delivered job result = %#v, want the completion report as a user context message", delivered[0])
+	}
+	select {
+	case completion := <-live.inputCh:
+		if completion.MailboxAckID != "mailbox-live-descendant-child-completed" {
+			t.Fatalf("owner-visible completion = %#v, want the later child notification after the job result", completion)
+		}
+	default:
+		t.Fatal("child completion was not delivered after the older job result")
+	}
+	if a.drainOwnedSubAgentMailboxes(live.instanceID) {
+		t.Fatal("second drain delivered duplicate mailbox messages")
+	}
+	if duplicate := takeContextAppendMessages(live); len(duplicate) != 0 {
+		t.Fatalf("context append messages after second drain = %#v, want exactly-once delivery", duplicate)
+	}
+}
+
+func TestOwnedMailboxArrivalQueuesBehindInFlightDrain(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	const taskID = "task-mailbox-drain-barrier"
+	live := newControllableTestSubAgent(t, a, taskID)
+	if !live.setState(SubAgentStateRunning, "working") {
+		t.Fatal("setState(running) failed")
+	}
+	a.enqueueOwnedSubAgentMailbox(SubAgentMailboxMessage{
+		MessageID:    "mailbox-drain-older",
+		TaskID:       taskID,
+		Attempt:      live.Attempt(),
+		OwnerAgentID: live.instanceID,
+		OwnerTaskID:  taskID,
+		Kind:         SubAgentMailboxKindBackgroundResult,
+		Summary:      "older result",
+	})
+
+	live.lifecycleMu.Lock()
+	unlocked := false
+	unlockOwner := func() {
+		if !unlocked {
+			live.lifecycleMu.Unlock()
+			unlocked = true
+		}
+	}
+	defer unlockOwner()
+	drainDone := make(chan bool, 1)
+	go func() {
+		drainDone <- a.drainOwnedSubAgentMailboxes(live.instanceID)
+	}()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		a.subAgentMailboxIDsMu.Lock()
+		claimed := len(a.ownedSubAgentMailboxes[live.instanceID]) == 0
+		a.subAgentMailboxIDsMu.Unlock()
+		if claimed {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			unlockOwner()
+			select {
+			case <-drainDone:
+			case <-time.After(time.Second):
+			}
+			t.Fatal("drain did not claim the older mailbox before timeout")
+		}
+	}
+
+	later := SubAgentMailboxMessage{
+		MessageID:    "mailbox-drain-later",
+		TaskID:       taskID,
+		Attempt:      live.Attempt(),
+		OwnerAgentID: live.instanceID,
+		OwnerTaskID:  taskID,
+		Kind:         SubAgentMailboxKindProgress,
+		Summary:      "later notification",
+	}
+	deliveryDone := make(chan struct{})
+	go func() {
+		a.enqueueSubAgentMailbox(later)
+		close(deliveryDone)
+	}()
+	select {
+	case <-deliveryDone:
+	case <-time.After(time.Second):
+		unlockOwner()
+		select {
+		case <-drainDone:
+		case <-time.After(time.Second):
+		}
+		select {
+		case <-deliveryDone:
+		case <-time.After(time.Second):
+		}
+		t.Fatal("later mailbox delivery tried to route directly instead of queueing behind the in-flight drain")
+	}
+	_, inFlightSpool := ownedMailboxQueueSnapshot(a, live.instanceID)
+	if !slices.Contains(inFlightSpool, later.MessageID) {
+		unlockOwner()
+		select {
+		case <-drainDone:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for the drain after releasing the owner lock")
+		}
+		t.Fatalf("in-flight spool = %v, want later mailbox %s queued behind the drain marker", inFlightSpool, later.MessageID)
+	}
+
+	unlockOwner()
+	select {
+	case progressed := <-drainDone:
+		if !progressed {
+			t.Fatal("drainOwnedSubAgentMailboxes() = false, want the older result delivered")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for drainOwnedSubAgentMailboxes()")
+	}
+	queued, spooled := ownedMailboxQueueSnapshot(a, live.instanceID)
+	if len(queued) != 0 || len(spooled) != 1 || spooled[0] != later.MessageID {
+		t.Fatalf("owned queue after drain = %#v (spooled %v), want only the later mailbox retained", queued, spooled)
+	}
+}
+
+func TestOwnedMailboxDrainMarkerMovesWithOwnerIdentity(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	const taskID = "task-mailbox-drain-migration"
+	oldOwner := newControllableTestSubAgent(t, a, taskID)
+	if !oldOwner.setState(SubAgentStateRunning, "working") {
+		t.Fatal("setState(running) failed for old owner")
+	}
+	const oldOwnerID = "worker-mailbox-drain-old"
+	a.subs.mu.Lock()
+	delete(a.subs.subAgents, oldOwner.instanceID)
+	oldOwner.instanceID = oldOwnerID
+	a.subs.subAgents[oldOwnerID] = oldOwner
+	a.subs.mu.Unlock()
+	a.syncTaskRecordFromSub(oldOwner, "")
+
+	newOwner := newControllableTestSubAgent(t, a, taskID)
+	if !newOwner.setState(SubAgentStateRunning, "resumed") {
+		t.Fatal("setState(running) failed for replacement owner")
+	}
+	const newOwnerID = "worker-mailbox-drain-new"
+	a.subs.mu.Lock()
+	delete(a.subs.subAgents, newOwner.instanceID)
+	newOwner.instanceID = newOwnerID
+	a.subs.subAgents[newOwnerID] = newOwner
+	a.subs.mu.Unlock()
+	a.syncTaskRecordFromSub(newOwner, "")
+
+	older := SubAgentMailboxMessage{
+		MessageID:    "mailbox-migration-older",
+		TaskID:       taskID,
+		Attempt:      oldOwner.Attempt(),
+		OwnerAgentID: oldOwnerID,
+		OwnerTaskID:  taskID,
+		Kind:         SubAgentMailboxKindProgress,
+		Summary:      "older notification",
+	}
+	a.enqueueOwnedSubAgentMailbox(older)
+	oldOwner.lifecycleMu.Lock()
+	unlocked := false
+	unlockOldOwner := func() {
+		if !unlocked {
+			oldOwner.lifecycleMu.Unlock()
+			unlocked = true
+		}
+	}
+	defer unlockOldOwner()
+	drainDone := make(chan bool, 1)
+	go func() {
+		drainDone <- a.drainOwnedSubAgentMailboxes(oldOwnerID)
+	}()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, spooled := ownedMailboxQueueSnapshot(a, oldOwnerID)
+		markerFound := false
+		for _, messageID := range spooled {
+			if ownedMailboxDrainMarker(messageID) {
+				markerFound = true
+				break
+			}
+		}
+		if markerFound {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			unlockOldOwner()
+			select {
+			case <-drainDone:
+			case <-time.After(time.Second):
+			}
+			t.Fatal("drain did not claim the old owner's queue before timeout")
+		}
+	}
+
+	a.migrateSubAgentOwnerIdentity(oldOwnerID, newOwnerID)
+	later := SubAgentMailboxMessage{
+		MessageID:    "mailbox-migration-later",
+		TaskID:       taskID,
+		Attempt:      newOwner.Attempt(),
+		OwnerAgentID: newOwnerID,
+		OwnerTaskID:  taskID,
+		Kind:         SubAgentMailboxKindProgress,
+		Summary:      "later notification",
+	}
+	a.enqueueSubAgentMailbox(later)
+	_, migratedSpool := ownedMailboxQueueSnapshot(a, newOwnerID)
+	if !slices.Contains(migratedSpool, later.MessageID) {
+		unlockOldOwner()
+		select {
+		case <-drainDone:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for old owner drain after unlocking")
+		}
+		t.Fatalf("migrated spool = %v, want the later message queued behind the in-flight drain", migratedSpool)
+	}
+
+	unlockOldOwner()
+	select {
+	case progressed := <-drainDone:
+		if !progressed {
+			t.Fatal("old owner drain = false, want its older message delivered")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for old owner drain")
+	}
+	oldDelivered := takeContextAppendMessages(oldOwner)
+	if len(oldDelivered) != 1 || oldDelivered[0].MailboxAckID != older.MessageID {
+		t.Fatalf("old owner context messages = %#v, want the in-flight older notification", oldDelivered)
+	}
+	_, migratedSpool = ownedMailboxQueueSnapshot(a, newOwnerID)
+	if len(migratedSpool) != 1 || migratedSpool[0] != later.MessageID {
+		t.Fatalf("migrated spool after old drain = %v, want only the later message without a stale drain marker", migratedSpool)
+	}
+	if !a.drainOwnedSubAgentMailboxes(newOwnerID) {
+		t.Fatal("new owner drain = false, want the migrated queue to be drainable")
+	}
+	newDelivered := takeContextAppendMessages(newOwner)
+	if len(newDelivered) != 1 || newDelivered[0].MailboxAckID != later.MessageID {
+		t.Fatalf("new owner context messages = %#v, want the later notification delivered once", newDelivered)
 	}
 }
 
