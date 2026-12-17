@@ -3,17 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/keakon/chord/internal/agent"
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -313,6 +319,426 @@ func TestHeadlessParentWatcherCancelsOnParentChange(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("parent watcher did not cancel context after parent changed")
 	}
+}
+
+const (
+	headlessParentDeathTestModeEnv     = "CHORD_HEADLESS_PARENT_DEATH_TEST_MODE"
+	headlessParentDeathTestRootEnv     = "CHORD_HEADLESS_PARENT_DEATH_TEST_ROOT"
+	headlessParentDeathTestIdentityEnv = "CHORD_HEADLESS_PARENT_DEATH_TEST_IDENTITY"
+	headlessParentDeathWatchdogStart   = 30 * time.Second
+	headlessParentDeathWatchdogGrace   = 15 * time.Second
+	headlessParentDeathCleanupBudget   = 50 * time.Second
+	headlessParentDeathJobRuntimeSec   = 20
+)
+
+type headlessParentDeathJobRecord struct {
+	GuardianPID int    `json:"guardian_pid"`
+	JobID       string `json:"job_id"`
+	Identity    string `json:"identity"`
+	Status      string `json:"status,omitempty"`
+	JobOutput   string `json:"job_output,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+func TestHeadlessParentDeathStopsManagedJobProcess(t *testing.T) {
+	switch os.Getenv(headlessParentDeathTestModeEnv) {
+	case "guardian":
+		runHeadlessParentDeathGuardian(t)
+		return
+	case "headless":
+		runHeadlessParentDeathHeadless(t)
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix subprocess descriptor inheritance")
+	}
+
+	root := t.TempDir()
+	identityBytes := make([]byte, 16)
+	if _, err := rand.Read(identityBytes); err != nil {
+		t.Fatal(err)
+	}
+	identity := hex.EncodeToString(identityBytes)
+	stdinRead, stdinWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdinRead.Close()
+	resultPath := filepath.Join(root, "result.json")
+	var guardian *exec.Cmd
+	var guardianCancel context.CancelFunc
+	guardianWaited := false
+	guardianStarted := false
+	var record headlessParentDeathJobRecord
+	defer func() {
+		// Keep stdin open through the primary assertions so only guardian exit
+		// can trigger the production parent watcher on the success path.
+		_ = stdinWrite.Close()
+		if guardian != nil && !guardianWaited {
+			if err := waitForHeadlessParentDeathCommand(guardian, 5*time.Second); err != nil {
+				t.Errorf("guardian cleanup: %v", err)
+			}
+			guardianWaited = true
+		}
+		guardianCancel()
+		if guardianStarted {
+			_, headlessStartedErr := os.Stat(filepath.Join(root, "headless-started"))
+			if errors.Is(headlessStartedErr, os.ErrNotExist) {
+				return
+			}
+			if headlessStartedErr != nil {
+				t.Errorf("inspect headless start marker during cleanup: %v", headlessStartedErr)
+				return
+			}
+			if resultBytes, err := waitForHeadlessParentDeathFile(
+				resultPath, headlessParentDeathCleanupBudget,
+			); err == nil {
+				var result headlessParentDeathJobRecord
+				if decodeErr := json.Unmarshal(resultBytes, &result); decodeErr != nil {
+					t.Errorf("decode headless shutdown result during cleanup: %v", decodeErr)
+				} else {
+					if result.Error != "" {
+						t.Errorf("headless shutdown reported an error during cleanup: %s", result.Error)
+					}
+				}
+			} else {
+				t.Errorf("headless shutdown did not finish after test cleanup closed stdin: %v", err)
+			}
+		}
+	}()
+
+	guardianCtx, cancelGuardian := context.WithTimeout(context.Background(), 15*time.Second)
+	guardianCancel = cancelGuardian
+	guardian = exec.CommandContext(
+		guardianCtx,
+		os.Args[0],
+		"-test.run=^TestHeadlessParentDeathStopsManagedJobProcess$",
+		"-test.bench="+identity,
+	)
+	guardian.Env = append(
+		os.Environ(),
+		headlessParentDeathTestModeEnv+"=guardian",
+		headlessParentDeathTestRootEnv+"="+root,
+		headlessParentDeathTestIdentityEnv+"="+identity,
+	)
+	guardian.ExtraFiles = []*os.File{stdinRead}
+	if err := guardian.Start(); err != nil {
+		t.Fatal(err)
+	}
+	guardianStarted = true
+	_ = stdinRead.Close()
+	if err := waitForHeadlessParentDeathCommand(guardian, 12*time.Second); err != nil {
+		guardianWaited = true
+		logPath := filepath.Join(root, "headless.log")
+		logData, _ := os.ReadFile(logPath)
+		t.Fatalf("guardian helper failed: %v; headless log: %s", err, logData)
+	}
+	guardianWaited = true
+
+	metadataBytes, err := waitForHeadlessParentDeathFile(
+		filepath.Join(root, "job.json"), 5*time.Second,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(metadataBytes, &record); err != nil {
+		t.Fatalf("decode managed job metadata: %v", err)
+	}
+	if record.JobID == "" || record.Identity != identity {
+		t.Fatalf("incomplete managed job metadata: %+v", record)
+	}
+	if record.GuardianPID != guardian.Process.Pid {
+		t.Fatalf(
+			"headless parent pid = %d, want the guardian helper pid %d",
+			record.GuardianPID, guardian.Process.Pid,
+		)
+	}
+	resultBytes, err := waitForHeadlessParentDeathFile(resultPath, 12*time.Second)
+	if err != nil {
+		logData, _ := os.ReadFile(filepath.Join(root, "headless.log"))
+		t.Fatalf("headless did not complete parent-death shutdown: %v; log: %s", err, logData)
+	}
+	if err := json.Unmarshal(resultBytes, &record); err != nil {
+		t.Fatalf("decode managed job shutdown result: %v", err)
+	}
+	if record.Error != "" {
+		t.Fatalf("headless helper error: %s", record.Error)
+	}
+	if record.Status != "killed" {
+		t.Fatalf("managed job status = %q, want killed after AppContext shutdown", record.Status)
+	}
+	if !strings.Contains(record.JobOutput, "[status: killed (") {
+		t.Fatalf("terminal job output does not report a killed job: %q", record.JobOutput)
+	}
+	if strings.Contains(record.JobOutput, "process group could not be confirmed exited") {
+		t.Fatalf("managed process-group cleanup was unconfirmed: %q", record.JobOutput)
+	}
+	gracefulPath := filepath.Join(root, "descendant-term.txt")
+	graceful, err := os.ReadFile(gracefulPath)
+	if err != nil {
+		t.Fatalf("managed descendant did not handle SIGTERM: %v", err)
+	}
+	if string(graceful) != "graceful" {
+		t.Fatalf("managed descendant termination marker = %q, want graceful", graceful)
+	}
+}
+
+func runHeadlessParentDeathGuardian(t *testing.T) {
+	t.Helper()
+	root := os.Getenv(headlessParentDeathTestRootEnv)
+	identity := os.Getenv(headlessParentDeathTestIdentityEnv)
+	stdin := os.NewFile(3, "headless-stdin")
+	if root == "" || identity == "" || stdin == nil {
+		t.Fatal("guardian helper is missing its inherited stdin pipe")
+	}
+	headlessLog, err := os.OpenFile(
+		filepath.Join(root, "headless.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
+		0o600,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headless := exec.Command(
+		os.Args[0],
+		"-test.run=^TestHeadlessParentDeathStopsManagedJobProcess$",
+		"-test.bench="+identity,
+	)
+	headless.Env = append(
+		os.Environ(),
+		headlessParentDeathTestModeEnv+"=headless",
+		headlessParentDeathTestRootEnv+"="+root,
+		headlessParentDeathTestIdentityEnv+"="+identity,
+	)
+	headless.Stdin = stdin
+	headless.Stdout = io.Discard
+	headless.Stderr = headlessLog
+	if err := headless.Start(); err != nil {
+		_ = headlessLog.Close()
+		t.Fatal(err)
+	}
+	_ = stdin.Close()
+	_ = headlessLog.Close()
+	_, err = waitForHeadlessParentDeathFile(
+		filepath.Join(root, "job.json"), 8*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("headless did not start its managed job: %v", err)
+	}
+	os.Exit(0)
+}
+
+func runHeadlessParentDeathHeadless(t *testing.T) {
+	t.Helper()
+	root := os.Getenv(headlessParentDeathTestRootEnv)
+	identity := os.Getenv(headlessParentDeathTestIdentityEnv)
+	if root == "" || identity == "" {
+		t.Fatal("headless helper is missing its result directory")
+	}
+	shutdownDone := make(chan struct{})
+	appCtx, appCancel := context.WithCancel(context.Background())
+	var jobID string
+	go func() {
+		timer := time.NewTimer(headlessParentDeathWatchdogStart)
+		defer timer.Stop()
+		select {
+		case <-shutdownDone:
+			return
+		case <-timer.C:
+		}
+		appCancel()
+		select {
+		case <-shutdownDone:
+		case <-time.After(headlessParentDeathWatchdogGrace):
+			os.Exit(2)
+		}
+	}()
+	ac := newTestAppContext(t)
+	ac.Ctx, ac.Cancel = appCtx, appCancel
+	ac.Cfg = config.DefaultConfig()
+	ac.Registry = tools.NewRegistry()
+	ac.MainAgent.MarkSkillsReady()
+	var record headlessParentDeathJobRecord
+	if err := os.WriteFile(
+		filepath.Join(root, "headless-started"), []byte("started"), 0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runHeadlessWithDeps(headlessRunDeps{
+		initApp: func(bool, string, sessionStartupOptions) (*AppContext, error) {
+			return ac, nil
+		},
+		createRuntime: func(ac *AppContext) (headlessRuntime, error) {
+			rt, err := createRuntime(ac)
+			if err != nil {
+				return nil, err
+			}
+			readyPath := filepath.Join(root, "descendant-ready.txt")
+			command := fmt.Sprintf(
+				"sh -c %s %s %s %s & wait",
+				shellQuoteForHeadlessTest(
+					"identity=$0; marker=$1; ready=$2; trap 'printf graceful > \"$marker\"; exit 0' TERM; printf '%s' \"$identity\" > \"$ready\"; i=0; while [ \"$i\" -lt 10 ]; do sleep 1; i=$((i + 1)); done",
+				),
+				shellQuoteForHeadlessTest(identity),
+				shellQuoteForHeadlessTest(filepath.Join(root, "descendant-term.txt")),
+				shellQuoteForHeadlessTest(readyPath),
+			)
+			jobCtx := tools.WithEventSender(
+				tools.WithSessionDir(
+					tools.WithAgentID(context.Background(), "main"),
+					ac.SessionDir,
+				),
+				discardEventSender{},
+			)
+			createdJobID, err := tools.ExecuteJobForTest(
+				jobCtx, command, "parent-death lifecycle job", new(headlessParentDeathJobRuntimeSec),
+			)
+			if err != nil {
+				return nil, err
+			}
+			jobID = createdJobID
+			ready, err := waitForHeadlessParentDeathFile(readyPath, 5*time.Second)
+			if err != nil {
+				rt.Close()
+				return nil, fmt.Errorf("managed descendant did not become ready: %w", err)
+			}
+			if strings.TrimSpace(string(ready)) != identity {
+				rt.Close()
+				return nil, fmt.Errorf("managed descendant identity = %q, want %q", ready, identity)
+			}
+			record = headlessParentDeathJobRecord{
+				GuardianPID: os.Getppid(),
+				JobID:       createdJobID,
+				Identity:    identity,
+			}
+			if err := writeHeadlessParentDeathJSON(
+				filepath.Join(root, "job.json"), record,
+			); err != nil {
+				rt.Close()
+				return nil, err
+			}
+			return runtimeHeadlessAdapter{rt: rt}, nil
+		},
+		stdin:               os.Stdin,
+		stdout:              os.Stdout,
+		watchParent:         true,
+		parentCheckInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		record.Error = err.Error()
+	}
+	if jobID != "" {
+		if err := waitForHeadlessParentDeathJobNotActive(
+			ac.SessionDir, jobID, 25*time.Second,
+		); err != nil {
+			record.Error = fmt.Sprintf("managed job did not exit during cleanup: %v", err)
+		}
+		if state, ok := tools.JobStateByID(ac.SessionDir, jobID); ok {
+			record.Status = state.Status
+		} else {
+			if record.Error == "" {
+				record.Error = "managed job disappeared from the registry"
+			}
+		}
+		raw, _ := json.Marshal(map[string]string{"job_id": jobID})
+		record.JobOutput, err = (tools.JobOutputTool{}).Execute(
+			tools.WithSessionDir(
+				tools.WithAgentID(context.Background(), "main"),
+				ac.SessionDir,
+			),
+			raw,
+		)
+		if err != nil && record.Error == "" {
+			record.Error = fmt.Sprintf("read terminal job result: %v", err)
+		}
+		tools.AckJobFinishedNotification(ac.SessionDir, jobID)
+		if err := tools.MarkJobResultConsumed(ac.SessionDir, jobID); err != nil && record.Error == "" {
+			record.Error = fmt.Sprintf("consume terminal job result: %v", err)
+		}
+		if _, err := tools.StopAllJobsForSessionSwitch(ac.SessionDir); err != nil && record.Error == "" {
+			record.Error = fmt.Sprintf("stop managed job after result capture: %v", err)
+		}
+	}
+	if writeErr := writeHeadlessParentDeathJSON(
+		filepath.Join(root, "result.json"), record,
+	); writeErr != nil {
+		t.Errorf("write headless shutdown result: %v", writeErr)
+	}
+	close(shutdownDone)
+}
+
+func shellQuoteForHeadlessTest(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func waitForHeadlessParentDeathJobNotActive(sessionDir, jobID string, budget time.Duration) error {
+	deadline := time.Now().Add(budget)
+	for {
+		state, ok := tools.JobStateByID(sessionDir, jobID)
+		if !ok || (!state.Active() && !state.ResultPending) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("managed job %s did not finish cleanup: %+v", jobID, state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitForHeadlessParentDeathCommand(command *exec.Cmd, budget time.Duration) error {
+	if command == nil || command.Process == nil {
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(budget):
+		killErr := command.Process.Kill()
+		select {
+		case err := <-done:
+			if killErr != nil {
+				return fmt.Errorf("guardian wait timed out; kill failed: %w (wait: %v)", killErr, err)
+			}
+			return fmt.Errorf("guardian wait timed out; process was killed: %w", err)
+		case <-time.After(budget):
+			return fmt.Errorf("guardian wait timed out and process did not reap after kill: %w", killErr)
+		}
+	}
+}
+
+func waitForHeadlessParentDeathFile(path string, budget time.Duration) ([]byte, error) {
+	deadline := time.Now().Add(budget)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			return data, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timed out waiting for %s", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func writeHeadlessParentDeathJSON(path string, record headlessParentDeathJobRecord) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("publish %s: %w", path, err)
+	}
+	return nil
 }
 
 func TestRunHeadlessWithDepsClosesRuntimeBeforeDeferredAppClose(t *testing.T) {

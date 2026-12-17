@@ -999,6 +999,32 @@ func headlessJobContext(ctx context.Context, dir string) context.Context {
 	return tools.WithEventSender(ctx, discardEventSender{})
 }
 
+func acknowledgeAndWaitForHeadlessJob(t *testing.T, sessionDir, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		state, ok := tools.JobStateByID(sessionDir, id)
+		if !ok || (!state.Active() && !state.ResultPending) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("job %s in session %s did not finish during cleanup: %+v", id, sessionDir, state)
+			if _, err := tools.StopAllJobsForSessionSwitch(sessionDir); err != nil {
+				t.Errorf("stop job %s in session %s after cleanup timeout: %v", id, sessionDir, err)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tools.AckJobFinishedNotification(sessionDir, id)
+	if err := tools.MarkJobResultConsumed(sessionDir, id); err != nil {
+		t.Errorf("mark job %s result consumed during cleanup: %v", id, err)
+	}
+	if _, err := tools.StopAllJobsForSessionSwitch(sessionDir); err != nil {
+		t.Errorf("wait for job %s settlement during cleanup: %v", id, err)
+	}
+}
+
 // idle forwards the running-job count the agent captured on its loop when it
 // went idle, instead of taking a later snapshot: by the time the output
 // goroutine handles the event, a job may have finished and had its
@@ -1033,7 +1059,10 @@ func TestHeadlessRunningJobsCountsLiveJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(id, "test cleanup") })
+	t.Cleanup(func() {
+		tools.StopJobByUser(active, id, "test cleanup")
+		acknowledgeAndWaitForHeadlessJob(t, active, id)
+	})
 	if got := runningJobs(); got != 1 {
 		t.Fatalf("running_jobs with a live job = %v, want 1", got)
 	}
@@ -1043,7 +1072,10 @@ func TestHeadlessRunningJobsCountsLiveJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(otherID, "test cleanup") })
+	t.Cleanup(func() {
+		tools.StopJobByUser(other, otherID, "test cleanup")
+		acknowledgeAndWaitForHeadlessJob(t, other, otherID)
+	})
 	if got := runningJobs(); got != 1 {
 		t.Fatalf("another session's job must not be counted = %v, want 1", got)
 	}
@@ -1072,7 +1104,7 @@ func TestHeadlessRunningJobsCountsUnconsumedJobNotifications(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		sender.releaseDelivery()
-		tools.AckJobFinishedNotification(id)
+		acknowledgeAndWaitForHeadlessJob(t, active, id)
 	})
 	<-sender.entered
 	if got := runningJobs(); got != 1 {
@@ -1084,7 +1116,7 @@ func TestHeadlessRunningJobsCountsUnconsumedJobNotifications(t *testing.T) {
 	if got := runningJobs(); got != 1 {
 		t.Fatalf("running_jobs after delivery but before consumption = %v, want 1", got)
 	}
-	tools.AckJobFinishedNotification(id)
+	tools.AckJobFinishedNotification(active, id)
 	if got := runningJobs(); got != 0 {
 		t.Fatalf("running_jobs after the agent consumed the notification = %v, want 0", got)
 	}
@@ -1109,13 +1141,13 @@ func TestHeadlessRunningJobsTracksJobKillUntilNotificationConsumed(t *testing.T)
 	}
 	t.Cleanup(func() {
 		sender.releaseDelivery()
-		tools.StopJobByUser(killedID, "test cleanup")
+		tools.StopJobByUser(active, killedID, "test cleanup")
 		select {
 		case <-sender.entered:
 		case <-time.After(3 * time.Second):
 			t.Error("stopped job did not deliver its completion notification")
 		}
-		tools.AckJobFinishedNotification(killedID)
+		acknowledgeAndWaitForHeadlessJob(t, active, killedID)
 	})
 	if got := runningJobs(); got != 1 {
 		t.Fatalf("running_jobs with a live background job = %v, want 1", got)
@@ -1142,7 +1174,7 @@ func TestHeadlessRunningJobsTracksJobKillUntilNotificationConsumed(t *testing.T)
 	if got := runningJobs(); got != 1 {
 		t.Fatalf("running_jobs after delivery returns but before consumption = %v, want 1", got)
 	}
-	tools.AckJobFinishedNotification(killedID)
+	tools.AckJobFinishedNotification(active, killedID)
 	if got := runningJobs(); got != 0 {
 		t.Fatalf("running_jobs after the agent consumed the notification = %v, want 0", got)
 	}
@@ -1176,7 +1208,10 @@ func TestHeadlessStatusReportsRunningJobsForTheActiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(activeID, "test cleanup") })
+	t.Cleanup(func() {
+		tools.StopJobByUser(active, activeID, "test cleanup")
+		acknowledgeAndWaitForHeadlessJob(t, active, activeID)
+	})
 	if got := statusJobs(); got != float64(1) {
 		t.Fatalf("running_jobs with this session's job = %v, want 1", got)
 	}
@@ -1184,7 +1219,10 @@ func TestHeadlessStatusReportsRunningJobsForTheActiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tools.StopJobByUser(otherID, "test cleanup") })
+	t.Cleanup(func() {
+		tools.StopJobByUser(other, otherID, "test cleanup")
+		acknowledgeAndWaitForHeadlessJob(t, other, otherID)
+	})
 	if got := statusJobs(); got != float64(1) {
 		t.Fatalf("another session's job must not be counted = %v, want 1", got)
 	}
