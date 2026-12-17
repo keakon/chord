@@ -382,12 +382,12 @@ func (ShellTool) Parameters() map[string]any {
 				"description": "Working directory the command runs in. Omit it to run in the current Working directory — do not prefix the command with `cd`; set workdir only when the command must run somewhere else. Relative paths resolve from it, except `~` for the current user's home directory.",
 			},
 			"timeout_ms": map[string]any{
-				"type": "integer",
+				"type": "integer", "minimum": 0,
 				"description": fmt.Sprintf("Optional hard deadline in milliseconds. A foreground command defaults to %d (%s); a job started with run_in_background:true has no deadline unless you set one. Capped at %d for a foreground command and at %d (%s) when run_in_background is true; 0 means no deadline, which suits long-running services — a foreground command that cannot be promoted to a job still keeps the default deadline.",
 					ShellDefaultTimeoutMs, durationLabel(ShellDefaultTimeoutMs), ShellMaxTimeoutMs, ShellMaxBackgroundTimeoutMs, durationLabel(ShellMaxBackgroundTimeoutMs)),
 			},
 			"yield_time_ms": map[string]any{
-				"type":        "integer",
+				"type": "integer", "minimum": 0,
 				"description": fmt.Sprintf("Optional foreground budget in milliseconds before the command continues as a background job (max %d, default %d). 0 keeps the command in the foreground until it finishes or hits timeout_ms — use it when this turn needs the result and the command fits the foreground deadline; cancelling the turn kills the command. One case still promotes the call: a command that exits while its process group still runs returns a job handle instead of blocking the turn on those descendants.", shellMaxYieldMs, ShellDefaultYieldMs),
 			},
 			"run_in_background": map[string]any{

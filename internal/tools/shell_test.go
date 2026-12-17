@@ -352,6 +352,12 @@ func TestShellParametersExposeYieldAndBackgroundControls(t *testing.T) {
 	if !ok {
 		t.Fatalf("yield_time_ms has unexpected type %T", props["yield_time_ms"])
 	}
+	if got := timeoutProp["minimum"]; got != 0 {
+		t.Fatalf("timeout_ms minimum = %v, want 0", got)
+	}
+	if got := yieldProp["minimum"]; got != 0 {
+		t.Fatalf("yield_time_ms minimum = %v, want 0", got)
+	}
 	yieldDesc, _ := yieldProp["description"].(string)
 	if !strings.Contains(yieldDesc, "default 90000") {
 		t.Fatalf("yield_time_ms description missing default in %q", yieldDesc)
@@ -364,6 +370,25 @@ func TestShellParametersExposeYieldAndBackgroundControls(t *testing.T) {
 		if !strings.Contains(yieldDesc, want) {
 			t.Fatalf("yield_time_ms description missing %q in %q", want, yieldDesc)
 		}
+	}
+}
+
+func TestShellRejectsNegativeTimingArgumentsAtExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+		want string
+	}{
+		{name: "timeout", key: "timeout_ms", want: "timeout_ms must not be negative"},
+		{name: "yield", key: "yield_time_ms", want: "yield_time_ms must not be negative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := mustMarshal(t, map[string]any{"command": "true", tc.key: -1})
+			_, err := (ShellTool{}).Execute(context.Background(), raw)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Execute error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

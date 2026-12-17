@@ -10,6 +10,30 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
+func TestToolSearchParametersRequireInputProperty(t *testing.T) {
+	params := ToolSearchTool{}.Parameters()
+	if got := params["minProperties"]; got != 1 {
+		t.Fatalf("minProperties = %v, want 1", got)
+	}
+	for name, raw := range map[string]string{
+		"query":      `{"query":"find a tool"}`,
+		"tool_names": `{"tool_names":["sample_tool"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := ValidateToolArgs(ToolSearchTool{}, json.RawMessage(raw)); err != nil {
+				t.Fatalf("valid %s arguments rejected: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestToolSearchExecutionRetainsRequiredInputGuard(t *testing.T) {
+	_, err := NewToolSearchTool(&searchInputBackend{}).Execute(context.Background(), json.RawMessage(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "query or tool_names is required") {
+		t.Fatalf("Execute({}) error = %v, want required-input error", err)
+	}
+}
+
 type searchInputBackend struct{ queries []string }
 
 func (*searchInputBackend) HasDiscoverableTools() bool { return true }

@@ -622,21 +622,42 @@ func TestCompactContextDescriptionKeepsRejectionGuidanceGeneric(t *testing.T) {
 // long-task details should be saved in the task notes before the checkpoint
 // references them.
 func TestCompactContextStatesWhenStateFilesMayBeEmpty(t *testing.T) {
-	tool := NewCompactContextTool(testCompactValidator())
-	description := tool.Description()
-	for _, want := range []string{
-		"When recovery state is genuinely small or file writing is unavailable",
-		"bring the task-notes file described under Long-session context management up to date and register it in state_files",
-		"keep those details in the notes instead of duplicating them in the handoff",
+	for _, tc := range []struct {
+		name string
+		tool CompactContextTool
+	}{
+		{name: "main", tool: NewCompactContextTool(testCompactValidator())},
+		{name: "worker", tool: NewCompactContextTool(CompactContextValidator{WorkerSurface: true})},
 	} {
-		if !strings.Contains(description, want) {
-			t.Fatalf("description must mention %q, got:\n%s", want, description)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			description := tc.tool.Description()
+			for _, want := range []string{
+				"For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files.",
+				"When recovery state is genuinely small or file writing is unavailable",
+			} {
+				if !strings.Contains(description, want) {
+					t.Fatalf("description must mention %q, got:\n%s", want, description)
+				}
+			}
+			for _, gone := range []string{
+				"bring the task-notes file described",
+				"keep those details in the notes instead of duplicating them in the handoff",
+				"required environment variables and arguments",
+				"Distinguish passed, failed, skipped and environment-blocked checks",
+				"failed approaches with retry conditions",
+				"Put an index",
+			} {
+				if strings.Contains(description, gone) {
+					t.Fatalf("description must not repeat task-notes content %q, got:\n%s", gone, description)
+				}
+			}
+		})
 	}
-	properties, ok := tool.Parameters()["properties"].(map[string]any)
-	if !ok {
+	tool := NewCompactContextTool(testCompactValidator())
+	if _, ok := tool.Parameters()["properties"].(map[string]any); !ok {
 		t.Fatal("Parameters() must expose a properties object")
 	}
+	properties, _ := tool.Parameters()["properties"].(map[string]any)
 	stateFiles, ok := properties["state_files"].(map[string]any)
 	if !ok {
 		t.Fatal("Parameters() must declare state_files")
@@ -952,13 +973,16 @@ func TestCompactContextWorkerDescriptionIsTaskScoped(t *testing.T) {
 		"the notice sets the stopping point",
 		"about 2048 estimated tokens",
 		"report to the owner and wait",
+		"For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files.",
 	} {
 		if !strings.Contains(description, want) {
 			t.Errorf("worker description must mention %q, got:\n%s", want, description)
 		}
 	}
-	if strings.Contains(description, "todo_write") {
-		t.Errorf("worker description must not mention unavailable todo_write, got:\n%s", description)
+	for _, banned := range []string{"todo_write", "the final response", "may be injected", "Long-session", "required environment variables and arguments", "Distinguish passed, failed, skipped and environment-blocked checks", "failed approaches with retry conditions", "Put an index"} {
+		if strings.Contains(description, banned) {
+			t.Errorf("worker description must not carry the MainAgent-only concept %q", banned)
+		}
 	}
 	for _, mainAgentOnly := range []string{"final response", "planned_state_files"} {
 		if strings.Contains(description, mainAgentOnly) {
