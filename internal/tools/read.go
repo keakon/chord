@@ -78,7 +78,7 @@ func (ReadTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Relative (preferred) or absolute path to an existing file to read. Relative paths resolve from the session working directory. Supports ~ for the current user's home directory. Do not guess paths; verify uncertain paths before reading.",
+				"description": "Relative (preferred) or absolute path to an existing file to read. Relative paths resolve from the session working directory. Supports ~ for the current user's home directory. Do not guess paths; verify uncertain paths before reading. Do not infer a file name from a package or directory name; when the path is uncertain, use glob or grep first to locate the symbol or actual file.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",

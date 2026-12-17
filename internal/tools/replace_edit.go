@@ -95,6 +95,7 @@ func (t EditTool) Description() string {
 	// description keeps only the tool's own contract.
 	return "Perform exact string replacement in an existing file. " +
 		"Line breaks adapt to the file: with uniform CRLF or CR line endings, LF text takes that ending; with mixed line endings, each line break in old_string matches any line ending and the replacement takes the matched block's. " +
+		"Send old_string and new_string as sibling string fields in the tool-call argument object; do not wrap them in a serialized JSON object. Treat each field's contents as literal source or replacement text—valid JSON source text remains literal; the tool-call argument format handles escaping once. " +
 		"For a single change send old_string/new_string; reserve edits for several disjoint changes in one file and never combine edits with the single-edit fields — the batch contract is described on edits. Entries whose old_string and new_string are identical request no change: skipped in a batch, an error as a single edit. " +
 		"Prefer the smallest unique 2-4 line block instead of a large stale context block; re-read before retrying after any mismatch. Replaces one occurrence by default; set replace_all to replace every occurrence."
 }

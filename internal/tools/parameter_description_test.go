@@ -48,6 +48,7 @@ func TestToolParameterDescriptionsMentionDefaults(t *testing.T) {
 		path []string
 		want string
 	}{
+		{name: "read path lookup", tool: ReadTool{}, path: []string{"path"}, want: "Do not infer a file name from a package or directory name; when the path is uncertain, use glob or grep first to locate the symbol or actual file."},
 		{name: "read offset", tool: ReadTool{}, path: []string{"offset"}, want: "Defaults to 1."},
 		{name: "read limit", tool: ReadTool{}, path: []string{"limit"}, want: "Defaults to 2000."},
 		{name: "glob path", tool: GlobTool{}, path: []string{"path"}, want: "Defaults to the session working directory."},
@@ -74,6 +75,42 @@ func TestToolParameterDescriptionsMentionDefaults(t *testing.T) {
 			desc := parameterDescription(t, tc.tool, tc.path...)
 			if !strings.Contains(desc, tc.want) {
 				t.Fatalf("description = %q, want substring %q", desc, tc.want)
+			}
+		})
+	}
+}
+
+func TestEditToolDescriptionSharesJSONArgumentGuidanceOnce(t *testing.T) {
+	const guidance = "Send old_string and new_string as sibling string fields in the tool-call argument object; do not wrap them in a serialized JSON object. Treat each field's contents as literal source or replacement text—valid JSON source text remains literal; the tool-call argument format handles escaping once."
+
+	desc := (EditTool{}).Description()
+	if count := strings.Count(desc, guidance); count != 1 {
+		t.Fatalf("EditTool description contains shared JSON argument guidance %d times, want 1", count)
+	}
+}
+
+func TestEditToolStringFieldDescriptionsStayFieldSpecific(t *testing.T) {
+	tests := []struct {
+		name string
+		path []string
+		want string
+	}{
+		{
+			name: "old string",
+			path: []string{"old_string"},
+			want: "Exact source text to replace, copied from read output without the READ_RESULT metadata line; preserve indentation, whitespace, and quotes.",
+		},
+		{
+			name: "new string",
+			path: []string{"new_string"},
+			want: "The text to replace old_string with (must be different from old_string). Use an empty string to delete old_string; omit this field only when using edits. Ensure new_string preserves required indentation/newlines when needed.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parameterDescription(t, EditTool{}, tc.path...); got != tc.want {
+				t.Fatalf("description = %q, want %q", got, tc.want)
 			}
 		})
 	}
