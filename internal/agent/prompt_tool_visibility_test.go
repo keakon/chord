@@ -173,6 +173,21 @@ func TestDelegationPromptsRouteOnlyToVisibleControls(t *testing.T) {
 				},
 			}
 			a.rebuildCachedSubAgents()
+			if controls {
+				a.subs.taskRecords = map[string]*DurableTaskRecord{
+					"task-notify": {
+						TaskID:        "task-notify",
+						State:         string(SubAgentStateIdle),
+						ResumePolicy:  taskResumePolicyNotify,
+						RuntimeParked: true,
+					},
+					"task-cancel": {
+						TaskID:        "task-cancel",
+						State:         string(SubAgentStateRunning),
+						RuntimeParked: true,
+					},
+				}
+			}
 			s := &SubAgent{tools: reg, parent: a}
 			s.setRuleset(rules)
 			for _, prompt := range []string{a.subAgentWorkflowPromptBlock(), s.delegationPromptBlock(s.visibleToolNames())} {

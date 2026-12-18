@@ -119,8 +119,13 @@ func isRelevantCoordinationTask(rec *DurableTaskRecord, currentTurn uint64) bool
 // request's context so a terminal completion whose mailbox text is in the same
 // request is not listed a second time.
 func (a *MainAgent) buildCoordinationSnapshotOverlayForRequest(injectedMailboxIDs map[string]struct{}) string {
+	block, _ := a.buildCoordinationSnapshotOverlayForRequestWithArtifactRefs(injectedMailboxIDs)
+	return block
+}
+
+func (a *MainAgent) buildCoordinationSnapshotOverlayForRequestWithArtifactRefs(injectedMailboxIDs map[string]struct{}) (string, []tools.ArtifactRef) {
 	if a == nil {
-		return ""
+		return "", nil
 	}
 	currentTurn := a.explicitUserTurnCount.Load()
 	a.subs.mu.RLock()
@@ -135,7 +140,7 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequest(injectedMailboxID
 	}
 	a.subs.mu.RUnlock()
 	if len(records) == 0 {
-		return ""
+		return "", nil
 	}
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].LastUpdatedTurn != records[j].LastUpdatedTurn {
@@ -148,6 +153,10 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequest(injectedMailboxID
 	}
 
 	var b strings.Builder
+	var artifactRefs []tools.ArtifactRef
+	readerVisible := a.MainToolVisible(tools.NameReadArtifact)
+	projectSessionsDir := a.artifactProjectSessionsDir()
+	sessionDir := a.SessionDir()
 	b.WriteString("SubAgent coordination snapshot (runtime task state and worker reports; use for orchestration, do not expose internal ids unless needed):")
 	for _, rec := range records {
 		b.WriteString("\n- task_id: ")
@@ -198,7 +207,7 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequest(injectedMailboxID
 			}
 			if rec.LastCompletion.ResultRef != nil {
 				b.WriteString("\n  result_ref: ")
-				b.WriteString(rec.LastCompletion.ResultRef.RelPath)
+				b.WriteString(formatResultRefMetadata(rec.LastCompletion.ResultRef, rec.LastCompletion.ResultType, a.MainToolVisible(tools.NameReadArtifact)))
 			}
 			if len(rec.LastCompletion.ActualFilesChanged) > 0 {
 				b.WriteString("\n  actual_files_changed: ")
@@ -225,18 +234,10 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequest(injectedMailboxID
 		if len(refs) > 0 {
 			parts := make([]string, 0, len(refs))
 			for _, ref := range refs {
-				ref = tools.NormalizeArtifactRef(ref)
-				label := ref.RelPath
-				if label == "" {
-					label = ref.ID
+				if citation := formatArtifactRefCitationForSession(ref, readerVisible, projectSessionsDir, sessionDir); citation != "" {
+					parts = append(parts, citation)
+					artifactRefs = append(artifactRefs, ref)
 				}
-				if label == "" {
-					continue
-				}
-				if ref.Type != "" {
-					label = fmt.Sprintf("%s(%s)", label, ref.Type)
-				}
-				parts = append(parts, label)
 			}
 			if len(parts) > 0 {
 				b.WriteString("\n  artifact_refs: ")
@@ -248,7 +249,7 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequest(injectedMailboxID
 			b.WriteString(rec.SuspectedStallReason)
 		}
 	}
-	return b.String()
+	return b.String(), tools.NormalizeArtifactRefs(artifactRefs)
 }
 
 // runningRuntimeStallReason reports why a live Running runtime is suspected of

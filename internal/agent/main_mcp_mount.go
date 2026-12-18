@@ -145,17 +145,6 @@ func (a *MainAgent) stableVisibleLLMTools() []toolpkg.Tool {
 	return a.stableVisibleLLMToolsMode(true)
 }
 
-// peekStableVisibleLLMTools is the read-only projection of the session's
-// stable tool surface for diagnostics, prompt construction, and token
-// estimation. It must not seal the top-level manual baseline: before the first
-// request of a session run registers its pending MCP tools (a resumed session
-// with async MCP), a diagnostic read would otherwise record an empty baseline,
-// making the first request treat every enabled manual tool as undeclared and
-// fall back through the historical-call guard with a spurious cache warning.
-func (a *MainAgent) peekStableVisibleLLMTools() []toolpkg.Tool {
-	return a.stableVisibleLLMToolsMode(false)
-}
-
 // stableVisibleLLMToolsMode builds the stable tool surface. The surface-build
 // callers pass seal=true to commit the session run's top-level manual baseline
 // from the manual tools visible at that build; without a sealed baseline every

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -313,12 +315,33 @@ func TestRestoreMessagesRebuildsResponseMailboxIdempotency(t *testing.T) {
 
 func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 	t.Parallel()
-	a := newTestMainAgent(t, t.TempDir())
+	projectRoot := t.TempDir()
+	sessionDir := testProjectSessionDir(t, projectRoot, "test")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	a.tools.Register(tools.ReadArtifactTool{})
 	parent := newControllableTestSubAgent(t, a, "adhoc-parent")
 	parent.instanceID = "worker-parent"
 	parent.setState(SubAgentStateWaitingDescendant, "waiting for child")
+	makeArtifact := func(name, content string) tools.ArtifactRef {
+		t.Helper()
+		relPath := filepath.ToSlash(filepath.Join("artifacts", "subagents", "worker-parent", name))
+		path := filepath.Join(sessionDir, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return tools.ArtifactRef{ID: name, Type: "research_report", RelPath: relPath, Path: relPath}
+	}
+	pendingRef := makeArtifact("pending-report.md", "pending completion report\n")
+	incomingRef := makeArtifact("incoming-report.md", "incoming mailbox report\n")
 	parent.setPendingCompleteIntent(&AgentResult{Summary: "final summary", Envelope: &CompletionEnvelope{
 		ReportedFilesChanged: []string{"reported.go"},
+		Artifacts:            []tools.ArtifactRef{pendingRef},
 	}})
 	a.subs.mu.Lock()
 	delete(a.subs.subAgents, "worker-1")
@@ -349,6 +372,7 @@ func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 		Kind:         SubAgentMailboxKindCompleted,
 		Summary:      "child done",
 		Payload:      "child done",
+		ArtifactRefs: []tools.ArtifactRef{incomingRef},
 	})
 	if !ok {
 		t.Fatal("routeOwnedSubAgentMailbox() = false, want true")
@@ -375,6 +399,36 @@ func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 		}
 		if strings.Contains(text, "actual_files_changed:") {
 			t.Fatalf("pending intent invented final observations: %s", text)
+		}
+		aliases := artifactRefAliasesForRequest(
+			[]message.Message{{Role: message.RoleUser, Content: text, Mailbox: msg.Mailbox, Kind: msg.Kind}},
+			a.artifactProjectSessionsDir(),
+			parent.sessionDir,
+			parent.visibleToolNames(),
+			nil,
+		)
+		for ref, content := range map[tools.ArtifactRef]string{
+			pendingRef:  "pending completion report",
+			incomingRef: "incoming mailbox report",
+		} {
+			alias, _, err := tools.ArtifactRefAlias(a.artifactProjectSessionsDir(), parent.sessionDir, ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := aliases[alias]; !ok {
+				t.Fatalf("delivered SubAgent request omitted artifact alias %q: %+v", alias, aliases)
+			}
+			if !strings.Contains(text, "artifact_id="+alias) {
+				t.Fatalf("delivered message omitted its artifact citation %q: %q", alias, text)
+			}
+			ctx := tools.WithArtifactRefAliases(
+				tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), parent.sessionDir), a.artifactProjectSessionsDir()),
+				aliases,
+			)
+			readback, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+alias+`"}`))
+			if err != nil || !strings.HasSuffix(readback, content+"\n") {
+				t.Fatalf("read delivered artifact alias %q: %v, %q", alias, err, readback)
+			}
 		}
 	default:
 		t.Fatal("expected parent to receive a resumed child-completion message")

@@ -1,6 +1,7 @@
 package message
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 )
@@ -25,6 +26,7 @@ func (m Message) Clone() Message {
 		cloned.JobOutputReceipt = &receipt
 	}
 	cloned.Question = append(json.RawMessage(nil), m.Question...)
+	cloned.RequestArtifactRefs = bytes.Clone(m.RequestArtifactRefs)
 	if len(m.Parts) > 0 {
 		cloned.Parts = make([]ContentPart, len(m.Parts))
 		for i, part := range m.Parts {
@@ -82,6 +84,7 @@ func (m Message) Clone() Message {
 	}
 	if m.Mailbox != nil {
 		mailbox := *m.Mailbox
+		mailbox.ArtifactRefs = bytes.Clone(m.Mailbox.ArtifactRefs)
 		cloned.Mailbox = &mailbox
 	}
 	if m.SubAgentCancellation != nil {

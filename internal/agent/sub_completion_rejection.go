@@ -151,21 +151,7 @@ func completionRejectionFailureFields(rejection completionRejectionContext) stri
 		b.WriteByte('\n')
 	}
 	if ref.RelPath != "" {
-		b.WriteString("- rejected_submission: ")
-		b.WriteString(ref.RelPath)
-		b.WriteByte('\n')
-		if ref.SHA256 != "" {
-			b.WriteString("- rejected_submission_sha256: ")
-			b.WriteString(ref.SHA256)
-			b.WriteByte('\n')
-		}
-		b.WriteString("- read_rejected_submission: read_artifact path=")
-		b.WriteString(ref.RelPath)
-		if ref.SHA256 != "" {
-			b.WriteString(" expected_sha256=")
-			b.WriteString(ref.SHA256)
-		}
-		b.WriteString(" (line offset/limit, or byte_offset/byte_limit for a long single line)\n")
+		b.WriteString("- rejected_submission: see the session artifact reference under artifact_refs\n")
 	}
 	return b.String()
 }
@@ -190,7 +176,7 @@ func completionRejectionUnavailableFields(ref tools.ArtifactRef, cause error) st
 	b.WriteString(cause.Error())
 	b.WriteByte('\n')
 	if ref.RelPath != "" {
-		fmt.Fprintf(&b, "- rejected_submission_ref: type=%s path=%s size=%d sha256=%s (unverified; not used as the rejection reason)\n", ref.Type, ref.RelPath, ref.SizeBytes, ref.SHA256)
+		fmt.Fprintf(&b, "- rejected_submission_ref: %s size=%d sha256=%s (unverified; not used as the rejection reason)\n", formatArtifactRefCitation(ref, false), ref.SizeBytes, ref.SHA256)
 	}
 	return b.String()
 }
@@ -214,19 +200,7 @@ func completionRejectionFailureNotice(rejection completionRejectionContext) stri
 		b.WriteString(reason)
 	}
 	if ref.RelPath != "" {
-		b.WriteString("; rejected_submission: ")
-		b.WriteString(ref.RelPath)
-		if ref.SHA256 != "" {
-			b.WriteString(" sha256=")
-			b.WriteString(ref.SHA256)
-		}
-		b.WriteString("; read it with read_artifact path=")
-		b.WriteString(ref.RelPath)
-		if ref.SHA256 != "" {
-			b.WriteString(" expected_sha256=")
-			b.WriteString(ref.SHA256)
-		}
-		b.WriteString(" (line offset/limit, or byte_offset/byte_limit for a long single line)")
+		b.WriteString("; rejected submission is preserved as a session artifact")
 	}
 	return b.String()
 }

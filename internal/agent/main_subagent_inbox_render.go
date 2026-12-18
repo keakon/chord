@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/texttruncate"
 	"github.com/keakon/chord/internal/tools"
@@ -91,7 +92,13 @@ func (a *MainAgent) refreshSubAgentInboxSummary() {
 	a.subAgentInboxSummaryMu.Unlock()
 }
 
-func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
+func formatSubAgentMailboxInjectionTextForReader(msg *SubAgentMailboxMessage, readerVisible bool) string {
+	return formatSubAgentMailboxInjectionTextWithCitation(msg, readerVisible, func(ref tools.ArtifactRef) string {
+		return formatArtifactRefCitation(ref, readerVisible)
+	})
+}
+
+func formatSubAgentMailboxInjectionTextWithCitation(msg *SubAgentMailboxMessage, readerVisible bool, formatCitation func(tools.ArtifactRef) string) string {
 	if msg == nil {
 		return ""
 	}
@@ -158,9 +165,9 @@ func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
 	if len(msg.ArtifactRefs) > 0 {
 		b.WriteString("\n- artifact_refs:")
 		for _, ref := range msg.ArtifactRefs {
-			if label := artifactRefLabel(ref); label != "" {
+			if citation := formatCitation(ref); citation != "" {
 				b.WriteString("\n  - ")
-				b.WriteString(label)
+				b.WriteString(citation)
 			}
 		}
 	}
@@ -181,13 +188,9 @@ func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
 			b.WriteString(msg.Completion.BlockedReason)
 		}
 		if msg.Completion.ResultRef != nil {
-			label := strings.TrimSpace(msg.Completion.ResultRef.RelPath)
-			if label == "" {
-				label = strings.TrimSpace(msg.Completion.ResultRef.ID)
-			}
-			if label != "" {
+			if metadata := formatResultRefMetadata(msg.Completion.ResultRef, msg.Completion.ResultType, readerVisible); metadata != "" {
 				b.WriteString("\n- result_ref: ")
-				b.WriteString(label)
+				b.WriteString(metadata)
 			}
 		}
 		if len(msg.Completion.ActualFilesChanged) > 0 {
@@ -217,24 +220,28 @@ func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
 		if len(msg.Completion.Artifacts) > 0 {
 			// Normalization merges completion artifacts into ArtifactRefs, which
 			// the section above already rendered. Keep only refs this mailbox has
-			// not shown yet so the owner reads each artifact once.
-			listed := make(map[string]struct{}, len(msg.ArtifactRefs))
+			// not shown yet, retaining distinct structured refs even when they
+			// share a display path or ID.
+			listed := make(map[tools.ArtifactRef]struct{}, len(msg.ArtifactRefs))
 			for _, ref := range msg.ArtifactRefs {
-				if label := artifactRefLabel(ref); label != "" {
-					listed[label] = struct{}{}
+				ref = tools.NormalizeArtifactRef(ref)
+				if ref.ID != "" || ref.RelPath != "" || ref.Description != "" {
+					listed[ref] = struct{}{}
 				}
 			}
 			refs := make([]string, 0, len(msg.Completion.Artifacts))
 			for _, ref := range msg.Completion.Artifacts {
-				label := artifactRefLabel(ref)
-				if label == "" {
+				ref = tools.NormalizeArtifactRef(ref)
+				if ref.ID == "" && ref.RelPath == "" && ref.Description == "" {
 					continue
 				}
-				if _, ok := listed[label]; ok {
+				if _, ok := listed[ref]; ok {
 					continue
 				}
-				listed[label] = struct{}{}
-				refs = append(refs, label)
+				listed[ref] = struct{}{}
+				if citation := formatCitation(ref); citation != "" {
+					refs = append(refs, citation)
+				}
 			}
 			if len(refs) > 0 {
 				b.WriteString("\n- artifact_refs: ")
@@ -281,19 +288,11 @@ func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
 	return b.String()
 }
 
-func artifactRefLabel(ref tools.ArtifactRef) string {
-	ref = tools.NormalizeArtifactRef(ref)
-	if ref.RelPath != "" {
-		return ref.RelPath
-	}
-	return ref.ID
-}
-
 func mailboxMetadata(msg *SubAgentMailboxMessage) *message.MailboxMetadata {
 	if msg == nil {
 		return nil
 	}
-	return &message.MailboxMetadata{
+	metadata := &message.MailboxMetadata{
 		MessageID:     strings.TrimSpace(msg.MessageID),
 		AgentID:       strings.TrimSpace(msg.AgentID),
 		TaskID:        strings.TrimSpace(msg.TaskID),
@@ -309,6 +308,16 @@ func mailboxMetadata(msg *SubAgentMailboxMessage) *message.MailboxMetadata {
 		CorrelationID: strings.TrimSpace(msg.CorrelationID),
 		InReplyTo:     strings.TrimSpace(msg.InReplyTo),
 	}
+	refs := mergeArtifactRefs(msg.ArtifactRefs)
+	if msg.Completion != nil {
+		refs = mergeArtifactRefs(refs, msg.Completion.Artifacts)
+	}
+	if len(refs) > 0 {
+		if raw, err := jsonx.Marshal(refs); err == nil {
+			metadata.ArtifactRefs = raw
+		}
+	}
+	return metadata
 }
 
 func subAgentMailboxConversationMessage(msg *SubAgentMailboxMessage, content string) message.Message {

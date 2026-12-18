@@ -21,6 +21,10 @@ func TestBuildToolExecContextInjectsProgressReporter(t *testing.T) {
 		"adhoc-1",
 		1,
 		"/tmp/session",
+		"/tmp/sessions",
+		"/tmp/project-worktree",
+		map[string]struct{}{"read_artifact": {}},
+		nil,
 		toolExecContextEventSender{},
 		tools.JobAccess{MainAgentID: "main-1"},
 		func(evt AgentEvent) { emitted = append(emitted, evt) },
@@ -45,6 +49,17 @@ func TestBuildToolExecContextInjectsProgressReporter(t *testing.T) {
 	if got := tools.TaskIDFromContext(ctx); got != "adhoc-1" {
 		t.Fatalf("TaskIDFromContext() = %q, want adhoc-1", got)
 	}
+	if got := tools.ToolBaseDirFromContext(ctx); got != "/tmp/project-worktree" {
+		t.Fatalf("ToolBaseDirFromContext() = %q, want /tmp/project-worktree", got)
+	}
+	visibleTools := tools.VisibleToolNamesFromContext(ctx)
+	if _, ok := visibleTools["read_artifact"]; !ok {
+		t.Fatalf("VisibleToolNamesFromContext() = %v, want read_artifact", visibleTools)
+	}
+	visibleTools["not_visible"] = struct{}{}
+	if _, ok := tools.VisibleToolNamesFromContext(ctx)["not_visible"]; ok {
+		t.Fatal("VisibleToolNamesFromContext() result must be independent")
+	}
 	if progress.Progress.Label != "paths" || progress.Progress.Current != 2 || progress.Progress.Total != 5 {
 		t.Fatalf("unexpected progress payload: %+v", progress.Progress)
 	}
@@ -53,5 +68,32 @@ func TestBuildToolExecContextInjectsProgressReporter(t *testing.T) {
 func TestToolProgressReporterFromContextReturnsNilWhenUnset(t *testing.T) {
 	if reporter := tools.ToolProgressReporterFromContext(context.Background()); reporter != nil {
 		t.Fatal("expected nil reporter when context is not instrumented")
+	}
+}
+
+func TestToolRequestBindingClonesArtifactAliasMap(t *testing.T) {
+	aliases := tools.ArtifactRefAliasMap{
+		"art-1": {
+			SessionIdentity: "project\x00session",
+			Ref:             tools.ArtifactRef{ID: "report", RelPath: "artifacts/report.md"},
+		},
+	}
+	turn := &Turn{}
+	turn.setToolRequestBinding(toolRequestBinding{artifactRefAliases: aliases})
+	delete(aliases, "art-1")
+	snapshot, ok := turn.toolRequestBindingSnapshot()
+	if !ok {
+		t.Fatal("request binding snapshot missing")
+	}
+	if _, exists := snapshot.artifactRefAliases["art-1"]; !exists {
+		t.Fatal("request binding did not clone the alias map on set")
+	}
+	delete(snapshot.artifactRefAliases, "art-1")
+	second, ok := turn.toolRequestBindingSnapshot()
+	if !ok {
+		t.Fatal("second request binding snapshot missing")
+	}
+	if _, exists := second.artifactRefAliases["art-1"]; !exists {
+		t.Fatal("request binding snapshot exposed its alias map")
 	}
 }

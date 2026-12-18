@@ -12,7 +12,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-const hostedOutputArtifactPrefix = "Full hosted output artifact (" + NameReadArtifact + " path): "
+const hostedOutputArtifactPrefix = "Full hosted output ResultRef "
 
 // renderResult sends configured image outputs to the existing attachment sink
 // and preserves oversized native output as an immutable session artifact.
@@ -69,7 +69,11 @@ func (t HostedTool) renderResult(ctx context.Context, obs *message.HostedObserva
 			if err != nil {
 				return "", fmt.Errorf("preserve hosted output: %w", err)
 			}
-			notices = append(notices, hostedOutputArtifactPrefix+ref.RelPath)
+			notice := hostedOutputArtifactPrefix + fmt.Sprintf("artifact_id=%s result_type=%s", ref.ID, ref.ResultType)
+			if _, ok := VisibleToolNamesFromContext(ctx)[NameReadArtifact]; ok {
+				notice += fmt.Sprintf("; %s artifact_id=%s result_type=%s", NameReadArtifact, ref.ID, ref.ResultType)
+			}
+			notices = append(notices, notice)
 		} else {
 			notices = append(notices, "Full native output is unavailable; no session artifact directory is available")
 		}

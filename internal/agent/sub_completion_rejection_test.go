@@ -627,8 +627,8 @@ func TestCompletionRejectionSnapshotReachesLiveFailureAlert(t *testing.T) {
 	if !ok {
 		t.Fatalf("payload = %#v, want an error", failure.Payload)
 	}
-	if !strings.Contains(err.Error(), "accepted=false") || !strings.Contains(err.Error(), "read_artifact") {
-		t.Fatalf("terminal error = %q, want the rejection notice and read guidance", err.Error())
+	if !strings.Contains(err.Error(), "accepted=false") || strings.Contains(err.Error(), "read_artifact") {
+		t.Fatalf("terminal error = %q, want rejection notice without audience-specific reader guidance", err.Error())
 	}
 
 	snapshot := sub.completionRejectionSnapshot()
@@ -656,8 +656,8 @@ func TestCompletionRejectionSnapshotReachesLiveFailureAlert(t *testing.T) {
 	if !strings.Contains(mailbox.Payload, "accepted=false") && !strings.Contains(mailbox.Payload, "accepted: false") {
 		t.Fatalf("mailbox payload = %q, want accepted=false", mailbox.Payload)
 	}
-	if !strings.Contains(mailbox.Payload, "read_artifact path=") {
-		t.Fatalf("mailbox payload = %q, want read_artifact guidance", mailbox.Payload)
+	if strings.Contains(mailbox.Payload, "read_artifact path=") {
+		t.Fatalf("mailbox payload = %q, want reader guidance deferred to the audience-aware artifact reference", mailbox.Payload)
 	}
 	found := false
 	for _, ref := range mailbox.ArtifactRefs {
@@ -667,6 +667,14 @@ func TestCompletionRejectionSnapshotReachesLiveFailureAlert(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("mailbox artifact refs = %#v, want the rejection snapshot", mailbox.ArtifactRefs)
+	}
+	hiddenMailboxText := formatSubAgentMailboxInjectionTextForReader(mailbox, false)
+	if strings.Contains(hiddenMailboxText, "read_artifact") {
+		t.Fatalf("mailbox text with a hidden reader includes guidance:\n%s", hiddenMailboxText)
+	}
+	visibleMailboxText := formatSubAgentMailboxInjectionTextForReader(mailbox, true)
+	if !strings.Contains(visibleMailboxText, "read_artifact path="+snapshot.Ref.RelPath+" expected_sha256="+snapshot.Ref.SHA256) {
+		t.Fatalf("mailbox text with a visible reader omitted rejection citation:\n%s", visibleMailboxText)
 	}
 	record := a.taskRecordByTaskID(sub.taskID)
 	if record == nil {
@@ -755,8 +763,8 @@ func TestRestoredTerminalAlertCarriesRejectionSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(msg.Payload, "accepted: false") ||
 		!strings.Contains(msg.Payload, "rejection_reason:") ||
-		!strings.Contains(msg.Payload, "read_artifact path=") {
-		t.Fatalf("restored payload = %q, want accepted=false, reason and read guidance", msg.Payload)
+		strings.Contains(msg.Payload, "read_artifact path=") {
+		t.Fatalf("restored payload = %q, want accepted=false, reason and no hardcoded reader guidance", msg.Payload)
 	}
 	found := false
 	for _, got := range msg.ArtifactRefs {

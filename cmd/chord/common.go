@@ -1022,11 +1022,14 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		log.Infof("removed orphan attachments session_dir=%v count=%v bytes=%v", ac.SessionDir, len(sweep.Removed), sweep.Bytes)
 	}
 
-	// Register delegate-control tools only when at least one subagent-mode agent is available.
+	// Register delegate-control candidates unconditionally; visibility is
+	// recalculated for the current session and Ruleset on each request.
+	ac.Registry.Register(tools.NewDelegateTool(ac.MainAgent))
+	ac.Registry.Register(tools.NewNotifyTool(nil, ac.MainAgent, false, true))
+	ac.Registry.Register(tools.NewCancelTool(ac.MainAgent))
+	ac.Registry.Register(tools.SaveArtifactTool{})
+	ac.Registry.Register(tools.ReadArtifactTool{})
 	if ac.MainAgent.HasAvailableSubAgents() {
-		ac.Registry.Register(tools.NewDelegateTool(ac.MainAgent))
-		ac.Registry.Register(tools.NewNotifyTool(nil, ac.MainAgent, false, true))
-		ac.Registry.Register(tools.NewCancelTool(ac.MainAgent))
 		// Workflow is an explicit global opt-in. Availability of SubAgents is
 		// necessary but not sufficient; a project config cannot enable it.
 		if projectWorkflowsEnabled(ac.GlobalCfg) {

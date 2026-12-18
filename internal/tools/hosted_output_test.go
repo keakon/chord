@@ -45,7 +45,7 @@ func TestHostedImageOutputAndArtifact(t *testing.T) {
 	obs := &message.HostedObservation{Calls: []message.HostedCall{{Result: result}}, Items: []json.RawMessage{json.RawMessage(`{"type":"message","file_id":"file-1","filename":"sample.csv"}`)}}
 	dir := t.TempDir()
 	sink := &ImageCollector{}
-	ctx := WithImageSink(WithSessionDir(context.Background(), dir), sink)
+	ctx := WithImageSink(artifactTestContext(context.Background(), dir), sink)
 	output, err := (HostedTool{spec: HostedToolSpec{ImagePaths: []string{"output.image"}}}).renderResult(ctx, obs)
 	if err != nil {
 		t.Fatal(err)
@@ -58,15 +58,36 @@ func TestHostedImageOutputAndArtifact(t *testing.T) {
 	if start < 0 {
 		t.Fatalf("missing artifact: %s", output)
 	}
-	relPath := strings.TrimSpace(output[start+len(marker):])
-	if strings.Contains(relPath, "{") || strings.Contains(output, "size_bytes") {
+	notice := strings.TrimSpace(output[start+len(marker):])
+	if strings.Contains(notice, "{") || strings.Contains(output, "size_bytes") {
 		t.Fatal("artifact metadata leaked into the result")
+	}
+	fields := strings.Fields(notice)
+	var artifactID, resultType string
+	for _, field := range fields {
+		key, value, ok := strings.Cut(field, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "artifact_id":
+			artifactID = value
+		case "result_type":
+			resultType = value
+		}
+	}
+	if artifactID == "" || resultType != "hosted_tool_output" {
+		t.Fatalf("hosted notice = %q, want ResultRef ID and type", notice)
+	}
+	relPath, err := resultIDPath(artifactID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, relPath))
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := json.Marshal(map[string]string{"path": relPath})
+	args, err := json.Marshal(map[string]string{"artifact_id": artifactID, "result_type": resultType})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +101,47 @@ func TestHostedImageOutputAndArtifact(t *testing.T) {
 	}
 	if !bytes.Equal(restored.Calls[0].Result, result) || !strings.Contains(string(raw), "sample.csv") {
 		t.Fatal("artifact lost full output")
+	}
+}
+
+func TestHostedOutputCitationUsesVisibleArtifactReader(t *testing.T) {
+	obs := &message.HostedObservation{
+		Items: []json.RawMessage{json.RawMessage(`{"type":"message","content":"sample"}`)},
+	}
+	for _, tt := range []struct {
+		name        string
+		readerShown bool
+	}{
+		{name: "visible reader", readerShown: true},
+		{name: "hidden reader"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			names := map[string]struct{}{}
+			if tt.readerShown {
+				names[NameReadArtifact] = struct{}{}
+			}
+			ctx := WithVisibleToolNames(WithSessionDir(context.Background(), dir), names)
+			output, err := (HostedTool{}).renderResult(ctx, obs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := strings.Index(output, hostedOutputArtifactPrefix)
+			if start < 0 {
+				t.Fatalf("missing artifact citation: %s", output)
+			}
+			citation := output[start+len(hostedOutputArtifactPrefix):]
+			if tt.readerShown {
+				if !strings.Contains(citation, "; read_artifact artifact_id=") || !strings.Contains(citation, "result_type=hosted_tool_output") || strings.Contains(citation, "artifacts/results/") || strings.Contains(citation, "expected_sha256") {
+					t.Fatalf("visible reader citation omitted its ID/type or exposed a path: %s", citation)
+				}
+			} else if strings.Contains(citation, "read_artifact") {
+				t.Fatalf("hidden reader citation named an unavailable tool: %s", citation)
+			}
+			if strings.Contains(citation, "artifacts/results/") {
+				t.Fatalf("hosted citation exposed a ResultRef storage path: %q", citation)
+			}
+		})
 	}
 }
 

@@ -263,7 +263,7 @@ func TestWorkflowCancelToolPermissions(t *testing.T) {
 		askPatterns               []string
 	}{
 		{name: "explicit deny", rules: "cancel: deny", wantErr: errToolPermissionDenied},
-		{name: "delegate disabled", rules: "delegate: deny\ncancel: allow", wantErr: errToolPermissionDenied},
+		{name: "delegate disabled", rules: "delegate: deny\ncancel: allow", cancelled: true},
 		{name: "allowlist default", rules: "'*': deny\ndelegate: allow", wantErr: errToolPermissionDenied},
 		{name: "workflow denied", rules: "workflow: deny\ncancel: allow", wantErr: errToolPermissionDenied},
 		{name: "allow", rules: "cancel: allow", cancelled: true},

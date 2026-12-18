@@ -57,10 +57,7 @@ func (CancelTool) Parameters() map[string]any {
 func (CancelTool) IsReadOnly() bool { return false }
 
 func (CancelTool) VisibleWithRuleset(ruleset permission.Ruleset) bool {
-	if ruleset.IsDisabled(NameCancel) {
-		return false
-	}
-	return !ruleset.IsDisabled(NameDelegate)
+	return !ruleset.IsDisabled(NameCancel)
 }
 
 func (t *CancelTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {

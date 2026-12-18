@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/keakon/chord/internal/jsonx"
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/privatefs"
 	"github.com/keakon/chord/internal/texttruncate"
 	"github.com/keakon/chord/internal/tooloutput"
@@ -73,23 +74,16 @@ func NormalizeArtifactRefs(refs []ArtifactRef) []ArtifactRef {
 		return nil
 	}
 	out := make([]ArtifactRef, 0, len(refs))
-	seen := make(map[string]struct{}, len(refs))
+	seen := make(map[ArtifactRef]struct{}, len(refs))
 	for _, ref := range refs {
 		ref = NormalizeArtifactRef(ref)
 		if ref.ID == "" && ref.RelPath == "" && ref.Description == "" {
 			continue
 		}
-		key := ref.ID
-		if key == "" {
-			key = ref.RelPath
-		}
-		if key == "" {
-			key = ref.Description
-		}
-		if _, ok := seen[key]; ok {
+		if _, ok := seen[ref]; ok {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[ref] = struct{}{}
 		out = append(out, ref)
 	}
 	if len(out) == 0 {
@@ -549,8 +543,10 @@ func sanitizeArtifactFilename(s string) string {
 type ReadArtifactTool struct{}
 
 type readArtifactArgs struct {
+	ArtifactID     string `json:"artifact_id,omitempty"`
 	Path           string `json:"path,omitempty"`
 	RelPath        string `json:"rel_path,omitempty"`
+	ResultType     string `json:"result_type,omitempty"`
 	Offset         *int   `json:"offset,omitzero"`
 	Limit          *int   `json:"limit,omitzero"`
 	ByteOffset     *int   `json:"byte_offset,omitzero"`
@@ -561,13 +557,17 @@ type readArtifactArgs struct {
 func (ReadArtifactTool) Name() string { return NameReadArtifact }
 
 func (ReadArtifactTool) Description() string {
-	return "Read a runtime artifact by session-relative path with bounded line or byte paging. offset is a 1-based line number (1 = the first line) and limit defaults to 2000 lines. For content with an extremely long single line that line paging cannot page through, supply byte_offset (0-based, must be a UTF-8 rune boundary) and optional byte_limit to read a bounded byte range; pages always contain complete UTF-8 runes and may exceed byte_limit by up to 3 bytes. The result reports bytes=start-end, total_bytes, and the whole-file SHA-256. Supply expected_sha256 to reject content changed since an ArtifactRef snapshot was created."
+	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id accepts an opaque session ArtifactRef alias or a typed ResultRef ID; provide result_type with a sha256- ResultRef ID. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
 }
 
 func (ReadArtifactTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"artifact_id": map[string]any{
+				"type":        "string",
+				"description": "Opaque ArtifactRef alias or typed ResultRef ID. Provide instead of path or rel_path.",
+			},
 			"path": map[string]any{
 				"type":        "string",
 				"description": "Session-relative artifact path, for example artifacts/subagents/agent-1/report.md. Provide path or rel_path.",
@@ -575,6 +575,10 @@ func (ReadArtifactTool) Parameters() map[string]any {
 			"rel_path": map[string]any{
 				"type":        "string",
 				"description": "Alias for path.",
+			},
+			"result_type": map[string]any{
+				"type":        "string",
+				"description": "The result_type from a typed ResultRef; required with a sha256- ResultRef artifact_id.",
 			},
 			"offset":          map[string]any{"type": "integer", "minimum": 0, "description": "1-based line number to start reading from (1 = the first line); 0 or omitted means the first line. Defaults to 1."},
 			"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": tooloutput.MaxOutputLines, "description": "Maximum lines to return. Defaults to 2000."},
@@ -602,6 +606,9 @@ func (ReadArtifactTool) ConcurrencyPolicy(args json.RawMessage) ConcurrencyPolic
 	if path == "" {
 		path = strings.TrimSpace(parsed.RelPath)
 	}
+	if artifactID := strings.TrimSpace(parsed.ArtifactID); artifactID != "" {
+		return ConcurrencyPolicy{Resources: []string{"artifact-id:" + artifactID}, Mode: ConcurrencyModeRead}
+	}
 	if path == "" {
 		return ConcurrencyPolicy{}
 	}
@@ -623,18 +630,65 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	if rel == "" {
 		rel = strings.TrimSpace(args.RelPath)
 	}
-	if rel == "" {
-		return "", fmt.Errorf("artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path")
+	artifactID := strings.TrimSpace(args.ArtifactID)
+	resultType := strings.TrimSpace(args.ResultType)
+	expectedSHA256 := strings.ToLower(strings.TrimSpace(args.ExpectedSHA256))
+	artifactRefSHA256 := ""
+	resultID := ""
+	ordinaryArtifactRef := false
+	if artifactID != "" {
+		if rel != "" {
+			return "", fmt.Errorf("artifact_id cannot be combined with path or rel_path")
+		}
+		if strings.HasPrefix(artifactID, "sha256-") {
+			if resultType == "" {
+				return "", fmt.Errorf("result_type is required with a ResultRef artifact_id")
+			}
+			resultID = artifactID
+			var err error
+			rel, err = resultIDPath(resultID)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			if resultType != "" {
+				return "", fmt.Errorf("result_type is only valid with a ResultRef artifact_id")
+			}
+			ref, err := ResolveArtifactRefAlias(ProjectSessionsDirFromContext(ctx), sessionDir, artifactID, ArtifactRefAliasesFromContext(ctx))
+			if err != nil {
+				return "", err
+			}
+			rel = ref.RelPath
+			artifactRefSHA256 = strings.ToLower(strings.TrimSpace(ref.SHA256))
+			ordinaryArtifactRef = !strings.HasPrefix(rel, "artifacts/results/")
+		}
+	} else {
+		if resultType != "" {
+			return "", fmt.Errorf("result_type requires artifact_id")
+		}
+		if rel == "" {
+			return "", fmt.Errorf("artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path")
+		}
 	}
-	abs, err := ResolveSessionArtifactPath(sessionDir, rel)
+	opened, err := openArtifactFile(ProjectSessionsDirFromContext(ctx), sessionDir, rel)
 	if err != nil {
 		return "", err
 	}
-	result, err := readArtifactPageOrBytes(abs, args)
+	defer opened.Close()
+	result, err := readArtifactPageOrBytesFile(opened.file, opened.info, args)
 	if err != nil {
 		return "", err
 	}
-	expected := strings.ToLower(strings.TrimSpace(args.ExpectedSHA256))
+	if err := opened.verifyStable(); err != nil {
+		return "", err
+	}
+	expected := expectedSHA256
+	if artifactRefSHA256 != "" {
+		if expected != "" && expected != artifactRefSHA256 {
+			return "", fmt.Errorf("expected_sha256 does not match the bound artifact ref")
+		}
+		expected = artifactRefSHA256
+	}
 	if expected != "" {
 		if len(expected) != sha256.Size*2 {
 			return "", fmt.Errorf("expected_sha256 must be a 64-character hexadecimal SHA-256 digest")
@@ -646,7 +700,66 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 			return "", fmt.Errorf("artifact digest mismatch: expected %s, got %s", expected, result.SHA256)
 		}
 	}
+	if resultID != "" {
+		if resultRefID(resultType, result.SHA256) != resultID {
+			return "", fmt.Errorf("artifact_id does not match result_type and artifact content SHA-256")
+		}
+		result.ArtifactID = resultID
+		result.ResultType = resultType
+	}
+	if ordinaryArtifactRef && !isImmutableResultArtifactPath(opened.sessionPath, opened.resolvedPath) {
+		if evaluate := ArtifactEditAccessEvaluatorFromContext(ctx); evaluate != nil {
+			result.EditAccess = evaluate(opened.resolvedPath)
+			if result.EditAccess.EditVisible && result.EditAccess.Edit == permission.ActionAllow ||
+				result.EditAccess.ApplyPatchVisible && result.EditAccess.ApplyPatch == permission.ActionAllow {
+				result.EditablePath = artifactEditPath(ToolBaseDirFromContext(ctx), opened.resolvedPath)
+			} else if result.EditAccess.EditVisible && result.EditAccess.Edit == permission.ActionAsk ||
+				result.EditAccess.ApplyPatchVisible && result.EditAccess.ApplyPatch == permission.ActionAsk {
+				result.ConfirmationPath = artifactEditPath(ToolBaseDirFromContext(ctx), opened.resolvedPath)
+			}
+		}
+	}
 	return result.render(), nil
+}
+
+func resultIDPath(id string) (string, error) {
+	const prefix = "sha256-"
+	if len(id) != len(prefix)+sha256.Size*2 || !strings.HasPrefix(id, prefix) {
+		return "", fmt.Errorf("artifact_id must be a SHA-256 ResultRef ID or a request-bound ArtifactRef alias")
+	}
+	if _, err := hex.DecodeString(id[len(prefix):]); err != nil || id != prefix+strings.ToLower(id[len(prefix):]) {
+		return "", fmt.Errorf("artifact_id must be a lowercase SHA-256 ResultRef ID")
+	}
+	return filepath.ToSlash(filepath.Join("artifacts", "results", id+".json")), nil
+}
+
+func artifactEditPath(baseDir, artifactPath string) string {
+	artifactAbs, err := filepath.Abs(artifactPath)
+	if err != nil {
+		return ""
+	}
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir == "" {
+		return artifactAbs
+	}
+	baseAbs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return artifactAbs
+	}
+	rel, err := filepath.Rel(baseAbs, artifactAbs)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		return rel
+	}
+	return artifactAbs
+}
+
+func isImmutableResultArtifactPath(sessionDir, artifactPath string) bool {
+	rel, err := filepath.Rel(filepath.Clean(sessionDir), filepath.Clean(artifactPath))
+	if err != nil {
+		return true
+	}
+	rel = filepath.ToSlash(rel)
+	return rel == "artifacts/results" || strings.HasPrefix(rel, "artifacts/results/")
 }
 
 const (
@@ -658,22 +771,22 @@ const (
 	maxArtifactBytePage = tooloutput.MaxOutputBytes - 1024
 )
 
-// readArtifactPageOrBytes dispatches between line paging and byte-range paging.
-// Byte paging exists because a single-line JSON result can exceed the inline
-// output cap, and line-offset paging cannot return any part of that line after
-// its prefix.
-func readArtifactPageOrBytes(path string, args readArtifactArgs) (artifactReadResult, error) {
+// readArtifactPageOrBytesFile dispatches between line paging and byte-range
+// paging. Byte paging exists because a single-line JSON result can exceed the
+// inline output cap, and line-offset paging cannot return any part of that line
+// after its prefix.
+func readArtifactPageOrBytesFile(f *os.File, info os.FileInfo, args readArtifactArgs) (artifactReadResult, error) {
 	bytePaging := args.ByteOffset != nil || args.ByteLimit != nil
 	if bytePaging {
 		if args.Offset != nil || args.Limit != nil {
 			return artifactReadResult{}, fmt.Errorf("byte_offset/byte_limit cannot be combined with offset/limit")
 		}
-		return readArtifactBytePage(path, args.ByteOffset, args.ByteLimit)
+		return readArtifactBytePageFile(f, info, args.ByteOffset, args.ByteLimit)
 	}
-	return readArtifactPage(path, args.Offset, args.Limit)
+	return readArtifactPageFile(f, info, args.Offset, args.Limit)
 }
 
-func readArtifactBytePage(path string, offsetArg, limitArg *int) (artifactReadResult, error) {
+func readArtifactBytePageFile(f *os.File, info os.FileInfo, offsetArg, limitArg *int) (artifactReadResult, error) {
 	offset := int64(0)
 	if offsetArg != nil {
 		if *offsetArg < 0 {
@@ -688,14 +801,8 @@ func readArtifactBytePage(path string, offsetArg, limitArg *int) (artifactReadRe
 		}
 		limit = int64(*limitArg)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return artifactReadResult{}, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return artifactReadResult{}, err
+	if f == nil || info == nil {
+		return artifactReadResult{}, fmt.Errorf("artifact file is unavailable")
 	}
 	total := info.Size()
 	if offset > total || (offset == total && total > 0) {
@@ -716,8 +823,11 @@ func readArtifactBytePage(path string, offsetArg, limitArg *int) (artifactReadRe
 	maxRead := min(limit+int64(utf8.UTFMax-1), remaining)
 	data := make([]byte, maxRead)
 	if maxRead > 0 {
-		if _, err := f.ReadAt(data, offset); err != nil {
-			return artifactReadResult{}, err
+		if n, err := f.ReadAt(data, offset); err != nil || n != len(data) {
+			if err != nil {
+				return artifactReadResult{}, err
+			}
+			return artifactReadResult{}, io.ErrUnexpectedEOF
 		}
 	}
 	n := int64(len(data))
@@ -731,8 +841,11 @@ func readArtifactBytePage(path string, offsetArg, limitArg *int) (artifactReadRe
 	if !utf8.Valid(data) {
 		return artifactReadResult{}, fmt.Errorf("artifact byte range at offset %d is not valid UTF-8", offset)
 	}
-	digest, err := fileSHA256(path)
+	digest, err := hashArtifactFile(f, total)
 	if err != nil {
+		return artifactReadResult{}, err
+	}
+	if err := verifyArtifactFileStable(f, info); err != nil {
 		return artifactReadResult{}, err
 	}
 	return artifactReadResult{
@@ -763,17 +876,22 @@ func artifactBytePageBoundary(data []byte, limit int64) int64 {
 }
 
 type artifactReadResult struct {
-	Lines      []string
-	StartLine  int
-	EndLine    int
-	TotalLines int
-	SHA256     string
-	Truncated  bool
-	BytePage   bool
-	ByteStart  int64
-	ByteEnd    int64 // exclusive
-	TotalBytes int64
-	HasMore    bool
+	Lines            []string
+	ArtifactID       string
+	ResultType       string
+	EditablePath     string
+	ConfirmationPath string
+	EditAccess       ArtifactEditAccess
+	StartLine        int
+	EndLine          int
+	TotalLines       int
+	SHA256           string
+	Truncated        bool
+	BytePage         bool
+	ByteStart        int64
+	ByteEnd          int64 // exclusive
+	TotalBytes       int64
+	HasMore          bool
 }
 
 func (r artifactReadResult) render() string {
@@ -783,6 +901,7 @@ func (r artifactReadResult) render() string {
 			rangeText = fmt.Sprintf("%d-%d", r.ByteStart, r.ByteEnd-1)
 		}
 		header := fmt.Sprintf("ARTIFACT_RESULT bytes=%s total_bytes=%d sha256=%s", rangeText, r.TotalBytes, r.SHA256)
+		header = artifactResultHeader(header, r)
 		if r.HasMore {
 			header += fmt.Sprintf(" more=true next_byte_offset=%d", r.ByteEnd)
 		}
@@ -793,13 +912,43 @@ func (r artifactReadResult) render() string {
 		rangeText = fmt.Sprintf("%d-%d", r.StartLine, r.EndLine)
 	}
 	header := fmt.Sprintf("ARTIFACT_RESULT lines=%s total=%d sha256=%s", rangeText, r.TotalLines, r.SHA256)
+	header = artifactResultHeader(header, r)
 	if r.Truncated {
 		header += " truncated=budget"
 	}
 	return buildReadContent(header, r.Lines)
 }
 
-func readArtifactPage(path string, offsetArg, limitArg *int) (artifactReadResult, error) {
+func artifactResultHeader(header string, result artifactReadResult) string {
+	if result.ArtifactID != "" {
+		header = strings.Replace(header, "ARTIFACT_RESULT ", fmt.Sprintf("ARTIFACT_RESULT artifact_id=%s result_type=%s ", result.ArtifactID, result.ResultType), 1)
+	}
+	if result.EditablePath != "" {
+		header += fmt.Sprintf(" editable_path=%q", result.EditablePath)
+	} else if result.ConfirmationPath != "" {
+		header += fmt.Sprintf(" confirmation_required_path=%q", result.ConfirmationPath)
+	}
+	if result.EditAccess.EditVisible {
+		header += " edit_access=" + artifactEditAccessLabel(result.EditAccess.Edit)
+	}
+	if result.EditAccess.ApplyPatchVisible {
+		header += " apply_patch_access=" + artifactEditAccessLabel(result.EditAccess.ApplyPatch)
+	}
+	return header
+}
+
+func artifactEditAccessLabel(action permission.Action) string {
+	switch action {
+	case permission.ActionAllow:
+		return "allow"
+	case permission.ActionAsk:
+		return "confirmation_required"
+	default:
+		return "unavailable"
+	}
+}
+
+func readArtifactPageFile(f *os.File, info os.FileInfo, offsetArg, limitArg *int) (artifactReadResult, error) {
 	// The public offset is a 1-based start line (1 = the first line); 0 or
 	// absent also mean the first line, matching Read. Internally this maps back
 	// to a 0-based slice index.
@@ -820,11 +969,12 @@ func readArtifactPage(path string, offsetArg, limitArg *int) (artifactReadResult
 		}
 		limit = *limitArg
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return artifactReadResult{}, err
+	if f == nil || info == nil {
+		return artifactReadResult{}, fmt.Errorf("artifact file is unavailable")
 	}
-	defer f.Close()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return artifactReadResult{}, fmt.Errorf("seek artifact: %w", err)
+	}
 	h := sha256.New()
 	reader := bufio.NewReaderSize(f, 32*1024)
 	result := artifactReadResult{}
@@ -883,6 +1033,9 @@ func readArtifactPage(path string, offsetArg, limitArg *int) (artifactReadResult
 		}
 	}
 	result.SHA256 = hex.EncodeToString(h.Sum(nil))
+	if err := verifyArtifactFileStable(f, info); err != nil {
+		return artifactReadResult{}, err
+	}
 	if offset > result.TotalLines {
 		return artifactReadResult{}, readOffsetPastEndError(startLine, result.TotalLines, limitArg)
 	}

@@ -187,6 +187,9 @@ type Turn struct {
 	nextToolBatch         int
 	activeToolBatchCancel context.CancelFunc
 	streamingToolExec     *StreamingToolExecutor
+	toolRequestBindingMu  sync.RWMutex
+	toolRequestBinding    toolRequestBinding
+	hasToolRequestBinding bool
 }
 
 // PendingToolCall records the minimal metadata needed to close a pending tool

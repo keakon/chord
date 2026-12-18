@@ -357,3 +357,16 @@ func waitForToastEvent(t *testing.T, ch <-chan AgentEvent, want string) ToastEve
 		}
 	}
 }
+
+// buildTurnOverlayMessages returns only the overlay messages of a request
+// assembly, for tests that do not inspect cited artifact refs.
+func (a *MainAgent) buildTurnOverlayMessages() []message.Message {
+	overlays, _ := a.buildTurnOverlayMessagesWithArtifactRefs()
+	return overlays
+}
+
+// formatSubAgentMailboxInjectionText renders a mailbox message for a reader
+// that cannot open artifacts directly.
+func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
+	return formatSubAgentMailboxInjectionTextForReader(msg, false)
+}

@@ -159,7 +159,7 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 		if binding.SessionEstablished && sessionID == "" {
 			return nil, fmt.Errorf("external ACP task has no persisted session id")
 		}
-		if binding.SessionEstablished && !binding.ResumeSupported {
+		if !externalSessionSupportsFollowup(binding.Backend, binding.SessionEstablished, binding.ResumeSupported) {
 			return nil, errExternalACPNoResumeFollowup
 		}
 		resume = binding.SessionEstablished && binding.ResumeSupported

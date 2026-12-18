@@ -137,6 +137,7 @@ func (a *MainAgent) mainVisibleCatalogTools() []toolpkg.Tool {
 	}
 	visible := visibleLLMTools(a.tools, a.effectiveRuleset(), isInternalControlTool, a.toolPermissionContext())
 	filtered := filterVisibleTools(visible, isMainAgentReservedTool)
+	filtered = a.filterMainSessionCapabilityTools(filtered)
 	// Apply per-model edit tool selection. modelName is swapped under llmMu by
 	// model switches, so read it through the synchronized accessor: this chain
 	// runs on tool-execution goroutines that do not hold llmMu.
@@ -284,6 +285,14 @@ func toolNamesFromVisibleTools(visibleTools []toolpkg.Tool) map[string]struct{} 
 	visible := make(map[string]struct{}, len(visibleTools))
 	for _, tool := range visibleTools {
 		visible[toolpkg.NormalizeName(tool.Name())] = struct{}{}
+	}
+	return visible
+}
+
+func toolNamesFromDefinitions(defs []message.ToolDefinition) map[string]struct{} {
+	visible := make(map[string]struct{}, len(defs))
+	for _, def := range defs {
+		visible[toolpkg.NormalizeName(def.Name)] = struct{}{}
 	}
 	return visible
 }

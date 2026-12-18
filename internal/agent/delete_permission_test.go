@@ -550,7 +550,7 @@ shell:
 	}
 }
 
-func TestEvaluateToolPermissionCancelDeniedWhenDelegateDisabled(t *testing.T) {
+func TestEvaluateToolPermissionCancelAllowedWhenDelegateDisabled(t *testing.T) {
 	node := parsePermissionNode(t, `
 "*": deny
 delegate: deny
@@ -560,8 +560,8 @@ cancel: allow
 	args := mustCancelPermissionArgs(t, "adhoc-1")
 
 	got := evaluateToolPermissionInDir(ruleset, "cancel", args, permission.PathScope{})
-	if got.Action != permission.ActionDeny {
-		t.Fatalf("action = %q, want %q", got.Action, permission.ActionDeny)
+	if got.Action != permission.ActionAllow {
+		t.Fatalf("action = %q, want %q", got.Action, permission.ActionAllow)
 	}
 }
 

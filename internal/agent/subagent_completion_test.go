@@ -552,7 +552,7 @@ func TestSubAgentTransportRecoveryIsBounded(t *testing.T) {
 
 func TestSaveArtifactToolWritesSessionArtifactAndReadArtifactReadsIt(t *testing.T) {
 	sessionDir := t.TempDir()
-	ctx := tools.WithTaskID(tools.WithAgentID(tools.WithSessionDir(context.Background(), sessionDir), "worker-1"), "task-1")
+	ctx := tools.WithTaskID(tools.WithAgentID(tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), filepath.Dir(sessionDir)), "worker-1"), "task-1")
 	out, err := (tools.SaveArtifactTool{}).Execute(ctx, mustMarshalJSON(t, map[string]any{
 		"filename":    "../research.md",
 		"type":        "research_report",
@@ -623,7 +623,7 @@ func TestSaveArtifactToolWritesSessionArtifactAndReadArtifactReadsIt(t *testing.
 
 func TestSaveArtifactOverwriteReplacesExistingContent(t *testing.T) {
 	sessionDir := t.TempDir()
-	ctx := tools.WithTaskID(tools.WithAgentID(tools.WithSessionDir(context.Background(), sessionDir), "worker-2"), "task-2")
+	ctx := tools.WithTaskID(tools.WithAgentID(tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), filepath.Dir(sessionDir)), "worker-2"), "task-2")
 	if _, err := (tools.SaveArtifactTool{}).Execute(ctx, mustMarshalJSON(t, map[string]any{
 		"filename": "report.md",
 		"content":  "old body",
@@ -705,7 +705,8 @@ func TestReadArtifactToolRejectsPathEscapeAndReadsSessionArtifact(t *testing.T) 
 		t.Fatal(err)
 	}
 	tool := tools.ReadArtifactTool{}
-	out, err := tool.Execute(tools.WithSessionDir(context.Background(), sessionDir), mustMarshalJSON(t, map[string]any{"path": artifactRel}))
+	artifactCtx := tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), filepath.Dir(sessionDir))
+	out, err := tool.Execute(artifactCtx, mustMarshalJSON(t, map[string]any{"path": artifactRel}))
 	if err != nil {
 		t.Fatalf("ReadArtifact valid path: %v", err)
 	}
@@ -713,7 +714,7 @@ func TestReadArtifactToolRejectsPathEscapeAndReadsSessionArtifact(t *testing.T) 
 		t.Fatalf("artifact content = %q", out)
 	}
 	for _, bad := range []string{"../secret.md", filepath.ToSlash(filepath.Join("subagents", "worker-1", "report.md")), filepath.ToSlash(filepath.Join("artifacts", "..", "secret.md")), artifactAbs} {
-		if _, err := tool.Execute(tools.WithSessionDir(context.Background(), sessionDir), mustMarshalJSON(t, map[string]any{"path": bad})); err == nil {
+		if _, err := tool.Execute(artifactCtx, mustMarshalJSON(t, map[string]any{"path": bad})); err == nil {
 			t.Fatalf("ReadArtifact path %q succeeded, want error", bad)
 		}
 	}
@@ -736,7 +737,7 @@ func TestCoordinationSnapshotIncludesDurableCompletionAndArtifact(t *testing.T) 
 		LastCompletion:   &CompletionEnvelope{Summary: "research complete", ReportedFilesChanged: []string{"internal/a.go"}},
 	}
 	block := a.buildCoordinationSnapshotOverlayForRequest(nil)
-	for _, want := range []string{"SubAgent coordination snapshot", "task_id: task-1", "agent_type: explorer", "artifact_refs: artifacts/subagents/worker-1/report.md(research_report)", "reported_files_changed: internal/a.go"} {
+	for _, want := range []string{"SubAgent coordination snapshot", "task_id: task-1", "agent_type: explorer", "artifact_refs: session artifact path=artifacts/subagents/worker-1/report.md (type=research_report)", "reported_files_changed: internal/a.go"} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("snapshot missing %q:\n%s", want, block)
 		}
@@ -903,10 +904,13 @@ func TestCompletedMailboxTextExpressesContentOnce(t *testing.T) {
 	if strings.Contains(text, "\n- payload: ") {
 		t.Fatalf("payload line duplicates an identical summary:\n%s", text)
 	}
-	for _, want := range []string{"result_type: type/report", "result_ref: artifacts/results/result.json"} {
+	for _, want := range []string{"result_type: type/report", "result_ref: id=sha-1 result_type=type/report sha256= size_bytes=0 (typed ResultRef)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("mailbox text missing %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "artifacts/results/result.json") || strings.Contains(text, "read_artifact") {
+		t.Fatalf("typed ResultRef metadata exposed a path or reader unavailable to this formatter:\n%s", text)
 	}
 }
 

@@ -652,7 +652,7 @@ func (a *MainAgent) handleAgentDone(evt Event) {
 		a.markSubAgentMailboxSeen(messageID)
 	}
 	a.queueLoopEvent(Event{Type: EventSubAgentMailbox, SourceID: evt.SourceID, Payload: mailbox})
-	mailboxMessage := formatSubAgentMailboxInjectionText(mailbox)
+	mailboxMessage := a.formatSubAgentMailboxForOwner(mailbox)
 	if ownerAgentID == "" {
 		mailboxMessage = message.SystemReminderOverlayText(mailboxMessage)
 	}

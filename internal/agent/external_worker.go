@@ -1115,7 +1115,11 @@ func (w *externalWorker) enqueueExternalInput(text string, metadata *message.Mai
 	deferred := w.inputClosed || w.finished.Load()
 	if deferred && w.backend.Kind == config.BackendKindAntigravity {
 		w.sessionMu.Lock()
-		resumeUnsupported := w.sessionEstablished && !w.acpResumeSupported
+		resumeUnsupported := !externalSessionSupportsFollowup(
+			w.backend.Kind,
+			w.sessionEstablished,
+			w.acpResumeSupported,
+		)
 		w.sessionMu.Unlock()
 		if resumeUnsupported {
 			w.promptMu.Unlock()

@@ -126,6 +126,14 @@ delegate: allow
 `)}
 	a.rebuildRuleset()
 	a.rebuildCachedSubAgents()
+	a.subs.taskRecords = map[string]*DurableTaskRecord{
+		"task-visible": {
+			TaskID:        "task-visible",
+			State:         string(SubAgentStateIdle),
+			ResumePolicy:  taskResumePolicyNotify,
+			RuntimeParked: true,
+		},
+	}
 
 	got := a.primaryAgentCoordinationPromptBlock()
 	for _, want := range []string{

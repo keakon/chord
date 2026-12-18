@@ -238,7 +238,7 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 	// appendMailboxMessageToContext): the content-trust prompt only recognizes
 	// that wrapper as the harness-message marker, and wrapping here keeps the
 	// pending user message and the durable context row on one identical text.
-	text := message.SystemReminderOverlayText(formatSubAgentMailboxInjectionText(&msg))
+	text := message.SystemReminderOverlayText(a.formatSubAgentMailboxForOwner(&msg))
 	reactivateLive := func(live *SubAgent, messageText string, statusMsg string, allowWakeBypass bool) bool {
 		input := pendingUserMessage{Content: messageText, MailboxAckID: strings.TrimSpace(msg.MessageID), Mailbox: mailboxMetadata(&msg)}
 		reservation := live.reserveUserMessage(input)
@@ -350,7 +350,7 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 					transferredFrom = child
 				}
 			}
-			a.attachPendingCompleteIntent(owner, &text)
+			a.attachPendingCompleteIntent(owner, &msg, &text)
 			if reactivateOwner(text, "Child task completed; resuming", true) {
 				return true
 			}
@@ -360,7 +360,7 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 			return false
 		}
 		if finalChildCompletion {
-			a.attachPendingCompleteIntent(owner, &text)
+			a.attachPendingCompleteIntent(owner, &msg, &text)
 		}
 		return enqueueForProcessing(text, "Child task completed; resuming")
 	case SubAgentMailboxKindBlocked, SubAgentMailboxKindDecisionRequired, SubAgentMailboxKindRiskAlert, SubAgentMailboxKindDirectionChange:
@@ -373,10 +373,13 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 	}
 }
 
-func (a *MainAgent) attachPendingCompleteIntent(owner *SubAgent, text *string) {
+func (a *MainAgent) attachPendingCompleteIntent(owner *SubAgent, msg *SubAgentMailboxMessage, text *string) {
 	pendingComplete := owner.PendingCompleteIntent()
 	if pendingComplete == nil || strings.TrimSpace(pendingComplete.Summary) == "" {
 		return
+	}
+	if msg != nil && pendingComplete.Envelope != nil {
+		msg.ArtifactRefs = mergeArtifactRefs(msg.ArtifactRefs, pendingComplete.Envelope.Artifacts)
 	}
 	pendingText := "Parent pending completion intent (worker report, not final file evidence):\n- summary: " + pendingComplete.Summary
 	if env := normalizeCompletionEnvelope(pendingComplete.Envelope); env != nil {
@@ -387,12 +390,12 @@ func (a *MainAgent) attachPendingCompleteIntent(owner *SubAgent, text *string) {
 			refs := make([]string, 0, len(env.Artifacts))
 			for _, ref := range env.Artifacts {
 				ref = tools.NormalizeArtifactRef(ref)
-				if ref.RelPath != "" {
-					refs = append(refs, ref.RelPath)
+				if citation := formatSubAgentArtifactRefCitation(owner, ref); citation != "" {
+					refs = append(refs, citation)
 				}
 			}
 			if len(refs) > 0 {
-				pendingText += "\n- artifact_refs: " + strings.Join(refs, ", ")
+				pendingText += "\n- artifact_refs:\n  - " + strings.Join(refs, "\n  - ")
 			}
 		}
 	}

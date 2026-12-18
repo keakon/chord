@@ -163,14 +163,7 @@ func (t *NotifyTool) IsAvailable() bool {
 }
 
 func (t *NotifyTool) VisibleWithRuleset(ruleset permission.Ruleset) bool {
-	notifyVisible := !ruleset.IsDisabled(NameNotify)
-	if !notifyVisible {
-		return false
-	}
-	if t.allowOwner {
-		return true
-	}
-	return t.allowTarget && !ruleset.IsDisabled(NameDelegate)
+	return !ruleset.IsDisabled(NameNotify)
 }
 
 func (t *NotifyTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {

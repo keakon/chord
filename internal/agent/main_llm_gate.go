@@ -13,6 +13,7 @@ import (
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tools"
 )
 
 type compactionContinuationKind string
@@ -298,10 +299,50 @@ func (a *MainAgent) currentTurnEpoch() uint64 {
 
 func (a *MainAgent) mainLLMToolDefinitions() []message.ToolDefinition {
 	if frozen := a.frozenToolDefs.Load(); frozen != nil {
-		return *frozen
+		return mergeMainSessionCapabilityDefinitions(*frozen, a.mainSessionCapabilityToolDefinitions())
 	}
-	visibleTools := a.peekStableVisibleLLMTools()
-	return llmToolDefinitionsFromVisibleTools(visibleTools)
+	return llmToolDefinitionsFromVisibleTools(a.mainVisibleLLMTools())
+}
+
+func (a *MainAgent) mainSessionCapabilityToolDefinitions() []message.ToolDefinition {
+	visible := a.mainVisibleLLMTools()
+	candidates := make([]tools.Tool, 0, len(visible))
+	for _, tool := range visible {
+		if isMainSessionCapabilityTool(tool.Name()) {
+			candidates = append(candidates, tool)
+		}
+	}
+	visibleNames := visibleToolNamesIfNeeded(visible)
+	defs := make([]message.ToolDefinition, len(candidates))
+	for i, tool := range candidates {
+		defs[i] = message.ToolDefinition{
+			Name:        tools.NormalizeName(tool.Name()),
+			Description: llmToolDefinitionDescription(tool, visibleNames),
+			InputSchema: tool.Parameters(),
+		}
+	}
+	return defs
+}
+
+func (a *MainAgent) mainSessionCapabilityVisibleTools() []tools.Tool {
+	visible := a.mainVisibleLLMTools()
+	candidates := make([]tools.Tool, 0, len(visible))
+	for _, tool := range visible {
+		if isMainSessionCapabilityTool(tool.Name()) {
+			candidates = append(candidates, tool)
+		}
+	}
+	return candidates
+}
+
+func mergeMainSessionCapabilityDefinitions(frozen, dynamic []message.ToolDefinition) []message.ToolDefinition {
+	merged := make([]message.ToolDefinition, 0, len(frozen)+len(dynamic))
+	for _, def := range frozen {
+		if !isMainSessionCapabilityTool(def.Name) {
+			merged = append(merged, def)
+		}
+	}
+	return append(merged, dynamic...)
 }
 
 // freezeToolSurface captures the current visible tool definitions as the

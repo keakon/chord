@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/skill"
+	"github.com/keakon/chord/internal/tools"
 )
 
 func flushTestPersistBounded(t *testing.T, a *MainAgent) {
@@ -471,10 +474,20 @@ func TestPausedUserFollowupRestoresAsPlainUserMessage(t *testing.T) {
 
 func TestNotifyLongMessageKeepsSummaryArtifactPayload(t *testing.T) {
 	t.Parallel()
-	a := newTestMainAgent(t, t.TempDir())
+	projectRoot := t.TempDir()
+	sessionDir := testProjectSessionDir(t, projectRoot, "test")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	a.tools.Register(tools.ReadArtifactTool{})
 	sub := newControllableTestSubAgent(t, a, "adhoc-long-notify")
 	sub.setState(SubAgentStateRunning, "working")
+	sub.setRuleset(permission.Ruleset{{Permission: tools.NameReadArtifact, Pattern: "*", Action: permission.ActionAllow}})
 	a.syncTaskRecordFromSub(sub, "")
+	if !visibleArtifactReader(sub.visibleToolNames()) {
+		t.Fatal("test SubAgent does not have read_artifact visible")
+	}
 	long := strings.Repeat("agent notification detail ", 20)
 	if len(long) <= replyArtifactPayloadThreshold {
 		t.Fatalf("test message length = %d, want > %d", len(long), replyArtifactPayloadThreshold)
@@ -490,11 +503,36 @@ func TestNotifyLongMessageKeepsSummaryArtifactPayload(t *testing.T) {
 	select {
 	case input := <-sub.inputCh:
 		got := pendingUserMessageText(input)
-		if !strings.HasPrefix(got, "[follow_up] Summary: "+truncateMailboxReplySummary(long)+"\nDetailed instruction artifact: artifacts/") {
-			t.Fatalf("queued notify message = %q, want summary with artifact path", got)
+		if !strings.HasPrefix(got, "[follow_up] Summary: "+truncateMailboxReplySummary(long)+"\nDetailed instruction session artifact artifact_id=") {
+			t.Fatalf("queued notify message = %q, want summary with alias citation", got)
 		}
 		if input.Mailbox == nil || input.Mailbox.Kind != "follow_up" || input.FromUser {
 			t.Fatalf("queued notify input = %#v, want mailbox metadata and not user input", input)
+		}
+		requestMessages := []message.Message{{
+			Role:    message.RoleUser,
+			Content: got,
+			Mailbox: input.Mailbox,
+			Kind:    input.Kind,
+		}}
+		aliases := artifactRefAliasesForRequest(requestMessages, a.artifactProjectSessionsDir(), sub.sessionDir, sub.visibleToolNames(), nil)
+		if len(aliases) != 1 {
+			t.Fatalf("SubAgent request aliases = %+v, want the generated follow-up artifact", aliases)
+		}
+		alias := ""
+		for id := range aliases {
+			alias = id
+		}
+		if !strings.Contains(got, "artifact_id="+alias) {
+			t.Fatalf("queued follow-up alias citation does not match its structured metadata: %q", got)
+		}
+		ctx := tools.WithArtifactRefAliases(
+			tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sub.sessionDir), a.artifactProjectSessionsDir()),
+			aliases,
+		)
+		readback, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+alias+`"}`))
+		if err != nil || !strings.HasSuffix(readback, strings.TrimSpace(long)+"\n") {
+			t.Fatalf("read generated follow-up from resumed SubAgent request: %v, %q", err, readback)
 		}
 	default:
 		t.Fatal("expected the running worker to receive the notified message")

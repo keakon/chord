@@ -100,9 +100,6 @@ func workflowPermissionAction(ruleset permission.Ruleset) permission.Action {
 }
 
 func cancelPermissionRule(ruleset permission.Ruleset) permission.Rule {
-	if ruleset.IsDisabled(tools.NameDelegate) {
-		return permission.Rule{Action: permission.ActionDeny}
-	}
 	if match := ruleset.LastEvaluatedMatch(tools.NameCancel, "*"); match.Found {
 		return match.Rule
 	}

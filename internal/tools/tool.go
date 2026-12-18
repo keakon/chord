@@ -213,6 +213,11 @@ type contextKey int
 const (
 	eventSenderKey contextKey = iota
 	sessionDirKey
+	projectSessionsDirKey
+	toolBaseDirKey
+	visibleToolNamesKey
+	artifactRefAliasesKey
+	artifactEditAccessEvaluatorKey
 	taskIDKey
 	taskAttemptKey
 	imageSinkKey
@@ -287,6 +292,96 @@ func SessionDirFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// WithProjectSessionsDir returns a context carrying the configured parent
+// directory that contains the current project's sessions.
+func WithProjectSessionsDir(ctx context.Context, dir string) context.Context {
+	return context.WithValue(ctx, projectSessionsDirKey, dir)
+}
+
+// ProjectSessionsDirFromContext extracts the configured project sessions
+// parent, or returns "" when the request was not bound to one.
+func ProjectSessionsDirFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(projectSessionsDirKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithToolBaseDir returns a context carrying the directory this tool call
+// resolves workspace-relative paths against.
+func WithToolBaseDir(ctx context.Context, dir string) context.Context {
+	return context.WithValue(ctx, toolBaseDirKey, dir)
+}
+
+// ToolBaseDirFromContext extracts the workspace directory bound to the
+// request, or "" when the request was not bound to one.
+func ToolBaseDirFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(toolBaseDirKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithVisibleToolNames returns a context carrying the tool names visible to
+// the audience whose request produced this invocation.
+func WithVisibleToolNames(ctx context.Context, names map[string]struct{}) context.Context {
+	return context.WithValue(ctx, visibleToolNamesKey, maps.Clone(names))
+}
+
+// VisibleToolNamesFromContext extracts the tool names visible to the request's audience.
+func VisibleToolNamesFromContext(ctx context.Context) map[string]struct{} {
+	if v, ok := ctx.Value(visibleToolNamesKey).(map[string]struct{}); ok {
+		return maps.Clone(v)
+	}
+	return nil
+}
+
+// WithArtifactRefAliases returns a context carrying the request-bound
+// structured artifact references accepted by ReadArtifactTool.
+func WithArtifactRefAliases(ctx context.Context, aliases ArtifactRefAliasMap) context.Context {
+	return context.WithValue(ctx, artifactRefAliasesKey, CloneArtifactRefAliasMap(aliases))
+}
+
+// ArtifactRefAliasesFromContext extracts a copy of the request-bound
+// structured artifact references accepted by ReadArtifactTool.
+func ArtifactRefAliasesFromContext(ctx context.Context) ArtifactRefAliasMap {
+	if v, ok := ctx.Value(artifactRefAliasesKey).(ArtifactRefAliasMap); ok {
+		return CloneArtifactRefAliasMap(v)
+	}
+	return nil
+}
+
+// ArtifactEditAccess records the request-bound permission for each visible
+// tool that can modify a read ArtifactRef.
+type ArtifactEditAccess struct {
+	EditVisible       bool
+	Edit              permission.Action
+	ApplyPatchVisible bool
+	ApplyPatch        permission.Action
+}
+
+// ArtifactEditAccessEvaluator resolves edit permission for an already-opened
+// artifact path under the request's captured rules and path scope.
+type ArtifactEditAccessEvaluator func(resolvedPath string) ArtifactEditAccess
+
+// WithArtifactEditAccessEvaluator binds the current request's per-path edit
+// authorization to a tool execution context.
+func WithArtifactEditAccessEvaluator(ctx context.Context, evaluator ArtifactEditAccessEvaluator) context.Context {
+	if evaluator == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, artifactEditAccessEvaluatorKey, evaluator)
+}
+
+// ArtifactEditAccessEvaluatorFromContext extracts the current request's
+// per-path edit authorization, if one was bound.
+func ArtifactEditAccessEvaluatorFromContext(ctx context.Context) ArtifactEditAccessEvaluator {
+	if evaluator, ok := ctx.Value(artifactEditAccessEvaluatorKey).(ArtifactEditAccessEvaluator); ok {
+		return evaluator
+	}
+	return nil
 }
 
 // WebFetchAuthorizer re-checks a URL the WebFetch tool is about to follow

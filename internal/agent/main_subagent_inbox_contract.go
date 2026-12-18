@@ -173,7 +173,7 @@ func compactMailboxArtifactPayload(summary, artifactRelPath string) string {
 		return summary
 	}
 	if summary == "" {
-		return fmt.Sprintf("Detailed handoff saved to artifact: %s", artifactRelPath)
+		return "Detailed handoff saved as a session artifact."
 	}
-	return fmt.Sprintf("%s\n\nDetailed handoff saved to artifact: %s", summary, artifactRelPath)
+	return summary + "\n\nDetailed handoff saved as a session artifact."
 }

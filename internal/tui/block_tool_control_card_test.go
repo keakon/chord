@@ -669,6 +669,49 @@ func TestEscalateCallErrorDropsDisclosureGlyphAndKeepsReason(t *testing.T) {
 	}
 }
 
+func TestCompleteArtifactLabelsUseSessionScopeAndNames(t *testing.T) {
+	block := &Block{
+		ID:         1,
+		Type:       BlockToolCall,
+		ToolName:   tools.NameComplete,
+		Content:    `{"summary":"Completed","artifacts":[{"id":"report-1","type":"research_report","rel_path":"artifacts/subagents/worker-1/report.md","description":"Research summary"},{"id":"image-1","type":"chart","rel_path":"images/chart.png"}]}`,
+		ResultDone: true,
+	}
+	plain := terminaltext.StripANSI(strings.Join(block.renderProseControlCall(140, ""), "\n"))
+	for _, want := range []string{"session artifact: report.md", "type: research_report", "Research summary", "session image: chart.png"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("artifact card missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "artifacts/subagents/worker-1/report.md") {
+		t.Fatalf("artifact card exposed the session-relative path as a workspace-looking path:\n%s", plain)
+	}
+}
+
+func TestCompleteArtifactLabelsWithholdNonCanonicalPaths(t *testing.T) {
+	for _, relPath := range []string{
+		"../report.md",
+		`artifacts/..\..\outside.md`,
+		`C:/artifacts/outside.md`,
+	} {
+		if label := proseControlArtifactLabel(tools.ArtifactRef{RelPath: relPath}); label != "" {
+			t.Errorf("artifact label for %q = %q, want withheld", relPath, label)
+		}
+	}
+
+	block := &Block{
+		ID:         1,
+		Type:       BlockToolCall,
+		ToolName:   tools.NameComplete,
+		Content:    `{"summary":"Completed","artifacts":[{"id":"traversal","rel_path":"artifacts/..\\..\\outside.md"},{"id":"volume","rel_path":"C:/artifacts/outside.md"}]}`,
+		ResultDone: true,
+	}
+	plain := terminaltext.StripANSI(strings.Join(block.renderProseControlCall(140, ""), "\n"))
+	if strings.Contains(plain, "outside.md") || strings.Contains(plain, "read_artifact") {
+		t.Fatalf("complete card rendered a non-canonical artifact filename or reader instruction:\n%s", plain)
+	}
+}
+
 func TestNotifyExpandedEscapesANSIRichMessageAndResult(t *testing.T) {
 	block := &Block{
 		ID:                     1,

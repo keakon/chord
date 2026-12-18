@@ -5,8 +5,30 @@ import (
 	"slices"
 	"time"
 
+	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/message"
 )
+
+func externalSessionSupportsFollowup(backend string, sessionEstablished, resumeSupported bool) bool {
+	return backend != config.BackendKindAntigravity || !sessionEstablished || resumeSupported
+}
+
+func (w *externalWorker) canAcceptInput() bool {
+	if w == nil || w.closing.Load() {
+		return false
+	}
+	w.promptMu.Lock()
+	defer w.promptMu.Unlock()
+	if w.closing.Load() {
+		return false
+	}
+	if w.backend.Kind != config.BackendKindAntigravity || !w.inputClosed && !w.finished.Load() {
+		return true
+	}
+	w.sessionMu.Lock()
+	defer w.sessionMu.Unlock()
+	return externalSessionSupportsFollowup(w.backend.Kind, w.sessionEstablished, w.acpResumeSupported)
+}
 
 // cloneExternalTaskRecordLocked returns the recovery owner together with a
 // private copy of the task's current durable record, or an error when this

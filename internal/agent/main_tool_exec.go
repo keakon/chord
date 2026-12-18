@@ -126,22 +126,47 @@ func (a *MainAgent) captureMainWalltimeTarget() *walltimeTarget {
 }
 
 func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
+	sessionDir := a.sessionDir
+	projectSessionsDir := a.artifactProjectSessionsDir()
+	sessionEpoch := a.currentSessionEpoch()
+	visibleToolNames := a.mainVisibleLLMToolNames()
+	var artifactRefAliases tools.ArtifactRefAliasMap
+	var requestRuleset permission.Ruleset
+	var requestPathScope permission.PathScope
+	hasRequestBinding := false
+	if binding, ok := a.currentTurn().toolRequestBindingSnapshot(); ok {
+		sessionDir = binding.sessionDir
+		projectSessionsDir = binding.projectSessionsDir
+		sessionEpoch = binding.sessionEpoch
+		visibleToolNames = binding.visibleToolNames
+		artifactRefAliases = binding.artifactRefAliases
+		requestRuleset = binding.ruleset
+		requestPathScope = binding.pathScope
+		hasRequestBinding = true
+	}
 	return toolExecutionPipeline{
-		directoryRuntime:  a.directoryInstructions.Load(),
-		skillView:         a.skillActivationView(),
-		skillSessionEpoch: a.sessionEpoch,
-		executionGate:     a.sessionExecutionGate(),
-		agentID:           a.instanceID,
-		journalAgentID:    identity.MainAgentID,
-		eventAgentID:      "",
-		sessionDir:        a.sessionDir,
-		registry:          a.tools,
-		governor:          a.governor,
-		fileTrack:         a.fileTrack,
-		fileBackups:       a.fileBackups,
-		runtimeStartedAt:  a.runtimeStartedAt,
-		eventSender:       a,
-		emit:              a.emitToTUI,
+		directoryRuntime:          a.directoryInstructions.Load(),
+		skillView:                 a.skillActivationView(),
+		skillSessionEpoch:         a.sessionEpoch,
+		executionGate:             a.sessionExecutionGate(),
+		agentID:                   a.instanceID,
+		journalAgentID:            identity.MainAgentID,
+		eventAgentID:              "",
+		sessionDir:                sessionDir,
+		projectSessionsDir:        projectSessionsDir,
+		sessionEpoch:              sessionEpoch,
+		requestVisibleToolNames:   visibleToolNames,
+		requestArtifactRefAliases: artifactRefAliases,
+		requestRuleset:            requestRuleset,
+		requestPathScope:          requestPathScope,
+		hasRequestBinding:         hasRequestBinding,
+		registry:                  a.tools,
+		governor:                  a.governor,
+		fileTrack:                 a.fileTrack,
+		fileBackups:               a.fileBackups,
+		runtimeStartedAt:          a.runtimeStartedAt,
+		eventSender:               a,
+		emit:                      a.emitToTUI,
 		// MainAgent owns every job; its own instance id both stamps its jobs and
 		// lets it reach jobs started by any SubAgent.
 		jobAccess:       tools.JobAccess{MainAgentID: a.instanceID},
@@ -187,6 +212,9 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 			return a.permissionApprovalMatches(callID, name, string(args), cwd, pctx)
 		},
 		visibleToolNames: a.mainVisibleLLMToolNames,
+		liveCapabilityGate: func(tc message.ToolCall) error {
+			return a.validateMainSessionCapability(tc, sessionDir, sessionEpoch, visibleToolNames)
+		},
 		appendToolActivity: func(rec recovery.ToolActivityRecord) error {
 			// Tool goroutines outlive a session switch, so the manager is
 			// resolved per record rather than captured with the pipeline.

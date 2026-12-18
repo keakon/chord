@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/keakon/chord/internal/identity"
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 
@@ -72,7 +73,7 @@ func (a *MainAgent) appendMailboxMessageToContext(mailbox *SubAgentMailboxMessag
 		}
 		return msg, true
 	}
-	content := strings.TrimSpace(formatSubAgentMailboxInjectionText(mailbox))
+	content := strings.TrimSpace(a.formatMainSubAgentMailbox(mailbox))
 	if content == "" {
 		return message.Message{}, false
 	}
@@ -98,11 +99,12 @@ func (a *MainAgent) appendMailboxMessageToContext(mailbox *SubAgentMailboxMessag
 	return msg, true
 }
 
-func (a *MainAgent) buildTurnOverlayMessages() []message.Message {
+func (a *MainAgent) buildTurnOverlayMessagesWithArtifactRefs() ([]message.Message, []tools.ArtifactRef) {
 	// Drop notices staged by a previous request that never reached dispatch;
 	// this assembly stages a fresh set.
 	a.resetContextNotices()
 	var overlays []message.Message
+	var artifactRefs []tools.ArtifactRef
 
 	// Take the pending mailbox batch up front: together with the mailbox
 	// messages already durable in the conversation it defines which mailbox
@@ -128,12 +130,20 @@ func (a *MainAgent) buildTurnOverlayMessages() []message.Message {
 	// SuspectedStallReason stays a live decision input for it.
 	a.updateSubAgentStallMarkers()
 
-	if block := strings.TrimSpace(a.buildCoordinationSnapshotOverlayForRequest(requestInjectedMailboxIDs(durableMailboxIDs, pendingMailboxes))); block != "" {
-		overlays = append(overlays, message.Message{
+	block, snapshotRefs := a.buildCoordinationSnapshotOverlayForRequestWithArtifactRefs(requestInjectedMailboxIDs(durableMailboxIDs, pendingMailboxes))
+	if block = strings.TrimSpace(block); block != "" {
+		artifactRefs = append(artifactRefs, snapshotRefs...)
+		overlay := message.Message{
 			Role:    "user",
 			Kind:    message.KindTurnOverlay,
 			Content: message.SystemReminderOverlayText(block),
-		})
+		}
+		if len(snapshotRefs) > 0 {
+			if raw, err := jsonx.Marshal(snapshotRefs); err == nil {
+				overlay.RequestArtifactRefs = raw
+			}
+		}
+		overlays = append(overlays, overlay)
 	}
 	if block := a.buildWorkflowProgressOverlay(); block != "" {
 		overlays = append(overlays, message.Message{
@@ -273,7 +283,7 @@ func (a *MainAgent) buildTurnOverlayMessages() []message.Message {
 		})
 	}
 
-	return overlays
+	return overlays, tools.NormalizeArtifactRefs(artifactRefs)
 }
 
 // takePendingRecoveryPrompt consumes the pending recovery prompt (one-shot).

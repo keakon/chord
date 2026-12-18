@@ -34,29 +34,36 @@ const (
 )
 
 type toolExecutionPipeline struct {
-	syncHookGate      func() bool
-	directoryRuntime  *directoryInstructionRuntime
-	directoryRequest  *directoryInstructionRequest
-	skillView         skillActivationView
-	skillSessionEpoch uint64
-	executionGate     *executiongate.Gate
-	agentID           string
-	journalAgentID    string
-	eventAgentID      string
-	taskID            string
-	taskAttempt       uint64
-	sessionDir        string
-	registry          *tools.Registry
-	governor          *resourceGovernor
-	fileTrack         *filelock.FileTracker
-	fileBackups       *fileBackupManager
-	runtimeStartedAt  time.Time // runtime start; drift warnings omit mtimes predating it
-	eventSender       tools.EventSender
-	emit              func(AgentEvent)
-	jobAccess         tools.JobAccess
-	guidance          string
-	logPrefix         string
-	toolBaseDir       string
+	syncHookGate              func() bool
+	directoryRuntime          *directoryInstructionRuntime
+	directoryRequest          *directoryInstructionRequest
+	skillView                 skillActivationView
+	skillSessionEpoch         uint64
+	executionGate             *executiongate.Gate
+	agentID                   string
+	journalAgentID            string
+	eventAgentID              string
+	taskID                    string
+	taskAttempt               uint64
+	sessionDir                string
+	projectSessionsDir        string
+	sessionEpoch              uint64
+	requestVisibleToolNames   map[string]struct{}
+	requestArtifactRefAliases tools.ArtifactRefAliasMap
+	requestRuleset            permission.Ruleset
+	requestPathScope          permission.PathScope
+	hasRequestBinding         bool
+	registry                  *tools.Registry
+	governor                  *resourceGovernor
+	fileTrack                 *filelock.FileTracker
+	fileBackups               *fileBackupManager
+	runtimeStartedAt          time.Time // runtime start; drift warnings omit mtimes predating it
+	eventSender               tools.EventSender
+	emit                      func(AgentEvent)
+	jobAccess                 tools.JobAccess
+	guidance                  string
+	logPrefix                 string
+	toolBaseDir               string
 	// machineStateRoot is the repository content root (the main worktree).
 	// Empty leaves every call on toolBaseDir.
 	machineStateRoot string
@@ -103,8 +110,16 @@ type toolExecutionPipeline struct {
 	imageAccessGuard      tools.ImageAccessGuard
 	pathScope             permission.PathScope
 	visibleToolNames      func() map[string]struct{}
+	liveCapabilityGate    func(message.ToolCall) error
 	appendToolActivity    func(recovery.ToolActivityRecord) error
 	captureWalltimeTarget func() *walltimeTarget
+}
+
+func (p toolExecutionPipeline) validateLiveCapability(tc message.ToolCall) error {
+	if p.liveCapabilityGate == nil {
+		return nil
+	}
+	return p.liveCapabilityGate(tc)
 }
 
 // shellCallArguments describes a Shell call the way every caller in this
@@ -455,7 +470,7 @@ func appendNotes(result string, notes []string) string {
 // tools keep a clean pre-note copy: everything else is truncated or artifacted
 // into Content already, so a second copy would double large results for nothing.
 func toolPayloadIsStructured(toolName string) bool {
-	return toolName == tools.NameQuestion || toolName == tools.NameGenerateImage
+	return toolName == tools.NameQuestion || toolName == tools.NameGenerateImage || tools.NormalizeName(toolName) == tools.NameSaveArtifact
 }
 
 func appendUniqueString(values []string, value string) []string {
@@ -555,6 +570,9 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 	if err := p.applyPatchRetry.reject(tc.Name, tc.Args, p.effectiveToolBaseDir()); err != nil {
 		return execResult, err
 	}
+	if err := p.validateLiveCapability(tc); err != nil {
+		return execResult, err
+	}
 
 	var executionLease *executiongate.Lease
 	var gateErr error
@@ -582,7 +600,8 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 		execResult.walltimeTarget = p.captureWalltimeTarget()
 	}
 
-	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.eventSender, p.jobAccess, p.emit)
+	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactRefAliases, p.eventSender, p.jobAccess, p.emit)
+	agentCtx = tools.WithArtifactEditAccessEvaluator(agentCtx, p.artifactEditAccessEvaluator())
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
 	}
@@ -645,6 +664,9 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 		return execResult, err
 	}
 	defer releaseLease()
+	if err := p.validateLiveCapability(tc); err != nil {
+		return execResult, err
+	}
 	if writeStatus.ExternalChanged {
 		staleWrite = true
 	}
@@ -677,6 +699,10 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 
 	agentCtx = executiongate.WithLease(agentCtx, executionLease)
 	result, err := p.executeToolForCall(agentCtx, tc, &execResult)
+	if tools.NormalizeName(tc.Name) == tools.NameSaveArtifact && err == nil {
+		execResult.Payload = result
+		result = projectSaveArtifactResult(result, p.projectSessionsDir, p.sessionDir, visibleArtifactReader(p.requestVisibleToolNames), p.requestArtifactRefAliases)
+	}
 	execResult.Images = p.normalizeToolResultImages(imageSink.Drain())
 	if err == nil {
 		execResult.DeliveredFiles = deliverySink.Drain()
@@ -745,7 +771,7 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 	}
 	// Payload is captured before anything is appended: what follows describes
 	// the call, not the tool's output, and the two must stay separable.
-	if toolPayloadIsStructured(tc.Name) {
+	if toolPayloadIsStructured(tc.Name) && execResult.Payload == "" {
 		execResult.Payload = result
 	}
 	backup := backupNotes(tc.Name, driftReport{
@@ -811,6 +837,9 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	if err := p.applyPatchRetry.reject(tc.Name, tc.Args, p.effectiveToolBaseDir()); err != nil {
 		return execResult, err
 	}
+	if err := p.validateLiveCapability(tc); err != nil {
+		return execResult, err
+	}
 	executionLease, gateErr := p.executionGate.TryBegin(executiongate.Tool, p.taskID)
 	if gateErr != nil {
 		return execResult, gateErr
@@ -842,8 +871,13 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 		return execResult, err
 	}
 	execResult.speculativeHooks = hooks
+	if err := p.validateLiveCapability(tc); err != nil {
+		rollbackSpeculativeToolHooks(execResult)
+		return execResult, err
+	}
 
-	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.eventSender, p.jobAccess, p.emit)
+	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactRefAliases, p.eventSender, p.jobAccess, p.emit)
+	agentCtx = tools.WithArtifactEditAccessEvaluator(agentCtx, p.artifactEditAccessEvaluator())
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
 	}

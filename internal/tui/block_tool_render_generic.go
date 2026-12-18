@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -403,6 +404,39 @@ func artifactsFromDisplayValue(raw string) []tools.ArtifactRef {
 	return artifacts
 }
 
+func proseControlArtifactLabel(ref tools.ArtifactRef) string {
+	relPath := ref.RelPath
+	if relPath == "" {
+		relPath = ref.Path
+	}
+	if relPath != "" && !tools.IsCanonicalArtifactPath(relPath) {
+		return ""
+	}
+	ref = tools.NormalizeArtifactRef(ref)
+	label := strings.TrimSpace(ref.ID)
+	scope := "artifact"
+	if relPath := strings.TrimSpace(ref.RelPath); relPath != "" {
+		label = path.Base(relPath)
+		switch {
+		case strings.HasPrefix(relPath, "images/"):
+			scope = "session image"
+		case strings.HasPrefix(relPath, "artifacts/"):
+			scope = "session artifact"
+		}
+	}
+	if label == "" {
+		return ""
+	}
+	label = scope + ": " + label
+	if ref.Type != "" {
+		label += " (type: " + ref.Type + ")"
+	}
+	if description := strings.TrimSpace(ref.Description); description != "" {
+		label += " — " + description
+	}
+	return label
+}
+
 func (b *Block) renderProseControlCall(width int, spinnerFrame string) []string {
 	metrics := newDoneToolCardMetrics(width)
 	blockStyle := metrics.blockStyle
@@ -460,13 +494,7 @@ func (b *Block) renderProseControlCall(width int, spinnerFrame string) []string 
 		appendList("Known risks", args.KnownRisks)
 		appendList("Follow-up recommended", args.FollowUpRecommended)
 		for _, artifact := range args.Artifacts {
-			label := artifact.RelPath
-			if label == "" {
-				label = artifact.Path
-			}
-			if label == "" {
-				label = artifact.ID
-			}
+			label := proseControlArtifactLabel(artifact)
 			if label != "" {
 				result = append(result, currentStyles.DimStyle.Render("    • Artifact: "+sanitizeToolDisplayText(label)))
 			}

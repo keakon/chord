@@ -1266,6 +1266,21 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 		if toolDefs == nil || s.HasDeferredTools() {
 			toolDefs = llmToolDefinitionsFromVisibleTools(s.filteredVisibleTools())
 		}
+		contentRoot := ""
+		if s.parent != nil {
+			contentRoot = s.parent.ContentRoot()
+		}
+		visibleToolNames := toolNamesFromDefinitions(toolDefs)
+		turn.setToolRequestBinding(toolRequestBinding{
+			sessionDir:         s.sessionDir,
+			projectSessionsDir: s.artifactProjectSessionsDir(),
+			contentRoot:        contentRoot,
+			sessionEpoch:       s.sessionEpoch,
+			visibleToolNames:   visibleToolNames,
+			artifactRefAliases: artifactRefAliasesForRequest(messages, s.artifactProjectSessionsDir(), s.sessionDir, visibleToolNames, nil),
+			ruleset:            s.currentRuleset(),
+			pathScope:          s.effectivePathScope(),
+		})
 		// Hook: on_before_llm_call (mirrors MainAgent.callLLM).
 		hookResult, hookErr := s.fireHook(preparationCtx, hook.OnBeforeLLMCall, turn.ID, map[string]any{
 			"model":         modelName,

@@ -260,9 +260,16 @@ func toolDefinitionBytes(defs []message.ToolDefinition) int {
 
 func (a *MainAgent) mainLLMToolDefinitionTextBytes() int {
 	if frozen := a.frozenToolDefs.Load(); frozen != nil {
-		return toolDefinitionBytes(*frozen)
+		base := make([]message.ToolDefinition, 0, len(*frozen))
+		for _, def := range *frozen {
+			if !isMainSessionCapabilityTool(def.Name) {
+				base = append(base, def)
+			}
+		}
+		return toolDefinitionBytes(base) +
+			llmToolDefinitionTextBytesFromVisibleTools(a.mainSessionCapabilityVisibleTools())
 	}
-	return llmToolDefinitionTextBytesFromVisibleTools(a.peekStableVisibleLLMTools())
+	return llmToolDefinitionTextBytesFromVisibleTools(a.mainVisibleLLMTools())
 }
 
 // GetResidentMemoryBreakdown attributes the focused agent's resident heap bytes

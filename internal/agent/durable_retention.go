@@ -123,9 +123,88 @@ type archivedTaskRecordEntry struct {
 	record      *DurableTaskRecord
 }
 
+type archivedTaskRecordsEntry struct {
+	sessionDir  string
+	archiveSize int64
+	records     []*DurableTaskRecord
+}
+
 var archivedTaskRecordLookups struct {
 	sync.Mutex
 	entries map[string]archivedTaskRecordEntry
+	records map[string]archivedTaskRecordsEntry
+}
+
+func loadArchivedTaskRecords(sessionDir string) ([]*DurableTaskRecord, error) {
+	archivePath := durableTaskArchivePath(sessionDir)
+	if archivePath == "" {
+		return nil, nil
+	}
+	info, err := os.Stat(archivePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat task archive: %w", err)
+	}
+	archiveSize := info.Size()
+
+	archivedTaskRecordLookups.Lock()
+	entry, ok := archivedTaskRecordLookups.records[sessionDir]
+	if ok && entry.sessionDir == sessionDir && entry.archiveSize == archiveSize {
+		archivedTaskRecordLookups.Unlock()
+		return cloneArchivedTaskRecords(entry.records), nil
+	}
+	archivedTaskRecordLookups.Unlock()
+
+	f, err := os.Open(archivePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open task archive: %w", err)
+	}
+	defer f.Close()
+
+	dec := json.NewDecoder(f)
+	var records []*DurableTaskRecord
+	for {
+		var archiveEntry archivedTaskRecord
+		if err := dec.Decode(&archiveEntry); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("decode task archive: %w", err)
+		}
+		if record := cloneDurableTaskRecord(archiveEntry.Task); record != nil {
+			records = append(records, record)
+		}
+	}
+
+	archivedTaskRecordLookups.Lock()
+	if archivedTaskRecordLookups.records == nil || len(archivedTaskRecordLookups.records) >= archivedTaskRecordMemoCap {
+		archivedTaskRecordLookups.records = make(map[string]archivedTaskRecordsEntry)
+	}
+	archivedTaskRecordLookups.records[sessionDir] = archivedTaskRecordsEntry{
+		sessionDir:  sessionDir,
+		archiveSize: archiveSize,
+		records:     cloneArchivedTaskRecords(records),
+	}
+	archivedTaskRecordLookups.Unlock()
+	return records, nil
+}
+
+func cloneArchivedTaskRecords(records []*DurableTaskRecord) []*DurableTaskRecord {
+	if len(records) == 0 {
+		return nil
+	}
+	cloned := make([]*DurableTaskRecord, 0, len(records))
+	for _, record := range records {
+		if record != nil {
+			cloned = append(cloned, cloneDurableTaskRecord(record))
+		}
+	}
+	return cloned
 }
 
 func lookupArchivedTaskRecordByInstanceID(sessionDir, instanceID string) (*DurableTaskRecord, error) {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/keakon/chord/internal/filelock"
+	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
@@ -22,6 +23,14 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 	runtimeStartedAt := time.Time{}
 	mainAgentID := ""
 	contentRoot := ""
+	sessionDir := s.sessionDir
+	sessionEpoch := s.sessionEpoch
+	projectSessionsDir := s.artifactProjectSessionsDir()
+	visibleToolNames := s.visibleToolNames()
+	var artifactRefAliases tools.ArtifactRefAliasMap
+	var requestRuleset permission.Ruleset
+	var requestPathScope permission.PathScope
+	hasRequestBinding := false
 	if s.parent != nil {
 		fileTrack = s.parent.fileTrack
 		fileBackups = s.parent.fileBackups
@@ -32,24 +41,42 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 		mainAgentID = s.parent.instanceID
 		contentRoot = s.parent.ContentRoot()
 	}
+	if binding, ok := s.currentTurn().toolRequestBindingSnapshot(); ok {
+		sessionDir = binding.sessionDir
+		projectSessionsDir = binding.projectSessionsDir
+		contentRoot = binding.contentRoot
+		sessionEpoch = binding.sessionEpoch
+		visibleToolNames = binding.visibleToolNames
+		artifactRefAliases = binding.artifactRefAliases
+		requestRuleset = binding.ruleset
+		requestPathScope = binding.pathScope
+		hasRequestBinding = true
+	}
 	return toolExecutionPipeline{
-		directoryRuntime:  s.directoryInstructions.Load(),
-		skillView:         s.skillActivationView(),
-		skillSessionEpoch: s.sessionEpoch,
-		executionGate:     s.sessionExecutionGate(),
-		agentID:           s.instanceID,
-		journalAgentID:    s.instanceID,
-		eventAgentID:      s.instanceID,
-		taskID:            s.taskID,
-		taskAttempt:       s.Attempt(),
-		sessionDir:        s.sessionDir,
-		registry:          s.tools,
-		governor:          s.parent.governor,
-		fileTrack:         fileTrack,
-		fileBackups:       fileBackups,
-		runtimeStartedAt:  runtimeStartedAt,
-		eventSender:       eventSender,
-		emit:              emit,
+		directoryRuntime:          s.directoryInstructions.Load(),
+		skillView:                 s.skillActivationView(),
+		skillSessionEpoch:         s.sessionEpoch,
+		executionGate:             s.sessionExecutionGate(),
+		agentID:                   s.instanceID,
+		journalAgentID:            s.instanceID,
+		eventAgentID:              s.instanceID,
+		taskID:                    s.taskID,
+		taskAttempt:               s.Attempt(),
+		sessionDir:                sessionDir,
+		sessionEpoch:              sessionEpoch,
+		projectSessionsDir:        projectSessionsDir,
+		requestVisibleToolNames:   visibleToolNames,
+		requestArtifactRefAliases: artifactRefAliases,
+		requestRuleset:            requestRuleset,
+		requestPathScope:          requestPathScope,
+		hasRequestBinding:         hasRequestBinding,
+		registry:                  s.tools,
+		governor:                  s.parent.governor,
+		fileTrack:                 fileTrack,
+		fileBackups:               fileBackups,
+		runtimeStartedAt:          runtimeStartedAt,
+		eventSender:               eventSender,
+		emit:                      emit,
 		// A SubAgent may reach its own jobs, the main agent's jobs, and jobs
 		// started by its direct owner (the worker-reads-owner's-job case).
 		jobAccess:             tools.JobAccess{OwnerAgentID: s.OwnerAgentID(), MainAgentID: mainAgentID},
@@ -94,6 +121,9 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 			}
 		},
 		visibleToolNames: s.visibleToolNames,
+		liveCapabilityGate: func(tc message.ToolCall) error {
+			return s.validateArtifactReaderBinding(tc, sessionDir, sessionEpoch, visibleToolNames)
+		},
 		appendToolActivity: func(rec recovery.ToolActivityRecord) error {
 			// Resolved per record, not captured with the pipeline: compaction
 			// replaces the manager and a switch retires it entirely.

@@ -705,7 +705,7 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 		messages = append(messages, *prefix)
 		tailOverlayCount++
 	}
-	overlays := a.buildTurnOverlayMessages()
+	overlays, overlayArtifactRefs := a.buildTurnOverlayMessagesWithArtifactRefs()
 	overlays = a.appendStageBoundaryReminder(input, messages, overlays, modelRef)
 	if len(overlays) > 0 {
 		applied, overlayCount := applyTurnOverlayMessages(messages, overlays)
@@ -750,7 +750,6 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	if turn != nil {
 		turnID = turn.ID
 	}
-
 	toolDefs := a.mainLLMToolDefinitions()
 	if len(fallbackMCPToolDefs) > 0 {
 		toolDefs = append(append([]message.ToolDefinition(nil), toolDefs...), sortedToolDefinitions(fallbackMCPToolDefs)...)
@@ -874,6 +873,7 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 			}
 			snapshot := a.finishMCPBoundaryRequest(updatedMessages)
 			messages = snapshot.Messages
+			a.refreshArtifactReaderBinding(turn, snapshot.Messages)
 			observer.SetReduction(a.diagnosticReduction())
 			tailOverlayCount = trailingTurnOverlayCount(messages)
 			return snapshot, nil
@@ -887,10 +887,28 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 			}
 			snapshot := a.finishMCPBoundaryRequest(updatedMessages)
 			messages = snapshot.Messages
+			a.refreshArtifactReaderBinding(turn, snapshot.Messages)
 			observer.SetReduction(a.diagnosticReduction())
 			tailOverlayCount = trailingTurnOverlayCount(messages)
 			return snapshot, nil
 		},
+	}
+	if turn != nil {
+		visibleToolNames := toolNamesFromDefinitions(toolDefs)
+		for _, def := range requestOptions.MCPDeclarations {
+			visibleToolNames[tools.NormalizeName(def.Name)] = struct{}{}
+		}
+		artifactRefAliases := artifactRefAliasesForRequest(messages, a.artifactProjectSessionsDir(), a.SessionDir(), visibleToolNames, overlayArtifactRefs)
+		turn.setToolRequestBinding(toolRequestBinding{
+			sessionDir:         a.SessionDir(),
+			projectSessionsDir: a.artifactProjectSessionsDir(),
+			contentRoot:        a.ContentRoot(),
+			sessionEpoch:       requestSessionEpoch,
+			visibleToolNames:   visibleToolNames,
+			artifactRefAliases: artifactRefAliases,
+			ruleset:            a.executionRuleset(),
+			pathScope:          a.effectivePathScope(),
+		})
 	}
 	resp, err := llmClient.CompleteStreamWithOptions(llm.WithResponsesTurnState(requestCtx, a.currentTurnResponsesState()), messages, toolDefs, callback, requestOptions)
 	if err == nil {

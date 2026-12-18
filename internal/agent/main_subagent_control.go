@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/executiongate"
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -378,6 +380,26 @@ type subAgentDeliveryPrep struct {
 	trackReply       bool
 }
 
+func mailboxMetadataWithArtifactRefs(metadata *message.MailboxMetadata, refs ...tools.ArtifactRef) (*message.MailboxMetadata, error) {
+	updated := &message.MailboxMetadata{}
+	if metadata != nil {
+		*updated = *metadata
+		updated.ArtifactRefs = append(json.RawMessage(nil), metadata.ArtifactRefs...)
+	}
+	var existing []tools.ArtifactRef
+	if len(updated.ArtifactRefs) > 0 {
+		if err := json.Unmarshal(updated.ArtifactRefs, &existing); err != nil {
+			return nil, fmt.Errorf("decode existing ArtifactRefs: %w", err)
+		}
+	}
+	raw, err := jsonx.Marshal(mergeArtifactRefs(existing, refs))
+	if err != nil {
+		return nil, fmt.Errorf("encode ArtifactRefs: %w", err)
+	}
+	updated.ArtifactRefs = raw
+	return updated, nil
+}
+
 func (a *MainAgent) deliverMessageToSubAgentWithMode(sub *SubAgent, message, kind string, manual bool) (string, string, error) {
 	return a.deliverMessageToSubAgentWithMetadata(sub, message, kind, manual, nil)
 }
@@ -536,21 +558,34 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 	if targetMailboxID != "" {
 		prep.replyRecord, prep.replyArtifact = a.prepareSubAgentMailboxReply(sub.instanceID, targetMailboxID, 0, message, prep.replyKind)
 		if prep.replyArtifact.RelPath != "" && !manual {
-			payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction artifact: %s", prep.replyKind, truncateMailboxReplySummary(message), prep.replyArtifact.RelPath)
+			payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction %s", prep.replyKind, truncateMailboxReplySummary(message), formatSubAgentArtifactRefCitation(sub, prep.replyArtifact))
 		}
 	} else if trackReply {
 		prep.replyMessageID = a.nextSubAgentReplyMessageID(sub.instanceID)
 		prep.replySummary = truncateMailboxReplySummary(message)
 		if len(strings.TrimSpace(message)) > replyArtifactPayloadThreshold {
 			artifactType := "execution_spec"
-			artifactID, artifactRelPath, _, _, err := persistSubAgentArtifact(a.sessionDir, sub.instanceID, prep.replyMessageID, artifactType, "MainAgent follow-up", message)
+			artifactID, artifactRelPath, sizeBytes, digest, err := persistSubAgentArtifact(a.sessionDir, sub.instanceID, prep.replyMessageID, artifactType, "MainAgent follow-up", message)
 			if err == nil && artifactRelPath != "" {
-				prep.replyArtifact = tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Path: artifactRelPath, Type: artifactType}
+				prep.replyArtifact = tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Path: artifactRelPath, Type: artifactType, SizeBytes: sizeBytes, SHA256: digest}
 				if !manual {
-					payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction artifact: %s", prep.replyKind, truncateMailboxReplySummary(message), artifactRelPath)
+					payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction %s", prep.replyKind, truncateMailboxReplySummary(message), formatSubAgentArtifactRefCitation(sub, prep.replyArtifact))
 				}
 			}
 		}
+	}
+	if prep.replyArtifact.RelPath != "" && !manual {
+		updatedMetadata, metadataErr := mailboxMetadataWithArtifactRefs(prep.mailboxMetadata, prep.replyArtifact)
+		if metadataErr != nil {
+			if targetMailbox != nil {
+				a.requeueSubAgentMailboxInMemory(*targetMailbox)
+			}
+			if prep.needsResume {
+				a.releaseSubAgentSlot(sub)
+			}
+			return nil, fmt.Errorf("attach follow-up artifact metadata: %w", metadataErr)
+		}
+		prep.mailboxMetadata = updatedMetadata
 	}
 	prep.reservation = sub.reserveUserMessage(pendingUserMessage{Content: payload, FromUser: manual, DrainContextAppends: prep.drainOwned, Mailbox: prep.mailboxMetadata})
 	if prep.reservation == nil {

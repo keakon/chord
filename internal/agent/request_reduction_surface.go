@@ -178,12 +178,30 @@ func (a *MainAgent) computeToolDefinitionHash() [sha256.Size]byte {
 	if frozen == nil {
 		return requestshape.ToolDefinitionsHash(a.mainLLMToolDefinitions())
 	}
+	var hash [sha256.Size]byte
 	if memo := a.toolDefHashMemo.Load(); memo != nil && memo.defs == frozen {
-		return memo.hash
+		hash = memo.hash
+	} else {
+		stable := make([]message.ToolDefinition, 0, len(*frozen))
+		for _, def := range *frozen {
+			if !isMainSessionCapabilityTool(def.Name) {
+				stable = append(stable, def)
+			}
+		}
+		hash = requestshape.ToolDefinitionsHash(stable)
+		a.toolDefHashMemo.Store(&toolDefHashMemoEntry{defs: frozen, hash: hash})
 	}
-	hash := requestshape.ToolDefinitionsHash(*frozen)
-	a.toolDefHashMemo.Store(&toolDefHashMemoEntry{defs: frozen, hash: hash})
-	return hash
+	dynamic := a.mainSessionCapabilityToolDefinitions()
+	if len(dynamic) == 0 {
+		return hash
+	}
+	dynamicHash := requestshape.ToolDefinitionsHash(dynamic)
+	h := sha256.New()
+	_, _ = h.Write(hash[:])
+	_, _ = h.Write(dynamicHash[:])
+	var combined [sha256.Size]byte
+	copy(combined[:], h.Sum(nil))
+	return combined
 }
 
 // stableReductionSurfacePrefixLen returns the previous request's stable reduced

@@ -10,12 +10,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tooloutput"
 )
+
+func artifactTestContext(ctx context.Context, sessionDir string) context.Context {
+	return WithProjectSessionsDir(WithSessionDir(ctx, sessionDir), filepath.Dir(sessionDir))
+}
 
 func TestReadArtifactBytePagesLargeSingleLine(t *testing.T) {
 	dir := t.TempDir()
@@ -31,7 +37,7 @@ func TestReadArtifactBytePagesLargeSingleLine(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(content))
 	digest := hex.EncodeToString(sum[:])
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 
 	firstOut, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
 		"path": rel, "byte_offset": 0, "byte_limit": artifactBytePageDefault, "expected_sha256": digest,
@@ -78,7 +84,7 @@ func TestReadArtifactBytePagesImmutableResultTail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveImmutableResult: %v", err)
 	}
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 	var assembled []byte
 	for offset := 0; ; {
 		out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
@@ -118,7 +124,7 @@ func TestReadArtifactBytePagesKeepUTF8RunesWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveImmutableResult: %v", err)
 	}
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 	var assembled []byte
 	for offset := 0; ; {
 		out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
@@ -228,7 +234,7 @@ func TestReadArtifactPagesAndReportsDigest(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(content))
 	digest := hex.EncodeToString(sum[:])
-	out, err := (ReadArtifactTool{}).Execute(WithSessionDir(context.Background(), dir), mustMarshal(t, map[string]any{
+	out, err := (ReadArtifactTool{}).Execute(artifactTestContext(context.Background(), dir), mustMarshal(t, map[string]any{
 		"path": rel, "offset": 2, "limit": 2, "expected_sha256": digest,
 	}))
 	if err != nil {
@@ -236,6 +242,314 @@ func TestReadArtifactPagesAndReportsDigest(t *testing.T) {
 	}
 	if !strings.HasPrefix(out, "ARTIFACT_RESULT lines=2-3 total=4 sha256="+digest) || !strings.HasSuffix(out, "two\nthree\n") {
 		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestReadArtifactResultRefByID(t *testing.T) {
+	dir := t.TempDir()
+	content := `{"value":"` + strings.Repeat("x", 512) + `"}`
+	ref, _, err := SaveImmutableResult(dir, "type/report", json.RawMessage(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := artifactTestContext(context.Background(), dir)
+	args := mustMarshal(t, map[string]any{
+		"artifact_id": ref.ID, "result_type": ref.ResultType, "byte_offset": 0, "byte_limit": 128,
+	})
+	first, err := (ReadArtifactTool{}).Execute(ctx, args)
+	if err != nil {
+		t.Fatalf("read first page by ResultRef ID: %v", err)
+	}
+	header, _, ok := strings.Cut(first, "\n")
+	if !ok || !strings.HasPrefix(header, "ARTIFACT_RESULT artifact_id="+ref.ID+" result_type="+ref.ResultType+" ") ||
+		!strings.Contains(header, "bytes=0-") || !strings.Contains(header, "more=true next_byte_offset=") ||
+		strings.Contains(header, ref.RelPath) {
+		t.Fatalf("first page header = %q", header)
+	}
+	_, offsetText, ok := strings.Cut(header, "next_byte_offset=")
+	if !ok {
+		t.Fatalf("first page omitted next offset: %q", header)
+	}
+	offset, err := strconv.Atoi(offsetText)
+	if err != nil {
+		t.Fatalf("parse next offset from %q: %v", header, err)
+	}
+	second, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+		"artifact_id": ref.ID, "result_type": ref.ResultType, "byte_offset": offset, "byte_limit": 128,
+	}))
+	if err != nil {
+		t.Fatalf("read second page by ResultRef ID: %v", err)
+	}
+	if !strings.HasPrefix(second, "ARTIFACT_RESULT artifact_id="+ref.ID+" result_type="+ref.ResultType+" ") {
+		t.Fatalf("second page omitted ResultRef identity: %q", strings.SplitN(second, "\n", 2)[0])
+	}
+}
+
+func TestReadArtifactResultRefByIDValidatesArgumentsAndContent(t *testing.T) {
+	dir := t.TempDir()
+	ctx := artifactTestContext(context.Background(), dir)
+	ref, _, err := SaveImmutableResult(dir, "type/report", json.RawMessage(`{"value":"first"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "result type without id", raw: `{"result_type":"type/report"}`, want: "result_type requires artifact_id"},
+		{name: "id without type", raw: `{"artifact_id":"` + ref.ID + `"}`, want: "result_type is required"},
+		{name: "blank result type", raw: `{"artifact_id":"` + ref.ID + `","result_type":" "}`, want: "result_type is required"},
+		{name: "id and path", raw: `{"artifact_id":"` + ref.ID + `","result_type":"type/report","path":"artifacts/report.md"}`, want: "cannot be combined"},
+		{name: "id and rel path", raw: `{"artifact_id":"` + ref.ID + `","result_type":"type/report","rel_path":"artifacts/report.md"}`, want: "cannot be combined"},
+		{name: "uppercase id", raw: `{"artifact_id":"sha256-` + strings.Repeat("A", 64) + `","result_type":"type/report"}`, want: "lowercase SHA-256"},
+		{name: "wrong result type", raw: `{"artifact_id":"` + ref.ID + `","result_type":"type/other"}`, want: "does not match result_type"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, callErr := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(tt.raw))
+			if callErr == nil || !strings.Contains(callErr.Error(), tt.want) {
+				t.Fatalf("Execute(%s) = %q, %v; want error containing %q", tt.raw, out, callErr, tt.want)
+			}
+			if out != "" {
+				t.Fatalf("Execute(%s) output = %q, want empty", tt.raw, out)
+			}
+		})
+	}
+
+	path := filepath.Join(dir, filepath.FromSlash(ref.RelPath))
+	tampered := `{"value":"other"}`
+	if len(tampered) != len(`{"value":"first"}`) {
+		t.Fatal("test tampering must keep the stored file size")
+	}
+	if writeErr := os.WriteFile(path, []byte(tampered+"\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	out, readErr := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+		"artifact_id": ref.ID, "result_type": ref.ResultType,
+	}))
+	if readErr == nil || !strings.Contains(readErr.Error(), "does not match result_type and artifact content SHA-256") {
+		t.Fatalf("tampered result = %q, %v; want content-bound ID rejection", out, readErr)
+	}
+}
+
+func TestReadArtifactEditablePathVisibilityAndScope(t *testing.T) {
+	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
+	dir := filepath.Join(projectSessionsDir, "session-1")
+	rel := filepath.ToSlash(filepath.Join("artifacts", "reports", `report "one".md`))
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte("body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := ArtifactRef{ID: "report", Type: "research_report", RelPath: rel, Path: rel}
+	alias, binding, err := ArtifactRefAlias(projectSessionsDir, dir, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliases := ArtifactRefAliasMap{alias: binding}
+	for _, tt := range []struct {
+		name            string
+		visible         []string
+		editAction      permission.Action
+		patchAction     permission.Action
+		wantPath        bool
+		wantConfirmPath bool
+		wantEditState   string
+		wantPatchState  string
+	}{
+		{name: "reader only", visible: []string{NameReadArtifact}},
+		{name: "edit allow", visible: []string{NameReadArtifact, NameEdit}, editAction: permission.ActionAllow, wantPath: true, wantEditState: "edit_access=allow"},
+		{name: "edit ask", visible: []string{NameReadArtifact, NameEdit}, editAction: permission.ActionAsk, wantConfirmPath: true, wantEditState: "edit_access=confirmation_required"},
+		{name: "edit deny", visible: []string{NameReadArtifact, NameEdit}, editAction: permission.ActionDeny, wantEditState: "edit_access=unavailable"},
+		{name: "patch allow", visible: []string{NameReadArtifact, NameApplyPatch}, patchAction: permission.ActionAllow, wantPath: true, wantPatchState: "apply_patch_access=allow"},
+		{name: "patch ask", visible: []string{NameReadArtifact, NameApplyPatch}, patchAction: permission.ActionAsk, wantConfirmPath: true, wantPatchState: "apply_patch_access=confirmation_required"},
+		{name: "patch deny", visible: []string{NameReadArtifact, NameApplyPatch}, patchAction: permission.ActionDeny, wantPatchState: "apply_patch_access=unavailable"},
+		{name: "distinct tool actions", visible: []string{NameReadArtifact, NameEdit, NameApplyPatch}, editAction: permission.ActionAsk, patchAction: permission.ActionAllow, wantPath: true, wantEditState: "edit_access=confirmation_required", wantPatchState: "apply_patch_access=allow"},
+		{name: "ask and deny", visible: []string{NameReadArtifact, NameEdit, NameApplyPatch}, editAction: permission.ActionAsk, patchAction: permission.ActionDeny, wantConfirmPath: true, wantEditState: "edit_access=confirmation_required", wantPatchState: "apply_patch_access=unavailable"},
+		{name: "edit allowed patch denied", visible: []string{NameReadArtifact, NameEdit, NameApplyPatch}, editAction: permission.ActionAllow, patchAction: permission.ActionDeny, wantPath: true, wantEditState: "edit_access=allow", wantPatchState: "apply_patch_access=unavailable"},
+		{name: "both denied", visible: []string{NameReadArtifact, NameEdit, NameApplyPatch}, editAction: permission.ActionDeny, patchAction: permission.ActionDeny, wantEditState: "edit_access=unavailable", wantPatchState: "apply_patch_access=unavailable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			names := make(map[string]struct{}, len(tt.visible))
+			for _, name := range tt.visible {
+				names[name] = struct{}{}
+			}
+			ctx := WithArtifactRefAliases(artifactTestContext(context.Background(), dir), aliases)
+			ctx = WithVisibleToolNames(ctx, names)
+			ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
+				return ArtifactEditAccess{
+					EditVisible:       containsToolName(names, NameEdit),
+					Edit:              tt.editAction,
+					ApplyPatchVisible: containsToolName(names, NameApplyPatch),
+					ApplyPatch:        tt.patchAction,
+				}
+			})
+			ctx = WithToolBaseDir(ctx, dir)
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": alias}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, _, _ := strings.Cut(out, "\n")
+			for _, want := range []struct {
+				key  string
+				want bool
+			}{
+				{key: "editable_path", want: tt.wantPath},
+				{key: "confirmation_required_path", want: tt.wantConfirmPath},
+			} {
+				got, found, err := artifactHeaderPath(header, want.key)
+				if err != nil {
+					t.Fatalf("parse %s: %v", want.key, err)
+				}
+				if found != want.want {
+					t.Fatalf("%s presence = %t, want %t: %q", want.key, found, want.want, header)
+				}
+				if found && got != rel {
+					t.Fatalf("%s = %q, want %q", want.key, got, rel)
+				}
+			}
+			for _, want := range []string{tt.wantEditState, tt.wantPatchState} {
+				if want != "" && !strings.Contains(header, want) {
+					t.Fatalf("header %q does not include %q", header, want)
+				}
+			}
+		})
+	}
+}
+
+func artifactHeaderPath(header, key string) (string, bool, error) {
+	_, encoded, found := strings.Cut(header, " "+key+"=")
+	if !found {
+		return "", false, nil
+	}
+	if len(encoded) == 0 || encoded[0] != '"' {
+		return "", true, fmt.Errorf("value is not quoted")
+	}
+	for i := 1; i < len(encoded); i++ {
+		switch encoded[i] {
+		case '\\':
+			i++
+		case '"':
+			path, err := strconv.Unquote(encoded[:i+1])
+			return path, true, err
+		}
+	}
+	return "", true, fmt.Errorf("unterminated quoted value")
+}
+
+func containsToolName(names map[string]struct{}, name string) bool {
+	_, ok := names[name]
+	return ok
+}
+
+func TestReadArtifactResultRefNeverExposesEditablePath(t *testing.T) {
+	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
+	sessionDir := filepath.Join(projectSessionsDir, "session-1")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"value":"immutable"}`)
+	ref, _, err := SaveImmutableResult(sessionDir, "sample/result", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := artifactTestContext(context.Background(), sessionDir)
+	ctx = WithToolBaseDir(ctx, sessionDir)
+	ctx = WithVisibleToolNames(ctx, map[string]struct{}{NameReadArtifact: {}, NameEdit: {}, NameApplyPatch: {}})
+	ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
+		return ArtifactEditAccess{
+			EditVisible: true, Edit: permission.ActionAllow,
+			ApplyPatchVisible: true, ApplyPatch: permission.ActionAllow,
+		}
+	})
+	out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
+		"artifact_id": ref.ID, "result_type": ref.ResultType,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _, _ := strings.Cut(out, "\n")
+	if strings.Contains(header, "editable_path=") || strings.Contains(header, "edit_access=") ||
+		strings.Contains(header, "apply_patch_access=") {
+		t.Fatalf("immutable ResultRef exposed edit metadata: %q", header)
+	}
+}
+
+func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *testing.T) {
+	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
+	sessionDir := filepath.Join(projectSessionsDir, "session-1")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resultRef, _, err := SaveImmutableResult(sessionDir, "sample/result", json.RawMessage(`{"value":"immutable"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasRel := filepath.ToSlash(filepath.Join("artifacts", "reports", "result-link.json"))
+	aliasPath := filepath.Join(sessionDir, filepath.FromSlash(aliasRel))
+	if err := os.MkdirAll(filepath.Dir(aliasPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(sessionDir, filepath.FromSlash(resultRef.RelPath))
+	if err := os.Symlink(targetPath, aliasPath); err != nil {
+		if artifactSymlinkCreationSkippable(err) {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		t.Fatalf("symlink immutable result: %v", err)
+	}
+	ref := ArtifactRef{
+		ID:        "result-link",
+		Type:      "sample/result",
+		RelPath:   aliasRel,
+		Path:      aliasRel,
+		SHA256:    resultRef.SHA256,
+		SizeBytes: resultRef.SizeBytes,
+	}
+	alias, binding, err := ArtifactRefAlias(projectSessionsDir, sessionDir, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		tool   string
+		action permission.Action
+	}{
+		{name: "edit allow", tool: NameEdit, action: permission.ActionAllow},
+		{name: "edit ask", tool: NameEdit, action: permission.ActionAsk},
+		{name: "apply_patch allow", tool: NameApplyPatch, action: permission.ActionAllow},
+		{name: "apply_patch ask", tool: NameApplyPatch, action: permission.ActionAsk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			visible := map[string]struct{}{NameReadArtifact: {}, tc.tool: {}}
+			ctx := artifactTestContext(context.Background(), sessionDir)
+			ctx = WithArtifactRefAliases(ctx, ArtifactRefAliasMap{alias: binding})
+			ctx = WithVisibleToolNames(ctx, visible)
+			ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
+				access := ArtifactEditAccess{}
+				switch tc.tool {
+				case NameEdit:
+					access.EditVisible = true
+					access.Edit = tc.action
+				case NameApplyPatch:
+					access.ApplyPatchVisible = true
+					access.ApplyPatch = tc.action
+				}
+				return access
+			})
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": alias}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, _, _ := strings.Cut(out, "\n")
+			if strings.Contains(header, "editable_path=") || strings.Contains(header, "confirmation_required_path=") {
+				t.Fatalf("immutable result symlink exposed edit locator: %q", header)
+			}
+			if !strings.Contains(out, `"value":"immutable"`) {
+				t.Fatalf("read result content = %q, want immutable result", out)
+			}
+		})
 	}
 }
 
@@ -253,7 +567,7 @@ func TestReadArtifactMissingPathGuidance(t *testing.T) {
 	}
 	const want = "artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path"
 	dir := t.TempDir()
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 	for name, raw := range map[string]string{
 		"empty_object":   `{}`,
 		"empty_path":     `{"path":""}`,
@@ -321,7 +635,7 @@ func TestSaveImmutableResultEnforcesStoreCeiling(t *testing.T) {
 
 func TestReadArtifactRejectsChangedSnapshotDigest(t *testing.T) {
 	dir := t.TempDir()
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 	out, err := (SaveArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"filename": "report.md", "content": "old", "mode": "create"}))
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +665,7 @@ func TestReadArtifactBoundsHugeSingleLine(t *testing.T) {
 	if err := os.WriteFile(abs, []byte(strings.Repeat("x", tooloutput.MaxOutputBytes*4)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := (ReadArtifactTool{}).Execute(WithSessionDir(context.Background(), dir), mustMarshal(t, map[string]any{"path": rel}))
+	out, err := (ReadArtifactTool{}).Execute(artifactTestContext(context.Background(), dir), mustMarshal(t, map[string]any{"path": rel}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +685,7 @@ func TestReadArtifactKeepsOversizedRequestedLineBeforeLaterLines(t *testing.T) {
 	if err := os.WriteFile(abs, []byte(firstLine+"\nsecond\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := (ReadArtifactTool{}).Execute(WithSessionDir(context.Background(), dir), mustMarshal(t, map[string]any{"path": rel}))
+	out, err := (ReadArtifactTool{}).Execute(artifactTestContext(context.Background(), dir), mustMarshal(t, map[string]any{"path": rel}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,10 +708,56 @@ func TestReadArtifactKeepsOversizedRequestedLineBeforeLaterLines(t *testing.T) {
 	}
 }
 
-func TestReadArtifactRejectsSymlinkEscape(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink behavior is platform-specific")
+func TestReadArtifactFollowsInRootSymlinks(t *testing.T) {
+	skipArtifactSymlinkReaderTest(t)
+	dir := t.TempDir()
+	artifactDir := filepath.Join(dir, "artifacts")
+	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	relativeTarget := filepath.Join(artifactDir, "relative-target.txt")
+	absoluteTarget := filepath.Join(artifactDir, "absolute-target.txt")
+	if err := os.WriteFile(relativeTarget, []byte("relative target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(absoluteTarget, []byte("absolute target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	createArtifactSymlink(t, "relative-target.txt", filepath.Join(artifactDir, "relative-link.txt"))
+	if runtime.GOOS != "wasip1" {
+		createArtifactSymlink(t, absoluteTarget, filepath.Join(artifactDir, "absolute-link.txt"))
+	}
+
+	ctx := artifactTestContext(context.Background(), dir)
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "relative", path: "artifacts/relative-link.txt", want: "relative target\n"},
+	}
+	if runtime.GOOS != "wasip1" {
+		tests = append(tests, struct {
+			name string
+			path string
+			want string
+		}{name: "absolute", path: "artifacts/absolute-link.txt", want: "absolute target\n"})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"path": tt.path}))
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if !strings.Contains(out, tt.want) {
+				t.Fatalf("output = %q, want target content %q", out, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadArtifactRejectsSymlinkEscape(t *testing.T) {
+	skipArtifactSymlinkReaderTest(t)
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
@@ -407,36 +767,62 @@ func TestReadArtifactRejectsSymlinkEscape(t *testing.T) {
 	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(artifactDir, "link.txt")); err != nil {
+	relativeTarget, err := filepath.Rel(artifactDir, outside)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := (ReadArtifactTool{}).Execute(WithSessionDir(context.Background(), dir), mustMarshal(t, map[string]any{"path": "artifacts/link.txt"}))
-	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
-		t.Fatalf("error = %v", err)
+	createArtifactSymlink(t, relativeTarget, filepath.Join(artifactDir, "relative-link.txt"))
+	paths := []string{"artifacts/relative-link.txt"}
+	if runtime.GOOS != "wasip1" {
+		createArtifactSymlink(t, outside, filepath.Join(artifactDir, "absolute-link.txt"))
+		paths = append(paths, "artifacts/absolute-link.txt")
+	}
+	for _, path := range paths {
+		_, err = (ReadArtifactTool{}).Execute(artifactTestContext(context.Background(), dir), mustMarshal(t, map[string]any{"path": path}))
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Errorf("path %q error = %v, want symbolic-link escape rejection", path, err)
+		}
 	}
 }
 
 func TestReadArtifactRejectsSymlinkArtifactsRoot(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink behavior is platform-specific")
-	}
+	skipArtifactSymlinkReaderTest(t)
 	dir := t.TempDir()
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dir, "artifacts")); err != nil {
+	relativeTarget, err := filepath.Rel(dir, outside)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := (ReadArtifactTool{}).Execute(WithSessionDir(context.Background(), dir), mustMarshal(t, map[string]any{"path": "artifacts/secret.txt"}))
-	if err == nil || !strings.Contains(err.Error(), "must not be a symbolic link") {
+	createArtifactSymlink(t, relativeTarget, filepath.Join(dir, "artifacts"))
+	_, err = (ReadArtifactTool{}).Execute(artifactTestContext(context.Background(), dir), mustMarshal(t, map[string]any{"path": "artifacts/secret.txt"}))
+	if err == nil || !strings.Contains(err.Error(), "must be a real directory") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func skipArtifactSymlinkReaderTest(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "js" || runtime.GOOS == "plan9" {
+		t.Skipf("artifact root reader is unavailable on %s", runtime.GOOS)
+	}
+}
+
+func createArtifactSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if artifactSymlinkCreationSkippable(err) {
+			t.Skipf("Windows does not permit creating this symlink: %v", err)
+		}
+		t.Fatalf("Symlink(%q, %q): %v", target, link, err)
 	}
 }
 
 func TestValidateArtifactRefsChecksSnapshotMetadata(t *testing.T) {
 	dir := t.TempDir()
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 	out, err := (SaveArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"filename": "report.md", "content": "body"}))
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +843,7 @@ func TestValidateArtifactRefsChecksSnapshotMetadata(t *testing.T) {
 
 func TestSaveArtifactResultModeStoresImmutableResultRef(t *testing.T) {
 	dir := t.TempDir()
-	ctx := WithSessionDir(context.Background(), dir)
+	ctx := artifactTestContext(context.Background(), dir)
 	args := mustMarshal(t, map[string]any{"result_type": "application/vnd.test+json", "result": map[string]any{"b": 2, "a": 1}})
 	firstOut, err := (SaveArtifactTool{}).Execute(ctx, args)
 	if err != nil {
@@ -697,4 +1083,30 @@ func TestValidateResultRefCorruptContentIsStoreIntegrity(t *testing.T) {
 	} else if !errors.Is(err, ErrResultStoreIO) {
 		t.Fatalf("corrupt result content = %v, want ErrResultStoreIO", err)
 	}
+}
+
+func readArtifactBytePage(path string, offsetArg, limitArg *int) (artifactReadResult, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	return readArtifactBytePageFile(f, info, offsetArg, limitArg)
+}
+
+func readArtifactPage(path string, offsetArg, limitArg *int) (artifactReadResult, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return artifactReadResult{}, err
+	}
+	return readArtifactPageFile(f, info, offsetArg, limitArg)
 }

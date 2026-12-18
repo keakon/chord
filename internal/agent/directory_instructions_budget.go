@@ -51,7 +51,7 @@ func (a *MainAgent) directoryCandidateInputs(history []message.Message) director
 		if m.Kind == SubAgentMailboxKindBackgroundResult {
 			add(m.Summary)
 		} else {
-			add(formatSubAgentMailboxInjectionText(m))
+			add(a.formatMainSubAgentMailbox(m))
 		}
 	}
 	add(a.buildCoordinationSnapshotOverlayForRequest(requestInjectedMailboxIDs(durableIDs, a.pendingSubAgentMailboxes)))
