@@ -46,6 +46,7 @@ const (
 	QuestionDependencyWithdrawn = "withdrawn"
 	QuestionDependencyReplaced  = "replaced"
 	maxQuestionOperations       = 64
+	maxQuestionWaits            = maxQuestionOperations
 	questionCommitRetryDelay    = 10 * time.Millisecond
 )
 
@@ -144,17 +145,19 @@ type questionCommand struct {
 }
 
 type questionWait struct {
-	command *questionCommand
-	ids     []string
-	timer   *time.Timer
+	command       *questionCommand
+	ids           []string
+	timer         *time.Timer
+	timeoutQueued bool
 }
 type questionCommit struct {
-	command *questionCommand
-	fact    QuestionFact
-	msg     message.Message
-	receipt QuestionReceipt
-	manager *recovery.RecoveryManager
-	err     error
+	command     *questionCommand
+	fact        QuestionFact
+	msg         message.Message
+	receipt     QuestionReceipt
+	manager     *recovery.RecoveryManager
+	err         error
+	timeoutWait *questionWait
 }
 type questionRuntime struct {
 	stoppedAt            time.Time
@@ -179,6 +182,7 @@ type questionRuntime struct {
 	resumeNeeded         bool
 	completed            map[string]bool
 	unconsumed           map[string]bool
+	waitTimedOut         map[string]bool
 }
 
 func (a *MainAgent) initQuestions() {
@@ -186,7 +190,7 @@ func (a *MainAgent) initQuestions() {
 	if r.records != nil {
 		return
 	}
-	*r = questionRuntime{records: map[string]QuestionSnapshot{}, transactions: map[string]QuestionFact{}, revisionTransactions: map[string]string{}, receipts: map[string]QuestionReceipt{}, timers: map[string]*time.Timer{}, retryTimers: map[string]*time.Timer{}, waits: map[string]*questionWait{}, scope: makeRequestID(), binding: makeRequestID(), unconsumed: map[string]bool{}, completed: map[string]bool{}}
+	*r = questionRuntime{records: map[string]QuestionSnapshot{}, transactions: map[string]QuestionFact{}, revisionTransactions: map[string]string{}, receipts: map[string]QuestionReceipt{}, timers: map[string]*time.Timer{}, retryTimers: map[string]*time.Timer{}, waits: map[string]*questionWait{}, scope: makeRequestID(), binding: makeRequestID(), unconsumed: map[string]bool{}, completed: map[string]bool{}, waitTimedOut: map[string]bool{}}
 }
 
 // ExecuteQuestion runs on a tool worker; the event loop owns all question state.
@@ -361,20 +365,49 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 		questionReply(c, a.questionSnapshotPage(c.snapshotQuery))
 		return
 	}
-	if c.operation.Operation == questionOpUnwait || c.operation.Operation == questionOpWaitTimeout {
-		// Only published facts count. An answer still being persisted can arrive
-		// after this wait has returned, even when the operation queue is full.
+	if c.operation.Operation == questionOpUnwait {
 		wait := r.removeWait(c.operation.OperationID)
 		if wait == nil {
 			return
 		}
 		a.questionWaiting.Store(len(r.waits) > 0 || r.waiting)
 		a.publishQuestionWaits()
-		if c.operation.Operation == questionOpWaitTimeout {
-			result, _ := a.questionWaitResult(wait)
-			result.Status = tools.QuestionStatusWaitTimedOut
-			questionReply(wait.command, QuestionReceipt{Accepted: true, Result: result})
+		return
+	}
+	if c.operation.Operation == questionOpWaitTimeout {
+		wait := r.waits[c.operation.OperationID]
+		if wait == nil || wait.timeoutQueued {
+			return
 		}
+		if r.failed {
+			a.rejectQuestionWait(c.operation.OperationID, wait, QuestionReceipt{Error: "question persistence requires session recovery"})
+			return
+		}
+		if a.pause.finalSnapshot != nil {
+			a.rejectQuestionWait(c.operation.OperationID, wait, QuestionReceipt{Error: "session is closing for takeover"})
+			return
+		}
+		if result, ready := a.questionWaitResult(wait); ready {
+			a.settleQuestionWait(c.operation.OperationID, wait, result)
+			return
+		}
+		if r.active != nil {
+			if r.active.timeoutWait == wait {
+				return
+			}
+			for _, queued := range r.queue {
+				if queued.operation.Operation == questionOpWaitTimeout && queued.operation.OperationID == c.operation.OperationID {
+					return
+				}
+			}
+			// Each registered waiter can reserve one timeout slot, independently
+			// of user-operation backpressure.
+			wait.timeoutQueued = true
+			r.queue = append(r.queue, c)
+			return
+		}
+		wait.timeoutQueued = true
+		a.persistQuestionWaitTimeout(c, wait)
 		return
 	}
 	if a.pause.finalSnapshot != nil {
@@ -396,7 +429,13 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 		if c.uiAdmission {
 			queueLimit += tools.MaxPendingQuestions
 		}
-		if len(r.queue) >= queueLimit && c.operation.Operation != questionOpPause {
+		queuedOperations := 0
+		for _, queued := range r.queue {
+			if queued.operation.Operation != questionOpWaitTimeout {
+				queuedOperations++
+			}
+		}
+		if queuedOperations >= queueLimit && c.operation.Operation != questionOpPause {
 			questionReply(c, QuestionReceipt{Error: "question operations are busy"})
 			return
 		}
@@ -450,6 +489,33 @@ func (a *MainAgent) handleQuestionCommand(c *questionCommand) {
 		}
 		r.active = nil
 		questionReply(c, QuestionReceipt{Error: "question persistence queue is busy"})
+	}
+}
+
+func (a *MainAgent) persistQuestionWaitTimeout(c *questionCommand, wait *questionWait) {
+	timeout := *c
+	timeout.owner = wait.command.owner
+	timeout.task = wait.command.task
+	timeout.scope = wait.command.scope
+	timeout.turn = wait.command.turn
+	timeout.args = tools.QuestionArgs{WaitFor: slices.Clone(wait.ids)}
+	fact, msg, receipt, err := a.prepareQuestionTransaction(&timeout)
+	if err != nil {
+		a.rejectQuestionWait(c.operation.OperationID, wait, QuestionReceipt{Error: err.Error()})
+		return
+	}
+	manager := a.recoveryManager()
+	if manager == nil {
+		a.rejectQuestionWait(c.operation.OperationID, wait, QuestionReceipt{Error: "question requires durable session storage"})
+		return
+	}
+	commit := &questionCommit{
+		command: &timeout, fact: fact, msg: msg, receipt: receipt, manager: manager,
+		timeoutWait: wait,
+	}
+	a.questions.active = commit
+	if !a.tryEnqueueQuestionCommit(commit) {
+		a.scheduleQuestionCommitRetry(commit)
 	}
 }
 
@@ -593,6 +659,18 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 			}
 			fact.Updates = append(fact.Updates, q)
 			receipt.Result.QuestionIDs = append(receipt.Result.QuestionIDs, q.ID)
+		}
+	} else if op.Operation == questionOpWaitTimeout {
+		for _, id := range c.args.WaitFor {
+			q, ok := r.records[id]
+			if !ok {
+				return fact, msg, receipt, fmt.Errorf("unknown question ID")
+			}
+			if !q.pending() {
+				continue
+			}
+			q.Version++
+			fact.Updates = append(fact.Updates, q)
 		}
 	} else {
 		q, ok := r.records[op.QuestionID]
@@ -776,7 +854,7 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 				msg.Role = message.RoleUser
 				msg.Kind = ""
 				msg.Content = op.UserText
-			case !expired && (q.Async || op.Operation == QuestionOpRevise):
+			case !expired && (q.Async || r.waitTimedOut[q.ID] && !a.questionHasWait(q.ID) || op.Operation == QuestionOpRevise):
 				// A decision recorded outside the tool result that asked for it
 				// is not prose the user typed. Marking it as a decision keeps
 				// the transcript on a decision card and keeps it out of the
@@ -790,7 +868,7 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 		// tool result. The raw JSON of QuestionAnswer used to be written here,
 		// which made a machine-recorded decision read as a JSON blob everywhere
 		// the message is shown or treated as something a person wrote.
-		if fact.Result != nil && msg.Content == "" && q.Async {
+		if fact.Result != nil && msg.Content == "" && (q.Async || r.waitTimedOut[q.ID] && !a.questionHasWait(q.ID)) {
 			msg.Content = questionDecisionText(fact)
 			if msg.Role != message.RoleUser {
 				msg.Role = message.RoleUser
@@ -883,9 +961,19 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 				delete(r.timers, q.ID)
 			}
 		}
-		questionReply(commit.command, QuestionReceipt{Error: "question commit failed; outcome requires recovery: " + commit.err.Error()})
+		errReceipt := QuestionReceipt{Error: "question commit failed; outcome requires recovery: " + commit.err.Error()}
+		if commit.timeoutWait != nil {
+			a.rejectQuestionWait(commit.timeoutWait.command.operation.OperationID, commit.timeoutWait, errReceipt)
+		} else {
+			questionReply(commit.command, errReceipt)
+		}
 	} else if a.recoveryManager() != commit.manager {
-		questionReply(commit.command, QuestionReceipt{Error: "question committed to the previous session"})
+		errReceipt := QuestionReceipt{Error: "question committed to the previous session"}
+		if commit.timeoutWait != nil {
+			a.rejectQuestionWait(commit.timeoutWait.command.operation.OperationID, commit.timeoutWait, errReceipt)
+		} else {
+			questionReply(commit.command, errReceipt)
+		}
 	} else {
 		msgIndex := a.ctxMgr.MessageCount()
 		a.ctxMgr.Append(commit.msg)
@@ -896,7 +984,13 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 		for _, q := range commit.fact.Updates {
 			a.publishQuestion(q)
 		}
-		questionReply(commit.command, commit.receipt)
+		if commit.timeoutWait != nil {
+			result, _ := a.questionWaitResult(commit.timeoutWait)
+			result.Status = tools.QuestionStatusWaitTimedOut
+			a.settleQuestionWait(commit.timeoutWait.command.operation.OperationID, commit.timeoutWait, result)
+		} else {
+			questionReply(commit.command, commit.receipt)
+		}
 		if commit.fact.Operation == QuestionOpCancelTask {
 			a.CancelCurrentTurn()
 		}
@@ -931,6 +1025,11 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 	queued := r.queue
 	r.queue = nil
 	for _, c := range queued {
+		if c.operation.Operation == questionOpWaitTimeout {
+			if wait := r.waits[c.operation.OperationID]; wait != nil {
+				wait.timeoutQueued = false
+			}
+		}
 		a.handleQuestionCommand(c)
 	}
 	if r.active == nil && r.switchEvent != nil && (r.paused || r.failed) {
@@ -941,6 +1040,26 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 	if r.active == nil && !r.failed && a.delivery.request != nil {
 		a.resumeDeliveryRequest()
 	}
+}
+
+func (a *MainAgent) settleQuestionWait(id string, wait *questionWait, result tools.QuestionResult) {
+	if a.questions.waits[id] != wait {
+		return
+	}
+	a.questions.removeWait(id)
+	a.questionWaiting.Store(len(a.questions.waits) > 0 || a.questions.waiting)
+	a.publishQuestionWaits()
+	questionReply(wait.command, QuestionReceipt{Accepted: true, Result: result})
+}
+
+func (a *MainAgent) rejectQuestionWait(id string, wait *questionWait, receipt QuestionReceipt) {
+	if a.questions.waits[id] != wait {
+		return
+	}
+	a.questions.removeWait(id)
+	a.questionWaiting.Store(len(a.questions.waits) > 0 || a.questions.waiting)
+	a.publishQuestionWaits()
+	questionReply(wait.command, receipt)
 }
 
 func (r *questionRuntime) recordQuestion(q QuestionSnapshot) {
@@ -979,6 +1098,11 @@ func (a *MainAgent) applyQuestionFact(fact QuestionFact, receipt QuestionReceipt
 	}
 	r.recordTransaction(fact)
 	r.receipts[fact.TransactionID] = receipt
+	if fact.Operation == questionOpWaitTimeout {
+		for _, q := range fact.Updates {
+			r.waitTimedOut[q.ID] = true
+		}
+	}
 	for _, q := range fact.Updates {
 		r.recordQuestion(q)
 		if timer := r.timers[q.ID]; timer != nil {
@@ -1007,7 +1131,7 @@ func (a *MainAgent) publishQuestion(q QuestionSnapshot) {
 	a.emitToTUI(QuestionStateEvent{Question: projectQuestionSnapshot(q, &a.questions)})
 }
 func (a *MainAgent) installQuestionWait(c *questionCommand) {
-	if len(a.questions.waits) >= maxQuestionOperations {
+	if len(a.questions.waits) >= maxQuestionWaits {
 		questionReply(c, QuestionReceipt{Error: "question wait limit reached"})
 		return
 	}
@@ -1102,6 +1226,16 @@ func (a *MainAgent) questionWaitResult(wait *questionWait) (tools.QuestionResult
 	}
 	return result, len(result.PendingIDs) == 0 || early
 }
+
+func (a *MainAgent) questionHasWait(questionID string) bool {
+	for _, wait := range a.questions.waits {
+		if slices.Contains(wait.ids, questionID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *MainAgent) wakeQuestionWaits(fact QuestionFact) {
 	defer func() {
 		a.questionWaiting.Store(len(a.questions.waits) > 0 || a.questions.waiting)
@@ -1211,6 +1345,11 @@ func (a *MainAgent) restoreQuestions(msgs []message.Message) {
 		// Rebuild without arming any pre-crash deadline.
 		a.questions.recordTransaction(fact)
 		a.questions.receipts[fact.TransactionID] = receipt
+		if fact.Operation == questionOpWaitTimeout {
+			for _, q := range fact.Updates {
+				a.questions.waitTimedOut[q.ID] = true
+			}
+		}
 		for _, q := range fact.Updates {
 			a.questions.recordQuestion(q)
 		}
