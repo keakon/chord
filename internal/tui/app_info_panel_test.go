@@ -326,10 +326,10 @@ func TestInfoPanelClickActionsRespectHeaderBoundsAndScroll(t *testing.T) {
 	if _, ok := m.infoPanelSectionAtPoint(m.layout.infoPanel.Min.X+action.startX, headerY); ok {
 		t.Fatal("MCP title action overlaps the collapse triangle")
 	}
-	if _, ok := m.infoPanelClickActionAtPoint(m.layout.infoPanel.Min.X, headerY); ok {
+	if _, ok := m.infoPanelClickActionHitAtPoint(m.layout.infoPanel.Min.X, headerY); ok {
 		t.Fatal("MCP title action includes the panel's left padding")
 	}
-	if _, ok := m.infoPanelClickActionAtPoint(m.layout.infoPanel.Min.X+action.endX, headerY); ok {
+	if _, ok := m.infoPanelClickActionHitAtPoint(m.layout.infoPanel.Min.X+action.endX, headerY); ok {
 		t.Fatal("MCP title action includes the panel's right padding")
 	}
 
@@ -342,7 +342,7 @@ func TestInfoPanelClickActionsRespectHeaderBoundsAndScroll(t *testing.T) {
 	if m.infoPanelScrollOffset != action.startY+1 {
 		t.Fatalf("scroll offset = %d, want %d", m.infoPanelScrollOffset, action.startY+1)
 	}
-	if _, ok := m.infoPanelClickActionAtPoint(m.layout.infoPanel.Min.X+action.startX, m.layout.infoPanel.Min.Y); ok {
+	if _, ok := m.infoPanelClickActionHitAtPoint(m.layout.infoPanel.Min.X+action.startX, m.layout.infoPanel.Min.Y); ok {
 		t.Fatal("scrolled-out MCP title remains clickable")
 	}
 }

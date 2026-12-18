@@ -577,14 +577,16 @@ func (m *Model) handleInfoPanelMouseClick(mouse tea.Mouse) tea.Cmd {
 		}
 		return nil
 	}
-	if action, ok := m.infoPanelClickActionAtPoint(mouse.X, mouse.Y); ok {
-		switch action {
+	if hit, ok := m.infoPanelClickActionHitAtPoint(mouse.X, mouse.Y); ok {
+		switch hit.clickAction {
 		case infoPanelClickOpenModelPool:
 			return m.openModelSelect()
 		case infoPanelClickOpenMCP:
 			m.openMCPSelect()
 		case infoPanelClickOpenUsageStats:
 			m.openUsageStats()
+		case infoPanelClickOpenSkill:
+			m.openSkillSelectFor(hit.skillName)
 		}
 		return nil
 	}

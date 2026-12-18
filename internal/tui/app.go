@@ -162,6 +162,7 @@ type infoPanelSectionHitBox struct {
 	agentID     string
 	jobID       string
 	clickAction infoPanelClickAction
+	skillName   string
 	startX      int
 	endX        int
 	startY      int

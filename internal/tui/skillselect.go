@@ -244,6 +244,26 @@ func (m *Model) openSkillSelect() {
 	m.recalcViewportSize()
 }
 
+// openSkillSelectFor opens the skill selector and puts the cursor on name when
+// it is present, so clicking a SKILLS panel row lands on that skill. A name the
+// current agent cannot load is left in the catalog as a disabled row, so the
+// click still explains why instead of silently doing nothing.
+func (m *Model) openSkillSelectFor(name string) {
+	m.openSkillSelect()
+	name = strings.TrimSpace(name)
+	if name == "" || m.mode != ModeSkillSelect || m.skillSelect.selector.list == nil {
+		return
+	}
+	list := m.skillSelect.selector.list
+	for i := range list.Len() {
+		item, ok := list.Item(i)
+		if ok && !item.Header && strings.EqualFold(item.ID, name) {
+			list.SetCursor(i)
+			return
+		}
+	}
+}
+
 func (m *Model) closeSkillSelect() tea.Cmd {
 	prevMode := m.skillSelect.prevMode
 	m.skillSelect = skillSelectState{}

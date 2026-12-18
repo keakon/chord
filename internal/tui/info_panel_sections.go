@@ -662,12 +662,14 @@ func (m *Model) buildInfoPanelAgentListBlockWithHits(lineW int) (string, []infoP
 	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(blockLines)), rowHits
 }
 
-func (m *Model) buildInfoPanelSkillsBlock(lineW int, integrations infoPanelIntegrations) string {
-	type infoPanelSkillEntry struct {
-		name       string
-		invocation skill.InvocationState
-	}
+// infoPanelSkillEntry pairs a skill name with the invocation state its panel
+// row renders.
+type infoPanelSkillEntry struct {
+	name       string
+	invocation skill.InvocationState
+}
 
+func (m *Model) buildInfoPanelSkillsBlock(lineW int, integrations infoPanelIntegrations) (string, []infoPanelSkillRow) {
 	entries := make([]infoPanelSkillEntry, 0)
 	indexByName := make(map[string]int)
 	for _, sk := range integrations.skills {
@@ -708,13 +710,25 @@ func (m *Model) buildInfoPanelSkillsBlock(lineW int, integrations infoPanelInteg
 		}
 	}
 	if len(entries) == 0 {
-		return ""
+		return "", nil
 	}
+	return m.buildInfoPanelSkillsBlockWithRows(lineW, integrations, entries)
+}
+
+// infoPanelSkillRow locates one rendered skill row so the caller can bind a
+// click on it to that skill in the selector.
+type infoPanelSkillRow struct {
+	y    int
+	name string
+}
+
+func (m *Model) buildInfoPanelSkillsBlockWithRows(lineW int, integrations infoPanelIntegrations, entries []infoPanelSkillEntry) (string, []infoPanelSkillRow) {
 	expanded := !m.infoPanelSectionCollapsed(infoPanelSectionSkills, integrations.collapsed(infoPanelSectionSkills))
 	skillLines := []string{renderInfoPanelCollapsibleHeader(lineW, expanded, "SKILLS", fmt.Sprintf("%d", len(entries)))}
 	if !expanded {
-		return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(skillLines))
+		return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(skillLines)), nil
 	}
+	var rows []infoPanelSkillRow
 	for _, entry := range entries {
 		// The icon is the only status channel: shape carries the state
 		// class, color the accent (green = body live, amber = reload after
@@ -732,9 +746,10 @@ func (m *Model) buildInfoPanelSkillsBlock(lineW int, integrations infoPanelInteg
 		labelWidth := max(lineW-infoPanelCollapsibleContentInset, 1)
 		glyphPart, namePart, _ := strings.Cut(terminaltext.TruncateOneLine(glyph+" "+entry.name, labelWidth), " ")
 		row := glyphStyle.Render(glyphPart) + currentStyles.InfoPanelDim.Render(" "+namePart)
+		rows = append(rows, infoPanelSkillRow{y: len(skillLines), name: entry.name})
 		skillLines = append(skillLines, renderInfoPanelCollapsibleContentLine(lineW, row))
 	}
-	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(skillLines))
+	return currentStyles.InfoPanelBlock.Width(lineW).Render(joinInfoPanelBlockLines(skillLines)), rows
 }
 
 func (m *Model) infoPanelSkills() []*skill.Meta {

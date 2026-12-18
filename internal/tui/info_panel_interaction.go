@@ -15,6 +15,7 @@ const (
 	infoPanelClickOpenModelPool infoPanelClickAction = iota + 1
 	infoPanelClickOpenMCP
 	infoPanelClickOpenUsageStats
+	infoPanelClickOpenSkill
 )
 
 // infoPanelSectionAutoCollapsed reports the state a section takes with no
@@ -84,12 +85,12 @@ func (m *Model) infoPanelSectionAtPoint(x, y int) (infoPanelSectionID, bool) {
 	return "", false
 }
 
-func (m *Model) infoPanelClickActionAtPoint(x, y int) (infoPanelClickAction, bool) {
+func (m *Model) infoPanelClickActionHitAtPoint(x, y int) (infoPanelSectionHitBox, bool) {
 	if m.layout.infoPanel.Dx() <= 0 || m.layout.infoPanel.Dy() <= 0 {
-		return 0, false
+		return infoPanelSectionHitBox{}, false
 	}
 	if x < m.layout.infoPanel.Min.X || x >= m.layout.infoPanel.Max.X || y < m.layout.infoPanel.Min.Y || y >= m.layout.infoPanel.Max.Y {
-		return 0, false
+		return infoPanelSectionHitBox{}, false
 	}
 	localX := x - m.layout.infoPanel.Min.X
 	localY := y - m.layout.infoPanel.Min.Y + m.infoPanelScrollOffset
@@ -97,10 +98,10 @@ func (m *Model) infoPanelClickActionAtPoint(x, y int) (infoPanelClickAction, boo
 		if hit.clickAction != 0 &&
 			localX >= hit.startX && localX < hit.endX &&
 			localY >= hit.startY && localY < hit.endY {
-			return hit.clickAction, true
+			return hit, true
 		}
 	}
-	return 0, false
+	return infoPanelSectionHitBox{}, false
 }
 
 func (m *Model) infoPanelAgentAtPoint(x, y int) (string, bool) {
@@ -137,7 +138,14 @@ func (m *Model) recordInfoPanelSectionHitBox(section infoPanelSectionID, rendere
 		endX := m.cachedInfoPanelW - infoPanelContentHorizontalPadding
 		if endX > startX {
 			sectionEndX := endX
-			if section == infoPanelSectionMCP {
+			headerAction := infoPanelClickAction(0)
+			switch section {
+			case infoPanelSectionMCP:
+				headerAction = infoPanelClickOpenMCP
+			case infoPanelSectionSkills:
+				headerAction = infoPanelClickOpenSkill
+			}
+			if headerAction != 0 {
 				sectionEndX = min(startX+lipgloss.Width(infoPanelCollapsibleMarkerOpen), endX)
 			}
 			m.infoPanelHitBoxes = append(m.infoPanelHitBoxes, infoPanelSectionHitBox{
@@ -147,9 +155,9 @@ func (m *Model) recordInfoPanelSectionHitBox(section infoPanelSectionID, rendere
 				startY:  m.infoPanelRenderCursorY,
 				endY:    m.infoPanelRenderCursorY + 1,
 			})
-			if section == infoPanelSectionMCP && sectionEndX < endX {
+			if headerAction != 0 && sectionEndX < endX {
 				m.infoPanelHitBoxes = append(m.infoPanelHitBoxes, infoPanelSectionHitBox{
-					clickAction: infoPanelClickOpenMCP,
+					clickAction: headerAction,
 					startX:      sectionEndX,
 					endX:        endX,
 					startY:      m.infoPanelRenderCursorY,
@@ -161,19 +169,23 @@ func (m *Model) recordInfoPanelSectionHitBox(section infoPanelSectionID, rendere
 	m.infoPanelRenderCursorY += height + 1
 }
 
-func (m *Model) recordInfoPanelClickAction(action infoPanelClickAction, startY int) {
+func (m *Model) recordInfoPanelClickAction(action infoPanelClickAction, startY int, skillName ...string) {
 	startX := infoPanelContentHorizontalPadding
 	endX := m.cachedInfoPanelW - infoPanelContentHorizontalPadding
 	if action == 0 || endX <= startX {
 		return
 	}
-	m.infoPanelHitBoxes = append(m.infoPanelHitBoxes, infoPanelSectionHitBox{
+	hit := infoPanelSectionHitBox{
 		clickAction: action,
 		startX:      startX,
 		endX:        endX,
 		startY:      startY,
 		endY:        startY + 1,
-	})
+	}
+	if len(skillName) > 0 {
+		hit.skillName = skillName[0]
+	}
+	m.infoPanelHitBoxes = append(m.infoPanelHitBoxes, hit)
 }
 
 func (m *Model) recordInfoPanelAgentHitBox(agentID string, startY, endY int) {

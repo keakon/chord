@@ -407,7 +407,12 @@ func (m *Model) renderInfoPanel(width int, height int) string {
 		appendBlock("", m.buildInfoPanelTimeBlock(lineW))
 		appendBlock(infoPanelSectionLSP, m.buildInfoPanelLSPBlock(lineW, integrations))
 		appendBlock(infoPanelSectionMCP, m.buildInfoPanelMCPBlock(lineW, integrations))
-		appendBlock(infoPanelSectionSkills, m.buildInfoPanelSkillsBlock(lineW, integrations))
+		skillsBlock, skillRows := m.buildInfoPanelSkillsBlock(lineW, integrations)
+		skillsBaseY := m.infoPanelRenderCursorY
+		appendBlock(infoPanelSectionSkills, skillsBlock)
+		for _, row := range skillRows {
+			m.recordInfoPanelClickAction(infoPanelClickOpenSkill, skillsBaseY+row.y, row.name)
+		}
 		appendBlock(infoPanelSectionGit, m.buildInfoPanelGitBlock(lineW))
 		fileBaseY := m.infoPanelRenderCursorY
 		appendBlock(infoPanelSectionFiles, m.buildInfoPanelFilesBlock(lineW))
