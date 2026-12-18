@@ -103,10 +103,17 @@ func (p AgentRequestPayload) Validate() error {
 
 func (EscalateTool) Name() string { return NameEscalate }
 
+// EscalateOncePerBlockerRule is shared by the escalate description and the
+// worker coordination prompt: each escalation parks the worker and asks the
+// owner for a reply, so restating a blocker the owner already answered only
+// re-opens a wait the owner has to dismiss again.
+const EscalateOncePerBlockerRule = "Escalate once per blocker; if the owner already told you to wait, do not escalate the same blocker again."
+
 func (EscalateTool) Description() string {
 	return "Ask your owner agent to intervene. Use kind=needs_repair for a file conflict that needs coordination, " +
 		"information from another task's output, a decision beyond your scope, or a task that should be reassigned or split; unlike `complete`, it does not end the task — " +
-		"the worker parks until the owner agent replies. Use kind=blocked only for a dead end that even the owner agent's reply cannot resolve, which ends this attempt as failed."
+		"the worker parks until the owner agent replies. Use kind=blocked only for a dead end that even the owner agent's reply cannot resolve, which ends this attempt as failed. " +
+		EscalateOncePerBlockerRule
 }
 
 func (EscalateTool) Parameters() map[string]any {

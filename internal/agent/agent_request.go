@@ -261,6 +261,43 @@ func (a *MainAgent) snapshotAgentRequests() map[string]*DurableAgentRequest {
 	return records
 }
 
+// pendingAgentRequestsForTaskLocked returns the requests a task attempt raised
+// that have not reached it as an answer yet, oldest first. attempt 0 matches
+// every attempt. The caller must hold a.subs.mu.
+func (a *MainAgent) pendingAgentRequestsForTaskLocked(taskID string, attempt uint64) []*DurableAgentRequest {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	var pending []*DurableAgentRequest
+	for _, request := range a.subs.agentRequests {
+		if request == nil || request.State != agentRequestStatePending || request.SourceTaskID != taskID {
+			continue
+		}
+		if attempt != 0 && request.SourceAttempt != attempt {
+			continue
+		}
+		pending = append(pending, cloneDurableAgentRequest(request))
+	}
+	sortAgentRequestsByCreation(pending)
+	return pending
+}
+
+func (a *MainAgent) pendingAgentRequestsForTask(taskID string, attempt uint64) []*DurableAgentRequest {
+	a.subs.mu.RLock()
+	defer a.subs.mu.RUnlock()
+	return a.pendingAgentRequestsForTaskLocked(taskID, attempt)
+}
+
+func sortAgentRequestsByCreation(requests []*DurableAgentRequest) {
+	sort.SliceStable(requests, func(i, j int) bool {
+		if !requests[i].CreatedAt.Equal(requests[j].CreatedAt) {
+			return requests[i].CreatedAt.Before(requests[j].CreatedAt)
+		}
+		return requests[i].CorrelationID < requests[j].CorrelationID
+	})
+}
+
 func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.AgentResponseRequest) (tools.TaskHandle, error) {
 	caller, err := a.delegationCallerFromContext(ctx)
 	if err != nil {
@@ -368,6 +405,25 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		CorrelationID: correlationID, InReplyTo: request.RequestMessageID,
 	}
 	sub := a.subAgentByTaskID(request.SourceTaskID)
+	if sub == nil && response.NoWake {
+		// wake=false: the parked worker records the answer in its transcript
+		// and stays waiting; the answer still settles the request and its
+		// escalation budget like a delivered one.
+		handle, recorded, err := a.recordOwnerMessageForParkedTask(request.SourceTaskID, unwakingOwnerMessage{
+			text: response.Message, kind: response.Kind, metadata: metadata, attempt: request.SourceAttempt,
+		})
+		if err != nil {
+			return tools.TaskHandle{}, err
+		}
+		if recorded {
+			a.clearEscalationBudgetForRequest(request.SourceTaskID, request.RequestMessageID)
+			if err := a.persistAgentRequestResponded(correlationID, admissionEpoch); err != nil {
+				return tools.TaskHandle{}, err
+			}
+			return handle, nil
+		}
+		sub = a.subAgentByTaskID(request.SourceTaskID)
+	}
 	rehydrated := false
 	previousAgentID := ""
 	if sub == nil {

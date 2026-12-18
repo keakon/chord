@@ -19,6 +19,7 @@ func (s *SubAgent) handleUserInput(input pendingUserMessage) {
 	}
 	s.recoverTranscriptBeforeNextTurn()
 	turn := s.newTurn()
+	s.ownerReplyWake = input.Mailbox != nil && input.Mailbox.MessageType == string(AgentMessageTypeResponse)
 	s.llmRequestInFlight.Store(true)
 	s.consumeRestoredPauseInputs()
 	s.appendPendingUserMessage(input)

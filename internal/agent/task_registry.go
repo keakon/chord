@@ -1173,6 +1173,16 @@ func (a *MainAgent) taskInfosForCompaction() []SubAgentInfo {
 			continue
 		}
 		state := strings.TrimSpace(rec.State)
+		if rec.RuntimeParked && isNonTerminalTaskState(state) && strings.TrimSpace(rec.LatestInstanceID) != "" {
+			// A parked task still owes work or waits on its owner: escalate
+			// always parks the worker, so without this every waiting_owner
+			// task would vanish from the checkpoint's SubAgent State while it
+			// is the one the owner most needs to answer.
+			info := a.parkedSubAgentInfo(rec)
+			info.LastSummary = a.parkedTaskSummaryForCompaction(rec)
+			historical = append(historical, info)
+			continue
+		}
 		if state != string(SubAgentStateCompleted) &&
 			state != string(SubAgentStateCancelled) &&
 			state != string(SubAgentStateFailed) {
@@ -1200,4 +1210,21 @@ func (a *MainAgent) taskInfosForCompaction() []SubAgentInfo {
 		return historical[i].TaskID < historical[j].TaskID
 	})
 	return append(liveInfos, historical...)
+}
+
+// parkedTaskSummaryForCompaction names what a parked waiting_owner task is
+// waiting for. An unanswered request carries the correlation_id the owner
+// needs to answer it, so it replaces a summary that later bookkeeping may
+// have overwritten.
+func (a *MainAgent) parkedTaskSummaryForCompaction(rec *DurableTaskRecord) string {
+	summary := strings.TrimSpace(rec.LastSummary)
+	if SubAgentState(strings.TrimSpace(rec.State)) != SubAgentStateWaitingOwner {
+		return summary
+	}
+	pending := a.pendingAgentRequestsForTask(rec.TaskID, rec.Attempt)
+	if len(pending) == 0 {
+		return summary
+	}
+	latest := pending[len(pending)-1]
+	return fmt.Sprintf("pending request %s: %s", latest.CorrelationID, strings.TrimSpace(latest.Message))
 }

@@ -541,6 +541,10 @@ func (a *MainAgent) emitGlobalIdleIfReady() bool {
 		a.globalIdle.Store(false)
 		return false
 	}
+	if a.remindMainOfStalledRequests() {
+		a.globalIdle.Store(false)
+		return false
+	}
 	a.parkQuiescentSubAgents()
 	if !a.globalIdle.CompareAndSwap(false, true) {
 		return false

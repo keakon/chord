@@ -250,6 +250,7 @@ func TestWaitingOwnerExpirySweepKeepsCloseoutWhenRegistryWriteDegraded(t *testin
 	sub.agentDefName = "worker"
 	sub.setState(SubAgentStateWaitingOwner, "need answer")
 	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
+	raisePendingTestRequest(t, a, sub, "need answer")
 	sub.runtimeState.stateChangedAt = time.Now().Add(-time.Minute)
 	a.subs.mu.Lock()
 	if rec := a.subs.taskRecords[taskID]; rec != nil {

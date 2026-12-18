@@ -151,11 +151,14 @@ worker 在 `complete.summary` 中汇报实际运行的检查和结果，用 `rem
 
 同一个任务最多留下两次未获答复的 `needs_repair` 升级；第三次会被拒绝并退回给 worker（escalate 卡片显示 error），同时提示它自己推进能做的部分，或用 `complete` 收口。这条上限是唯一的收敛手段：每次升级都会重新进入 `WaitingOwner` 并重置生命周期计时器，卡死超时永远抓不到这个循环。owner 答复了那次升级后额度清零，其他投递不清零。
 
+被你的回复唤醒的 worker，如果第一次响应只是再次升级、没有调用其他工具，会直接回到 `WaitingOwner`，不新开请求；你会收到一条无需回复的通知。所有 agent 都空闲、而主代理名下的 worker 仍有未答请求时，主代理会针对每组待答请求收到一次 **COORDINATION** 提醒，列出每个 `task_id`、`correlation_id` 和已等待时长。
+
 ### 通知与请求回复
 
 - **向上级汇报**：省略 `target_task_id`，使用 `message_type: progress`（默认）或 `notice`。此形式可带 `subtype`、`correlation_id`，以及不超过 32 KiB 的 JSON 对象 `payload`。主代理没有上级，不能使用此形式。
 - **普通定向消息**：提供 `target_task_id`、`message`，可选填 `kind`；省略 `message_type`、`subtype`、`correlation_id` 和 `payload`。纠正或追加工作使用此形式。
 - **回复待处理请求**：除 `target_task_id`、`message_type: response` 和 `message` 外，**必须**提供该请求的 `correlation_id`；可选填 `kind`。此形式不接受 `subtype` 与 `payload`。只能向上级汇报的角色不能发送定向回复。
+- **让等待中的 worker 继续停放**：worker 应继续等待、且消息不含新指令时，在普通定向消息或回复中加上 `wake: false`。停在 `WaitingOwner` 的 worker 会把消息记入自己的历史，在下次被唤醒时先读到它，而不是现在就恢复运行；回复仍会答复对应请求。运行中的 worker 照常接收消息；处于其他状态的已停放任务会拒绝 `wake: false`。
 
 ### 长文本控制工具
 

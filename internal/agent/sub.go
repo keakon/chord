@@ -300,6 +300,15 @@ type SubAgent struct {
 	// is the whole routing decision, so the pointer (not a bare reason string) is
 	// the single source of truth here.
 	pendingEscalateRequest *tools.AgentRequestPayload
+	// ownerReplyWake marks a turn started by the owner's response to this
+	// worker's request. handleLLMResponse consumes it on the turn's first model
+	// response. Sub goroutine only.
+	ownerReplyWake bool
+	// reparkAfterOwnerReply tells handleEscalate that this escalation is the
+	// whole first response to an owner reply: the worker only restated its
+	// wait, so it is re-parked with a notice instead of a new request. Set by
+	// the worker before the escalate event, consumed by the main loop.
+	reparkAfterOwnerReply atomic.Bool
 	// pendingEscalateRefusal is a needs_repair escalation refused for exhausting
 	// the unanswered-escalation budget while co-returned with regular tools; it is
 	// reported after their results close the batch.
@@ -1861,7 +1870,7 @@ func subAgentCoordinationPromptText(visible map[string]struct{}) string {
 		lines = append(lines, "- "+toolPromptName(tools.NameNotify)+" is unavailable in this role; do not assume you can send non-blocking progress updates to the owner agent")
 	}
 	if hasVisibleTool(visible, tools.NameEscalate) {
-		lines = append(lines, "- Call "+toolPromptName(tools.NameEscalate)+" when owner-agent intervention, a cross-task dependency, or a decision is required")
+		lines = append(lines, "- Call "+toolPromptName(tools.NameEscalate)+" when owner-agent intervention, a cross-task dependency, or a decision is required. "+tools.EscalateOncePerBlockerRule)
 	} else if hasVisibleTool(visible, tools.NameNotify) {
 		lines = append(lines, "- "+toolPromptName(tools.NameEscalate)+" is unavailable in this role; use "+toolPromptName(tools.NameNotify)+" to surface blockers or owner-agent decisions when you cannot proceed independently")
 	} else {

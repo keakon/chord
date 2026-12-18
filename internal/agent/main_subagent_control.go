@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -329,7 +330,13 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 		handle.Rehydrated = true
 		handle.Message = "message delivered and task rehydrated"
 	}
-	sourceAgentID := controlPlaneAgentID(callerAgentID)
+	a.emitTargetedNotifyEvent(callerAgentID, callerTaskID, sub.instanceID, sub.taskID, kind, messageText)
+	return handle, nil
+}
+
+// emitTargetedNotifyEvent reports a delivered targeted message on the control
+// plane, naming its sender and the worker that received it.
+func (a *MainAgent) emitTargetedNotifyEvent(callerAgentID, callerTaskID, targetAgentID, targetTaskID, kind, messageText string) {
 	sourceAgentType := ""
 	sourceParentAgentID := ""
 	sourceParentTaskID := ""
@@ -342,17 +349,16 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 		}
 	}
 	a.emitToTUI(AgentNotifyEvent{
-		AgentID:       sourceAgentID,
+		AgentID:       controlPlaneAgentID(callerAgentID),
 		TaskID:        callerTaskID,
 		AgentType:     sourceAgentType,
 		ParentAgentID: sourceParentAgentID,
 		ParentTaskID:  sourceParentTaskID,
-		TargetAgentID: sub.instanceID,
-		TargetTaskID:  sub.taskID,
+		TargetAgentID: targetAgentID,
+		TargetTaskID:  targetTaskID,
 		Kind:          kind,
 		Message:       messageText,
 	})
-	return handle, nil
 }
 
 func (a *MainAgent) deliverManualMessageToSubAgent(sub *SubAgent, message, kind string) (string, string, error) {
@@ -758,17 +764,24 @@ func (a *MainAgent) activateTask(record *DurableTaskRecord, trigger taskResumeTr
 	if taskID == "" {
 		return nil, "", false, fmt.Errorf("missing task ID")
 	}
-	if rt, activation, leader := a.subs.beginTaskActivation(taskID); rt != nil {
-		return asSubAgent(rt), "", false, nil
-	} else if !leader {
-		select {
-		case <-activation.done:
-			return asSubAgent(activation.runtime), activation.previousAgentID, false, activation.err
-		case <-a.parentCtx.Done():
-			return nil, "", false, a.parentCtx.Err()
+	for {
+		if rt, activation, leader := a.subs.beginTaskActivation(taskID); rt != nil {
+			return asSubAgent(rt), "", false, nil
+		} else if !leader {
+			select {
+			case <-activation.done:
+				// The slot was held only to record an owner message in the
+				// parked transcript; the task is still parked, so activate it.
+				if errors.Is(activation.err, errTaskActivationYielded) {
+					continue
+				}
+				return asSubAgent(activation.runtime), activation.previousAgentID, false, activation.err
+			case <-a.parentCtx.Done():
+				return nil, "", false, a.parentCtx.Err()
+			}
+		} else {
+			return a.rehydrateTaskAsActivationLeader(record, activation, admissionEpoch, trigger)
 		}
-	} else {
-		return a.rehydrateTaskAsActivationLeader(record, activation, admissionEpoch, trigger)
 	}
 }
 
@@ -1446,6 +1459,10 @@ func appendCascadeFailures(message string, failures []string) string {
 }
 
 func (a *MainAgent) NotifySubAgent(ctx context.Context, taskID, message, kind string) (tools.TaskHandle, error) {
+	return a.notifySubAgent(ctx, taskID, message, kind, false)
+}
+
+func (a *MainAgent) notifySubAgent(ctx context.Context, taskID, message, kind string, noWake bool) (tools.TaskHandle, error) {
 	if ctx == nil {
 		ctx = a.parentCtx
 		if ctx == nil {
@@ -1458,6 +1475,9 @@ func (a *MainAgent) NotifySubAgent(ctx context.Context, taskID, message, kind st
 		callerAgentID = ""
 	}
 	if !a.started.Load() {
+		if noWake {
+			return a.sendMessageToSubAgentWithoutWake(callerAgentID, callerTaskID, taskID, message, kind)
+		}
 		return a.sendMessageToSubAgentNow(callerAgentID, callerTaskID, taskID, message, kind)
 	}
 	reply := make(chan subAgentControlResult, 1)
@@ -1470,6 +1490,7 @@ func (a *MainAgent) NotifySubAgent(ctx context.Context, taskID, message, kind st
 			TaskID:        taskID,
 			Message:       message,
 			Kind:          kind,
+			NoWake:        noWake,
 			Reply:         reply,
 		},
 	})
@@ -1557,7 +1578,13 @@ func (a *MainAgent) handleSubAgentSendMessageEvent(evt Event) {
 		}
 		return
 	}
-	handle, err := a.sendMessageToSubAgentNow(payload.CallerAgentID, payload.CallerTaskID, payload.TaskID, payload.Message, payload.Kind)
+	var handle tools.TaskHandle
+	var err error
+	if payload.NoWake {
+		handle, err = a.sendMessageToSubAgentWithoutWake(payload.CallerAgentID, payload.CallerTaskID, payload.TaskID, payload.Message, payload.Kind)
+	} else {
+		handle, err = a.sendMessageToSubAgentNow(payload.CallerAgentID, payload.CallerTaskID, payload.TaskID, payload.Message, payload.Kind)
+	}
 	a.respondPausedFollowup(payload, handle, err)
 }
 

@@ -778,6 +778,10 @@ func (a *MainAgent) handleEscalate(evt Event) {
 		log.Debugf("dropping escalate from abandoned subagent agent_id=%v", evt.SourceID)
 		return
 	}
+	if sub.reparkAfterOwnerReply.Swap(false) {
+		a.reparkSubAgentAfterOwnerReply(sub, reason)
+		return
+	}
 	request, err := a.createAgentRequest(sub, payload)
 	if err != nil {
 		a.queueLoopEvent(Event{Type: EventAgentError, SourceID: evt.SourceID, Payload: fmt.Errorf("persist agent request: %w", err)})

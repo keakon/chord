@@ -781,6 +781,7 @@ func TestWaitingOwnerLifecycleExpiresAfterUserTurns(t *testing.T) {
 	sub := newControllableTestSubAgent(t, a, "adhoc-6")
 	sub.setState(SubAgentStateWaitingOwner, "need answer")
 	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
+	raisePendingTestRequest(t, a, sub, "need answer")
 
 	for range a.waitingOwnerExpiry.turns {
 		a.explicitUserTurnCount.Add(1)
@@ -824,6 +825,7 @@ func TestWaitingOwnerLifecycleExpiresOnMaxWaitWithoutUserTurns(t *testing.T) {
 	sub := newControllableTestSubAgent(t, a, "adhoc-max-wait")
 	sub.setState(SubAgentStateWaitingOwner, "need answer")
 	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
+	raisePendingTestRequest(t, a, sub, "need answer")
 
 	a.sweepSubAgentLifecycle()
 

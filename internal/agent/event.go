@@ -261,7 +261,10 @@ type SubAgentSendMessagePayload struct {
 	TaskID        string
 	Message       string
 	Kind          string
-	Reply         chan subAgentControlResult
+	// NoWake is targeted notify with wake=false: a worker parked waiting for
+	// its owner records the message instead of being resumed.
+	NoWake bool
+	Reply  chan subAgentControlResult
 }
 
 type SubAgentStopPayload struct {

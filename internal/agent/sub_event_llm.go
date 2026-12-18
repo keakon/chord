@@ -102,6 +102,11 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 	s.turn.drainPartialText()
 	s.turn.drainPartialResponsesOutput()
 
+	// Only the first model response after an owner reply can be a bare
+	// restatement of the wait that reply already answered.
+	firstResponseAfterOwnerReply := s.ownerReplyWake
+	s.ownerReplyWake = false
+
 	resp := result.resp
 	turn := s.turn
 	completeCalls := resp.ToolCalls
@@ -548,6 +553,9 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 			return
 		}
 		if wakeMainCallID != "" {
+			// An escalate-only first response to an owner reply ran no tool
+			// since that reply: it can only restate the blocker just answered.
+			s.reparkAfterOwnerReply.Store(firstResponseAfterOwnerReply)
 			s.sendEvent(Event{
 				Type:     EventEscalate,
 				SourceID: s.instanceID,

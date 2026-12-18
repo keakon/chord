@@ -9,6 +9,8 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
+	"github.com/keakon/chord/internal/tools"
 )
 
 // subAgentLifecycleSweepInterval is the coarse wall-clock cadence of the
@@ -238,6 +240,46 @@ func (a *MainAgent) parkQuiescentSubAgent(agentID string) bool {
 	return true
 }
 
+// waitingOwnerExpiryApplies reports whether the waiting_owner expiry may
+// cancel this task attempt. The expiry reclaims a request nobody is handling,
+// so it needs an unanswered request from the attempt: a worker whose reply was
+// recorded without waking it, or that the engine re-parked after a reply, is
+// waiting with its owner's knowledge. An owner that is itself waiting for the
+// user on a user_required question cannot answer before the user does, so its
+// workers do not expire either.
+func (a *MainAgent) waitingOwnerExpiryApplies(taskID string, attempt uint64, ownerTaskID string) bool {
+	a.subs.mu.RLock()
+	defer a.subs.mu.RUnlock()
+	return a.waitingOwnerExpiryAppliesLocked(taskID, attempt, ownerTaskID)
+}
+
+// waitingOwnerExpiryAppliesLocked is waitingOwnerExpiryApplies for a caller
+// that already holds a.subs.mu. Like the sweep itself, it reads question state
+// owned by the event loop.
+func (a *MainAgent) waitingOwnerExpiryAppliesLocked(taskID string, attempt uint64, ownerTaskID string) bool {
+	if len(a.pendingAgentRequestsForTaskLocked(taskID, attempt)) == 0 {
+		return false
+	}
+	return !a.ownerAwaitsUserRequiredQuestion(ownerTaskID)
+}
+
+// ownerAwaitsUserRequiredQuestion reports whether the owner task (main for an
+// empty ownerTaskID) has a pending user_required question in the current
+// question scope. It reads event-loop-owned question state.
+func (a *MainAgent) ownerAwaitsUserRequiredQuestion(ownerTaskID string) bool {
+	owner := strings.TrimSpace(ownerTaskID)
+	if owner == "" {
+		owner = identity.MainAgentID
+	}
+	r := &a.questions
+	for _, q := range r.records {
+		if q.pending() && q.ScopeID == r.scope && q.TaskID == owner && q.Item.ResponsePolicy == tools.QuestionPolicyUserRequired {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *MainAgent) parkQuiescentSubAgents() int {
 	parked := 0
 	for _, sub := range a.subs.snapshotSubAgents() {
@@ -270,6 +312,10 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 		enteredTurn := a.subs.stateEnteredTurnFor(sub.instanceID)
 		switch state {
 		case SubAgentStateWaitingOwner:
+			_, ownerTaskID, _, _ := sub.ownerSnapshot()
+			if !a.waitingOwnerExpiryApplies(sub.taskID, sub.Attempt(), ownerTaskID) {
+				continue
+			}
 			if policy.expired(currentTurn, enteredTurn, sub.StateChangedAt(), now) {
 				reason := policy.reason(currentTurn, enteredTurn, sub.StateChangedAt(), now)
 				// An expiry is an owner-visible failure of the wait contract:
@@ -318,6 +364,9 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 		if rec == nil || !rec.RuntimeParked || SubAgentState(rec.State) != SubAgentStateWaitingOwner {
 			continue
 		}
+		if !a.waitingOwnerExpiryAppliesLocked(taskID, rec.Attempt, rec.OwnerTaskID) {
+			continue
+		}
 		if policy.expired(currentTurn, rec.LastUpdatedTurn, rec.UpdatedAt, now) {
 			expiredTaskIDs = append(expiredTaskIDs, taskID)
 		}
@@ -328,6 +377,10 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 	// the expiry predicate against the live record inside the settlement
 	// journal lock so the sweep backs off instead of cancelling the revived
 	// attempt.
+	//
+	// The guard runs both with and without subs.mu held, so it cannot repeat
+	// the pending-request precondition; a reply recorded without waking the
+	// task refreshes the record's update clock, which this guard does see.
 	stillExpiredParkedWaiting := func(rec *DurableTaskRecord) bool {
 		return rec != nil && rec.RuntimeParked &&
 			SubAgentState(rec.State) == SubAgentStateWaitingOwner &&
@@ -335,6 +388,9 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 	}
 	for _, taskID := range expiredTaskIDs {
 		expired := a.taskRecordByTaskID(taskID)
+		if expired != nil && !a.waitingOwnerExpiryApplies(taskID, expired.Attempt, expired.OwnerTaskID) {
+			continue
+		}
 		reason := waitingOwnerExpiryClosedReasonPrefix
 		if expired != nil {
 			reason = policy.reason(currentTurn, expired.LastUpdatedTurn, expired.UpdatedAt, now)

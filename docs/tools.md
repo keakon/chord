@@ -153,11 +153,14 @@ A compaction checkpoint carries up to 128 observed paths. If there are more, it 
 
 A task may leave two `needs_repair` escalations unanswered; a third is refused back to the worker (the escalate card reports an error) with a notice to make progress independently or close out with `complete`. That limit is the only convergence for a worker stuck re-escalating the same blocker: every escalation re-enters `WaitingOwner` and resets the lifecycle timers, so the stall timeout never catches the loop. Answering that escalation clears the budget; other deliveries to the worker do not.
 
+A worker woken by your reply whose first response only escalates again, without running any other tool, goes back to `WaitingOwner` without opening a new request; you receive a notice that needs no reply. When every agent is idle while workers that the main agent owns still have unanswered requests, the main agent receives one **COORDINATION** reminder per set of pending requests, listing each `task_id`, `correlation_id`, and how long it has waited.
+
 ### Notifications and replies
 
 - **Owner update:** omit `target_task_id`. Use `message_type: progress` (the default) or `notice`; optional `subtype`, `correlation_id`, and a JSON-object `payload` up to 32 KiB are available for this form. MainAgent cannot send owner updates.
 - **Plain targeted message:** provide `target_task_id`, `message`, and optionally `kind`. Omit `message_type`, `subtype`, `correlation_id`, and `payload`. Use this form for corrections or follow-up work.
 - **Reply to a pending request:** provide `target_task_id`, `message_type: response`, and the request's **required** `correlation_id`, together with `message` and optionally `kind`. This form does not accept `subtype` or `payload`. Roles that can only notify their owner cannot send targeted replies.
+- **Keep a waiting worker parked:** add `wake: false` to a plain targeted message or a reply when the worker should keep waiting and the message adds no new instruction. A worker parked in `WaitingOwner` records the message in its own history and reads it before its next wake instead of being resumed now; a reply still answers its request. A live worker receives the message as usual, and a parked task in any other state rejects `wake: false`.
 
 ### Long-text control tools
 

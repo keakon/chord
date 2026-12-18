@@ -262,6 +262,7 @@ func TestWaitingOwnerExpiryPersistsRiskAlertMailboxBeforeTerminalCommit(t *testi
 	sub := newControllableTestSubAgent(t, a, "adhoc-expiry-durable")
 	sub.setState(SubAgentStateWaitingOwner, "need answer")
 	a.noteSubAgentStateTransition(sub, SubAgentStateWaitingOwner)
+	raisePendingTestRequest(t, a, sub, "need answer")
 	a.waitingOwnerExpiry = waitingOwnerExpiryPolicy{turns: 1 << 30, minWait: time.Hour, maxWait: time.Nanosecond}
 	a.mailboxDeliveryPaused.Store(true) // keep the expiry mailbox out of a live turn
 

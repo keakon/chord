@@ -217,3 +217,88 @@ func TestNotifyRejectsUnknownCorrelationWithoutFallback(t *testing.T) {
 		t.Fatalf("messenger calls: plain=%d responses=%d, want no delivery or fallback", messenger.plain, messenger.responses)
 	}
 }
+
+type wakeRecordingMessenger struct {
+	responses []AgentResponseRequest
+	plain     int
+	unwaking  int
+}
+
+func (m *wakeRecordingMessenger) NotifySubAgent(context.Context, string, string, string) (TaskHandle, error) {
+	m.plain++
+	return TaskHandle{Status: "delivered"}, nil
+}
+
+func (m *wakeRecordingMessenger) NotifySubAgentWithoutWake(context.Context, string, string, string) (TaskHandle, error) {
+	m.unwaking++
+	return TaskHandle{Status: "recorded"}, nil
+}
+
+func (m *wakeRecordingMessenger) NotifySubAgentMessage(_ context.Context, request AgentResponseRequest) (TaskHandle, error) {
+	m.responses = append(m.responses, request)
+	return TaskHandle{Status: "delivered"}, nil
+}
+
+func TestNotifyWakeParameterOnlyForTargetedMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		owner, target bool
+	}{
+		{name: "main", target: true},
+		{name: "owner only", owner: true},
+		{name: "nested owner", owner: true, target: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			properties := NewNotifyTool(nil, notifyMessengerStub{}, tc.owner, tc.target).Parameters()["properties"].(map[string]any)
+			wake, exposed := properties[NotifyParamWake].(map[string]any)
+			if exposed != tc.target {
+				t.Fatalf("%s exposed = %t, want %t", NotifyParamWake, exposed, tc.target)
+			}
+			if exposed && (wake["type"] != "boolean" || !strings.Contains(wake["description"].(string), "keep waiting")) {
+				t.Fatalf("%s schema = %#v, want a boolean saying when the worker keeps waiting", NotifyParamWake, wake)
+			}
+			desc := NewNotifyTool(nil, notifyMessengerStub{}, tc.owner, tc.target).Description()
+			if got := strings.Contains(desc, NotifyParamWake+"=false"); got != tc.target {
+				t.Fatalf("description mentions %s=false = %t, want %t: %q", NotifyParamWake, got, tc.target, desc)
+			}
+		})
+	}
+}
+
+func TestNotifyWakeFalseRoutesWithoutWaking(t *testing.T) {
+	messenger := &wakeRecordingMessenger{}
+	tool := NewNotifyTool(nil, messenger, false, true)
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"target_task_id":"task-a","message":"keep waiting","message_type":"response","correlation_id":"corr-1","wake":false}`)); err != nil {
+		t.Fatalf("Execute(response): %v", err)
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"target_task_id":"task-a","message":"answer","message_type":"response","correlation_id":"corr-2"}`)); err != nil {
+		t.Fatalf("Execute(default response): %v", err)
+	}
+	if len(messenger.responses) != 2 || !messenger.responses[0].NoWake || messenger.responses[1].NoWake {
+		t.Fatalf("responses = %#v, want NoWake only for wake=false", messenger.responses)
+	}
+	result, err := tool.Execute(context.Background(), json.RawMessage(`{"target_task_id":"task-a","message":"still pending","wake":false}`))
+	if err != nil || !strings.Contains(result, `"status":"recorded"`) {
+		t.Fatalf("Execute(plain wake=false) = (%q, %v)", result, err)
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"target_task_id":"task-a","message":"continue","wake":true}`)); err != nil {
+		t.Fatalf("Execute(plain wake=true): %v", err)
+	}
+	if messenger.unwaking != 1 || messenger.plain != 1 {
+		t.Fatalf("plain deliveries: unwaking=%d plain=%d, want one each", messenger.unwaking, messenger.plain)
+	}
+}
+
+func TestNotifyWakeRejectsOwnerNotification(t *testing.T) {
+	sender := &recordingEventSender{ch: make(chan any, 1)}
+	tool := NewNotifyTool(sender, nil, true, false)
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"message":"progress","wake":false}`)); err == nil || !strings.Contains(err.Error(), NotifyParamWake) {
+		t.Fatalf("error = %v, want wake rejected without target_task_id", err)
+	}
+}
+
+func TestEscalateDescriptionAsksForOneEscalationPerBlocker(t *testing.T) {
+	if desc := (EscalateTool{}).Description(); !strings.Contains(desc, EscalateOncePerBlockerRule) {
+		t.Fatalf("escalate description = %q, want the once-per-blocker rule", desc)
+	}
+}

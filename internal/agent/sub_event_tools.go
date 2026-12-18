@@ -556,6 +556,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	outstandingJoinChildren := s.parent.outstandingJoinChildTaskIDs(s.taskID)
 	if len(outstandingJoinChildren) > 0 {
 		if payload := s.takePendingEscalate(); payload != nil {
+			s.reparkAfterOwnerReply.Store(false)
 			s.sendEvent(Event{
 				Type:     EventEscalate,
 				SourceID: s.instanceID,
@@ -569,6 +570,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	s.clearPendingCompleteIntent()
 
 	if payload := s.takePendingEscalate(); payload != nil {
+		s.reparkAfterOwnerReply.Store(false)
 		s.sendEvent(Event{
 			Type:     EventEscalate,
 			SourceID: s.instanceID,

@@ -20,12 +20,26 @@ type StructuredSubAgentMessenger interface {
 	NotifySubAgentMessage(ctx context.Context, request AgentResponseRequest) (TaskHandle, error)
 }
 
+// UnwakingSubAgentMessenger delivers a plain targeted message with wake=false:
+// a worker parked waiting for its owner's reply records the message in its own
+// transcript and stays parked instead of being resumed for it.
+type UnwakingSubAgentMessenger interface {
+	NotifySubAgentWithoutWake(ctx context.Context, taskID, message, kind string) (TaskHandle, error)
+}
+
 type AgentResponseRequest struct {
 	TargetTaskID  string
 	Message       string
 	Kind          string
 	CorrelationID string
+	// NoWake is the wake=false choice: a parked worker records the response
+	// and stays waiting instead of being resumed for it.
+	NoWake bool
 }
+
+// NotifyParamWake is the optional targeted-notify boolean that decides whether
+// a worker parked waiting for its owner is resumed for the message.
+const NotifyParamWake = "wake"
 
 type NotifyTool struct {
 	sender      EventSender
@@ -51,6 +65,8 @@ type notifyArgs struct {
 	Subtype       string          `json:"subtype,omitempty"`
 	CorrelationID string          `json:"correlation_id,omitempty"`
 	Payload       json.RawMessage `json:"payload,omitzero"`
+	// Wake is NotifyParamWake; nil means the default, true.
+	Wake *bool `json:"wake,omitzero"`
 }
 
 // AgentNotifyPayload is the structured owner-update payload emitted by Notify.
@@ -78,6 +94,13 @@ const targetedNotifyResumeNote = "A worker that already finished or failed is re
 // the model can recover instead of retrying the same response with a guessed
 // id: message_type=response answers exactly one pending request, and a plain
 // follow-up is not a response.
+// notifyWakeParamDescription tells the owner when a reply should leave a
+// waiting worker parked. Resuming a worker only to hear "keep waiting" costs a
+// model request and invites it to escalate the same blocker again.
+const notifyWakeParamDescription = "Targeted messages only; defaults to true. Set false when the worker should keep waiting and your message adds no new instruction " +
+	"(for example an acknowledgement, or confirmation that its dependency is still pending): a worker parked waiting for your reply then records the message and reads it before its next real wake, instead of being resumed now. " +
+	"Keep the default when you deliver the dependency, a decision it must act on, or any new instruction. wake=false applies only to a worker that is waiting for your reply."
+
 const notifyResponseCorrelationHint = "message_type=response answers only a real pending request: " +
 	"correlation_id must be the id that request actually carries, and must never be invented, guessed, or reused. " +
 	"If you meant a plain follow-up to the target, call notify again without the message_type and correlation_id keys, " +
@@ -87,7 +110,8 @@ const notifyResponseCorrelationHint = "message_type=response answers only a real
 func (t *NotifyTool) Description() string {
 	// How to answer a pending request is owned by the message_type and
 	// correlation_id parameter descriptions.
-	const usageRule = "For a plain targeted note, provide target_task_id, message, and optionally kind; message_type and correlation_id are only for answering a pending request, as their parameter descriptions state. "
+	const usageRule = "For a plain targeted note, provide target_task_id, message, and optionally kind; message_type and correlation_id are only for answering a pending request, as their parameter descriptions state. " +
+		"To a worker waiting for your reply, send " + NotifyParamWake + "=false when it should keep waiting and your message adds no new instruction, so it is not resumed just to wait again. "
 	switch {
 	case t.allowOwner && t.allowTarget:
 		return "Send a non-blocking update. Without target_task_id, notify your owner agent and continue working. " +
@@ -146,6 +170,7 @@ func (t *NotifyTool) Parameters() map[string]any {
 			required = append(required, "target_task_id")
 		}
 		properties["target_task_id"] = map[string]any{"type": "string", "description": targetDesc}
+		properties[NotifyParamWake] = map[string]any{"type": "boolean", "description": notifyWakeParamDescription}
 	}
 	params := map[string]any{
 		"type":                 "object",
@@ -202,6 +227,11 @@ func (t *NotifyTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		return "", fmt.Errorf("message_type must be progress, notice, or response")
 	}
 
+	if a.Wake != nil && a.TargetTaskID == "" {
+		return "", fmt.Errorf("%s applies only to a targeted message with target_task_id", NotifyParamWake)
+	}
+	noWake := a.Wake != nil && !*a.Wake
+
 	if a.TargetTaskID != "" {
 		if !t.allowTarget {
 			return "", fmt.Errorf("target_task_id is not available in this role")
@@ -218,7 +248,7 @@ func (t *NotifyTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 				return "", fmt.Errorf("subtype and payload are unavailable for response")
 			}
 			handle, err := messenger.NotifySubAgentMessage(ctx, AgentResponseRequest{
-				TargetTaskID: a.TargetTaskID, Message: a.Message, Kind: a.Kind, CorrelationID: a.CorrelationID,
+				TargetTaskID: a.TargetTaskID, Message: a.Message, Kind: a.Kind, CorrelationID: a.CorrelationID, NoWake: noWake,
 			})
 			if err != nil {
 				if strings.Contains(err.Error(), "unknown pending request") {
@@ -233,12 +263,22 @@ func (t *NotifyTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 			return string(out), nil
 		}
 		if a.MessageType != "" || a.Subtype != "" || a.CorrelationID != "" || len(a.Payload) != 0 {
-			return "", fmt.Errorf("plain targeted notify accepts message and kind; structured replies require message_type=response and correlation_id, without subtype or payload")
+			return "", fmt.Errorf("plain targeted notify accepts message, kind, and %s; structured replies require message_type=response and correlation_id, without subtype or payload", NotifyParamWake)
 		}
 		if t.messenger == nil {
 			return "", fmt.Errorf("targeted notify is not available")
 		}
-		handle, err := t.messenger.NotifySubAgent(ctx, a.TargetTaskID, a.Message, a.Kind)
+		var handle TaskHandle
+		var err error
+		if noWake {
+			unwaking, ok := t.messenger.(UnwakingSubAgentMessenger)
+			if !ok {
+				return "", fmt.Errorf("%s=false is unavailable for targeted messages", NotifyParamWake)
+			}
+			handle, err = unwaking.NotifySubAgentWithoutWake(ctx, a.TargetTaskID, a.Message, a.Kind)
+		} else {
+			handle, err = t.messenger.NotifySubAgent(ctx, a.TargetTaskID, a.Message, a.Kind)
+		}
 		if err != nil {
 			return "", err
 		}
