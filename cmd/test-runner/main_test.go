@@ -828,7 +828,7 @@ func TestReleaseOwnedTempDir(t *testing.T) {
 		{
 			name:       "timeout-escalates-to-sigkill",
 			ignoreTERM: true,
-			timeout:    120 * time.Millisecond,
+			timeout:    2 * time.Second,
 			grace:      50 * time.Millisecond,
 			wantErrSub: "timed out",
 		},
@@ -849,24 +849,30 @@ func TestReleaseOwnedTempDir(t *testing.T) {
 			readyFile := filepath.Join(dir, "release-ready")
 			resolver := filepath.Join(dir, "resolver.sh")
 
+			// The fixture asserts the isolated temporary environment that
+			// testEnvironment normally injects. Mirror it here so the script
+			// does not depend on which temp variables the host shell exports.
+			envPrelude := `TMPDIR="${TMPDIR:-/tmp}"
+export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR" GOTMPDIR="$TMPDIR"
+`
 			script := fmt.Sprintf(`#!/bin/sh
 set -eu
-%q child-fixture hold %q &
+%s%q child-fixture hold %q &
 printf '%%s\n' "$!" > %q
 printf 'ready\n' > %q
 wait
-`, os.Args[0], childReady, childPIDFile, readyFile)
+`, envPrelude, os.Args[0], childReady, childPIDFile, readyFile)
 			if tc.ignoreTERM {
 				script = fmt.Sprintf(`#!/bin/sh
 set -eu
 trap '' TERM
-%q trap-term-fixture %q %q &
+%s%q trap-term-fixture %q %q &
 printf '%%s\n' "$!" > %q
 printf 'ready\n' > %q
 while :; do
 	sleep 0.05
 done
-`, os.Args[0], childReady, filepath.Join(dir, "child.term"), childPIDFile, readyFile)
+`, envPrelude, os.Args[0], childReady, filepath.Join(dir, "child.term"), childPIDFile, readyFile)
 			}
 			if err := os.WriteFile(resolver, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
