@@ -57,7 +57,7 @@ func TestBuildCompactionRecoveryStateResolvesAnchorAndUnsettledCalls(t *testing.
 		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "call-2", Name: "Bash"}}},
 		{Role: message.RoleTool, ToolCallID: "call-2", Content: "ok", ToolStatus: "success"},
 	}
-	state := buildCompactionRecoveryState(transcript, transcript)
+	state := buildCompactionRecoveryStateWithAnchor(resolveLatestUserRequestAnchor(transcript), transcript)
 	if state.anchor.Kind != "user_request" || state.anchor.Text != "do X" {
 		t.Fatalf("anchor = %#v, want the latest user request", state.anchor)
 	}
@@ -75,7 +75,7 @@ func TestBuildCompactionRecoveryStateDetectsDoneRejection(t *testing.T) {
 		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "done-1", Name: tools.NameDone}}},
 		{Role: message.RoleTool, ToolCallID: "done-1", Content: "Done rejected: the parser tests still fail"},
 	}
-	state := buildCompactionRecoveryState(transcript, transcript)
+	state := buildCompactionRecoveryStateWithAnchor(resolveLatestUserRequestAnchor(transcript), transcript)
 	if state.anchor.Kind != "done_rejected" {
 		t.Fatalf("anchor = %#v, want the Done rejection", state.anchor)
 	}
@@ -124,14 +124,16 @@ func TestCarryStripsTheRuntimeRecoveryStateSection(t *testing.T) {
 
 func TestStructuredFallbackSummaryCarriesRuntimeRecoveryState(t *testing.T) {
 	// The fallback paths compose the same runtime-owned state as the model
-	// summary path, so a summarization failure cannot drop the authority.
-	fallback := buildStructuredFallbackSummary("history-1.md", &compactionInput{}, nil, []string{"key.go"}, nil, nil)
+	// summary path, so a summarization failure cannot drop the authority. The
+	// runner hands the fallback and the recovery state one resolved anchor.
+	anchor := fallbackAnchor{Kind: "done_rejected", Label: "Latest Done rejected reason", Text: "redo it"}
+	fallback := buildStructuredFallbackSummary("history-1.md", &compactionInput{}, anchor, nil, []string{"key.go"}, nil, nil)
 	got := applyCompactionRecoveryState(fallback, compactionRecoveryState{
-		anchor:    fallbackAnchor{Kind: "done_rejected", Label: "Latest Done rejected reason", Text: "redo it"},
+		anchor:    anchor,
 		unsettled: []unsettledToolCall{{CallID: "call-9", Tool: "Bash"}},
 	})
-	if !strings.Contains(got, "- Latest Done rejected reason: redo it") {
-		t.Fatalf("the fallback body must be replaced by the runtime anchor:\n%s", got)
+	if !strings.Contains(got, "## Current User Request\n- Latest Done rejected reason: redo it\n") {
+		t.Fatalf("the runtime anchor must head the checkpoint:\n%s", got)
 	}
 	if n := strings.Count(got, checkpointfmt.CurrentUserRequestHeading); n != 1 {
 		t.Fatalf("heading count = %d, want 1:\n%s", n, got)

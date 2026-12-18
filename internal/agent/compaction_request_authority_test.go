@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,12 +165,15 @@ func TestCompactionPromptAnchorsLatestRequestAgainstStaleTodo(t *testing.T) {
 }
 
 func TestStructuredFallbackSummaryDemotesTodosWhenDoneRejectionChangesTarget(t *testing.T) {
-	input := &compactionInput{
-		EvidenceItems: []evidenceItem{{Kind: evidenceDoneRejected, Excerpt: "analyze all sessions and collect durable commands"}},
-	}
+	anchor := resolveLatestUserRequestAnchor([]message.Message{
+		{Role: message.RoleUser, Content: "update docs and commit the change"},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "done-1", Name: tools.NameDone}}},
+		{Role: message.RoleTool, ToolCallID: "done-1", Content: "Done rejected: analyze all sessions and collect durable commands"},
+	})
 	summary := buildStructuredFallbackSummary(
 		"history-2.md",
-		input,
+		&compactionInput{},
+		anchor,
 		fmt.Errorf("summary quality fallback"),
 		nil,
 		[]tools.TodoItem{{ID: "old", Content: "update docs and commit the change", Status: "in_progress"}},
@@ -203,27 +207,66 @@ func TestSelectEvidenceItemsKeepsDoneRejectedUnderTightBudget(t *testing.T) {
 	}
 }
 
-func TestCollectEvidenceItemsCapturesToolRejectionReasonAsRequest(t *testing.T) {
+func TestCollectEvidenceItemsCapturesToolRejectionReasonAsFeedback(t *testing.T) {
 	msgs := []message.Message{{Role: "tool", Content: `Error: tool "Write" rejected by user: 改成只分析，不要写文件`}}
 	items := selectEvidenceItems(msgs, 4096)
 	for _, item := range items {
-		if item.Kind == evidenceUserRequest && strings.Contains(item.Excerpt, "只分析") {
+		if item.Kind == evidenceToolRejection && strings.Contains(item.Excerpt, "只分析") {
 			return
 		}
 	}
-	t.Fatalf("items = %+v, want user request from rejection reason", items)
+	t.Fatalf("items = %+v, want tool rejection feedback from the rejection reason", items)
 }
 
-func TestRecordEvidenceFromMessageCapturesToolRejectionReasonAsRequest(t *testing.T) {
+func TestRecordEvidenceFromMessageCapturesToolRejectionReasonAsFeedback(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
 	a.recordEvidenceFromMessage(message.Message{Role: "tool", Content: `Error: tool "Write" rejected by user: 改成只分析，不要写文件`})
 	if got := a.evidence.len(); got != 2 {
-		t.Fatalf("len(evidenceCandidates) = %d, want request plus error evidence", got)
+		t.Fatalf("len(evidenceCandidates) = %d, want rejection feedback plus error evidence", got)
 	}
-	if a.evidence.snapshot()[0].Kind != evidenceUserRequest || !strings.Contains(a.evidence.snapshot()[0].Excerpt, "只分析") {
-		t.Fatalf("first candidate = %+v, want user request from rejection reason", a.evidence.snapshot()[0])
+	if a.evidence.snapshot()[0].Kind != evidenceToolRejection || !strings.Contains(a.evidence.snapshot()[0].Excerpt, "只分析") {
+		t.Fatalf("first candidate = %+v, want tool rejection feedback from the rejection reason", a.evidence.snapshot()[0])
+	}
+}
+
+// A tool rejection reason is user feedback, not the latest request: the
+// resolver keeps anchoring the earlier request, so the evidence pack must keep
+// that request as its own row instead of letting the newer rejection replace
+// it, and the rejection row must not present itself as the request to serve.
+func TestToolRejectionReasonDoesNotDisplaceLatestRequestEvidence(t *testing.T) {
+	const request = "refactor the config loader to use the shared schema"
+	const reason = "keep the public Load signature unchanged"
+	msgs := []message.Message{
+		{Role: message.RoleUser, Content: request},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "write-1", Name: tools.NameWrite}}},
+		{Role: message.RoleTool, ToolCallID: "write-1", Content: `Error: tool "Write" rejected by user: ` + reason, ToolStatus: message.ToolStatusError},
+	}
+	if anchor := resolveLatestUserRequestAnchor(msgs); anchor.Kind != "user_request" || anchor.Text != request {
+		t.Fatalf("anchor = %+v, want the user request", anchor)
+	}
+	var requestItem, rejectionItem *evidenceItem
+	items := selectEvidenceItems(msgs, 4096)
+	for i := range items {
+		switch items[i].Kind {
+		case evidenceUserRequest:
+			requestItem = &items[i]
+		case evidenceToolRejection:
+			rejectionItem = &items[i]
+		}
+	}
+	if requestItem == nil || requestItem.Excerpt != request {
+		t.Fatalf("evidence must keep the anchored request, got %+v", items)
+	}
+	if rejectionItem == nil || rejectionItem.Excerpt != reason {
+		t.Fatalf("evidence must keep the rejection reason as feedback, got %+v", items)
+	}
+	if rejectionItem.Title == requestItem.Title || rejectionItem.WhyNeeded == requestItem.WhyNeeded {
+		t.Fatalf("rejection row must not reuse the request row's framing: %+v", *rejectionItem)
+	}
+	if slices.Contains(evidenceItemTopics(items), rejectionItem.Title) {
+		t.Fatalf("rejection feedback title must stay out of the archived history map: %v", evidenceItemTopics(items))
 	}
 }
 

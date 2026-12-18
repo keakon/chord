@@ -180,6 +180,7 @@ func TestBuildStructuredFallbackSummaryIncludesSections(t *testing.T) {
 	summary := buildStructuredFallbackSummary(
 		"history-1.md",
 		&compactionInput{RecentTailAnchor: "- user: continue", EvidenceItems: []evidenceItem{{Kind: evidenceUserCorrection, Excerpt: "do not hardcode"}}},
+		fallbackAnchor{Kind: "user_request", Label: latestUserRequestLabel, Text: "continue"},
 		fmt.Errorf("summary too short"),
 		nil,
 		nil,
@@ -196,9 +197,12 @@ func TestBuildStructuredFallbackSummaryIncludesSections(t *testing.T) {
 }
 
 func TestBuildStructuredFallbackSummaryWithoutAnchorDoesNotInventActiveWork(t *testing.T) {
+	// Without an authoritative request, neither the preserved tail nor the
+	// archived head's goal hint may stand in for it.
 	summary := buildStructuredFallbackSummary(
 		"history-1.md",
-		&compactionInput{RecentTailAnchor: "- (none)", GoalAnchor: "- Latest user request not confidently recoverable."},
+		&compactionInput{RecentTailAnchor: "- tool: READ_RESULT package config", GoalAnchor: "- debug older implementation issue"},
+		fallbackAnchor{},
 		fmt.Errorf("model unavailable"),
 		nil,
 		[]tools.TodoItem{
@@ -213,6 +217,9 @@ func TestBuildStructuredFallbackSummaryWithoutAnchorDoesNotInventActiveWork(t *t
 		if strings.Contains(summary, forbidden) {
 			t.Fatalf("fallback summary contains target-drift pattern %q:\n%s", forbidden, summary)
 		}
+	}
+	if !compactionSummaryHasUnknownUserRequest(summary) {
+		t.Fatalf("fallback summary should report the request as unknown:\n%s", summary)
 	}
 	if !strings.Contains(summary, "No active objective can be recovered safely") {
 		t.Fatalf("fallback summary should make unrecoverable objective explicit:\n%s", summary)
@@ -297,6 +304,7 @@ func TestExtractCompactionKeyFilesFromTruncateOnlySummary(t *testing.T) {
 	}
 	summary := buildTruncateOnlySummary(
 		"history-1.md",
+		fallbackAnchor{},
 		fmt.Errorf("utility model unavailable"),
 		[]string{"internal/agent/compaction.go"},
 		nil,

@@ -92,7 +92,7 @@ func TestStructuredFallbackOmitsOriginalRequestConstraintCopy(t *testing.T) {
 		EvidenceItems:         []evidenceItem{buildUserCorrectionEvidence("message 1 (user)", request)},
 		OriginalRequestSource: checkpointRequestSource(request),
 	}
-	summary := buildStructuredFallbackSummary("~/history-1.md", input, nil, nil, nil, nil)
+	summary := buildStructuredFallbackSummary("~/history-1.md", input, fallbackAnchor{}, nil, nil, nil, nil)
 	section, ok := checkpointfmt.Section(summary, checkpointfmt.UserConstraintsHeading)
 	if !ok {
 		t.Fatalf("fallback summary missing the %s section:\n%s", checkpointfmt.UserConstraintsHeading, summary)

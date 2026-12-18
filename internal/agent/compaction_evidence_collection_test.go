@@ -41,6 +41,7 @@ func TestBuildCompactionInputUsesProvidedEvidenceAndTail(t *testing.T) {
 func TestBuildTruncateOnlySummaryIncludesFilesAndEvidenceSection(t *testing.T) {
 	summary := buildTruncateOnlySummary(
 		"history-1.md",
+		fallbackAnchor{},
 		fmt.Errorf("utility model unavailable"),
 		[]string{"internal/agent/compaction.go"},
 		nil,

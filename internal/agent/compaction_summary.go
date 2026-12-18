@@ -111,8 +111,12 @@ func trimMessagesToBudgetWithRatio(messages []message.Message, ratio float64, ta
 
 	out := make([]message.Message, 0, len(messages[start:])+1)
 	omitted := start
+	// The placeholder is runtime-authored: the context-notice kind keeps
+	// message.IsUserAuthored false, so the summarizer transcript labels it a
+	// runtime notice instead of a user message.
 	out = append(out, message.Message{
 		Role: message.RoleUser,
+		Kind: message.KindContextNotice,
 		Content: fmt.Sprintf(
 			"[system] The earliest %d messages from the compacted history were omitted from the summary input to fit the compression model budget. The exported history file remains authoritative for those details.",
 			omitted,
@@ -545,13 +549,28 @@ func formatRecentTailAnchor(messages []message.Message) string {
 		if text == "" {
 			continue
 		}
-		fmt.Fprintf(&sb, "- %s: %s\n", msg.Role, requesttrim.TextSnippet(text, 220))
+		fmt.Fprintf(&sb, "- %s: %s\n", recentTailAnchorSpeaker(msg), requesttrim.TextSnippet(text, 220))
 	}
 	out := strings.TrimRight(sb.String(), "\n")
 	if out == "" {
 		return "- (none)"
 	}
 	return out
+}
+
+// recentTailAnchorSpeaker labels a recent-tail line in the summarizer prompt.
+// Only a message the user wrote is labelled user; a mailbox message,
+// background result or other runtime-injected user-role row is labelled a
+// runtime notice with its kind, so the summarizer never reads it as a user
+// request.
+func recentTailAnchorSpeaker(msg message.Message) string {
+	if msg.Role != message.RoleUser || message.IsUserAuthored(msg) {
+		return string(msg.Role)
+	}
+	if kind := strings.TrimSpace(msg.Kind); kind != "" {
+		return "runtime notice (" + kind + ")"
+	}
+	return "runtime notice"
 }
 
 // fallbackSummarySection is a heading/body pair rendered by
@@ -595,27 +614,35 @@ func isEmptyOptionalSummarySection(section fallbackSummarySection) bool {
 	return body == "" || body == "- (none reported by the model)" || body == "- No stage metadata reported by the model."
 }
 
-func buildStructuredFallbackSummary(historyPath string, input *compactionInput, summarizeErr error, keyFiles []string, todos []tools.TodoItem, subAgents []SubAgentInfo) string {
-	anchor := fallbackContinuationAnchorForInput(input)
+// buildStructuredFallbackSummary renders the checkpoint body used when model
+// summarization is unavailable. latestRequest is the authoritative latest
+// request the runner resolved from the whole transcript
+// (resolveLatestUserRequestAnchor), so a request inherited from the previous
+// checkpoint counts as well. Current User Request, Active Objective, Todo
+// State and Next Step all derive from that one anchor: recent tool output or
+// an assistant reply is never presented as the request to serve.
+func buildStructuredFallbackSummary(historyPath string, input *compactionInput, latestRequest fallbackAnchor, summarizeErr error, keyFiles []string, todos []tools.TodoItem, subAgents []SubAgentInfo) string {
 	return renderFallbackSummarySections([]fallbackSummarySection{
-		{"## Current User Request", fallbackCurrentUserRequestSection(input)},
-		{"## Active Objective", fallbackActiveObjectiveSection(anchor)},
+		{"## Current User Request", fallbackCurrentUserRequestSection(latestRequest)},
+		{"## Active Objective", fallbackActiveObjectiveSection(latestRequest)},
 		{"## Background Goals", "- Earlier goals are background until confirmed relevant to the latest preserved user request."},
 		{checkpointfmt.UserConstraintsHeading, renderEvidenceKindForFallback(input, evidenceUserCorrection, "- No preserved user constraints.")},
-		{checkpointfmt.ProgressHeading, fallbackProgressSection(input)},
+		{checkpointfmt.ProgressHeading, fallbackProgressSection(input, latestRequest)},
 		{checkpointfmt.KeyDecisionsHeading, "- Earlier durable decisions should be read from the archived history file if needed.\n- Preserve the recent continuation direction and evidence below."},
 		{"## Files and Evidence", fallbackFilesAndEvidenceSection(historyPath, input, keyFiles)},
-		{"## Todo State", formatTodosAsRelevanceBullets(todos, anchor)},
+		{"## Todo State", formatTodosAsRelevanceBullets(todos, latestRequest)},
 		{"## SubAgent State", formatSubAgentsAsBullets(subAgents)},
 		{checkpointfmt.OpenProblemsHeading, fallbackOpenProblemsSection(input, summarizeErr)},
-		{"## Next Step", fallbackNextStepSection(input)},
+		{"## Next Step", fallbackNextStepSection(latestRequest)},
 	})
 }
 
-func fallbackCurrentUserRequestSection(input *compactionInput) string {
-	anchor := fallbackContinuationAnchorForInput(input)
+// fallbackCurrentUserRequestSection renders the request through the canonical
+// renderer, so the runtime anchor that ensureCompactionLatestRequestAnchor
+// writes afterwards matches it exactly.
+func fallbackCurrentUserRequestSection(anchor fallbackAnchor) string {
 	if anchor.Kind != "" {
-		return "- " + anchor.Label + ": " + strings.ReplaceAll(anchor.Text, "\n", " ")
+		return modelDrivenCurrentUserRequestSection(anchor)
 	}
 	return "- Unknown: model summarization was unavailable and no reliable latest-request anchor was preserved. Do not infer the active task from completed or stale todos."
 }
@@ -638,25 +665,6 @@ type fallbackAnchor struct {
 	Text  string
 }
 
-func fallbackContinuationAnchorForInput(input *compactionInput) fallbackAnchor {
-	// The latest Done-rejected reason and the latest ordinary user request are
-	// compared by evidence Sequence (higher = more recent): a user request that
-	// arrived after a Done rejection supersedes it, mirroring
-	// resolveLatestUserRequestAnchor's message-order semantics.
-	if anchor, ok := latestRequestOrDoneRejectedAnchor(input); ok {
-		return anchor
-	}
-	if input != nil {
-		if strings.TrimSpace(input.RecentTailAnchor) != "" && input.RecentTailAnchor != "- (none)" {
-			return fallbackAnchor{Kind: "recent_tail", Label: "Latest preserved recent context", Text: input.RecentTailAnchor}
-		}
-		if usableFallbackAnchor(input.GoalAnchor) {
-			return fallbackAnchor{Kind: "goal_anchor", Label: "Latest recoverable user request from durable anchors", Text: input.GoalAnchor}
-		}
-	}
-	return fallbackAnchor{}
-}
-
 func fallbackActiveObjectiveSection(anchor fallbackAnchor) string {
 	if anchor.Kind != "" {
 		return "- Serve only the latest preserved request: " + fallbackAnchorSnippet(anchor) + "\n- Do not restart older completed/background or stale/superseded todos unless that request explicitly reopens them."
@@ -664,51 +672,19 @@ func fallbackActiveObjectiveSection(anchor fallbackAnchor) string {
 	return "- No active objective can be recovered safely from fallback data. First identify the latest user request from preserved recent context/evidence before acting; do not restart completed/background or stale/superseded todos."
 }
 
+// fallbackAnchorSnippet renders the request quoted by Active Objective and
+// Next Step. An inherited anchor carries the previous checkpoint's bullet, so
+// its bullet marker and inherited label are stripped exactly as the Current
+// User Request renderer strips them.
 func fallbackAnchorSnippet(anchor fallbackAnchor) string {
 	text := strings.TrimSpace(anchor.Text)
+	if anchor.Kind == "inherited_checkpoint" {
+		text = inheritedCheckpointRequestBody(text)
+	}
 	if text == "" {
 		return "unknown"
 	}
 	return strings.ReplaceAll(requesttrim.TextSnippet(text, 260), "\n", " ")
-}
-
-func usableFallbackAnchor(anchor string) bool {
-	anchor = strings.TrimSpace(anchor)
-	return anchor != "" && anchor != "- (none)" && !strings.Contains(anchor, "not confidently recoverable")
-}
-
-// latestRequestOrDoneRejectedAnchor resolves the authoritative latest request
-// from evidence by Sequence: a plain user request and a Done-rejected reason
-// are both latest-request candidates, and whichever was recorded later wins
-// (mirroring resolveLatestUserRequestAnchor's message-order comparison). This
-// prevents an old rejection from shadowing a newer user request, and vice
-// versa. Evidence selection keeps at most one item of each kind, so the max
-// Sequence per kind is the newest of that kind.
-func latestRequestOrDoneRejectedAnchor(input *compactionInput) (fallbackAnchor, bool) {
-	if input == nil {
-		return fallbackAnchor{}, false
-	}
-	doneSeq, doneText := -1, ""
-	userSeq, userText := -1, ""
-	for _, item := range input.EvidenceItems {
-		switch item.Kind {
-		case evidenceDoneRejected:
-			if text := strings.TrimSpace(item.Excerpt); text != "" && item.Sequence > doneSeq {
-				doneSeq, doneText = item.Sequence, text
-			}
-		case evidenceUserRequest:
-			if text := strings.TrimSpace(item.Excerpt); text != "" && item.Sequence > userSeq {
-				userSeq, userText = item.Sequence, text
-			}
-		}
-	}
-	switch {
-	case doneText != "" && doneSeq >= userSeq:
-		return fallbackAnchor{Kind: "done_rejected", Label: "Latest Done rejected reason", Text: doneText}, true
-	case userText != "":
-		return fallbackAnchor{Kind: "user_request", Label: latestUserRequestLabel, Text: userText}, true
-	}
-	return fallbackAnchor{}, false
 }
 
 // resolveLatestUserRequestAnchor is the authoritative latest-request resolver
@@ -815,16 +791,35 @@ func renderEvidenceKindForFallback(input *compactionInput, kind evidenceKind, em
 	return strings.Join(lines, "\n")
 }
 
-func fallbackProgressSection(input *compactionInput) string {
+// The newer-user-message rules tell the continuation that a message the user
+// writes after the checkpoint outranks what the checkpoint states: compaction
+// defers user input while it runs and appends it after the checkpoint, so such
+// a message can be newer than every request the checkpoint knew about.
+const (
+	fallbackNewerUserMessageRule        = "A message the user wrote after the request above, including one sent while this checkpoint was being written, is newer and takes precedence as the latest request."
+	fallbackNewerUserMessageRuleUnknown = "A message the user wrote after this checkpoint, including one sent while it was being written, is the latest request."
+)
+
+// fallbackProgressSection describes what the structured fallback preserved.
+// The recent tail kept at compaction time is progress, never the task; it is
+// related to the request above only when an anchor exists, because the
+// Unknown variant has no request above to point at.
+func fallbackProgressSection(input *compactionInput, anchor fallbackAnchor) string {
 	if input == nil {
 		return "- Archived history was compacted."
 	}
 	lines := []string{"- Archived history was compacted into a durable checkpoint."}
-	if input.RecentTailAnchor != "- (none)" {
-		lines = append(lines, "- Recent continuation context was preserved.")
-	}
-	if usableFallbackAnchor(input.GoalAnchor) {
-		lines = append(lines, "- Latest recoverable user request was preserved in durable anchors.")
+	hasTail := input.RecentTailAnchor != "- (none)"
+	if anchor.Kind != "" {
+		if hasTail {
+			lines = append(lines, "- Preserved recent context: the messages kept verbatim at compaction time follow this checkpoint and record progress toward the request above.")
+		}
+		lines = append(lines, "- "+fallbackNewerUserMessageRule)
+	} else {
+		if hasTail {
+			lines = append(lines, "- Preserved recent context: the messages kept verbatim at compaction time follow this checkpoint; their tool output, assistant replies and runtime notices are progress, not a request.")
+		}
+		lines = append(lines, "- "+fallbackNewerUserMessageRuleUnknown)
 	}
 	if len(input.EvidenceItems) > 0 {
 		lines = append(lines, fmt.Sprintf("- Preserved %d high-priority evidence item(s).", len(input.EvidenceItems)))
@@ -868,8 +863,7 @@ func fallbackOpenProblemsSection(input *compactionInput, summarizeErr error) str
 	return strings.Join(lines, "\n")
 }
 
-func fallbackNextStepSection(input *compactionInput) string {
-	anchor := fallbackContinuationAnchorForInput(input)
+func fallbackNextStepSection(anchor fallbackAnchor) string {
 	if anchor.Kind != "" {
 		return "- Choose the immediate next action only from this latest preserved request: " + fallbackAnchorSnippet(anchor) + "\n- Ignore completed/background and stale/superseded todos unless that request explicitly reopens them."
 	}
@@ -880,9 +874,10 @@ func fallbackNextStepSection(input *compactionInput) string {
 // fallback-generated checkpoint. Only a Done rejection demotes the runtime
 // todos into the stale bucket — the user refused the previous completion, so
 // the old targets are stale and restore drops them. Any other anchor (a plain
-// user request) or no anchor must not label runtime todos stale: the complete
-// list is then carried by ensureCompactionTodoSnapshot as the `### Runtime TODO
-// snapshot` block, and restore only drops todos it sees in the stale bucket.
+// or inherited user request) or no anchor must not label runtime todos stale:
+// the complete list is then carried by ensureCompactionTodoSnapshot as the
+// `### Runtime TODO snapshot` block, and restore only drops todos it sees in
+// the stale bucket.
 // The anchor text is not echoed here: Current User Request above already
 // carries it verbatim, and restore only reads the classification bullets
 // underneath. Line-escaping keeps a todo containing newlines or headings from
@@ -1322,16 +1317,22 @@ func formatTodosForPrompt(todos []tools.TodoItem) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func buildTruncateOnlySummary(historyPath string, summarizeErr error, keyFiles []string, todos []tools.TodoItem, subAgents []SubAgentInfo) string {
+// buildTruncateOnlySummary renders the checkpoint body used when even the
+// structured fallback's input could not be built. latestRequest is the anchor
+// the runner resolved (resolveLatestUserRequestAnchor), so Current User Request
+// and the todo classification follow the same rules as the structured
+// fallback: no anchor renders the Unknown request that makes restore wait for
+// the user, and a Done rejection demotes the runtime todos.
+func buildTruncateOnlySummary(historyPath string, latestRequest fallbackAnchor, summarizeErr error, keyFiles []string, todos []tools.TodoItem, subAgents []SubAgentInfo) string {
 	return renderFallbackSummarySections([]fallbackSummarySection{
-		{"## Current User Request", "- Latest request was not relevance-filtered because model summarization was unavailable; read the preserved recent context and archived history before acting."},
+		{"## Current User Request", fallbackCurrentUserRequestSection(latestRequest)},
 		{"## Active Objective", "- Continue from the latest preserved user request; do not assume older todos remain active without checking relevance."},
 		{"## Background Goals", "- Earlier goals are background until confirmed relevant to the latest preserved user request."},
 		{checkpointfmt.UserConstraintsHeading, "- Constraints may be incomplete because truncate-only fallback skipped model-generated summarization."},
 		{checkpointfmt.ProgressHeading, "- Earlier history was compacted in truncate-only mode.\n- Use the archived history and key files below as the durable checkpoint."},
 		{checkpointfmt.KeyDecisionsHeading, "- Model-based context summarization was unavailable.\n- Continue from the archived history, key files, and preserved recent context instead of inventing missing decisions."},
 		{"## Files and Evidence", fallbackFilesAndEvidenceSection(historyPath, nil, keyFiles)},
-		{"## Todo State", formatTodosAsRelevanceBullets(todos, fallbackAnchor{})},
+		{"## Todo State", formatTodosAsRelevanceBullets(todos, latestRequest)},
 		{"## SubAgent State", formatSubAgentsAsBullets(subAgents)},
 		{checkpointfmt.OpenProblemsHeading, fallbackOpenProblemsSection(nil, summarizeErr)},
 		{"## Next Step", "- Continue from the latest preserved user request, archived history, and listed key files."},

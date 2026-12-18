@@ -56,7 +56,8 @@ func isHistoryMapNoiseTitle(title string) bool {
 		"Latest Done rejection",
 		"User correction / constraint",
 		"Stated constraint",
-		"Latest user request":
+		"Latest user request",
+		toolRejectionEvidenceTitle:
 		return true
 	default:
 		return false

@@ -433,6 +433,13 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 	if errors.Is(summarizeErr, errCompactionSummaryProjection) {
 		return nil, fmt.Errorf("preserve history after invalid summary projection: %w", summarizeErr)
 	}
+	// The authoritative latest request is resolved once, from the whole
+	// transcript: it may live in the preserved tail or be inherited from the
+	// previous checkpoint. The structured fallback derives its objective, todo
+	// classification and next step from it, the truncate-only fallback its
+	// request and todo classification, and the recovery state below
+	// writes the same anchor into Current User Request for every mode.
+	latestRequest := resolveLatestUserRequestAnchor(snapshot)
 	if summarizeErr != nil {
 		summaryMode = message.CompactionSummaryModeStructuredFallback
 		modelRef = "fallback"
@@ -443,10 +450,10 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 		if inputErr == nil {
 			input.EvidenceItems = evidenceItems
 			input.OriginalRequestSource = checkpointRequestSource(originalRequest)
-			summaryText = buildStructuredFallbackSummary(pathutil.AbbreviateHome(absHistoryPath), input, summarizeErr, keyFiles, todos, subAgents)
+			summaryText = buildStructuredFallbackSummary(pathutil.AbbreviateHome(absHistoryPath), input, latestRequest, summarizeErr, keyFiles, todos, subAgents)
 		} else {
 			summaryMode = message.CompactionSummaryModeTruncateOnly
-			summaryText = buildTruncateOnlySummary(pathutil.AbbreviateHome(absHistoryPath), summarizeErr, keyFiles, todos, subAgents)
+			summaryText = buildTruncateOnlySummary(pathutil.AbbreviateHome(absHistoryPath), latestRequest, summarizeErr, keyFiles, todos, subAgents)
 		}
 	} else {
 		modelRef = usedModel
@@ -498,7 +505,7 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 	// included) and the tool calls whose results never reached the transcript.
 	// Every mode below — model summary, structured fallback, truncate-only —
 	// composes the same runtime-owned state here.
-	summaryText = applyCompactionRecoveryState(summaryText, buildCompactionRecoveryState(snapshot, headSnapshot))
+	summaryText = applyCompactionRecoveryState(summaryText, buildCompactionRecoveryStateWithAnchor(latestRequest, headSnapshot))
 	// A prior checkpoint inside the archived head is carried forward verbatim
 	// as a final section, so the checkpoint that replaces it always references
 	// the structured content of the one before (recursive compaction must not

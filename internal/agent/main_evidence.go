@@ -38,7 +38,7 @@ func (a *MainAgent) recordEvidenceFromMessage(msg message.Message) {
 		if reason, ok := extractDoneRejectedReason(text); ok {
 			a.addEvidenceCandidate(buildDoneRejectedEvidence("runtime tool result", reason))
 		} else if reason, ok := extractToolRejectedByUserReason(text); ok && isPlainUserRequestForCompaction(reason) {
-			a.addEvidenceCandidate(buildLatestUserRequestEvidence("runtime tool rejection reason", reason))
+			a.addEvidenceCandidate(buildToolRejectionEvidence("runtime tool rejection reason", reason))
 		}
 		if message.IsToolResultErrorMessage(msg) {
 			item := buildEvidenceItem(

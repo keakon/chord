@@ -341,6 +341,18 @@ func renderTypedCheckpointState(req *modelDrivenCheckpointRequest) string {
 // the same text the resolver stamps on inherited anchors.
 const inheritedCheckpointLabel = "Inherited from the previous context checkpoint"
 
+// inheritedCheckpointRequestBody returns the request an inherited anchor
+// carries. The anchor text is the previous checkpoint's own bullet
+// ("- Latest user request: ..."); the bullet marker is stripped so the
+// inherited label reads naturally. The body may itself carry the inherited
+// label from an earlier checkpoint in a chain of resets (a checkpoint built
+// with no new user request inherits the prior one), so it is stripped too:
+// the label must never accumulate across successive checkpoints.
+func inheritedCheckpointRequestBody(text string) string {
+	body := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "- "))
+	return strings.TrimSpace(strings.TrimPrefix(body, inheritedCheckpointLabel+": "))
+}
+
 // modelDrivenCurrentUserRequestSection renders the `## Current User Request`
 // section of a deterministic checkpoint from the latest-request anchor. It is the
 // canonical renderer for both compaction paths: the summarization runner
@@ -349,16 +361,7 @@ const inheritedCheckpointLabel = "Inherited from the previous context checkpoint
 func modelDrivenCurrentUserRequestSection(anchor fallbackAnchor) string {
 	if anchor.Kind != "" {
 		if anchor.Kind == "inherited_checkpoint" {
-			// The inherited body is the previous checkpoint's own bullet
-			// ("- Latest user request: ..."); strip the bullet marker so the
-			// inherited label reads naturally. The body may itself carry the
-			// inherited label from an earlier checkpoint in a chain of resets
-			// (a checkpoint built with no new user request inherits the prior
-			// one), so strip it too: the label must never accumulate across
-			// successive checkpoints.
-			body := strings.TrimSpace(strings.TrimPrefix(anchor.Text, "- "))
-			body = strings.TrimSpace(strings.TrimPrefix(body, inheritedCheckpointLabel+": "))
-			return "- " + inheritedCheckpointLabel + ": " + body
+			return "- " + inheritedCheckpointLabel + ": " + inheritedCheckpointRequestBody(anchor.Text)
 		}
 		text := strings.TrimSpace(strings.ReplaceAll(anchor.Text, "\r\n", "\n"))
 		// Keep the request's own line structure (lists, code blocks) as an

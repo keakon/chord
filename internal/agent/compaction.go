@@ -234,6 +234,10 @@ const (
 	evidenceToolDiff         evidenceKind = "tool_diff"
 	evidenceEscalate         evidenceKind = "escalate"
 	evidenceSubAgentDone     evidenceKind = "subagent_done"
+	// evidenceToolRejection is the reason the user gave when rejecting a tool
+	// call: user feedback on that call, not a request the checkpoint anchors
+	// to (resolveLatestUserRequestAnchor does not read it).
+	evidenceToolRejection evidenceKind = "tool_rejection"
 )
 
 type evidenceItem struct {
@@ -340,7 +344,7 @@ func evidencePriority(kind evidenceKind) int {
 		return 85
 	case evidenceSubAgentDone:
 		return 80
-	case evidenceUserRequest:
+	case evidenceUserRequest, evidenceToolRejection:
 		return 70
 	default:
 		return 10
@@ -538,6 +542,24 @@ func buildLatestUserRequestEvidence(source, text string) evidenceItem {
 	), text)
 }
 
+// toolRejectionEvidenceTitle heads the evidence row for the reason the user
+// gave when rejecting a tool call.
+const toolRejectionEvidenceTitle = "User's reason for rejecting a tool call"
+
+// buildToolRejectionEvidence records the reason the user gave when rejecting a
+// tool call. The reason is user feedback on that call; the request the
+// checkpoint anchors to is the one resolveLatestUserRequestAnchor states under
+// Current User Request, so this row must not claim to anchor the objective.
+func buildToolRejectionEvidence(source, reason string) evidenceItem {
+	return buildEvidenceItem(
+		evidenceToolRejection,
+		toolRejectionEvidenceTitle,
+		"This is user feedback on a rejected tool call, not the request to serve; read it against Current User Request, which states that request.",
+		source,
+		requesttrim.TextSnippet(reason, compactUserRequestExcerptChars),
+	)
+}
+
 func isNonActionUserUtterance(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	lower = strings.Trim(lower, ".!。！~～ ")
@@ -660,6 +682,8 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 	latestDoneRejectedSeq := -1
 	latestUserRequest := -1
 	latestUserRequestSeq := -1
+	latestToolRejection := -1
+	latestToolRejectionSeq := -1
 	for i, item := range candidates {
 		seq := item.Sequence
 		if seq == 0 {
@@ -676,6 +700,11 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 				latestUserRequestSeq = seq
 				latestUserRequest = i
 			}
+		case evidenceToolRejection:
+			if seq > latestToolRejectionSeq {
+				latestToolRejectionSeq = seq
+				latestToolRejection = i
+			}
 		}
 	}
 	items := make([]evidenceItem, 0, len(candidates))
@@ -684,6 +713,9 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 			continue
 		}
 		if item.Kind == evidenceUserRequest && i != latestUserRequest {
+			continue
+		}
+		if item.Kind == evidenceToolRejection && i != latestToolRejection {
 			continue
 		}
 		items = append(items, item)
@@ -701,7 +733,7 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 	selected := make([]evidenceItem, 0, len(items))
 	used := 0
 	toolErrors := 0
-	var haveCorrection, haveDoneRejected, haveUserRequest, haveError, haveDiff bool
+	var haveCorrection, haveDoneRejected, haveUserRequest, haveToolRejection, haveError, haveDiff bool
 	for _, item := range items {
 		if item.Kind == evidenceToolError && toolErrors >= maxToolErrorEvidenceItems {
 			continue
@@ -714,6 +746,8 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 			required = !haveDoneRejected
 		case evidenceUserRequest:
 			required = !haveUserRequest
+		case evidenceToolRejection:
+			required = !haveToolRejection
 		case evidenceToolError:
 			required = !haveError
 		case evidenceToolDiff:
@@ -731,6 +765,8 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 			haveDoneRejected = true
 		case evidenceUserRequest:
 			haveUserRequest = true
+		case evidenceToolRejection:
+			haveToolRejection = true
 		case evidenceToolError:
 			haveError = true
 			toolErrors++
@@ -802,7 +838,7 @@ func collectEvidenceItems(messages []message.Message) []evidenceItem {
 					items = append(items, item)
 				}
 			} else if reason, ok := extractToolRejectedByUserReason(text); ok && isPlainUserRequestForCompaction(reason) {
-				item := buildLatestUserRequestEvidence(fmt.Sprintf("message %d (tool rejection reason)", i+1), reason)
+				item := buildToolRejectionEvidence(fmt.Sprintf("message %d (tool rejection reason)", i+1), reason)
 				item.Sequence = sourceSeq
 				if !seen[item.Key] {
 					seen[item.Key] = true

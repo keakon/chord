@@ -51,17 +51,13 @@ type unsettledToolCall struct {
 	Tool   string
 }
 
-// buildCompactionRecoveryState captures the runtime-owned state for a
-// checkpoint. snapshot is the whole transcript, because the latest request can
+// buildCompactionRecoveryStateWithAnchor captures the runtime-owned state for
+// a checkpoint. anchor is the latest request the caller resolved from the
+// whole transcript (resolveLatestUserRequestAnchor), because the request can
 // live in the preserved tail rather than in the archived head; archivedHead is
-// the part this checkpoint replaces.
-func buildCompactionRecoveryState(snapshot, archivedHead []message.Message) compactionRecoveryState {
-	return buildCompactionRecoveryStateWithAnchor(resolveLatestUserRequestAnchor(snapshot), archivedHead)
-}
-
-// buildCompactionRecoveryStateWithAnchor is the anchor-parameterized form: a
-// caller that already resolved the latest request reuses it instead of
-// scanning the transcript a second time in the same compaction.
+// the part this checkpoint replaces. The caller resolves the anchor once and
+// reuses it for its own sections, so one compaction never scans the
+// transcript twice or renders two different requests.
 func buildCompactionRecoveryStateWithAnchor(anchor fallbackAnchor, archivedHead []message.Message) compactionRecoveryState {
 	return compactionRecoveryState{
 		anchor:    anchor,

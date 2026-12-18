@@ -71,29 +71,6 @@ func TestSplitMessagesForCompaction_PreservesRecentRawTailOutsideArchive(t *test
 	}
 }
 
-func TestBuildStructuredFallbackSummaryUsesGoalAnchorWhenRecentTailMissing(t *testing.T) {
-	summary := buildStructuredFallbackSummary(
-		"history-1.md",
-		&compactionInput{RecentTailAnchor: "- (none)", GoalAnchor: "- 分析当前压缩逻辑是否正确"},
-		fmt.Errorf("provider returned invalid summary"),
-		nil,
-		nil,
-		nil,
-	)
-	if !strings.Contains(summary, "Latest recoverable user request from durable anchors") {
-		t.Fatalf("fallback summary did not use goal anchor:\n%s", summary)
-	}
-	if !strings.Contains(summary, "- 分析当前压缩逻辑是否正确") {
-		t.Fatalf("fallback summary missing goal anchor:\n%s", summary)
-	}
-	if !strings.Contains(summary, "Choose the immediate next action only from this latest preserved request") {
-		t.Fatalf("fallback next step did not constrain continuation to latest request:\n%s", summary)
-	}
-	if !strings.Contains(summary, "Ignore completed/background and stale/superseded todos") {
-		t.Fatalf("fallback next step did not guard against stale todo restart:\n%s", summary)
-	}
-}
-
 func TestResolveCompactionProfileAuto(t *testing.T) {
 	a := &MainAgent{}
 	if got := a.resolveCompactionProfile(nil, nil, nil, nil); got != compactionProfileArchival {
