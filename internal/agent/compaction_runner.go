@@ -1020,14 +1020,15 @@ func (a *MainAgent) summarizeCompactionHead(ctx context.Context, head []message.
 	if err != nil {
 		return "", "", err
 	}
-	client.SetOutputTokenMax(compactReservedOutput)
+	reserve := compactionOutputReserve(utilityContextLimit)
+	client.SetOutputTokenMax(reserve)
 	keyFiles := extractCompactionKeyFileCandidates(head, a.effectiveToolBaseDir(), 8)
 
 	input, err := a.buildCompactionInputWithOptions(head, utilityContextLimit, evidenceItems, recentTail, sessionAnchors)
 	if err != nil {
 		return "", modelRef, err
 	}
-	input, promptInputs, err := a.fitCompactionInputToContextLimit(head, input, utilityContextLimit, historyPath, keyFiles, todos, subAgents, backgroundObjects, compactReservedOutput)
+	input, promptInputs, err := a.fitCompactionInputToContextLimit(head, input, utilityContextLimit, historyPath, keyFiles, todos, subAgents, backgroundObjects, reserve)
 	if err != nil {
 		return "", modelRef, err
 	}
@@ -1053,6 +1054,12 @@ func (a *MainAgent) summarizeCompactionHead(ctx context.Context, head []message.
 	if err == nil {
 		return summary, modelRef, nil
 	}
+	if errors.Is(err, errCompactionSummaryTruncated) {
+		// A format repair would ask for the same summary under the budget the
+		// truncated call just exhausted; only a larger budget gives a second
+		// call a chance.
+		return a.retryTruncatedCompactionSummary(ctx, client, modelRef, prompt, progress, reserve, err)
+	}
 	if !errors.Is(err, errInvalidCompactionSummary) {
 		return "", modelRef, err
 	}
@@ -1067,8 +1074,35 @@ func (a *MainAgent) summarizeCompactionHead(ctx context.Context, head []message.
 		}
 		log.Debugf("compaction summary repair failed model=%v summary_chars=%v missing_headings=%v error=%v",
 			repairedModelRef, len([]rune(repairedSummary)), strings.Join(compactionMissingHeadings(repairErr), ", "), repairErr)
+		return "", modelRef, fmt.Errorf("%w; repair attempt failed: %w", err, repairErr)
 	}
 	return "", modelRef, err
+}
+
+// retryTruncatedCompactionSummary re-sends the admitted prompt once with a
+// larger output cap after the summary stopped at its output limit. The prompt
+// stays unchanged, and the LLM client still clamps the larger cap to the
+// serving model's output limit and the remaining context window. When the
+// target the retry would start from cannot produce more output than the first
+// request was allowed, the retry would repeat that request unchanged, so the
+// truncation fails without one.
+func (a *MainAgent) retryTruncatedCompactionSummary(ctx context.Context, client *llm.Client, modelRef, prompt string, progress *compactionProgressReporter, reserve int, truncatedErr error) (string, string, error) {
+	next := min(2*reserve, compactSummaryOutputRetryMaxTokens)
+	if limit := client.NextRequestOutputLimit(); limit > 0 {
+		next = min(next, limit)
+	}
+	if next <= reserve {
+		log.Warnf("compaction summary truncated with no larger output budget available model=%v output_budget=%v", modelRef, reserve)
+		return "", modelRef, truncatedErr
+	}
+	log.Infof("retrying truncated compaction summary with a larger output budget model=%v output_budget=%v retry_output_budget=%v", modelRef, reserve, next)
+	client.SetOutputTokenMax(next)
+	progress.startAttempt()
+	summary, retriedModelRef, err := a.callCompactionSummary(ctx, client, modelRef, prompt, progress)
+	if err == nil {
+		return summary, retriedModelRef, nil
+	}
+	return "", modelRef, fmt.Errorf("%w; retry with output budget %d failed: %w", truncatedErr, next, err)
 }
 
 func (a *MainAgent) callCompactionSummary(ctx context.Context, client *llm.Client, fallbackModelRef, prompt string, progress *compactionProgressReporter) (string, string, error) {
@@ -1298,6 +1332,18 @@ func (a *MainAgent) finishCompactionCall(client *llm.Client, fallbackModelRef st
 		modelRef = selectedRef
 	}
 	summary := compactionSummaryFromResponseContent(resp.Content)
+	if llm.IsOutputLimitStopReason(resp.StopReason) {
+		// Rejected even when the visible text happens to validate: the cut
+		// is always at the tail, and the final Next Step section is what the
+		// resumed turn acts on.
+		outputTokens, reasoningTokens := 0, 0
+		if resp.Usage != nil {
+			outputTokens, reasoningTokens = resp.Usage.OutputTokens, resp.Usage.ReasoningTokens
+		}
+		log.Warnf("compaction summary stopped at its output limit model=%v stop_reason=%v output_tokens=%v reasoning_tokens=%v summary_chars=%v",
+			modelRef, resp.StopReason, outputTokens, reasoningTokens, len([]rune(summary)))
+		return summary, modelRef, fmt.Errorf("%w: stop_reason=%s output_tokens=%d reasoning_tokens=%d", errCompactionSummaryTruncated, resp.StopReason, outputTokens, reasoningTokens)
+	}
 	if err := checkpointfmt.ValidateSummary(summary); err != nil {
 		return summary, modelRef, fmt.Errorf("%w: %w", errInvalidCompactionSummary, err)
 	}
@@ -1305,6 +1351,11 @@ func (a *MainAgent) finishCompactionCall(client *llm.Client, fallbackModelRef st
 }
 
 var errInvalidCompactionSummary = errors.New("invalid compaction summary")
+
+// errCompactionSummaryTruncated marks a summary response that stopped at its
+// output limit. It deliberately does not wrap errInvalidCompactionSummary: a
+// format repair cannot fix a summary the output budget cut short.
+var errCompactionSummaryTruncated = errors.New("compaction summary truncated at the output limit")
 
 var (
 	leadingThinkBlockRe = regexp.MustCompile(`(?is)^\s*<think\b[^>]*>.*?</think>\s*`)

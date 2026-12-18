@@ -199,7 +199,7 @@ func TestCompactionSummaryReasoningDoesNotConsumeTranscriptBudget(t *testing.T) 
 		t.Fatal("projected estimate changed")
 	}
 	oldPruned := a.compactionReductionScratch().prepareMessagesForLLM(rich)
-	oldTrimmed, oldOmitted := trimMessagesToBudget(a.ctxMgr, normalizeMessagesForSummary(oldPruned), compactionInputBudget(limit))
+	oldTrimmed, oldOmitted := trimCompactionTranscript(normalizeMessagesForSummary(oldPruned), compactionInputBudget(limit), 0)
 	if oldOmitted <= projected.OmittedMessages {
 		t.Fatal("fixture does not expose old reasoning budget cost")
 	}

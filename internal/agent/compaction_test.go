@@ -37,6 +37,8 @@ type countingCompactionProvider struct {
 	calls         int
 	invalidations []string
 	tunings       []llm.RequestTuning
+	maxTokens     []int
+	prompts       []string
 	progress      []message.StreamProgressDelta
 	response      *message.Response
 	responses     []*message.Response
@@ -48,9 +50,9 @@ func (p *countingCompactionProvider) CompleteStream(
 	key string,
 	model string,
 	_ string,
-	_ []message.Message,
+	messages []message.Message,
 	_ []message.ToolDefinition,
-	_ int,
+	maxTokens int,
 	tuning llm.RequestTuning,
 	cb llm.StreamCallback,
 ) (*message.Response, error) {
@@ -58,6 +60,12 @@ func (p *countingCompactionProvider) CompleteStream(
 	p.keys = append(p.keys, key)
 	p.models = append(p.models, model)
 	p.tunings = append(p.tunings, tuning)
+	p.maxTokens = append(p.maxTokens, maxTokens)
+	prompt := ""
+	if len(messages) > 0 {
+		prompt = messages[len(messages)-1].Content
+	}
+	p.prompts = append(p.prompts, prompt)
 	for _, progress := range p.progress {
 		if cb != nil {
 			cb(message.StreamDelta{Progress: &progress})

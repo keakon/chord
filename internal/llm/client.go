@@ -709,6 +709,29 @@ func (c *Client) NextRequestModelRef() string {
 	return c.nextRequestModelRefLocked()
 }
 
+// NextRequestOutputLimit returns the largest output budget the target the next
+// request starts from accepts: the smaller of its configured max tokens and its
+// model output limit. It ignores the global output cap and the context-window
+// clamp, and returns 0 when neither limit is known.
+func (c *Client) NextRequestOutputLimit() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	target, ok := c.modelPoolTargetForRefLocked("")
+	if !ok {
+		return 0
+	}
+	limit := max(target.MaxTokens, 0)
+	if target.ProviderConfig != nil {
+		if model, found := target.ProviderConfig.GetModel(target.ModelID); found && model.Limit.Output > 0 && (limit == 0 || model.Limit.Output < limit) {
+			limit = model.Limit.Output
+		}
+	}
+	return limit
+}
+
 // modelPoolTargetForRefLocked returns the requested model-pool target, or the
 // current cursor-head target when ref is empty. Caller must hold c.mu.
 func (c *Client) modelPoolTargetForRefLocked(ref string) (FallbackModel, bool) {

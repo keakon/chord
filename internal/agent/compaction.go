@@ -76,9 +76,17 @@ const (
 	// anyway; the anchor only has to tell the summarizer what not to duplicate.
 	compactRecentTailAnchorMessages = 12
 	compactPromptOverhead           = 4096
-	compactReservedOutput           = 4096
 	compactPreflightBufferMin       = 1024
 	compactPreflightBufferRatio     = 50 // reserve ~2% extra input budget for provider framing / hidden overhead
+	// compactSummaryOutputTokens is the summarize request's output budget on a
+	// large window (see compactionOutputReserve). A complete checkpoint needs
+	// roughly 5–6K visible tokens, and a reasoning model spends part of the
+	// same budget on reasoning before it writes any of them.
+	// compactSummaryOutputRetryMaxTokens caps the single larger-budget retry
+	// after a summary stops at its output limit.
+	compactSummaryOutputTokens         = 16384
+	compactSummaryOutputMinTokens      = 2048
+	compactSummaryOutputRetryMaxTokens = 32768
 	// maxToolErrorEvidenceItems bounds how many failing tool results the
 	// evidence pack may keep. Failures outrank an ordinary user request, so an
 	// unbounded run of them (one command retried, or one error repeated across

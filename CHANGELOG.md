@@ -104,6 +104,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - When you send a message from a focused built-in SubAgent's view, Chord now preserves your text without adding `[follow_up]` or `[reply]`. Long messages stay intact and `/skill` commands work as expected.
 - Resuming a SubAgent task after context compaction no longer replays the pre-compaction history from earlier runtime instances, while durable response receipts remain available for idempotent delivery.
 - After a SubAgent successfully compacts its history, the next request is no longer blocked by the pre-compaction input size.
+- Automatic context compaction with a reasoning model no longer produces an empty or incomplete summary when reasoning uses up the summary's output budget. Large contexts also no longer fail to compact because two steps estimated the summary input size differently. Both cases previously produced a lower-quality fallback summary.
 - When Chord overestimates the input token count from the byte count, it no longer reduces normal output to 1 token based on that estimate alone.
 - Chord now preserves retry opportunities for other available models in the pool after an explicit context-length rejection. With automatic compaction enabled, an explicitly rejected oversized request is no longer retried indefinitely.
 - When an external worker's start request has been fully received but its process has not started yet, a shutdown signal now records the launch as not started, so a missing cleanup receipt no longer blocks task recovery.

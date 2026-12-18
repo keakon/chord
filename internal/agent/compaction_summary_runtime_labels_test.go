@@ -20,7 +20,7 @@ func TestSummaryInputTruncationPlaceholderIsRuntimeNotice(t *testing.T) {
 		{Role: message.RoleUser, Content: "refactor the config loader"},
 		{Role: message.RoleAssistant, Content: "starting the refactor"},
 	}
-	trimmed, omitted := trimMessagesToBudgetWithRatio(messages, 0, 100)
+	trimmed, omitted := trimMessagesToTokenBudget(messages, 100)
 	if omitted == 0 || len(trimmed) == 0 {
 		t.Fatalf("premise: the fixture must exceed the budget, omitted=%d trimmed=%d", omitted, len(trimmed))
 	}

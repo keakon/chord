@@ -26,7 +26,7 @@ func TestFitCompactionInputToContextLimitReturnsErrorForGrosslyOversizedPrompt(t
 		DecisionAnchor:   "- classify issues before changing implementation",
 		ProgressAnchor:   "- latest error: patch not found",
 	}
-	_, _, err := (&MainAgent{}).fitCompactionInputToContextLimit(head, input, 20000, "history-1.md", nil, nil, nil, nil, compactReservedOutput)
+	_, _, err := (&MainAgent{}).fitCompactionInputToContextLimit(head, input, 20000, "history-1.md", nil, nil, nil, nil, compactionOutputReserve(20000))
 	if err == nil {
 		t.Fatal("expected oversized compaction prompt to fail fitting")
 	}
@@ -34,7 +34,7 @@ func TestFitCompactionInputToContextLimitReturnsErrorForGrosslyOversizedPrompt(t
 
 func TestFitCompactionInputToContextLimitRejectsUnavailableLimit(t *testing.T) {
 	input := &compactionInput{Transcript: "history"}
-	_, _, err := (&MainAgent{}).fitCompactionInputToContextLimit(nil, input, 0, "history.md", nil, nil, nil, nil, compactReservedOutput)
+	_, _, err := (&MainAgent{}).fitCompactionInputToContextLimit(nil, input, 0, "history.md", nil, nil, nil, nil, compactionOutputReserve(0))
 	if err == nil || !strings.Contains(err.Error(), "context limit is unavailable") {
 		t.Fatalf("fitCompactionInputToContextLimit error = %v, want unavailable context limit error", err)
 	}
@@ -318,7 +318,7 @@ func TestFitCompactionInputReturnsTheInputsUsedForPromptAssembly(t *testing.T) {
 	}
 
 	const contextLimit = 16384
-	got, inputs, err := a.fitCompactionInputToContextLimit(head, input, contextLimit, "history-1.md", keyFiles, nil, subAgents, backgroundObjects, compactReservedOutput)
+	got, inputs, err := a.fitCompactionInputToContextLimit(head, input, contextLimit, "history-1.md", keyFiles, nil, subAgents, backgroundObjects, compactionOutputReserve(contextLimit))
 	if err != nil {
 		t.Fatalf("fit: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestFitCompactionInputReturnsTheInputsUsedForPromptAssembly(t *testing.T) {
 	if len(inputs.BackgroundObjects) != 0 {
 		t.Fatalf("degradation must drop background objects, got %d", len(inputs.BackgroundObjects))
 	}
-	allowedInput := contextLimit - compactReservedOutput - max(contextLimit/compactPreflightBufferRatio, compactPreflightBufferMin)
+	allowedInput := contextLimit - compactionOutputReserve(contextLimit) - max(contextLimit/compactPreflightBufferRatio, compactPreflightBufferMin)
 	if estimate := compactionPromptTokenEstimate(got, "history-1.md", inputs.KeyFiles, inputs.Todos, inputs.SubAgents, inputs.BackgroundObjects); estimate > allowedInput {
 		t.Fatalf("prompt assembled from the returned inputs = %d tokens, want ≤ %d", estimate, allowedInput)
 	}

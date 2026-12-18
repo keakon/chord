@@ -56,39 +56,36 @@ func normalizeMessagesForSummary(messages []message.Message) []message.Message {
 	return normalized
 }
 
-func trimMessagesToBudget(mgr *ctxmgr.Manager, messages []message.Message, targetTokens int) ([]message.Message, int) {
-	ratio := float64(0)
-	if mgr != nil {
-		ratio = mgr.CalibratedRatio()
-	}
-	return trimMessagesToBudgetWithRatio(messages, ratio, targetTokens)
-}
-
-// trimMessagesToBudgetWithReservedTail trims to the target with the last
-// reserveTail tokens held back, falling back to the unreserved target when
-// nothing survives the tighter budget.
-func trimMessagesToBudgetWithReservedTail(messages []message.Message, ratio float64, targetTokens int, reserveTail int) ([]message.Message, int) {
+// trimCompactionTranscript keeps the newest summary-transcript messages that
+// fit targetTokens, holding the last reserveTail tokens back and falling back
+// to the unreserved target when nothing survives the tighter budget.
+//
+// It estimates on plain bytes/3, the same accounting as the admission gate
+// (compactionPromptTokenEstimate). The summary transcript has already dropped
+// reasoning payloads and passed request-level reduction, while the usage
+// calibration ratio divides provider-reported prompt tokens by the full
+// durable history bytes, reasoning payloads included. Applying that ratio here
+// would discount the same bytes twice and size the trim far above what the
+// gate then admits, so no attempt would remove a message.
+func trimCompactionTranscript(messages []message.Message, targetTokens int, reserveTail int) ([]message.Message, int) {
 	if reserveTail <= 0 {
-		return trimMessagesToBudgetWithRatio(messages, ratio, targetTokens)
+		return trimMessagesToTokenBudget(messages, targetTokens)
 	}
-	trimmed, omitted := trimMessagesToBudgetWithRatio(messages, ratio, targetTokens-reserveTail)
+	trimmed, omitted := trimMessagesToTokenBudget(messages, targetTokens-reserveTail)
 	if len(trimmed) > 0 {
 		return trimmed, omitted
 	}
-	return trimMessagesToBudgetWithRatio(messages, ratio, targetTokens)
+	return trimMessagesToTokenBudget(messages, targetTokens)
 }
 
-// trimMessagesToBudgetWithRatio is the estimator behind the trim variants, on
-// a caller-snapshot calibration ratio (0 = plain bytes/3, matching
-// EstimateMessagesTokensCalibrated's no-sample behavior). Repeated fit
-// attempts pass one snapshot instead of re-reading the live calibration
-// window per message per attempt — see CalibratedRatio's guidance on keeping
-// multiple estimates on the same calibration.
-func trimMessagesToBudgetWithRatio(messages []message.Message, ratio float64, targetTokens int) ([]message.Message, int) {
+// trimMessagesToTokenBudget is the bytes/3 walk behind
+// trimCompactionTranscript: it keeps the longest suffix that fits, moved back
+// to a safe keep boundary, and marks the omitted prefix.
+func trimMessagesToTokenBudget(messages []message.Message, targetTokens int) ([]message.Message, int) {
 	if len(messages) == 0 || targetTokens <= 0 {
 		return nil, len(messages)
 	}
-	if ctxmgr.EstimateMessagesTokensWithRatio(messages, ratio) <= targetTokens {
+	if message.EstimateMessagesTokens(messages) <= targetTokens {
 		out := make([]message.Message, len(messages))
 		copy(out, messages)
 		return out, 0
@@ -96,8 +93,8 @@ func trimMessagesToBudgetWithRatio(messages []message.Message, ratio float64, ta
 
 	start := len(messages)
 	remaining := targetTokens
-	for i, message := range slices.Backward(messages) {
-		cost := ctxmgr.EstimateMessageTokensWithRatio(message, ratio)
+	for i, msg := range slices.Backward(messages) {
+		cost := message.EstimateMessageTokens(msg)
 		if remaining-cost < 0 {
 			break
 		}
@@ -130,12 +127,23 @@ func compactionInputBudget(contextLimit int) int {
 	if contextLimit <= 0 {
 		return 0
 	}
-	reservedOutput := min(compactReservedOutput, contextLimit/8)
-	reservedOutput = max(reservedOutput, 2048)
+	reservedOutput := compactionOutputReserve(contextLimit)
 	preflightBuffer := max(contextLimit/compactPreflightBufferRatio, compactPreflightBufferMin)
 	budget := contextLimit - compactPromptOverhead - reservedOutput - preflightBuffer
 	budget = max(budget, contextLimit/compactBudgetRatio)
 	return budget
+}
+
+// compactionOutputReserve is the summarize request's output cap and the output
+// space input admission reserves for it. A large window gets
+// compactSummaryOutputTokens; a small window keeps at most contextLimit/8 for
+// output, floored at compactSummaryOutputMinTokens. The model's own output
+// limit and the remaining window are applied later by the LLM client.
+func compactionOutputReserve(contextLimit int) int {
+	if contextLimit <= 0 {
+		return compactSummaryOutputTokens
+	}
+	return max(min(compactSummaryOutputTokens, contextLimit/8), compactSummaryOutputMinTokens)
 }
 
 type compactionInput struct {
@@ -237,7 +245,7 @@ func (a *MainAgent) buildCompactionInputWithOptions(head []message.Message, cont
 		return nil, fmt.Errorf("prepare compaction transcript: %w", err)
 	}
 	budget := compactionInputBudget(contextLimit)
-	trimmed, omittedMessages := trimMessagesToBudget(a.ctxMgr, normalized, budget)
+	trimmed, omittedMessages := trimCompactionTranscript(normalized, budget, 0)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("compaction input too large even after truncation")
 	}
@@ -305,19 +313,11 @@ func (a *MainAgent) fitCompactionInputToContextLimit(head []message.Message, inp
 		return nil, nil, fmt.Errorf("prepare compaction transcript during fit: %w", err)
 	}
 	budget := compactionInputBudget(contextLimit)
-	// One calibration snapshot serves every attempt: re-reading the live
-	// window per message per attempt only re-buys the same ratio, and a
-	// mid-loop change would make the attempts incomparable. A nil manager (a
-	// unit-test agent without ctxmgr) keeps the uncalibrated bytes/3 ratio.
-	trimRatio := float64(0)
-	if a.ctxMgr != nil {
-		trimRatio = a.ctxMgr.CalibratedRatio()
-	}
 	for attempts := range 6 {
 		candidateKeyFiles, candidateTodos, candidateSubAgents, candidateBackground := compactionPromptInputsForAttempt(
 			keyFiles, todos, subAgents, backgroundObjects, attempts,
 		)
-		trimmed, omittedMessages := trimMessagesToBudgetWithReservedTail(normalized, trimRatio, budget, attempts*512)
+		trimmed, omittedMessages := trimCompactionTranscript(normalized, budget, attempts*512)
 		if len(trimmed) == 0 {
 			continue
 		}

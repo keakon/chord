@@ -1181,17 +1181,6 @@ func EstimateMessagesTokensWithRatio(messages []message.Message, ratio float64) 
 	return max(int(float64(bytes)*ratio), 1) + imageTokens
 }
 
-// EstimateMessageTokensWithRatio is the per-message primitive behind
-// EstimateMessagesTokensWithRatio, so per-message budget walks can share one
-// snapshot ratio instead of re-reading the live calibration per message.
-func EstimateMessageTokensWithRatio(msg message.Message, ratio float64) int {
-	if ratio <= 0 {
-		return message.EstimateMessageTokens(msg)
-	}
-	bytes, imageTokens := messageEstimateBytesAndImages([]message.Message{msg})
-	return max(int(float64(bytes)*ratio), 1) + imageTokens
-}
-
 // EstimateBytesForTokensCalibrated converts a token budget back into a byte
 // allowance using the same usage-calibrated ratio as
 // EstimateMessagesTokensCalibrated, falling back to tokens*3. Used where a
