@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -26,11 +27,11 @@ func newTaskModelPoolTestRuntime(t *testing.T) (*MainAgent, *config.AgentConfig)
 	}
 	a.agentConfigs = map[string]*config.AgentConfig{"worker": cfg}
 	a.modelPoolPolicy = NewRuntimeModelPoolPolicy()
-	a.llmFactory = func(_ string, refs []string, variant string) *llm.Client {
+	a.llmFactory = func(_ string, refs []string, variant string) (*llm.Client, error) {
 		if len(refs) == 0 {
-			return nil
+			return nil, errors.New("no model refs")
 		}
-		return newRolePoolTestClient(t, refs[0], refs, variant)
+		return newRolePoolTestClient(t, refs[0], refs, variant), nil
 	}
 	a.modelSwitchFactory = func(ref string, refs []string, variant string) (*llm.Client, string, int, error) {
 		return newRolePoolTestClient(t, ref, refs, variant), "shared", 8192, nil
@@ -148,6 +149,31 @@ func TestSubAgentTaskPoolSwitchIsolatedUntilNextRequest(t *testing.T) {
 		t.Fatal("task-a request boundary changed the main client")
 	}
 	subB.llmRequestInFlight.Store(false)
+}
+
+// Switching a running task to another pool rebuilds its client at the next
+// request boundary; a pool that cannot be built must fail that request with the
+// factory's root cause and keep the current client.
+func TestSubAgentTaskPoolSwitchReportsModelPoolRootCause(t *testing.T) {
+	t.Parallel()
+	a, cfg := newTaskModelPoolTestRuntime(t)
+	sub := addTaskModelPoolTestSub(t, a, cfg, "task-a", "worker-a", "base", "")
+	before, _ := sub.llmSnapshot()
+	root := errors.New(modelPoolRootCause)
+	a.modelSwitchFactory = func(string, []string, string) (*llm.Client, string, int, error) {
+		return nil, "", 0, root
+	}
+	if err := a.SetSubAgentTaskModelPool("task-a", "fast"); err != nil {
+		t.Fatalf("SetSubAgentTaskModelPool(task-a): %v", err)
+	}
+	client, _, err := sub.modelClientForRequest()
+	if client != nil {
+		t.Fatal("modelClientForRequest returned a client for an unusable pool")
+	}
+	requireModelPoolInitError(t, err, root, `cannot initialize model pool "fast" for agent "worker": create LLM client for "alpha/shared": `)
+	if current, _ := sub.llmSnapshot(); current != before {
+		t.Fatal("a failed pool switch replaced the task's current client")
+	}
 }
 
 func TestSubAgentRegistrationPreservesLatestTaskPoolSelection(t *testing.T) {
@@ -383,11 +409,11 @@ func TestSubAgentTasksCaptureNamedRoleDefaultAtCreation(t *testing.T) {
 	}
 	a.modelPoolPolicy = NewRuntimeModelPoolPolicy()
 	a.modelPoolPolicy.SetAgentOverride("worker", "fast")
-	a.llmFactory = func(_ string, refs []string, variant string) *llm.Client {
+	a.llmFactory = func(_ string, refs []string, variant string) (*llm.Client, error) {
 		if len(refs) == 0 {
-			return nil
+			return nil, errors.New("no model refs")
 		}
-		return newRolePoolTestClient(t, refs[0], refs, variant)
+		return newRolePoolTestClient(t, refs[0], refs, variant), nil
 	}
 
 	first, err := a.CreateSubAgent(context.Background(), tools.SubAgentRequest{

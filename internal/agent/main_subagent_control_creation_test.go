@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -183,9 +184,9 @@ func TestCreateSubAgentRejectsBeforeLLMFactoryWhenChildLimitReached(t *testing.T
 		t.Fatalf("CreateSubAgent(first) = (%#v, %v), want started", first, err)
 	}
 	var factoryCalls atomic.Int32
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		factoryCalls.Add(1)
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 
 	second, err := a.CreateSubAgent(ctx, tools.SubAgentRequest{Description: "child two", AgentType: "worker"})
@@ -208,11 +209,11 @@ func TestConcurrentDuplicateCreateSharesAdmissionResult(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var factoryCalls atomic.Int32
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		factoryCalls.Add(1)
 		entered <- struct{}{}
 		<-release
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 
 	results := make(chan tools.TaskHandle, 2)
@@ -370,10 +371,10 @@ func TestCreateSubAgentInitializesConcurrentlyBeforeAdmission(t *testing.T) {
 	configureNestedDelegationTestRuntime(a, 2)
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		entered <- struct{}{}
 		<-release
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 
 	results := make(chan tools.TaskHandle, 2)
@@ -460,10 +461,10 @@ func TestCreateSubAgentRejectsRegistrationAfterSessionSwitch(t *testing.T) {
 	t.Cleanup(func() { tools.ResumeJobSession(a.SessionDir()) })
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		close(entered)
 		<-release
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 
 	result := make(chan error, 1)
@@ -516,10 +517,10 @@ func TestCreateSubAgentRejectsRegistrationAfterOwnerCompletes(t *testing.T) {
 	parent.delegation = config.DelegationConfig{MaxChildren: 2, MaxDepth: 2}
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		close(entered)
 		<-release
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 
 	ctx := tools.WithTaskID(tools.WithAgentID(context.Background(), parent.instanceID), parent.taskID)
@@ -665,16 +666,37 @@ func TestCreateSubAgentMCPServerFailureReleasesAdmissionSlot(t *testing.T) {
 	}
 }
 
+// modelPoolRootCause is the shape of a pool validation failure: the delegate
+// result must carry it, not only the generic "cannot initialize" wrapper.
+const modelPoolRootCause = `model ref "sample/missing": model "missing" not found in provider "sample"`
+
+func requireModelPoolInitError(t *testing.T, err error, root error, wantPrefix string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("error = nil, want the model pool initialization failure")
+	}
+	if !errors.Is(err, root) {
+		t.Fatalf("error = %v, want it to wrap the factory error", err)
+	}
+	for _, want := range []string{wantPrefix, modelPoolRootCause, modelPoolConfigErrorHint} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
 func TestCreateSubAgentRejectsUnusableModelPoolAndReleasesAdmission(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	configureNestedDelegationTestRuntime(a, 1)
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return nil })
+	root := errors.New(modelPoolRootCause)
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return nil, root })
 	_, err := a.CreateSubAgent(context.Background(), tools.SubAgentRequest{Description: "sample task", AgentType: "worker"})
-	if err == nil || !strings.Contains(err.Error(), "model pool") {
-		t.Fatalf("error = %v", err)
-	}
+	requireModelPoolInitError(t, err, root, `cannot initialize model pool "default" for agent "worker": `)
 	if got := len(a.sem); got != 0 {
 		t.Fatalf("semaphore slots = %d, want 0", got)
+	}
+	if got := len(a.subs.admissions); got != 0 {
+		t.Fatalf("pending admissions = %d, want 0 after a model pool failure", got)
 	}
 }

@@ -56,7 +56,7 @@ func newBlockedMailboxTaskAgent(t *testing.T) (*MainAgent, *DurableTaskRecord) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	record := &DurableTaskRecord{
 		TaskID:           "blocked-parked-task",
 		AgentDefName:     "restorer",
@@ -369,7 +369,7 @@ func TestAgentRequestResponseAckOpenFailureParksRehydratedTaskAndRetries(t *test
 		streamedCh: make(chan struct{}),
 		calls:      []scriptedStreamCall{{resp: &message.Response{}, holdAfterStreams: true}},
 	}
-	a.llmFactory = func(string, []string, string) *llm.Client { return testLLMClientWithProvider(provider) }
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) { return testLLMClientWithProvider(provider), nil }
 	handle, err := a.NotifySubAgentMessage(context.Background(), response)
 	if err != nil {
 		t.Fatalf("retry notify: %v", err)

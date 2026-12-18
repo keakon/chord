@@ -127,7 +127,7 @@ func TestCompletionRepairBudgetRehydratesAndResetsOnNewAttempt(t *testing.T) {
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"sample/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
 
 		restored, _, err := a.rehydrateTask(record)
@@ -153,7 +153,7 @@ func TestCompletionRepairBudgetRehydratesAndResetsOnNewAttempt(t *testing.T) {
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"sample/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
 
 		restored, _, err := a.rehydrateTask(record)
@@ -1977,7 +1977,7 @@ func newTerminalPendingRejectionAgent(t *testing.T, callID string) (*MainAgent, 
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"sample/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
 	return a, record
 }

@@ -262,8 +262,8 @@ func TestRestoreLoadedSubAgentsPreservesCompletedTaskState(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if a.recoveryManager() == nil {
 		t.Fatal("expected recovery manager")
@@ -308,14 +308,14 @@ func TestRestoredCancelledSubAgentContinueReactivatesWithoutAppendingMessage(t *
 		release: make(chan struct{}),
 	}
 	t.Cleanup(func() { close(provider.release) })
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
 		providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
 			Type: config.ProviderTypeMessages,
 			Models: map[string]config.ModelConfig{
 				"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
 			},
 		}, []string{"test-key"})
-		return llm.NewClient(providerCfg, provider, "test-model", 1024, systemPrompt)
+		return llm.NewClient(providerCfg, provider, "test-model", 1024, systemPrompt), nil
 	})
 
 	count := a.restoreLoadedSubAgents([]loadedSubAgentState{{
@@ -395,8 +395,8 @@ func TestRestoreLoadedSubAgentsRestoresOwnerDepthAndPendingComplete(t *testing.T
 			Delegation: config.DelegationConfig{MaxChildren: 2, MaxDepth: 2},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 
 	count := a.restoreLoadedSubAgents([]loadedSubAgentState{{
@@ -448,8 +448,8 @@ func TestRestoreLoadedSubAgentsKeepsOwnedMailboxQueuedUntilManualContinue(t *tes
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 
 	msg := SubAgentMailboxMessage{
@@ -587,8 +587,8 @@ func TestRestoreSessionAtStartupUsesSnapshotSubAgentState(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if _, err := a.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
@@ -740,7 +740,7 @@ func TestRestoreSessionDurableSettledRecordSurvivesStaleRunningSnapshot(t *testi
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	if _, err := a.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
 	}
@@ -781,7 +781,7 @@ func TestRestoreSessionSettlementRepairSurvivesStaleRunningSnapshotRestore(t *te
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	if _, err := a.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
 	}
@@ -819,7 +819,7 @@ func TestRestoreSessionRebuildsTaskIdentityFromSnapshot(t *testing.T) {
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	if _, err := a.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
 	}
@@ -875,8 +875,8 @@ func TestCancelledSubAgentSnapshotRestoresParkedCancelledTask(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	restored.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	restored.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if _, err := restored.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState(): %v", err)
@@ -920,8 +920,8 @@ func TestRestoreSessionAtStartupDoesNotReviveClosedWorkerFromTranscriptOnly(t *t
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if _, err := a.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
@@ -983,8 +983,8 @@ func TestMailboxReplyChainPersistsAcrossResume(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a2.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a2.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if _, err := a2.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
@@ -1064,8 +1064,8 @@ func TestRestoreSessionCompletedTaskCanRehydrateFollowUp(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if err := a.recoveryManager().PersistMessage("main", message.Message{Role: "user", Content: "resume this session"}); err != nil {
 		t.Fatalf("PersistMessage(main): %v", err)
@@ -1102,8 +1102,8 @@ func TestRestoreSessionCompletedTaskCanRehydrateFollowUp(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a2.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a2.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if _, err := a2.restoreSessionState(sessionDir); err != nil {
 		t.Fatalf("restoreSessionState: %v", err)
@@ -1328,7 +1328,7 @@ func TestRestoreSessionSynthesizesCompletionForSettledTaskWithLostMailbox(t *tes
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		if _, err := a.restoreSessionState(sessionDir); err != nil {
 			t.Fatalf("restoreSessionState: %v", err)
 		}
@@ -1471,7 +1471,7 @@ func TestRestoreSessionSynthesizesRiskAlertForFailedTaskWithLostMailbox(t *testi
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		if _, err := a.restoreSessionState(sessionDir); err != nil {
 			t.Fatalf("restoreSessionState: %v", err)
 		}
@@ -1594,7 +1594,7 @@ func TestRestoreSessionSynthesizesExpiryRiskAlertButNotForUserStop(t *testing.T)
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		if _, err := a.restoreSessionState(sessionDir); err != nil {
 			t.Fatalf("restoreSessionState: %v", err)
 		}
@@ -1725,7 +1725,7 @@ func TestRestoreSessionSynthesisSurvivesStaleLastMailboxIDFromEarlierAttempt(t *
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		if _, err := a.restoreSessionState(sessionDir); err != nil {
 			t.Fatalf("restoreSessionState: %v", err)
 		}

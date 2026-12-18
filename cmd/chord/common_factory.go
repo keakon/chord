@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/keakon/golog/log"
-
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/llm"
 )
@@ -113,8 +111,8 @@ func buildSubAgentLLMFactory(
 	modelCfg config.ModelConfig,
 	cfg *config.Config,
 	auth config.AuthConfig,
-) func(string, []string, string) *llm.Client {
-	return func(systemPrompt string, agentModels []string, variant string) *llm.Client {
+) func(string, []string, string) (*llm.Client, error) {
+	return func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
 		if len(agentModels) == 0 {
 			c := llm.NewClient(
 				providerCfg,
@@ -126,7 +124,7 @@ func buildSubAgentLLMFactory(
 			c.SetOutputTokenMax(cfg.MaxOutputTokens)
 			c.SetStreamRetryRounds(cfg.StreamRetryRounds)
 			c.SetVariant(variant)
-			return c
+			return c, nil
 		}
 
 		parentCtx := ac.Ctx
@@ -137,8 +135,7 @@ func buildSubAgentLLMFactory(
 		pool, _, err := buildModelPool(parentCtx, agentModels, variant, agentModels[0], cfg.Providers,
 			auth, ac.CredDecls, cfg.Proxy, cfg.MaxOutputTokens, ac.GetOrCreateProvider, ac.GetOrCreateProviderImpl, "sub-agent")
 		if err != nil {
-			log.Warnf("cannot create agent model pool: %v", err)
-			return nil
+			return nil, err
 		}
 		first := pool[0]
 		client := llm.NewClient(first.ProviderConfig, first.ProviderImpl, first.ModelID, first.MaxTokens, systemPrompt)
@@ -147,7 +144,7 @@ func buildSubAgentLLMFactory(
 		client.SetVariant(first.Variant)
 		client.SetModelPool(pool, 0)
 
-		return client
+		return client, nil
 	}
 }
 

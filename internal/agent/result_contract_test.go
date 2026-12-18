@@ -519,7 +519,7 @@ func TestResultContractRehydratesAndRendersPrompt(t *testing.T) {
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"sample/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 
 	_, canonical, err := tools.CompileResultSchema(json.RawMessage(testResultContractSchema))
 	if err != nil {
@@ -584,7 +584,7 @@ func TestRehydrateDropsUnreadableResultContract(t *testing.T) {
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"sample/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 
 	record := &DurableTaskRecord{
 		TaskID:           "adhoc-contract-unreadable",

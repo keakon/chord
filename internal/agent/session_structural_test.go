@@ -121,10 +121,10 @@ func TestAdmittedChildCreationFinishesDurableRegistrationAcrossFreeze(t *testing
 	configureNestedDelegationTestRuntime(a, 3)
 	factoryEntered := make(chan struct{})
 	finishFactory := make(chan struct{})
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		close(factoryEntered)
 		<-finishFactory
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 	result := make(chan error, 1)
 	var handle tools.TaskHandle

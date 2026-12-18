@@ -199,7 +199,7 @@ func TestRehydrateSameAttemptDoesNotFireTaskStartHook(t *testing.T) {
 			Models: map[string][]string{"default": {"sample/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	record := &DurableTaskRecord{
 		TaskID:           "adhoc-rehydrate-same-attempt",
 		AgentDefName:     "restorer",
@@ -232,7 +232,7 @@ func TestRehydrateNewAttemptFiresTaskStartHook(t *testing.T) {
 			Models: map[string][]string{"default": {"sample/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	record := &DurableTaskRecord{
 		TaskID:           "adhoc-rehydrate-new-attempt",
 		AgentDefName:     "restorer",

@@ -496,7 +496,7 @@ func TestCompactionAckedTerminalMailboxIsNeitherReplayedNorSynthesized(t *testin
 		a.SetAgentConfigs(map[string]*config.AgentConfig{
 			"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 		})
-		a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+		a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 		if _, err := a.restoreSessionState(sessionDir); err != nil {
 			t.Fatalf("restoreSessionState: %v", err)
 		}

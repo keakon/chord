@@ -15,7 +15,7 @@ import (
 func TestParkedSkillStatePreservesDiscoveryAcrossRestore(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
-	a.llmFactory = func(string, []string, string) *llm.Client { return newTestLLMClient() }
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil }
 	a.SetAgentConfigs(map[string]*config.AgentConfig{"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Permission: parsePermissionNode(t, "skill:\n  '*': allow\n")}})
 	a.SetSkills([]*skill.Meta{{Name: "sample", Description: "Sample workflow", Location: filepath.Join(a.ContentRoot(), "skills/sample/SKILL.md"), Paths: []string{"**/*.go"}}})
 	sub := newControllableTestSubAgent(t, a, "task-sample")

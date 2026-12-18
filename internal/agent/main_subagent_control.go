@@ -826,9 +826,9 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	if err != nil {
 		return nil, "", false, err
 	}
-	subLLMClient := a.llmFactory("", models, agentDef.Variant)
-	if subLLMClient == nil {
-		return nil, "", false, fmt.Errorf("cannot initialize model pool for agent %q; check chord doctor config", agentDef.Name)
+	subLLMClient, err := a.llmFactory("", models, agentDef.Variant)
+	if err != nil {
+		return nil, "", false, modelPoolInitError(agentDef.Name, clientModelPool, err)
 	}
 	clientCommitted := false
 	defer func() {

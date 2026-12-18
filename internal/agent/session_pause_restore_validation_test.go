@@ -235,7 +235,7 @@ func TestPausedTaskReactivationRechecksSavedWorkingDirectory(t *testing.T) {
 	t.Parallel()
 	a := newReadyTestMainAgent(t)
 	a.SetAgentConfigs(map[string]*config.AgentConfig{"worker-sample": {Name: "worker-sample", Mode: config.AgentModeSubAgent}})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	record := &DurableTaskRecord{TaskID: "task-1", AgentDefName: "worker-sample", State: string(SubAgentStateIdle), LatestInstanceID: "worker-sample-1", InstanceHistory: []string{"worker-sample-1"}}
 	dir := filepath.Join(a.ContentRoot(), "sample-checkout")
 	if err := os.Mkdir(dir, 0700); err != nil {

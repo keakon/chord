@@ -838,8 +838,9 @@ type MainAgent struct {
 	// an error. The agentModels parameter is the ordered list of model
 	// references from AgentConfig.Models (e.g. "provider/model" or
 	// "provider/model@variant"). If agentModels is empty, the factory uses the
-	// global default model.
-	llmFactory func(systemPrompt string, agentModels []string, variant string) *llm.Client
+	// global default model. It returns a client or the error that prevented
+	// building the pool, never a nil client without an error.
+	llmFactory func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error)
 
 	// modelSwitchFactory creates a new LLM client for a selected model
 	// reference string ("provider/model" or "provider/model@variant"). Callers

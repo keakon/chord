@@ -76,7 +76,7 @@ func TestRestoreSessionPreservesResumedTaskAttempt(t *testing.T) {
 				a.SetAgentConfigs(map[string]*config.AgentConfig{
 					"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"sample/test-model"}}},
 				})
-				a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+				a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 				if _, err := a.restoreSessionState(sessionDir); err != nil {
 					t.Fatal(err)
 				}

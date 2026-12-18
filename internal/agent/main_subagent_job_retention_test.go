@@ -488,8 +488,8 @@ func TestRetainedJobResultInjectedBeforeTargetedNotifyAttempt(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	sub := newControllableTestSubAgent(t, a, "task-retained-resume")
 	sub.agentDefName = "fixer"

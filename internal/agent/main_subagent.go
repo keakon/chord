@@ -1245,10 +1245,10 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 		}
 		rt = worker
 	} else {
-		subLLMClient = a.llmFactory("", models, agentDef.Variant)
-		if subLLMClient == nil {
+		subLLMClient, err = a.llmFactory("", models, agentDef.Variant)
+		if err != nil {
 			cancel()
-			return tools.TaskHandle{}, fmt.Errorf("cannot initialize model pool for agent %q; check chord doctor config", agentDef.Name)
+			return tools.TaskHandle{}, modelPoolInitError(agentDef.Name, selectedModelPool, err)
 		}
 		a.applyServiceTierToClient(subLLMClient)
 		if len(agentDef.MCP) > 0 {
@@ -1472,7 +1472,7 @@ func (a *MainAgent) resolveAgentDef(agentType string) (*config.AgentConfig, erro
 	return cfg, nil
 }
 
-func (a *MainAgent) SetLLMFactory(fn func(systemPrompt string, agentModels []string, variant string) *llm.Client) {
+func (a *MainAgent) SetLLMFactory(fn func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error)) {
 	a.llmFactory = fn
 }
 

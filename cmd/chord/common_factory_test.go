@@ -936,7 +936,13 @@ func TestSubAgentFactoryRejectsBrokenPool(t *testing.T) {
 	cfg := &config.Config{Providers: map[string]config.ProviderConfig{"sample": {Type: config.ProviderTypeResponses, Models: map[string]config.ModelConfig{"model-1": {}}}}}
 	ac := &AppContext{Ctx: context.Background()}
 	factory := buildSubAgentLLMFactory(ac, nil, nil, "model-1", config.ModelConfig{}, cfg, nil)
-	if client := factory("", []string{"sample/model-1", "sample/missing"}, ""); client != nil {
+	client, err := factory("", []string{"sample/model-1", "sample/missing"}, "")
+	if client != nil {
 		t.Fatal("invalid pool silently used a partial/default client")
+	}
+	// The root cause must reach the caller: the model ref and the provider
+	// that lacks it, not only a log line.
+	if err == nil || !strings.Contains(err.Error(), `model ref "sample/missing"`) || !strings.Contains(err.Error(), `provider "sample"`) {
+		t.Fatalf("factory error = %v, want the missing model ref and its provider", err)
 	}
 }

@@ -229,6 +229,23 @@ func (a *MainAgent) effectiveSubAgentPool(agentDef *config.AgentConfig) string {
 	return firstPoolName(agentDef)
 }
 
+// modelPoolConfigErrorHint closes every model pool initialization error. The
+// factories fail only on configuration they resolve locally (an unknown
+// provider, model or variant, an invalid preset, credentials, provider setup),
+// so the model is told that retrying before the configuration changes repeats
+// the same failure instead of spending more delegations on it.
+const modelPoolConfigErrorHint = "This is a configuration error: retrying fails the same way until the configuration is fixed (check it with chord doctor)."
+
+// modelPoolInitError reports why an agent's model pool could not be built,
+// keeping the factory's root cause (which model ref, which provider) visible
+// to the model and the user instead of only in the log.
+func modelPoolInitError(agentName, pool string, err error) error {
+	if pool = strings.TrimSpace(pool); pool != "" {
+		return fmt.Errorf("cannot initialize model pool %q for agent %q: %w. %s", pool, agentName, err, modelPoolConfigErrorHint)
+	}
+	return fmt.Errorf("cannot initialize model pool for agent %q: %w. %s", agentName, err, modelPoolConfigErrorHint)
+}
+
 func workflowPoolModels(cfg *config.AgentConfig, pool string) ([]string, error) {
 	if cfg.IsExternalBackend() {
 		return nil, fmt.Errorf("external agent %q cannot select a workflow model_pool", cfg.Name)

@@ -90,7 +90,7 @@ func TestRestoreTerminalNotificationAfterMailboxCompaction(t *testing.T) {
 			a.SetAgentConfigs(map[string]*config.AgentConfig{
 				"restorer": {Name: "restorer", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"sample/test-model"}}},
 			})
-			a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+			a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 			for range 2 {
 				if _, err := a.restoreSessionState(sessionDir); err != nil {
 					t.Fatal(err)

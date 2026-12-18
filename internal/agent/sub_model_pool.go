@@ -153,7 +153,7 @@ func (a *MainAgent) applySelectedSubAgentModelPool(sub *SubAgent, selectedPool s
 	}
 	client, modelName, contextLimit, err := a.modelSwitchFactory(ref, refs, strings.TrimSpace(cfg.Variant))
 	if err != nil {
-		return fmt.Errorf("create LLM client for %q: %w", ref, err)
+		return modelPoolInitError(cfg.Name, pool, fmt.Errorf("create LLM client for %q: %w", ref, err))
 	}
 	if client == nil {
 		return fmt.Errorf("cannot initialize model pool for agent %q", cfg.Name)

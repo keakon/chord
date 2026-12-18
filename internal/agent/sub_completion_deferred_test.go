@@ -51,8 +51,8 @@ func TestCompletionRevalidatesAfterChildReactivation(t *testing.T) {
 					"summary": "Inspection complete.",
 				}),
 			})}}}}
-			parent.llmFactory = func(string, []string, string) *llm.Client {
-				return testLLMClientWithProvider(provider)
+			parent.llmFactory = func(string, []string, string) (*llm.Client, error) {
+				return testLLMClientWithProvider(provider), nil
 			}
 			if tc.observedWrite {
 				writeCall := mustJSONToolCall(t, "write-1", tools.NameWrite, map[string]any{"path": "sample.go", "content": "package sample"})

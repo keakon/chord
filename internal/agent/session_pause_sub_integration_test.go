@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -255,14 +256,14 @@ func TestSessionTakeoverResumesSubTasksUnderCapacityLimit(t *testing.T) {
 			first := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: response, holdAfterStreams: true}}, streamedCh: make(chan struct{}), releaseCh: make(chan struct{})}
 			second := &blockingStreamProvider{calls: []scriptedStreamCall{{resp: response}}}
 			providers := []llm.Provider{first, second}
-			a.SetLLMFactory(func(string, []string, string) *llm.Client {
+			a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) {
 				if len(providers) == 0 {
 					t.Error("takeover launched an unexpected worker")
-					return nil
+					return nil, errors.New("unexpected worker")
 				}
 				p := providers[0]
 				providers = providers[1:]
-				return testLLMClientWithProvider(p)
+				return testLLMClientWithProvider(p), nil
 			})
 
 			states := map[string]SubAgentState{"task-a": SubAgentStateRunning, "task-b": SubAgentStateRunning, "waiting": SubAgentStateWaitingOwner, "stopped": SubAgentStateCancelled}

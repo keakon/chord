@@ -24,10 +24,10 @@ func TestParkedOwnerWakeUnderCapacityPressure(t *testing.T) {
 	child := &DurableTaskRecord{TaskID: "child", OwnerTaskID: owner.TaskID, OwnerAgentID: owner.LatestInstanceID, State: string(SubAgentStateCompleted)}
 	a.setTaskRecords(map[string]*DurableTaskRecord{owner.TaskID: owner, child.TaskID: child})
 	var clients []*llm.Client
-	a.llmFactory = func(string, []string, string) *llm.Client {
+	a.llmFactory = func(string, []string, string) (*llm.Client, error) {
 		c := newTestLLMClient()
 		clients = append(clients, c)
-		return c
+		return c, nil
 	}
 	msg := lateChildCompletion(owner.LatestInstanceID, owner.TaskID, "child-1", child.TaskID, "child-result")
 	a.enqueueSubAgentMailbox(msg)

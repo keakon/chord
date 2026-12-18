@@ -48,8 +48,8 @@ func newControllableTestSubAgentWithWorkDir(t *testing.T, parent *MainAgent, tas
 }
 
 func configureNestedDelegationTestRuntime(a *MainAgent, maxDepth int) {
-	a.llmFactory = func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.llmFactory = func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	}
 	a.agentConfigs = map[string]*config.AgentConfig{
 		"worker": {
@@ -112,7 +112,7 @@ func newRevivalRaceTestMainAgent(t *testing.T) (*MainAgent, *DurableTaskRecord) 
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	record := &DurableTaskRecord{
 		TaskID:           "revival-race",
 		AgentDefName:     "restorer",

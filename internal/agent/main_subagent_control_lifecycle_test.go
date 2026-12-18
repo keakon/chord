@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -329,8 +330,8 @@ func TestSendMessageToCompletedTaskRehydratesParkedWorker(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	sub := newControllableTestSubAgent(t, a, "adhoc-13")
 	sub.agentDefName = "restorer"
@@ -409,7 +410,7 @@ func TestRehydratePreservesConfiguredOrchestrationAndWorkDir(t *testing.T) {
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	record := &DurableTaskRecord{
 		TaskID:           "adhoc-rehydrate-config",
 		AgentDefName:     "restorer",
@@ -437,6 +438,39 @@ func TestRehydratePreservesConfiguredOrchestrationAndWorkDir(t *testing.T) {
 	}
 }
 
+// Reviving a parked task builds a fresh model pool; a pool that cannot be built
+// must surface the factory's root cause to the caller.
+func TestRehydrateReportsModelPoolRootCause(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.SetAgentConfigs(map[string]*config.AgentConfig{
+		"restorer": {
+			Name:   "restorer",
+			Mode:   config.AgentModeSubAgent,
+			Models: map[string][]string{"default": {"sample/missing"}},
+		},
+	})
+	root := errors.New(modelPoolRootCause)
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return nil, root })
+	record := &DurableTaskRecord{
+		TaskID:           "adhoc-rehydrate-pool-error",
+		AgentDefName:     "restorer",
+		TaskDesc:         "resume with a broken pool",
+		State:            string(SubAgentStateCompleted),
+		ResumePolicy:     taskResumePolicyNotify,
+		ModelPool:        "default",
+		LatestInstanceID: "restorer-old",
+		InstanceHistory:  []string{"restorer-old"},
+		RuntimeParked:    true,
+	}
+	a.setTaskRecords(map[string]*DurableTaskRecord{record.TaskID: record})
+
+	sub, _, err := a.rehydrateTask(record)
+	if sub != nil {
+		t.Fatal("rehydrateTask returned a runtime for an unusable model pool")
+	}
+	requireModelPoolInitError(t, err, root, `cannot initialize model pool "default" for agent "restorer": `)
+}
+
 // A task admitted under a role that registers no file-modifying tools must
 // still revive: the role's tool surface is the boundary, not a declared path
 // list.
@@ -452,7 +486,7 @@ func TestRehydrateNoFileWriteToolRoleKeepsToolSurface(t *testing.T) {
 				"write: deny\nedit: deny\ndelete: deny\napply_patch: deny\nread: allow\nshell: deny\n"),
 		},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	a.tools.Register(tools.ReadTool{})
 	a.tools.Register(tools.WriteTool{})
 	a.tools.Register(tools.NewShellTool("bash"))
@@ -494,12 +528,12 @@ func TestConcurrentTaskRehydratePublishesOneRuntime(t *testing.T) {
 	var factoryCalls atomic.Int32
 	factoryStarted := make(chan struct{})
 	releaseFactory := make(chan struct{})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client {
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) {
 		if factoryCalls.Add(1) == 1 {
 			close(factoryStarted)
 		}
 		<-releaseFactory
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	})
 	record := &DurableTaskRecord{
 		TaskID:           "adhoc-concurrent-rehydrate",
@@ -820,7 +854,7 @@ func TestParkedCancelledTaskAllowsExplicitUserResume(t *testing.T) {
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	sub := newControllableTestSubAgent(t, a, "adhoc-cancelled-user")
 	sub.agentDefName = "restorer"
 	sub.setState(SubAgentStateCancelled, "stopped by user")
@@ -842,7 +876,7 @@ func TestDescendantMailboxRoutesThroughRehydratedOwnerAlias(t *testing.T) {
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"worker": {Name: "worker", Mode: "subagent", Models: map[string][]string{"default": {"test/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	owner := newControllableTestSubAgent(t, a, "adhoc-owner-alias")
 	owner.setState(SubAgentStateWaitingDescendant, "waiting")
 	a.syncTaskRecordFromSub(owner, "")
@@ -962,7 +996,7 @@ func TestParkBarrierConcurrentFocusedInputPreventsParkingAndPreservesMessage(t *
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
 		"worker": {Name: "worker", Mode: config.AgentModeSubAgent, Models: map[string][]string{"default": {"test/test-model"}}},
 	})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client { return newTestLLMClient() })
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) { return newTestLLMClient(), nil })
 	sub := newControllableTestSubAgent(t, a, "adhoc-park-input-race")
 	sub.setState(SubAgentStateIdle, "idle")
 	a.syncTaskRecordFromSub(sub, "")
@@ -1278,8 +1312,8 @@ func TestSendMessageToFailedTaskRehydratesWorkerForAnotherAttempt(t *testing.T) 
 			Models: map[string][]string{"default": {"test/test-model"}},
 		},
 	})
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	sub := newControllableTestSubAgent(t, a, "adhoc-failed-resume")
 	sub.agentDefName = "fixer"

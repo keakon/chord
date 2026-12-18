@@ -94,11 +94,11 @@ func TestStartSavedWorkflowAfterRestoreWakesParentOnChildResult(t *testing.T) {
 			}},
 		}}},
 	}
-	a.SetLLMFactory(func(_ string, refs []string, _ string) *llm.Client {
+	a.SetLLMFactory(func(_ string, refs []string, _ string) (*llm.Client, error) {
 		if slices.Contains(refs, "sample/leaf-model") {
-			return testLLMClientWithProvider(leaf)
+			return testLLMClientWithProvider(leaf), nil
 		}
-		return testLLMClientWithProvider(parent)
+		return testLLMClientWithProvider(parent), nil
 	})
 	persistRestorableSession(t, a.SessionDir())
 	if err := a.RestoreSessionAtStartup(); err != nil {
@@ -227,9 +227,9 @@ func TestWorkflowNodePoolAdmission(t *testing.T) {
 	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
 	before := a.effectiveSubAgentModels(cfg)
 	var refs []string
-	a.llmFactory = func(_ string, models []string, _ string) *llm.Client {
+	a.llmFactory = func(_ string, models []string, _ string) (*llm.Client, error) {
 		refs = slices.Clone(models)
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	}
 	plan := &workflow.Definition{Name: "review", Nodes: []workflow.Node{
 		{ID: "quick", Agent: "worker", Prompt: "read"},
@@ -902,10 +902,10 @@ func TestWorkflowCancelStopsTargetedNotifyRehydrateFromStaleEligibility(t *testi
 	releaseFactoryCh := make(chan struct{})
 	var releaseFactoryOnce sync.Once
 	releaseFactory := func() { releaseFactoryOnce.Do(func() { close(releaseFactoryCh) }) }
-	a.SetLLMFactory(func(string, []string, string) *llm.Client {
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) {
 		close(factoryStarted)
 		<-releaseFactoryCh
-		return newTestLLMClient()
+		return newTestLLMClient(), nil
 	})
 
 	notificationResult := make(chan error, 1)
@@ -1062,14 +1062,14 @@ func TestWorkflowCancelStopsCurrentAttemptAfterRehydrate(t *testing.T) {
 		<-releaseCancel
 	}
 	providerStarted := make(chan struct{})
-	a.SetLLMFactory(func(string, []string, string) *llm.Client {
+	a.SetLLMFactory(func(string, []string, string) (*llm.Client, error) {
 		providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
 			Type: config.ProviderTypeMessages,
 			Models: map[string]config.ModelConfig{
 				"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
 			},
 		}, []string{"test-key"})
-		return llm.NewClient(providerCfg, &workflowCancelBlockingProvider{started: providerStarted}, "test-model", 1024, "")
+		return llm.NewClient(providerCfg, &workflowCancelBlockingProvider{started: providerStarted}, "test-model", 1024, ""), nil
 	})
 	cancelResult := make(chan error, 1)
 	cancelDone := make(chan struct{})

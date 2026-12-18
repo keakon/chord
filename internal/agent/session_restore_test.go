@@ -509,8 +509,8 @@ func TestRestoreSessionAtStartupRestoresSubAgentInterruptedToolResults(t *testin
 	a.agentConfigs = map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Mode: "subagent"},
 	}
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
-		return newTestLLMClient()
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
+		return newTestLLMClient(), nil
 	})
 	if err := a.RestoreSessionAtStartup(); err != nil {
 		t.Fatalf("RestoreSessionAtStartup: %v", err)
@@ -1009,7 +1009,7 @@ func TestRestoreSessionAtStartupRestoresSubAgentMailboxState(t *testing.T) {
 	a.agentConfigs = map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Description: "restore helper", Mode: "subagent"},
 	}
-	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
+	a.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
 		client := llm.NewClient(llm.NewProviderConfig("test", config.ProviderConfig{
 			Type: config.ProviderTypeMessages,
 			Models: map[string]config.ModelConfig{
@@ -1019,7 +1019,7 @@ func TestRestoreSessionAtStartupRestoresSubAgentMailboxState(t *testing.T) {
 			},
 		}, nil), nil, "test-model", 1024, "")
 		client.SetSystemPrompt(systemPrompt)
-		return client
+		return client, nil
 	})
 	if err := a.RestoreSessionAtStartup(); err != nil {
 		t.Fatalf("RestoreSessionAtStartup: %v", err)
@@ -1102,7 +1102,7 @@ func TestRestoreSessionAtStartupSkipsConsumedMailboxMessages(t *testing.T) {
 	a2.agentConfigs = map[string]*config.AgentConfig{
 		"restorer": {Name: "restorer", Description: "restore helper", Mode: "subagent"},
 	}
-	a2.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) *llm.Client {
+	a2.SetLLMFactory(func(systemPrompt string, agentModels []string, variant string) (*llm.Client, error) {
 		client := llm.NewClient(llm.NewProviderConfig("test", config.ProviderConfig{
 			Type: config.ProviderTypeMessages,
 			Models: map[string]config.ModelConfig{
@@ -1112,7 +1112,7 @@ func TestRestoreSessionAtStartupSkipsConsumedMailboxMessages(t *testing.T) {
 			},
 		}, nil), nil, "test-model", 1024, "")
 		client.SetSystemPrompt(systemPrompt)
-		return client
+		return client, nil
 	})
 	if err := a2.RestoreSessionAtStartup(); err != nil {
 		t.Fatalf("RestoreSessionAtStartup(second): %v", err)
