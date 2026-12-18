@@ -21,6 +21,14 @@ var jobOutputWaitMs = 30_000
 // description, derived from jobOutputWaitMs so the two cannot drift.
 func jobOutputWaitSeconds() int { return jobOutputWaitMs / 1000 }
 
+// jobOutputQuietWindow is how long wait:"output" keeps waiting after new output
+// arrives, for the job to stop writing. Returning on the first write made a job
+// that logs continuously answer every renewal within milliseconds, so the
+// blocking wait degraded into polling with one model round per line; waiting
+// for a pause returns one batch instead. Job exit, caller cancellation, and the
+// call's wait budget still end the wait at once.
+const jobOutputQuietWindow = 2 * time.Second
+
 // JobOutputTool reads output from a background job started by shell.
 type JobOutputTool struct{}
 
@@ -61,7 +69,7 @@ func (JobOutputTool) ConcurrencyPolicy(args json.RawMessage) ConcurrencyPolicy {
 func (JobOutputTool) Description() string {
 	return "Read a background shell job's output since your last read, followed by `[status: ...]`.\n" +
 		"`wait` defaults to `none` (snapshot). Do not poll. Repeated empty non-blocking reads trigger a warning, then rejection.\n" +
-		fmt.Sprintf("Wait up to %ds for new output (`output`) or completion (`exit`) only if the next step needs it within that time. A timeout leaves the job running. Renew `output` only if each chunk advances the next step.\n", jobOutputWaitSeconds()) +
+		fmt.Sprintf("Wait up to %ds for new output (`output`) or completion (`exit`) only if the next step needs it within that time. `output` returns once new output pauses for %ds, or when the job exits. A timeout leaves the job running. Renew `output` only if each chunk advances the next step.\n", jobOutputWaitSeconds(), int(jobOutputQuietWindow/time.Second)) +
 		"Completion notifications wake the idle owner and deliver the result on its next request. A session switch or agent stop can suppress them."
 }
 
@@ -221,48 +229,81 @@ func waitForJob(ctx context.Context, j *job) jobWaitOutcome {
 	}
 }
 
-// waitForOutput retains the existing output-wake semantics. A write is not a
-// terminal result, so it deliberately does not produce an exit wait outcome.
+// waitForOutput blocks until this reader's next output generation, then keeps
+// waiting until the output has been quiet for jobOutputQuietWindow. The wait
+// budget runs from the start of the wait, not from the first write; job exit,
+// caller cancellation, or the budget end the wait at once, quiet or not. A
+// write is not a terminal result, so it deliberately does not produce an exit
+// wait outcome. It reports whether the budget or a cancellation cut the wait
+// short while the job was still running.
 func waitForOutput(ctx context.Context, j *job, signal <-chan struct{}) bool {
-	timer := time.NewTimer(time.Duration(jobOutputWaitMs) * time.Millisecond)
-	defer timer.Stop()
+	budget := time.NewTimer(time.Duration(jobOutputWaitMs) * time.Millisecond)
+	defer budget.Stop()
 	select {
 	case <-j.done:
 		return false
-	case <-signal:
-		return false
-	case <-timer.C:
+	case <-budget.C:
 		return !j.isFinished()
 	case <-ctx.Done():
 		return !j.isFinished()
+	case <-signal:
+	}
+	// Re-arming from the last write time rather than waking on every write
+	// keeps a chatty job to one wakeup per window instead of one per write.
+	quiet := time.NewTimer(jobOutputQuietWindow)
+	defer quiet.Stop()
+	for {
+		select {
+		case <-j.done:
+			return false
+		case <-budget.C:
+			return !j.isFinished()
+		case <-ctx.Done():
+			return !j.isFinished()
+		case <-quiet.C:
+		}
+		remaining := jobOutputQuietWindow - time.Since(j.output.lastOutputTime())
+		if remaining <= 0 {
+			return false
+		}
+		quiet.Reset(remaining)
 	}
 }
 
-const jobOutputContinueAction = "Do other work or end the turn if none remains."
+const (
+	jobOutputContinueAction = "Do other work or end the turn if none remains."
+	// jobOutputAwaitNotification is the next action for the owner of a job
+	// whose completion is delivered: ending the turn idles the main agent until
+	// the result wakes it, and parks a SubAgent in waiting_job until then.
+	jobOutputAwaitNotification = "Completion notification enabled: if nothing else depends on it now, end the turn; the result will be delivered."
+)
 
+// jobOutputPendingNotice states the facts of a read that left the job active
+// and the next action. It never tells the caller to stop polling: a blocking
+// wait or a read that returned output is not polling, and the anti-polling
+// streak owns that warning.
 func jobOutputPendingNotice(state JobState, reader string, outcome jobWaitOutcome, exitTimeouts int, waited time.Duration) string {
-	lead := "Stop polling."
+	lead := fmt.Sprintf("Job still %s.", state.Status)
 	switch outcome {
 	case jobWaitTimeout:
 		lead = fmt.Sprintf("wait: exit timed out after %s (%s).", formatWaitDuration(waited), jobQuietPhrase(state, time.Now()))
 		if exitTimeouts >= 2 {
 			lead += fmt.Sprintf(" %d consecutive timeouts.", exitTimeouts)
 		}
-		lead += " Stop waiting."
 	case jobWaitCancelled:
 		lead = fmt.Sprintf("wait: exit was cancelled by the caller after %s (%s).", formatWaitDuration(waited), jobQuietPhrase(state, time.Now()))
 	}
 	owner := reader == strings.TrimSpace(state.AgentID)
-	notification := "No completion notification."
+	next := jobOutputContinueAction + " No completion notification."
 	switch {
 	case owner && state.NotifiesOnFinish:
-		notification = "Completion notification enabled."
+		next = jobOutputAwaitNotification
 	case state.NotifiesOnFinish:
-		notification = "Only the owner gets notified. Coordinate with them."
+		next = jobOutputContinueAction + " Only the owner gets notified. Coordinate with them."
 	case !owner:
-		notification += " Coordinate with the owner."
+		next += " Coordinate with the owner."
 	}
-	return "[notice] " + lead + " " + jobOutputContinueAction + " " + notification
+	return "[notice] " + lead + " " + next
 }
 
 func formatWaitDuration(d time.Duration) string {

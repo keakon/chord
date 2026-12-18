@@ -58,6 +58,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - The `AGENTS` sidebar now lists sibling tasks in the same status group from oldest to newest. `Shift+Tab` follows the same order.
 - Viewing a parked or completed SubAgent task no longer repeatedly reparses its transcript and the session's tool-activity log on every redraw, so long sessions stay responsive with lower CPU and disk read overhead.
 - `job_output` now shows shorter timeout and polling notices. You can see the job status and what to do next without scrolling through the wait options.
+- `job_output` with `wait: output` now returns once new output pauses for 2 seconds, or when the job exits or the wait cap is reached, instead of on the first write. A job that logs continuously comes back as one batch per call, so reading it takes fewer model requests.
 - Background job IDs now use digits only and continue across restarts. Pass the ID shown by `shell` or `job_list` as a string, such as `{"job_id":"35"}`.
 - Chord now retries unclassified provider errors and upstream stream failures with backoff by default. Tasks can resume after an outage without user intervention.
 - Model-pool retries now follow the configured pool order, skip targets that are cooling down, and do not retry a key that already failed in the same round.

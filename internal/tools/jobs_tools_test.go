@@ -33,12 +33,36 @@ func requireJobOutputStopPolling(t *testing.T, out string) {
 	}
 }
 
+// requireNoJobOutputStopPolling guards the reads that are not polling: a first
+// read, a read that returned output, and a blocking wait must state facts and
+// the next action instead of the anti-polling instruction.
+func requireNoJobOutputStopPolling(t *testing.T, out string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(out), "stop polling") || strings.Contains(strings.ToLower(out), "stop waiting") {
+		t.Fatalf("job_output = %q, want no stop-polling or stop-waiting instruction", out)
+	}
+}
+
+// registerFakeRunningJob registers a running job with no process behind it, so
+// a synctest bubble can drive its output and exit on the fake clock. Call it
+// inside the bubble: its channels must belong to the bubble for waits on them
+// to count as durably blocked.
+func registerFakeRunningJob(id string) *job {
+	j := &job{
+		ID: id, AgentID: jobTestOwner, status: jobStatusRunning,
+		output: newTailWriter(maxOutputBytes), done: make(chan struct{}), settled: make(chan struct{}),
+	}
+	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
+	return j
+}
+
 func TestJobOutputDescriptionOwnsWaitBehavior(t *testing.T) {
 	desc := (JobOutputTool{}).Description()
 	for _, want := range []string{
 		"`wait` defaults to `none` (snapshot)",
 		"Wait up to " + strconv.Itoa(jobOutputWaitSeconds()) + "s for new output (`output`) or completion (`exit`)",
 		"only if the next step needs it within that time",
+		"`output` returns once new output pauses for " + strconv.Itoa(int(jobOutputQuietWindow/time.Second)) + "s, or when the job exits",
 		"timeout leaves the job running",
 		"Renew `output` only if each chunk advances the next step",
 		"Do not poll.",
@@ -66,33 +90,30 @@ func TestJobOutputReadsIncrementallyAndWaitTimeoutKeepsJobRunning(t *testing.T) 
 	restoreWait := jobOutputWaitMs
 	t.Cleanup(func() { jobOutputWaitMs = restoreWait })
 
-	// wait:output blocks for the first chunk instead of busy-polling, and the
-	// runtime owns the budget, so the test shrinks it.
-	jobOutputWaitMs = 5000
-	out := runJobOutput(t, map[string]any{"job_id": id, "wait": "output"})
-	if !strings.Contains(out, "first") {
-		t.Fatalf("wait:output read = %q, want the early output", out)
-	}
-
 	// A wait shorter than the remaining work returns running instead of an
-	// error, and the job keeps its process.
+	// error, and the job keeps its process. The runtime owns the budget, so the
+	// test shrinks it.
 	jobOutputWaitMs = 50
-	out = runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
-	if !strings.Contains(out, "[status: running]") {
-		t.Fatalf("wait that expired = %q, want running status", out)
+	early := runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
+	if !strings.Contains(early, "[status: running]") {
+		t.Fatalf("wait that expired = %q, want running status", early)
 	}
 	if j, ok := globalJobRegistry.get("", id); !ok || j.isFinished() {
 		t.Fatalf("job %s must survive a wait timeout", id)
 	}
 
-	// The final wait collects the rest and reports the terminal status.
+	// The final wait collects the rest and reports the terminal status. The
+	// reads are incremental: output the early read returned is not replayed.
 	jobOutputWaitMs = 5000
-	out = runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
+	out := runJobOutput(t, map[string]any{"job_id": id, "wait": "exit"})
 	if !strings.Contains(out, "second") {
 		t.Fatalf("final read = %q, want remaining output", out)
 	}
 	if !strings.Contains(out, "[status: completed (exit code 0)]") {
 		t.Fatalf("final read = %q, want completed status", out)
+	}
+	if got := strings.Count(early+out, "first"); got != 1 {
+		t.Fatalf("early read %q and final read %q returned the first chunk %d times, want exactly once", early, out, got)
 	}
 }
 
@@ -214,6 +235,31 @@ func TestJobOutputTerminalOwnerReadEmitsReceiptOnce(t *testing.T) {
 	}
 }
 
+type jobOutputResult struct {
+	output string
+	err    error
+}
+
+// waitForJobResultLockRefs waits until n holders or waiters share key's
+// job-result lock.
+func waitForJobResultLockRefs(t *testing.T, key jobKey, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		globalJobRegistry.mu.RLock()
+		lock := globalJobRegistry.resultLocks[key]
+		joined := lock != nil && lock.refs >= n
+		globalJobRegistry.mu.RUnlock()
+		if joined {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job-result lock for %v did not reach %d refs", key, n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestJobOutputDoesNotClaimBeforeOutboxCommit(t *testing.T) {
 	run := func(t *testing.T, commit bool) {
 		t.Helper()
@@ -248,7 +294,6 @@ func TestJobOutputDoesNotClaimBeforeOutboxCommit(t *testing.T) {
 		globalJobRegistry.jobs[key] = j
 		globalJobRegistry.mu.Unlock()
 
-		unlockResult := globalJobRegistry.lockJobResult(key)
 		ownerCtx := WithTaskAttempt(
 			WithTaskID(
 				WithSessionDir(WithAgentID(context.Background(), jobTestOwner), sessionDir),
@@ -260,142 +305,80 @@ func TestJobOutputDoesNotClaimBeforeOutboxCommit(t *testing.T) {
 		readCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output-barrier"), func(receipt JobResultOutboxKey) {
 			receipts = append(receipts, receipt)
 		})
-		type result struct {
-			output string
-			err    error
+		if _, err := j.output.Write([]byte("completed output")); err != nil {
+			t.Fatalf("write job output: %v", err)
 		}
-		readDone := make(chan result, 1)
-		args := mustMarshal(t, map[string]any{"job_id": jobID, "wait": "output"})
+		// The owner read races the terminal transition. It blocks on the job's
+		// exit while finish waits behind the held job-result lock, and finish
+		// closes done only inside that lock, so the read can observe the job
+		// only after finish has settled the outbox commit.
+		unlockResult := sync.OnceFunc(globalJobRegistry.lockJobResult(key))
+		defer unlockResult()
+		args := mustMarshal(t, map[string]any{"job_id": jobID, "wait": "exit"})
+		readDone := make(chan jobOutputResult, 1)
+		go func() {
+			output, err := (JobOutputTool{}).Execute(readCtx, args)
+			readDone <- jobOutputResult{output: output, err: err}
+		}()
 		finishDone := make(chan struct{})
 		go func() {
 			globalJobRegistry.finish(j, jobStatusCompleted, "", nil)
 			close(finishDone)
 		}()
-
-		waiterDeadline := time.NewTimer(time.Second)
-		defer waiterDeadline.Stop()
-		waiterPoll := time.NewTicker(time.Millisecond)
-		defer waiterPoll.Stop()
-		for {
-			select {
-			case <-finishDone:
-				unlockResult()
-				t.Fatal("finish crossed the job-result barrier before it was released")
-			default:
-			}
-			globalJobRegistry.mu.RLock()
-			lock := globalJobRegistry.resultLocks[key]
-			finishWaiting := lock != nil && lock.refs >= 2
-			globalJobRegistry.mu.RUnlock()
-			if finishWaiting {
-				break
-			}
-			select {
-			case <-waiterPoll.C:
-			case <-waiterDeadline.C:
-				unlockResult()
-				t.Fatal("finish did not join the job-result critical section")
-			}
-		}
-
-		go func() {
-			output, err := (JobOutputTool{}).Execute(readCtx, args)
-			readDone <- result{output: output, err: err}
-		}()
-
-		for {
-			j.mu.Lock()
-			_, readerStarted := j.readers[jobTestOwner]
-			j.mu.Unlock()
-			if readerStarted {
-				break
-			}
-			select {
-			case <-waiterPoll.C:
-			case <-waiterDeadline.C:
-				unlockResult()
-				t.Fatal("job_output did not enter its bounded output wait")
-			}
-		}
-
-		if _, err := j.output.Write([]byte("completed output")); err != nil {
-			unlockResult()
-			t.Fatalf("write job output: %v", err)
-		}
-		for {
-			select {
-			case got := <-readDone:
-				unlockResult()
-				t.Fatalf("job_output returned before finish committed its result: output=%q err=%v", got.output, got.err)
-			default:
-			}
-			globalJobRegistry.mu.RLock()
-			lock := globalJobRegistry.resultLocks[key]
-			readWaiting := lock != nil && lock.refs >= 3
-			globalJobRegistry.mu.RUnlock()
-			if readWaiting {
-				break
-			}
-			select {
-			case <-waiterPoll.C:
-			case <-waiterDeadline.C:
-				unlockResult()
-				t.Fatal("job_output did not join the job-result critical section")
-			}
-		}
+		waitForJobResultLockRefs(t, key, 2)
 		unlockResult()
-
 		select {
 		case <-finishDone:
-		case <-time.After(time.Second):
-			t.Fatal("finish did not complete after releasing the outbox commit boundary")
+		case <-time.After(5 * time.Second):
+			t.Fatal("finish did not complete after the job-result lock was released")
 		}
+		var got jobOutputResult
+		select {
+		case got = <-readDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("job_output did not return after finish settled")
+		}
+		output, err := got.output, got.err
+
 		if commit {
-			select {
-			case got := <-readDone:
-				want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: jobID}
-				if got.err != nil || !strings.Contains(got.output, "completed output") {
-					t.Fatalf("job_output after durable commit = (%q, %v), want the output", got.output, got.err)
-				}
-				if len(receipts) != 1 || receipts[0] != want {
-					t.Fatalf("receipt candidates = %+v, want exact committed key %+v", receipts, want)
-				}
-				if !JobResultOutboxExists(sessionDir, jobID) {
-					t.Fatal("outbox disappeared before the successful tool-result receipt was persisted")
-				}
-				if ClaimJobReported(sessionDir, jobID) {
-					t.Fatal("completion notification was not suppressed after the committed result was claimed")
-				}
-				if sender.count.Load() != 1 {
-					t.Fatalf("completion events = %d, want one durable result event", sender.count.Load())
-				}
-			case <-time.After(time.Second):
-				t.Fatal("job_output did not finish after the outbox commit")
+			want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: jobID}
+			if err != nil || !strings.Contains(output, "completed output") {
+				t.Fatalf("job_output after durable commit = (%q, %v), want the output", output, err)
+			}
+			if len(receipts) != 1 || receipts[0] != want {
+				t.Fatalf("receipt candidates = %+v, want exact committed key %+v", receipts, want)
+			}
+			if !JobResultOutboxExists(sessionDir, jobID) {
+				t.Fatal("outbox disappeared before the successful tool-result receipt was persisted")
+			}
+			if ClaimJobReported(sessionDir, jobID) {
+				t.Fatal("completion notification was not suppressed after the committed result was claimed")
+			}
+			if sender.count.Load() != 1 {
+				t.Fatalf("completion events = %d, want one durable result event", sender.count.Load())
 			}
 			return
 		}
 
 		globalJobRegistry.stopOutboxRetrier()
-		select {
-		case got := <-readDone:
-			if got.err == nil || !strings.Contains(got.err.Error(), "outbox") {
-				t.Fatalf("job_output before durable commit error = %v, want a pending-outbox error", got.err)
-			}
-			if len(receipts) != 0 {
-				t.Fatalf("pending result emitted receipt candidates %+v", receipts)
-			}
-			j.mu.Lock()
-			reported, outboxPending := j.reported, j.outboxPending
-			readerOffset := j.readers[jobTestOwner].offset
-			j.mu.Unlock()
-			if reported || !outboxPending || readerOffset != 0 {
-				t.Fatalf("pending state reported=%v outboxPending=%v cursor=%d, want unclaimed, pending, and unread", reported, outboxPending, readerOffset)
-			}
-			if sender.count.Load() != 0 {
-				t.Fatalf("completion events before durable commit = %d, want none", sender.count.Load())
-			}
-		case <-time.After(time.Second):
-			t.Fatal("job_output did not return after the failed outbox commit")
+		if err == nil || !strings.Contains(err.Error(), "outbox") {
+			t.Fatalf("job_output before durable commit error = %v, want a pending-outbox error", err)
+		}
+		if len(receipts) != 0 {
+			t.Fatalf("pending result emitted receipt candidates %+v", receipts)
+		}
+		j.mu.Lock()
+		reported, outboxPending := j.reported, j.outboxPending
+		var readerOffset int64
+		if state, ok := j.readers[jobTestOwner]; ok && state != nil {
+			readerOffset = state.offset
+		}
+		j.mu.Unlock()
+		if reported || !outboxPending || readerOffset != 0 {
+			t.Fatalf("pending state reported=%v outboxPending=%v cursor=%d, want unclaimed, pending, and unread", reported, outboxPending, readerOffset)
+		}
+		if sender.count.Load() != 0 {
+			t.Fatalf("completion events before durable commit = %d, want none", sender.count.Load())
 		}
 		if err := os.Remove(sessionDir); err != nil {
 			t.Fatalf("remove session blocker: %v", err)
@@ -413,26 +396,16 @@ func TestJobOutputDoesNotClaimBeforeOutboxCommit(t *testing.T) {
 		retryCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output-retry"), func(receipt JobResultOutboxKey) {
 			receipts = append(receipts, receipt)
 		})
-		retryDone := make(chan result, 1)
-		retryArgs := mustMarshal(t, map[string]any{"job_id": jobID})
-		go func() {
-			output, err := (JobOutputTool{}).Execute(retryCtx, retryArgs)
-			retryDone <- result{output: output, err: err}
-		}()
-		select {
-		case got := <-retryDone:
-			want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: jobID}
-			if got.err != nil || !strings.Contains(got.output, "completed output") {
-				t.Fatalf("job_output after outbox retry = (%q, %v), want the same unread bytes", got.output, got.err)
-			}
-			if len(receipts) != 1 || receipts[0] != want {
-				t.Fatalf("retry receipt candidates = %+v, want exact committed key %+v", receipts, want)
-			}
-			if ClaimJobReported(sessionDir, jobID) {
-				t.Fatal("completion notification was not suppressed after the retry read claimed the committed result")
-			}
-		case <-time.After(time.Second):
-			t.Fatal("job_output did not finish after the outbox retry")
+		output, err = (JobOutputTool{}).Execute(retryCtx, mustMarshal(t, map[string]any{"job_id": jobID}))
+		want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: jobID}
+		if err != nil || !strings.Contains(output, "completed output") {
+			t.Fatalf("job_output after outbox retry = (%q, %v), want the same unread bytes", output, err)
+		}
+		if len(receipts) != 1 || receipts[0] != want {
+			t.Fatalf("retry receipt candidates = %+v, want exact committed key %+v", receipts, want)
+		}
+		if ClaimJobReported(sessionDir, jobID) {
+			t.Fatal("completion notification was not suppressed after the retry read claimed the committed result")
 		}
 	}
 
@@ -551,20 +524,147 @@ func TestJobListFiltersByOwner(t *testing.T) {
 	}
 }
 
-func TestJobOutputWaitOutputReturnsOnNextWrite(t *testing.T) {
+func TestJobOutputWaitOutputReturnsAfterOutputGoesQuiet(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
-	t.Cleanup(func() { StopAllJobsForShutdown() })
-	id, err := ExecuteJobForTest(jobTestCtx(), "sleep 0.2; printf 'later'; sleep 5", "wait for output", nil)
-	if err != nil {
-		t.Fatalf("ExecuteJobForTest: %v", err)
-	}
-	out := runJobOutput(t, map[string]any{"job_id": id, "wait": "output"})
-	if !strings.Contains(out, "later") {
-		t.Fatalf("wait:output = %q, want the output that arrived during the wait", out)
-	}
-	if !strings.Contains(out, "[status: running]") {
-		t.Fatalf("wait:output = %q, want output before the job exits", out)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		j := registerFakeRunningJob("job-later")
+		var writtenAt time.Time
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			writtenAt = time.Now()
+			_, _ = j.output.Write([]byte("later"))
+		}()
+		out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "output"})
+		if !strings.Contains(out, "later") {
+			t.Fatalf("wait:output = %q, want the output that arrived during the wait", out)
+		}
+		if !strings.Contains(out, "[status: running]") {
+			t.Fatalf("wait:output = %q, want output before the job exits", out)
+		}
+		if got := time.Since(writtenAt); got != jobOutputQuietWindow {
+			t.Fatalf("wait:output returned %s after the write, want the %s quiet window", got, jobOutputQuietWindow)
+		}
+		// A blocking wait that returned output is not polling.
+		requireNoJobOutputStopPolling(t, out)
+		if !strings.Contains(out, "[notice] Job still running.") {
+			t.Fatalf("wait:output = %q, want the neutral running fact", out)
+		}
+	})
+}
+
+// Writes that keep arriving inside the quiet window extend the wait, so a job
+// that logs line by line is returned as one batch instead of one line per call.
+func TestJobOutputWaitOutputMergesOutputUntilQuiet(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		j := registerFakeRunningJob("job-chatty")
+		start := time.Now()
+		go func() {
+			for _, step := range []struct {
+				after time.Duration
+				text  string
+			}{
+				{100 * time.Millisecond, "one\n"},
+				{jobOutputQuietWindow - time.Millisecond, "two\n"},
+				{jobOutputQuietWindow - time.Millisecond, "three\n"},
+			} {
+				time.Sleep(step.after)
+				_, _ = j.output.Write([]byte(step.text))
+			}
+		}()
+		out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "output"})
+		if !strings.Contains(out, "one\ntwo\nthree\n") {
+			t.Fatalf("wait:output = %q, want every write that landed inside the quiet window", out)
+		}
+		lastWrite := 100*time.Millisecond + 2*(jobOutputQuietWindow-time.Millisecond)
+		if got := time.Since(start); got != lastWrite+jobOutputQuietWindow {
+			t.Fatalf("wait:output returned after %s, want the quiet window after the last write (%s)", got, lastWrite+jobOutputQuietWindow)
+		}
+		requireNoJobOutputStopPolling(t, out)
+	})
+}
+
+// The quiet window never stretches a call past its wait budget, and job exit or
+// caller cancellation ends it at once.
+func TestJobOutputWaitOutputQuietWindowYieldsToBudgetExitAndCancel(t *testing.T) {
+	t.Run("budget", func(t *testing.T) {
+		resetJobRegistryOnlyForTest(t)
+		synctest.Test(t, func(t *testing.T) {
+			j := registerFakeRunningJob("job-endless")
+			stop := make(chan struct{})
+			defer close(stop)
+			go func() {
+				ticker := time.NewTicker(jobOutputQuietWindow / 4)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stop:
+						return
+					case <-ticker.C:
+						_, _ = j.output.Write([]byte("tick\n"))
+					}
+				}
+			}()
+			start := time.Now()
+			out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "output"})
+			budget := time.Duration(jobOutputWaitMs) * time.Millisecond
+			if got := time.Since(start); got != budget {
+				t.Fatalf("wait:output on a job that never pauses returned after %s, want the %s budget", got, budget)
+			}
+			if !strings.Contains(out, "tick") || !strings.Contains(out, "[status: running]") {
+				t.Fatalf("wait:output = %q, want the streamed output and a running job", out)
+			}
+			requireNoJobOutputStopPolling(t, out)
+		})
+	})
+	t.Run("exit", func(t *testing.T) {
+		resetJobRegistryOnlyForTest(t)
+		synctest.Test(t, func(t *testing.T) {
+			j := registerFakeRunningJob("job-exits")
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				_, _ = j.output.Write([]byte("last words"))
+				time.Sleep(500 * time.Millisecond)
+				j.mu.Lock()
+				j.status, j.finished, j.detail = jobStatusCompleted, true, "exit code 0"
+				j.mu.Unlock()
+				close(j.done)
+			}()
+			start := time.Now()
+			out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "output"})
+			if got := time.Since(start); got != 600*time.Millisecond {
+				t.Fatalf("wait:output returned %s after start, want the job exit at 600ms", got)
+			}
+			if !strings.Contains(out, "last words") || !strings.Contains(out, "[status: completed (exit code 0)]") {
+				t.Fatalf("wait:output = %q, want the final output and the terminal status", out)
+			}
+		})
+	})
+	t.Run("cancel", func(t *testing.T) {
+		resetJobRegistryOnlyForTest(t)
+		synctest.Test(t, func(t *testing.T) {
+			j := registerFakeRunningJob("job-cancelled-wait")
+			ctx, cancel := context.WithCancel(jobTestCtx())
+			defer cancel()
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				_, _ = j.output.Write([]byte("partial"))
+				time.Sleep(500 * time.Millisecond)
+				cancel()
+			}()
+			start := time.Now()
+			out, err := (JobOutputTool{}).Execute(ctx, mustMarshal(t, map[string]any{"job_id": j.ID, "wait": "output"}))
+			if err != nil {
+				t.Fatalf("JobOutputTool.Execute: %v", err)
+			}
+			if got := time.Since(start); got != 600*time.Millisecond {
+				t.Fatalf("wait:output returned %s after start, want the cancellation at 600ms", got)
+			}
+			if !strings.Contains(out, "partial") || !strings.Contains(out, "[status: running]") {
+				t.Fatalf("cancelled wait:output = %q, want what the job produced and a running job", out)
+			}
+		})
+	})
 }
 
 // One write must wake every concurrent waiter: the generation channel is
@@ -613,8 +713,10 @@ func TestJobOutputWaitOutputWakesAllReaders(t *testing.T) {
 			t.Fatal(err)
 		}
 		wg.Wait()
-		if !time.Now().Equal(writtenAt) {
-			t.Fatal("output readers waited for a timer instead of waking on the write")
+		// Both readers woke on the write and then waited out the same quiet
+		// window, not the much longer wait budget.
+		if got := time.Since(writtenAt); got != jobOutputQuietWindow {
+			t.Fatalf("output readers returned %s after the write, want the %s quiet window", got, jobOutputQuietWindow)
 		}
 		for i, out := range results {
 			if !strings.Contains(out, "shared") {
@@ -639,7 +741,7 @@ func TestJobOutputWaitOutputIsBoundedOnAQuietJob(t *testing.T) {
 	if !strings.Contains(out, "[status: running]") {
 		t.Fatalf("quiet wait:output = %q, want the job still running", out)
 	}
-	requireJobOutputStopPolling(t, out)
+	requireNoJobOutputStopPolling(t, out)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("quiet wait:output blocked for %s, want it bounded by the runtime budget", elapsed)
 	}
@@ -664,9 +766,10 @@ func TestJobOutputEscalatesRepeatedNonBlockingEmptyReads(t *testing.T) {
 	}
 
 	first := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	if !strings.Contains(first, "Stop polling.") || strings.Contains(first, "No new output across") {
+	if !strings.Contains(first, "[notice] Job still running.") || strings.Contains(first, "No new output across") {
 		t.Fatalf("first empty read = %q, want the pending notice without the polling-streak warning", first)
 	}
+	requireNoJobOutputStopPolling(t, first)
 	second := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
 	if !strings.Contains(second, "[notice] No new output across 2 consecutive non-blocking reads.") {
 		t.Fatalf("second empty read = %q, want the polling notice", second)
@@ -719,23 +822,32 @@ func TestJobOutputPollingFinishedJobDoesNotSuggestWaiting(t *testing.T) {
 
 func TestJobOutputPollStreakResetsAfterNewOutput(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
-	t.Cleanup(func() { StopAllJobsForShutdown() })
-	id, err := ExecuteJobForTest(jobTestCtx(), "sleep 0.3; printf 'late'; sleep 5", "late output", nil)
-	if err != nil {
-		t.Fatalf("ExecuteJobForTest: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		j := registerFakeRunningJob("job-late")
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			_, _ = j.output.Write([]byte("late"))
+		}()
 
-	_ = runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	_ = runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
+		_ = runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
+		warned := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
+		// The streak threshold is the one place a read is told to stop polling.
+		if !strings.Contains(warned, "[notice] No new output across 2 consecutive non-blocking reads.") {
+			t.Fatalf("second empty read = %q, want the polling-streak warning", warned)
+		}
+		requireJobOutputStopPolling(t, warned)
 
-	out := runJobOutput(t, map[string]any{"job_id": id, "wait": "output"})
-	if !strings.Contains(out, "late") {
-		t.Fatalf("wait:output = %q, want the late output", out)
-	}
-	after := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
-	if strings.Contains(after, "consecutive non-blocking reads") || strings.Contains(after, "rejected automatically") {
-		t.Fatalf("read after fresh output = %q, want the streak reset", after)
-	}
+		out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "output"})
+		if !strings.Contains(out, "late") {
+			t.Fatalf("wait:output = %q, want the late output", out)
+		}
+		requireNoJobOutputStopPolling(t, out)
+		after := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
+		if strings.Contains(after, "consecutive non-blocking reads") || strings.Contains(after, "rejected automatically") {
+			t.Fatalf("read after fresh output = %q, want the streak reset", after)
+		}
+		requireNoJobOutputStopPolling(t, after)
+	})
 }
 
 func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
@@ -751,14 +863,9 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner JobOutputTool.Execute: %v", err)
 	}
-	requireJobOutputStopPolling(t, ownerOut)
-	for _, want := range []string{
-		"Do other work or end the turn if none remains.",
-		"Completion notification enabled.",
-	} {
-		if !strings.Contains(ownerOut, want) {
-			t.Fatalf("owner job_output = %q, want %q", ownerOut, want)
-		}
+	requireNoJobOutputStopPolling(t, ownerOut)
+	if want := "[notice] Job still running. Completion notification enabled: if nothing else depends on it now, end the turn; the result will be delivered."; !strings.Contains(ownerOut, want) {
+		t.Fatalf("owner job_output = %q, want %q", ownerOut, want)
 	}
 
 	mainCtx := WithJobAccess(WithAgentID(context.Background(), "main-agent"), JobAccess{MainAgentID: "main-agent"})
@@ -766,8 +873,9 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("main agent JobOutputTool.Execute: %v", err)
 	}
-	requireJobOutputStopPolling(t, otherOwnerOut)
+	requireNoJobOutputStopPolling(t, otherOwnerOut)
 	for _, want := range []string{
+		"Do other work or end the turn if none remains.",
 		"Only the owner gets notified.",
 		"Coordinate with them.",
 	} {
@@ -775,7 +883,7 @@ func TestJobOutputPendingNoticeReflectsJobOwner(t *testing.T) {
 			t.Fatalf("non-owner job_output = %q, want %q", otherOwnerOut, want)
 		}
 	}
-	if strings.Contains(otherOwnerOut, "session switch") || strings.Contains(otherOwnerOut, "Completion notification enabled") {
+	if strings.Contains(otherOwnerOut, "session switch") || strings.Contains(otherOwnerOut, "Completion notification enabled") || strings.Contains(otherOwnerOut, "the result will be delivered") {
 		t.Fatalf("non-owner job_output = %q, must not promise an owner notification", otherOwnerOut)
 	}
 }
@@ -799,8 +907,8 @@ func TestJobKillKeepsDetachedNotificationPromise(t *testing.T) {
 		t.Fatalf("job_kill must keep the user-stopped result deliverable: %+v", state)
 	}
 	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
-	requireJobOutputStopPolling(t, out)
-	if !strings.Contains(out, "Completion notification enabled.") {
+	requireNoJobOutputStopPolling(t, out)
+	if !strings.Contains(out, "[notice] Job still stopping. Completion notification enabled: ") {
 		t.Fatalf("job_output = %q, want the enabled-notification guidance for a stopped detached job", out)
 	}
 
@@ -825,11 +933,11 @@ func TestJobOutputPendingNoticeDoesNotPromiseWithoutEventSender(t *testing.T) {
 	globalJobRegistry.jobs[keyForJob("", j.ID)] = j
 
 	out := runJobOutput(t, map[string]any{"job_id": j.ID, "wait": "none"})
-	requireJobOutputStopPolling(t, out)
-	if strings.Contains(out, "Completion notification enabled") || strings.Contains(out, "wake an idle agent") {
+	requireNoJobOutputStopPolling(t, out)
+	if strings.Contains(out, "Completion notification enabled") || strings.Contains(out, "end the turn; the result will be delivered") {
 		t.Fatalf("job_output promised a completion notification without an event sender: %q", out)
 	}
-	if !strings.Contains(out, "No completion notification.") {
+	if !strings.Contains(out, "Do other work or end the turn if none remains. No completion notification.") {
 		t.Fatalf("job_output = %q, want notification-disabled guidance", out)
 	}
 

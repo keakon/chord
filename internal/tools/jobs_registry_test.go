@@ -375,14 +375,13 @@ func TestJobOutputWaitExitTimesOutWithNoticeWhileJobKeepsRunning(t *testing.T) {
 		"[status: running]",
 		"[notice] wait: exit timed out after",
 		"no output 0s",
-		"Stop waiting.",
-		"No completion notification.",
-		"Do other work or end the turn if none remains.",
+		"Do other work or end the turn if none remains. No completion notification.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("wait:exit timeout result missing %q:\n%s", want, out)
 		}
 	}
+	requireNoJobOutputStopPolling(t, out)
 	if strings.Count(out, "timed out") != 1 || strings.Contains(out, "owner") || strings.Contains(out, "session switch") {
 		t.Fatalf("unexpected guidance for a timeout without notifications:\n%s", out)
 	}
@@ -417,15 +416,16 @@ func TestJobOutputConsecutiveExitTimeoutsEscalate(t *testing.T) {
 		out := runJobOutput(t, map[string]any{"job_id": id, "wait": jobWaitExit})
 		for _, want := range []string{
 			"[notice] wait: exit timed out after",
-			count + " consecutive timeouts. Stop waiting.",
-			"Do other work or end the turn if none remains.",
-			"Completion notification enabled.",
+			// The count stays visible, and the next action is the executable
+			// one: the owner's completion is delivered, so it can end the turn.
+			count + " consecutive timeouts. Completion notification enabled: if nothing else depends on it now, end the turn; the result will be delivered.",
 			"[status: running]",
 		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("timeout %s missing %q:\n%s", count, want, out)
 			}
 		}
+		requireNoJobOutputStopPolling(t, out)
 		if strings.Count(out, "wait:") != 1 || strings.Contains(out, "owner") || strings.Contains(out, "session switch") {
 			t.Fatalf("repeated timeout contains unrelated guidance:\n%s", out)
 		}
