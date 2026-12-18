@@ -587,6 +587,79 @@ func TestImageViewerYankHandlesWriteFailureAndBrokenImage(t *testing.T) {
 	}
 }
 
+func runImageViewerClipboardSequence(t *testing.T, cmd tea.Cmd) clipboardWriteResultMsg {
+	t.Helper()
+	var result clipboardWriteResultMsg
+	var run func(tea.Cmd)
+	run = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if copied, ok := msg.(clipboardWriteResultMsg); ok {
+			result = copied
+			return
+		}
+		value := reflect.ValueOf(msg)
+		if !value.IsValid() || value.Kind() != reflect.Slice {
+			return
+		}
+		for i := 0; i < value.Len(); i++ {
+			if child, ok := reflect.TypeAssert[tea.Cmd](value.Index(i)); ok {
+				run(child)
+			}
+		}
+	}
+	run(cmd)
+	return result
+}
+
+func TestImageViewerCopyPathInNormalAndErrorState(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	original := clipboardWriteAll
+	t.Cleanup(func() { clipboardWriteAll = original })
+	var writes []string
+	clipboardWriteAll = func(text string) error {
+		writes = append(writes, text)
+		return nil
+	}
+
+	m := NewModelWithSize(nil, 80, 24)
+	m.imageViewer = imageViewerState{
+		Open:     true,
+		Items:    []BlockImagePart{{FileName: "vector.svg", ImagePath: "/tmp/vector.svg", MimeType: "image/svg+xml"}},
+		Prepared: &imageViewerPrepared{Cols: 4, Rows: 2},
+	}
+	if plain := terminaltext.StripANSI(m.renderImageViewerOverlay()); !strings.Contains(plain, "[p] copy path") {
+		t.Fatalf("normal overlay has no path hint:\n%s", plain)
+	}
+	cmd := m.handleImageViewerKey(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if cmd == nil {
+		t.Fatal("p returned no command")
+	}
+	result := runImageViewerClipboardSequence(t, cmd)
+	if result.err != nil || result.success != "File path copied" {
+		t.Fatalf("copy result = %#v", result)
+	}
+
+	m.imageViewer.Prepared = nil
+	m.imageViewer.Error = "decode image config: image: unknown format"
+	if plain := terminaltext.StripANSI(m.renderImageViewerOverlay()); !strings.Contains(plain, "[p] copy path") {
+		t.Fatalf("error overlay has no path hint:\n%s", plain)
+	}
+	cmd = m.handleImageViewerKey(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if cmd == nil {
+		t.Fatal("p in error state returned no command")
+	}
+	result = runImageViewerClipboardSequence(t, cmd)
+	if result.err != nil || result.success != "File path copied" {
+		t.Fatalf("error-state copy result = %#v", result)
+	}
+	if len(writes) != 2 || writes[0] != "/tmp/vector.svg" || writes[1] != "/tmp/vector.svg" {
+		t.Fatalf("clipboard writes = %q", writes)
+	}
+}
+
 func TestImageViewerOverlayShowsCopyHintAndFitsSmallTerminals(t *testing.T) {
 	wantBg := dialogBgColor(t)
 	m := NewModelWithSize(nil, 80, 24)

@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"strings"
 
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
@@ -75,6 +76,19 @@ var imageDecoders = []imageDecoder{
 		// Only the first page is used; multi-page TIFF is never forwarded.
 		decode: tiff.Decode,
 	},
+}
+
+// DecodableMIME reports whether a MIME type names a raster format the local
+// image pipeline can render. SVG and other non-raster image types need an
+// external application even though their MIME starts with "image/".
+func DecodableMIME(mime string) bool {
+	mime = strings.ToLower(strings.TrimSpace(mime))
+	for _, decoder := range imageDecoders {
+		if decoder.mimeType == mime {
+			return true
+		}
+	}
+	return false
 }
 
 func matchWebP(data []byte) bool {

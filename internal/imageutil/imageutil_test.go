@@ -880,3 +880,17 @@ func largePNGTruncated(t *testing.T) []byte {
 	data := encodeTestPNG(t, gradientImage(16, 16))
 	return data[:len(data)-8]
 }
+
+func TestDecodableMIME(t *testing.T) {
+	for mime, want := range map[string]bool{
+		"image/png": true, "image/jpeg": true, "image/webp": true,
+		"image/gif": true, "image/bmp": true, "image/tiff": true,
+		" IMAGE/PNG ":   true,
+		"image/svg+xml": false, "image/heic": false, "image/avif": false,
+		"text/plain": false, "": false,
+	} {
+		if got := DecodableMIME(mime); got != want {
+			t.Errorf("DecodableMIME(%q) = %v, want %v", mime, got, want)
+		}
+	}
+}

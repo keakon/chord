@@ -286,6 +286,23 @@ func (m *Model) copyCurrentViewerImage() tea.Cmd {
 	return copyImagePartToClipboardCmd(part)
 }
 
+// imageViewerPath returns the local path of the displayed image when it has
+// one. Images delivered as inline bytes only have a file name.
+func (m *Model) imageViewerPath() string {
+	return strings.TrimSpace(m.imageViewer.currentPart().ImagePath)
+}
+
+func (m *Model) copyCurrentViewerPath() tea.Cmd {
+	if !m.imageViewer.Open {
+		return nil
+	}
+	path := m.imageViewerPath()
+	if path == "" {
+		return m.enqueueToast("Image has no local path to copy", "warn")
+	}
+	return writeClipboardCmd(path, "File path copied")
+}
+
 func (m *Model) handleImageViewerKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "left", "h":
@@ -294,6 +311,8 @@ func (m *Model) handleImageViewerKey(msg tea.KeyMsg) tea.Cmd {
 		return m.stepImageViewer(1)
 	case "y", "Y":
 		return m.copyCurrentViewerImage()
+	case "p":
+		return m.copyCurrentViewerPath()
 	case "r":
 		return m.prepareImageViewer()
 	case "esc", "q", "enter", "o", " ", "space":
@@ -354,11 +373,15 @@ func (m *Model) renderImageViewerOverlay() string {
 	fitCols, fitRows, err := m.imageViewerFitSize()
 	if err != nil {
 		errWidth := min(max(24, min(m.width-4, 60)), m.width)
+		footer := []hintChip{hint("Esc", "close"), hint("r", "retry")}
+		if m.imageViewerPath() != "" {
+			footer = append(footer, hint("p", "copy path"))
+		}
 		return renderDialogBox(errWidth, []string{
 			currentStyles.DialogTitleStyle.Render(m.imageViewerTitleLine(errWidth - 4)),
 			"",
 			currentStyles.ErrorStyle.Render(err.Error()),
-			hintLine(hint("Esc", "close"), hint("r", "retry")),
+			hintLine(footer...),
 		})
 	}
 
@@ -386,6 +409,9 @@ func (m *Model) renderImageViewerOverlay() string {
 		footerChips = append(footerChips, hint("←/→", "switch"))
 	}
 	footerChips = append(footerChips, hint("y", "copy"))
+	if m.imageViewerPath() != "" {
+		footerChips = append(footerChips, hint("p", "copy path"))
+	}
 	if len(m.imageViewer.Items) > 1 {
 		footerChips = append(footerChips, hintText(fmt.Sprintf("%d / %d", m.imageViewer.Index+1, len(m.imageViewer.Items))))
 	}

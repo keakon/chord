@@ -97,7 +97,7 @@ func (w *fileRenderWriter) Write(p []byte) (int, error) {
 func (c *Cache) Load(ctx context.Context, req Request) Result {
 	result := Result{}
 	limit := int64(fileViewerReadLimit)
-	isImage := strings.HasPrefix(req.File.MIME, "image/")
+	isImage := imageutil.DecodableMIME(req.File.MIME)
 	if isImage {
 		limit = imageutil.MaxImageSourceBytes
 	}
@@ -107,6 +107,9 @@ func (c *Cache) Load(ctx context.Context, req Request) Result {
 		return result
 	}
 	result.Note = VersionNote(req.File, current)
+	if strings.HasPrefix(req.File.MIME, "image/") && !isImage {
+		result.Note = strings.TrimSpace(result.Note + " image source shown as text; press o to open externally or p to copy path")
+	}
 	if isImage {
 		if truncated {
 			result.Err = errors.New("image exceeds preview byte budget")

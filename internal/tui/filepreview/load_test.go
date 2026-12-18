@@ -99,6 +99,36 @@ func TestFileViewerRemovesGeneratedHyperlinks(t *testing.T) {
 	}
 }
 
+func TestFilePreviewSVGUsesTextSource(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vector.svg")
+	svg := `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="2"/></svg>`
+	if err := os.WriteFile(path, []byte(svg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := filedelivery.WorkspaceLocator(dir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := filedelivery.Inspect(context.Background(), loc, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.MIME != "image/svg+xml" {
+		t.Fatalf("MIME = %q, want image/svg+xml", file.MIME)
+	}
+	result := (*Cache)(nil).Load(context.Background(), Request{File: file, Width: 80, Highlighter: syntax.New(path, "", "")})
+	if result.Err != nil || result.Image != nil {
+		t.Fatalf("SVG result err=%v image=%v, want text preview", result.Err, result.Image)
+	}
+	if !strings.Contains(strings.Join(result.Plain, "\n"), "<svg") {
+		t.Fatalf("SVG source not rendered: %q", result.Plain)
+	}
+	if !strings.Contains(result.Note, "press o to open externally") {
+		t.Fatalf("missing external-open hint: %q", result.Note)
+	}
+}
+
 func TestFileViewerSourceRenderBudget(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sample.go")

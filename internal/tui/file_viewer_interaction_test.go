@@ -80,6 +80,35 @@ func TestDeliveryImageEscapeReturnsToConversationOrFileList(t *testing.T) {
 	}
 }
 
+func TestDeliveryImageCarriesPathIntoViewer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.png")
+	if err := os.WriteFile(path, []byte("png bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := filedelivery.WorkspaceLocator(dir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := filedelivery.Inspect(context.Background(), loc, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.ID = "sample"
+
+	m := NewModelWithSize(nil, 80, 30)
+	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
+	m.openDeliveryFiles([]message.DeliveredFile{file})
+	req := fileViewerRequest{generation: m.fileViewer.generation, owner: m.imageViewerOwner(), File: file}
+	m.handleFileViewerLoaded(fileViewerLoadedMsg{request: req, Image: &filepreview.Image{FileName: "sample.png", MimeType: "image/png", Data: []byte("png bytes")}})
+	if !m.imageViewer.Open {
+		t.Fatal("delivered image did not reach its viewer")
+	}
+	if got := m.imageViewer.currentPart().ImagePath; got != path {
+		t.Fatalf("viewer path = %q, want %q", got, path)
+	}
+}
+
 func TestFileViewerWrappedLineNavigation(t *testing.T) {
 	m := Model{width: 40, height: 20}
 	m.fileViewer = fileViewerState{open: true, showing: true, wrap: true, files: []message.DeliveredFile{{DisplayName: "sample.txt"}}, lines: []string{strings.Repeat("x", 1000) + "END_MARK"}}

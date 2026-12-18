@@ -150,7 +150,13 @@ func (m *Model) handleFileViewerLoaded(result fileViewerLoadedMsg) tea.Cmd {
 	}
 	if result.Image != nil {
 		v.showing = false
-		open := m.openImageViewerItems([]BlockImagePart{{FileName: result.Image.FileName, MimeType: result.Image.MimeType, Data: result.Image.Data}}, 0, ModeFileViewer)
+		part := BlockImagePart{
+			FileName:  result.Image.FileName,
+			MimeType:  result.Image.MimeType,
+			Data:      result.Image.Data,
+			ImagePath: deliveryPath(v.files[v.selected], m.deliverySessionDir()),
+		}
+		open := m.openImageViewerItems([]BlockImagePart{part}, 0, ModeFileViewer)
 		if result.Note != "" {
 			return tea.Batch(next, open, m.enqueueToast(result.Note, "warn"))
 		}

@@ -93,6 +93,8 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Delivered SVG files no longer fail in the fullscreen image viewer with an unknown-format error. They preview as XML source in the file viewer, where `o` opens them in a desktop application and `p` copies the path. The image viewer also exposes `p` to copy a file-backed image's local path, including when loading fails.
+- The `?` cheatsheet no longer repeats navigation and close keys that each overlay already shows. It keeps mode-specific actions and configured key bindings; the Help and Image Viewer groups are omitted entirely.
 - Blocking model waits for structured questions now time out after five minutes with the still-pending IDs, allowing the model to resume and process queued SubAgent notifications. The user-facing question and any required decision remain open; external permission prompts and workflow inputs still wait for their answers.
 - When you send a message from a focused built-in SubAgent's view, Chord now preserves your text without adding `[follow_up]` or `[reply]`. Long messages stay intact and `/skill` commands work as expected.
 - Resuming a SubAgent task after context compaction no longer replays the pre-compaction history from earlier runtime instances, while durable response receipts remain available for idempotent delivery.

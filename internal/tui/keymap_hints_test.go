@@ -34,6 +34,29 @@ func TestWelcomeKeyHintsDisabled(t *testing.T) {
 	}
 }
 
+func TestHelpGroupsSkipVisibleNavigation(t *testing.T) {
+	visible := map[string]bool{
+		"scroll down": true, "scroll up": true, "move down": true, "move up": true,
+		"page down": true, "page up": true, "jump to top": true, "jump to bottom": true,
+	}
+	for _, group := range (KeyMap{}).HelpGroups() {
+		if group.Title == "Normal Mode" || group.Title == "Insert Mode" {
+			continue // configurable navigation is the only place to discover those keys
+		}
+		if group.Title == "Help" || group.Title == "Image Viewer" {
+			t.Errorf("%s group should be omitted: its keys are already on screen", group.Title)
+		}
+		for _, binding := range group.Bindings {
+			if visible[binding.Help] {
+				t.Errorf("%s still lists visible action %q", group.Title, binding.Help)
+			}
+			if binding.Help == "close" && (keysDisplay(binding.Keys) == "esc / q" || keysDisplay(binding.Keys) == "esc") {
+				t.Errorf("%s still lists visible close key", group.Title)
+			}
+		}
+	}
+}
+
 func TestHelpGroupsEffectiveBindings(t *testing.T) {
 	km := KeyMap{}
 	km.ScrollToTopSeq = []string{"f1", "g"}
