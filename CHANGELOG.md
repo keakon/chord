@@ -175,6 +175,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Stopping a background job with `job_kill` now delivers its stopped result to the task that started it: a task waiting on that job wakes with the result, and a task still running receives it on its next request instead of being cancelled.
 - A failed SubAgent transcript append no longer blocks other agents' ordinary transcript writes. Once storage is available, Chord repairs that transcript before the next turn and does not replay tool calls with unknown outcomes.
 - When a notification or reply to a resumed SubAgent cannot be delivered, you can still cancel the task by its original task ID or retry once delivery is restored.
+- When Chord cannot save that a SubAgent message was read (for example, the disk is full), the main agent no longer keeps sending the same message to the model with no new input. The message stays queued, Chord retries saving the receipt without another model request, and the TUI shows one notice instead of an error line for every retry. Messages that the model has not seen yet still wake the main agent.
 
 ## 0.8.3 - 2026-11-05
 

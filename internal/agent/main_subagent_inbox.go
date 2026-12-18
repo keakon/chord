@@ -2,7 +2,6 @@ package agent
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -96,7 +95,7 @@ func (a *MainAgent) markSubAgentMailboxSeen(messageID string) bool {
 func (a *MainAgent) enqueueSubAgentMailbox(msg SubAgentMailboxMessage) {
 	if err := a.prepareSubAgentMailboxMessage(&msg); err != nil {
 		log.Warnf("failed to persist SubAgent mailbox message message_id=%v task_id=%v kind=%v error=%v", msg.MessageID, msg.TaskID, msg.Kind, err)
-		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("SubAgent mailbox durability degraded: %w", err)})
+		a.noteMailboxDurabilityDegraded(err)
 		msg.persistPending = true
 		msg.noteUncertainAppend(err)
 		a.requeueSubAgentMailboxInMemory(msg)
@@ -489,10 +488,14 @@ func (a *MainAgent) dequeueNextSubAgentMailbox() *SubAgentMailboxMessage {
 }
 
 func (a *MainAgent) ensureSubAgentMailboxPersisted(msg *SubAgentMailboxMessage) bool {
+	pending := msg != nil && msg.persistPending
 	if err := a.retrySubAgentMailboxAppend(msg); err != nil {
 		log.Warnf("retrying SubAgent mailbox persistence failed message_id=%v task_id=%v error=%v", msg.MessageID, msg.TaskID, err)
-		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("SubAgent mailbox durability still degraded: %w", err)})
+		a.noteMailboxDurabilityDegraded(err)
 		return false
+	}
+	if pending {
+		a.mailboxDurabilityNoticeShown.Store(false)
 	}
 	return true
 }

@@ -692,10 +692,12 @@ type MainAgent struct {
 	ownedSubAgentMailboxes       map[string][]SubAgentMailboxMessage // owner agentID -> descendant mailbox waiting for owner-local delivery
 	ownedMailboxSpool            map[string][]string                 // owner agentID -> durable mailbox IDs outside the memory budget
 	subAgentMailboxIDsMu         sync.Mutex
-	spoolAppendMu                sync.Mutex          // serializes mailbox.jsonl append/rollback so a recorded spool-index byte span bounds one record
-	mailboxAckMu                 sync.Mutex          // serializes ack state checks and durable appends
-	subAgentMailboxIDs           map[string]struct{} // session-scoped idempotency keys for persisted and live mailbox events
-	subAgentMailboxConsumed      map[string]struct{} // consumed mailbox IDs loaded once and updated with ack writes
+	spoolAppendMu                sync.Mutex                    // serializes mailbox.jsonl append/rollback so a recorded spool-index byte span bounds one record
+	mailboxAckMu                 sync.Mutex                    // serializes ack state checks and durable appends
+	subAgentMailboxIDs           map[string]struct{}           // session-scoped idempotency keys for persisted and live mailbox events
+	subAgentMailboxConsumed      map[string]struct{}           // consumed mailbox IDs loaded once and updated with ack writes
+	answeredMailboxAcks          map[string]answeredMailboxAck // answered mailbox IDs whose consumed ack write failed; protected by subAgentMailboxIDsMu
+	mailboxDurabilityNoticeShown atomic.Bool                   // the mailbox persistence toast was shown for the current failure episode
 	mailboxDeliveryPaused        atomic.Bool
 	mailboxRestoreHeld           bool // owner-loop only; a live result can release only this hold
 	pendingSubAgentMailboxes     []*SubAgentMailboxMessage

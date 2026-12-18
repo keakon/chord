@@ -759,14 +759,10 @@ func (a *MainAgent) setIdleAndDrainPending() {
 					// writes its own consumed ack with the worker reply.
 					continue
 				}
-				_, _, _, err := a.markSubAgentMailboxConsumedWithReply(
-					msg.AgentID,
-					msg.MessageID,
-					turnID,
-					replySummary,
-					mailboxReplyKindMainTurn,
-				)
-				if err != nil {
+				// A failed ack keeps the message queued (requeue below) but
+				// marked answered, so later drains retry the ack instead of
+				// opening a new turn for a message the model already saw.
+				if err := a.ackAnsweredSubAgentMailbox(msg, turnID, replySummary); err != nil {
 					ackFailed = true
 					log.Warnf("failed to persist consumed SubAgent mailbox ack message_id=%v error=%v", msg.MessageID, err)
 				}

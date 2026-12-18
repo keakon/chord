@@ -272,7 +272,9 @@ func (a *MainAgent) resetSubAgentMailboxRuntime() {
 	a.activeSubAgentMailboxAck = false
 	a.subAgentMailboxIDs = make(map[string]struct{})
 	a.subAgentMailboxConsumed = make(map[string]struct{})
+	a.answeredMailboxAcks = nil
 	a.subAgentMailboxIDsMu.Unlock()
+	a.mailboxDurabilityNoticeShown.Store(false)
 	a.clearMailboxWritesBlocked()
 	// Deferred overlay cards belong to the replaced session's transcript, so
 	// they must not be replayed into the new session's viewport.
@@ -467,18 +469,6 @@ func (a *MainAgent) applySubAgentMailboxReply(agentID string, record SubAgentMai
 	}
 }
 
-func (a *MainAgent) markSubAgentMailboxConsumedWithReply(agentID, messageID string, turnID uint64, replySummary, replyKind string) (replyMessageID, artifactRelPath, artifactType string, err error) {
-	record, artifact := a.prepareSubAgentMailboxReply(agentID, messageID, turnID, replySummary, replyKind)
-	if record.MessageID == "" {
-		return "", "", "", nil
-	}
-	if err := a.appendSubAgentMailboxAck(record); err != nil {
-		return "", "", "", err
-	}
-	a.applySubAgentMailboxReply(agentID, record, artifact)
-	return record.ReplyMessageID, artifact.RelPath, artifact.Type, nil
-}
-
 func (a *MainAgent) markSubAgentMailboxRetryable(messageID string, turnID uint64) error {
 	return a.appendSubAgentMailboxAck(SubAgentMailboxAckRecord{
 		MessageID: messageID,
@@ -555,6 +545,9 @@ func (a *MainAgent) appendSubAgentMailboxAck(record SubAgentMailboxAckRecord) er
 			a.subAgentMailboxConsumed = make(map[string]struct{})
 		}
 		a.subAgentMailboxConsumed[record.MessageID] = struct{}{}
+		// Any consumed ack settles an answered message's outstanding retry,
+		// including one written by Notify or compaction.
+		delete(a.answeredMailboxAcks, record.MessageID)
 		a.subAgentMailboxIDsMu.Unlock()
 		a.orchestrationMetrics.recordMailboxAck(record.MessageID)
 		// The outbox row is durable evidence until the mailbox row it backs is

@@ -29,10 +29,20 @@ func (a *MainAgent) stageNextSubAgentMailboxBatch() bool {
 	}
 	progress = a.takeMainInboxProgressSnapshots()
 	var queued []*SubAgentMailboxMessage
+	// Messages the model already answered only wait for their consumed ack.
+	// Each drain retries that ack; until it is written they are requeued and
+	// never staged, so a failing ack log cannot reopen a turn with no new input.
+	var held []SubAgentMailboxMessage
 	for {
 		msg := a.dequeueNextSubAgentMailbox()
 		if msg == nil {
 			break
+		}
+		if answered, settled := a.settleAnsweredMailbox(msg); answered {
+			if !settled {
+				held = append(held, *msg)
+			}
+			continue
 		}
 		if msg.Kind == SubAgentMailboxKindProgress {
 			// Progress does not ride the urgent/normal queues as an actionable
@@ -49,6 +59,8 @@ func (a *MainAgent) stageNextSubAgentMailboxBatch() bool {
 		}
 		queued = append(queued, msg)
 	}
+	progress, held = a.filterAnsweredProgress(progress, held)
+	a.requeueHeldAnsweredMailboxes(held)
 	if len(queued) == 0 && len(progress) == 0 {
 		return false
 	}
