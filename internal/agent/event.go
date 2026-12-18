@@ -92,15 +92,17 @@ type LLMResponsePayload struct {
 
 // ToolResultPayload wraps a tool execution result for the internal event bus.
 type ToolResultPayload struct {
-	deliveryCommit     *deliveryCommitAck
-	DeliveredFiles     []message.DeliveredFile
-	SkillActivation    *skillActivationCandidate
-	DirectoryDiscovery *directoryInstructionDiscovery
-	CallID             string
-	Name               string
-	ArgsJSON           string
-	Audit              *message.ToolArgsAudit
-	Result             string
+	deliveryCommit      *deliveryCommitAck
+	DeliveredFiles      []message.DeliveredFile
+	SkillActivation     *skillActivationCandidate
+	DirectoryDiscovery  *directoryInstructionDiscovery
+	JobOutputReceipt    *tools.JobResultOutboxKey
+	receiptSessionEpoch uint64
+	CallID              string
+	Name                string
+	ArgsJSON            string
+	Audit               *message.ToolArgsAudit
+	Result              string
 	// Payload is Result before diagnostic notes were appended, and Notes are
 	// those notes. Result stays the model-visible combination; carrying the two
 	// apart lets the UI parse the tool's actual output instead of a string the

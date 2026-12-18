@@ -167,3 +167,65 @@ func TestJobRegistryFinishRetriesOutboxBeforeEvent(t *testing.T) {
 		t.Fatalf("completion events after second retry = %d, want the retry to be idempotent", got)
 	}
 }
+
+func TestConfirmJobOutputReceiptRequiresExactAttemptAndIsIdempotent(t *testing.T) {
+	restoreJobs := ResetJobRegistryForTest()
+	defer restoreJobs()
+
+	key := JobResultOutboxKey{
+		SessionDir: t.TempDir(),
+		TaskID:     "task-receipt",
+		Attempt:    2,
+		JobID:      "job-receipt",
+	}
+	liveJob := &job{
+		ID:            key.JobID,
+		SessionDir:    key.SessionDir,
+		TaskID:        key.TaskID,
+		TaskAttempt:   key.Attempt,
+		outboxPending: true,
+		notifyPending: true,
+	}
+	globalJobRegistry.mu.Lock()
+	globalJobRegistry.jobs[keyForJob(key.SessionDir, key.JobID)] = liveJob
+	globalJobRegistry.mu.Unlock()
+	if _, err := WriteJobResultOutbox(&JobFinishedPayload{
+		BackgroundID: key.JobID,
+		AgentID:      "worker-test",
+		TaskID:       key.TaskID,
+		TaskAttempt:  key.Attempt,
+		SessionDir:   key.SessionDir,
+		Status:       "completed",
+		Message:      "completed",
+	}); err != nil {
+		t.Fatalf("WriteJobResultOutbox: %v", err)
+	}
+
+	wrongAttempt := key
+	wrongAttempt.Attempt++
+	if err := ConfirmJobOutputReceipt(wrongAttempt); err == nil {
+		t.Fatal("ConfirmJobOutputReceipt with a different attempt error = nil, want conflict")
+	}
+	if !JobResultOutboxExists(key.SessionDir, key.JobID) {
+		t.Fatal("mismatched attempt removed the durable outbox row")
+	}
+	if err := ConfirmJobOutputReceipt(key); err != nil {
+		t.Fatalf("ConfirmJobOutputReceipt: %v", err)
+	}
+	liveJob.mu.Lock()
+	reported := liveJob.reported
+	resultConsumed := liveJob.resultConsumed
+	outboxPending := liveJob.outboxPending
+	notifyPending := liveJob.notifyPending
+	liveJob.mu.Unlock()
+	if !reported || !resultConsumed || outboxPending || notifyPending {
+		t.Fatalf("live state reported=%v resultConsumed=%v outboxPending=%v notifyPending=%v, want confirmed and fully settled",
+			reported, resultConsumed, outboxPending, notifyPending)
+	}
+	if JobResultOutboxExists(key.SessionDir, key.JobID) {
+		t.Fatal("matching receipt did not clean its outbox row")
+	}
+	if err := ConfirmJobOutputReceipt(key); err != nil {
+		t.Fatalf("idempotent ConfirmJobOutputReceipt: %v", err)
+	}
+}

@@ -670,11 +670,14 @@ type MainAgent struct {
 	parkedContextStatsCache      parkedContextStatsCache
 	settlementJournalMu          sync.Mutex
 	agentRequestPersistMu        sync.Mutex
-	taskRegistryPersistHook      func()                   // test-only barrier after snapshot, before durable write
-	taskRegistryCommitHook       func()                   // test-only barrier after durable write, before the registry memory commit, with taskRegistryPersistMu held
-	rehydrateCommitHook          func()                   // test-only barrier between rehydrate attempt decision and final commit
-	rehydratePublishedHook       func()                   // test-only barrier after publication and admission unlock
-	terminalCommitGuardHook      func()                   // test-only barrier between settlement journal append and runtime CAS
+	taskRegistryPersistHook      func()       // test-only barrier after snapshot, before durable write
+	taskRegistryCommitHook       func()       // test-only barrier after durable write, before the registry memory commit, with taskRegistryPersistMu held
+	rehydrateCommitHook          func()       // test-only barrier between rehydrate attempt decision and final commit
+	rehydratePublishedHook       func()       // test-only barrier after publication and admission unlock
+	taskCascadeVisitHook         func(string) // test-only barrier after admissionMu and before a task's child snapshot
+	terminalCommitGuardHook      func()       // test-only barrier between settlement journal append and runtime CAS
+	stopJobsForSessionSwitch     func(string) (int, error)
+	ensureForkJobIDCounter       func(context.Context, string, uint64) error
 	sem                          chan struct{}            // compatibility view of governor normal runtime slots
 	fileTrack                    *filelock.FileTracker    // file write conflict detection
 	fileBackups                  *fileBackupManager       // session-scoped risky write backups

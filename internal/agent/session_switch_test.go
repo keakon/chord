@@ -21,6 +21,30 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
+func TestCloneMessageForForkSeedDropsJobOutputReceiptWithParts(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	receipt := &message.JobOutputReceipt{JobID: "41", TaskID: "task-1", Attempt: 2}
+	msg := message.Message{
+		Role:             message.RoleTool,
+		Parts:            []message.ContentPart{{Type: "text", Text: "job output"}},
+		JobOutputReceipt: receipt,
+	}
+
+	cloned, err := a.cloneMessageForForkSeed(msg, t.TempDir())
+	if err != nil {
+		t.Fatalf("cloneMessageForForkSeed: %v", err)
+	}
+	if cloned.JobOutputReceipt != nil {
+		t.Fatalf("forked message retained job output receipt: %+v", cloned.JobOutputReceipt)
+	}
+	if msg.JobOutputReceipt != receipt {
+		t.Fatal("cloneMessageForForkSeed changed the source job output receipt")
+	}
+	if len(cloned.Parts) != 1 || cloned.Parts[0].Text != "job output" {
+		t.Fatalf("forked message parts = %+v, want original content parts", cloned.Parts)
+	}
+}
+
 func TestPrepareSessionSwitchTerminatesBackgroundObjects(t *testing.T) {
 	projectRoot := t.TempDir()
 	oldWD, err := os.Getwd()
@@ -62,6 +86,270 @@ func TestPrepareSessionSwitchTerminatesBackgroundObjects(t *testing.T) {
 	}
 	if states := tools.SnapshotJobsForSession(a.SessionDir()); len(states) != 0 {
 		t.Fatalf("session registry after prepareSessionSwitch = %+v, want empty", states)
+	}
+}
+
+func TestPrepareSessionSwitchPreservesTurnAndSubAgentWhenJobSettlementFails(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	resetJobRegistryForAgentTests(t)
+	a.newTurn("")
+	oldTurn := a.turn
+	oldAdmissionEpoch := a.admissionEpoch.Load()
+	stopErr := errors.New("job settlement failed")
+	a.stopJobsForSessionSwitch = func(string) (int, error) {
+		if !a.admissionPaused.Load() {
+			t.Error("job settlement ran without pausing agent admission")
+		}
+		return 0, stopErr
+	}
+	cancelled := false
+	sub := &SubAgent{
+		instanceID: "agent-1",
+		cancel: func() {
+			cancelled = true
+		},
+	}
+	sub.setState(SubAgentStateRunning, "")
+	a.subs.mu.Lock()
+	a.subs.subAgents[sub.instanceID] = sub
+	a.subs.mu.Unlock()
+
+	if _, _, err := a.prepareSessionSwitch(); !errors.Is(err, stopErr) {
+		t.Fatalf("prepareSessionSwitch error = %v, want %v", err, stopErr)
+	}
+	if a.turn != oldTurn {
+		t.Fatal("failed session switch replaced the current turn")
+	}
+	if a.admissionPaused.Load() {
+		t.Fatal("failed session switch left agent admission paused")
+	}
+	if got := a.admissionEpoch.Load(); got != oldAdmissionEpoch {
+		t.Fatalf("admission epoch after failed switch = %d, want %d", got, oldAdmissionEpoch)
+	}
+	if err := oldTurn.Ctx.Err(); err != nil {
+		t.Fatalf("current turn context after failed switch = %v, want active", err)
+	}
+	if cancelled {
+		t.Fatal("failed session switch cancelled the SubAgent")
+	}
+	a.subs.mu.Lock()
+	gotSub := a.subs.subAgents[sub.instanceID]
+	a.subs.mu.Unlock()
+	if gotSub != sub {
+		t.Fatal("failed session switch removed the SubAgent")
+	}
+	if sub.State() != SubAgentStateRunning {
+		t.Fatalf("SubAgent state after failed switch = %q, want running", sub.State())
+	}
+}
+
+func TestForkSamplesSourceJobCounterAfterJobSettlement(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	resetJobRegistryForAgentTests(t)
+	a.markAgentsMDReady()
+	a.MarkSkillsReady()
+	a.markMCPReady()
+
+	sourceSessionDir := a.SessionDir()
+	t.Cleanup(func() {
+		if _, err := tools.StopAllJobsForSessionSwitch(sourceSessionDir); err != nil {
+			t.Errorf("stop source jobs during cleanup: %v", err)
+		}
+	})
+	sourceCtx := tools.WithSessionDir(context.Background(), sourceSessionDir)
+	sourceJobID, err := tools.ExecuteJobForTest(sourceCtx, "sleep 60", "source session job", nil)
+	if err != nil {
+		t.Fatalf("start source job: %v", err)
+	}
+	initialFloor, err := tools.JobIDCounterHighWater(t.Context(), sourceSessionDir)
+	if err != nil {
+		t.Fatalf("read initial source job counter: %v", err)
+	}
+
+	var lateJobID string
+	settled := false
+	a.stopJobsForSessionSwitch = func(sessionDir string) (int, error) {
+		if sessionDir != sourceSessionDir {
+			t.Errorf("session stopped = %q, want source %q", sessionDir, sourceSessionDir)
+		}
+		lateJobID, err = tools.ExecuteJobForTest(tools.WithSessionDir(context.Background(), sessionDir), "sleep 60", "late source job", nil)
+		if err != nil {
+			return 0, err
+		}
+		stopped, err := tools.StopAllJobsForSessionSwitch(sessionDir)
+		settled = err == nil
+		return stopped, err
+	}
+	var seededFloor uint64
+	a.ensureForkJobIDCounter = func(ctx context.Context, targetSessionDir string, floor uint64) error {
+		if !settled {
+			t.Error("target counter was seeded before source jobs settled")
+		}
+		if lateJobID == "" || lateJobID == sourceJobID {
+			t.Errorf("late source job ID = %q, initial source job ID = %q", lateJobID, sourceJobID)
+		}
+		if _, ok := tools.JobStateByID(sourceSessionDir, lateJobID); ok {
+			t.Errorf("late source job %q remained registered after settlement", lateJobID)
+		}
+		if floor <= initialFloor {
+			t.Errorf("fork job counter floor = %d, want greater than pre-settlement floor %d", floor, initialFloor)
+		}
+		seededFloor = floor
+		return tools.EnsureJobIDCounterAtLeast(ctx, targetSessionDir, floor)
+	}
+	a.ctxMgr.RestoreMessages([]message.Message{
+		{Role: message.RoleUser, Content: "original request"},
+		{Role: message.RoleUser, Content: "fork here"},
+		{Role: message.RoleAssistant, Content: "later response"},
+	})
+
+	a.handleForkSessionCommand(1)
+
+	if a.SessionDir() == sourceSessionDir {
+		t.Fatal("handleForkSessionCommand did not create a fork")
+	}
+	if seededFloor <= initialFloor {
+		t.Fatalf("seeded fork job counter floor = %d, want greater than source floor %d", seededFloor, initialFloor)
+	}
+	targetFloor, err := tools.JobIDCounterHighWater(t.Context(), a.SessionDir())
+	if err != nil {
+		t.Fatalf("read fork job counter: %v", err)
+	}
+	if targetFloor != seededFloor {
+		t.Fatalf("fork job counter = %d, want sampled source floor %d", targetFloor, seededFloor)
+	}
+}
+
+func TestForkJobCounterFailureReopensSourceAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		failSourceRead bool
+	}{
+		{name: "source read", failSourceRead: true},
+		{name: "target migration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectRoot := t.TempDir()
+			a := newTestMainAgent(t, projectRoot)
+			resetJobRegistryForAgentTests(t)
+			a.markAgentsMDReady()
+			a.MarkSkillsReady()
+			a.markMCPReady()
+
+			sourceSessionDir := a.SessionDir()
+			sourceLock := a.sessionLock
+			sessionsDir, err := a.projectSessionsDir()
+			if err != nil {
+				t.Fatalf("projectSessionsDir: %v", err)
+			}
+			beforeEntries, err := os.ReadDir(sessionsDir)
+			if err != nil {
+				t.Fatalf("read sessions dir before fork: %v", err)
+			}
+			beforeNames := make([]string, len(beforeEntries))
+			for i, entry := range beforeEntries {
+				beforeNames[i] = entry.Name()
+			}
+			t.Cleanup(func() {
+				if _, err := tools.StopAllJobsForSessionSwitch(sourceSessionDir); err != nil {
+					t.Errorf("stop source jobs during cleanup: %v", err)
+				}
+			})
+
+			sourceCtx := tools.WithSessionDir(context.Background(), sourceSessionDir)
+			sourceJobID, err := tools.ExecuteJobForTest(sourceCtx, "sleep 60", "source session job", nil)
+			if err != nil {
+				t.Fatalf("start source job: %v", err)
+			}
+			sourceFloor, err := tools.JobIDCounterHighWater(t.Context(), sourceSessionDir)
+			if err != nil {
+				t.Fatalf("read source job counter: %v", err)
+			}
+			a.stopJobsForSessionSwitch = func(sessionDir string) (int, error) {
+				stopped, err := tools.StopAllJobsForSessionSwitch(sessionDir)
+				if err != nil {
+					return stopped, err
+				}
+				if tc.failSourceRead {
+					if err := os.WriteFile(filepath.Join(sourceSessionDir, "job-id-sequence"), []byte("invalid\n"), 0o600); err != nil {
+						return stopped, err
+					}
+				}
+				return stopped, nil
+			}
+			migrationErr := errors.New("job id migration failed")
+			targetSessionDir := ""
+			seedCalled := false
+			a.ensureForkJobIDCounter = func(ctx context.Context, target string, floor uint64) error {
+				seedCalled = true
+				targetSessionDir = target
+				if tc.failSourceRead {
+					t.Error("target counter migration ran after source floor read failed")
+				}
+				if floor != sourceFloor {
+					t.Errorf("fork job counter floor = %d, want source floor %d", floor, sourceFloor)
+				}
+				return migrationErr
+			}
+			a.ctxMgr.RestoreMessages([]message.Message{
+				{Role: message.RoleUser, Content: "original request"},
+				{Role: message.RoleUser, Content: "fork here"},
+				{Role: message.RoleAssistant, Content: "later response"},
+			})
+
+			a.handleForkSessionCommand(1)
+
+			if a.SessionDir() != sourceSessionDir {
+				t.Fatalf("active session after failed fork = %q, want source %q", a.SessionDir(), sourceSessionDir)
+			}
+			if a.sessionLock != sourceLock {
+				t.Fatal("failed fork replaced the source session lock")
+			}
+			if a.admissionPaused.Load() {
+				t.Fatal("failed fork left agent admission paused")
+			}
+			if _, ok := tools.JobStateByID(sourceSessionDir, sourceJobID); ok {
+				t.Fatalf("source job %q remained registered after fork failure", sourceJobID)
+			}
+			if tc.failSourceRead && seedCalled {
+				t.Fatal("target counter migration ran after source floor read failed")
+			}
+			if !tc.failSourceRead && !seedCalled {
+				t.Fatal("target counter migration was not attempted")
+			}
+			if targetSessionDir != "" {
+				if _, err := os.Stat(targetSessionDir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("failed fork target still exists: stat error = %v", err)
+				}
+			}
+
+			afterEntries, err := os.ReadDir(sessionsDir)
+			if err != nil {
+				t.Fatalf("read sessions dir after fork: %v", err)
+			}
+			afterNames := make([]string, len(afterEntries))
+			for i, entry := range afterEntries {
+				afterNames[i] = entry.Name()
+			}
+			if !slices.Equal(afterNames, beforeNames) {
+				t.Fatalf("sessions dir entries after failed fork = %v, want unchanged %v", afterNames, beforeNames)
+			}
+
+			if tc.failSourceRead {
+				if err := os.WriteFile(filepath.Join(sourceSessionDir, "job-id-sequence"), []byte(sourceJobID+"\n"), 0o600); err != nil {
+					t.Fatalf("repair source job counter: %v", err)
+				}
+				if err := tools.EnsureJobIDCounterAtLeast(t.Context(), sourceSessionDir, sourceFloor); err != nil {
+					t.Fatalf("migrate repaired source job counter: %v", err)
+				}
+			}
+			if _, err := tools.ExecuteJobForTest(sourceCtx, "true", "source admission probe", nil); err != nil {
+				t.Fatalf("source job admission after failed fork: %v", err)
+			}
+			if _, err := tools.StopAllJobsForSessionSwitch(sourceSessionDir); err != nil {
+				t.Fatalf("settle source admission probe: %v", err)
+			}
+		})
 	}
 }
 

@@ -60,7 +60,17 @@ func (a *MainAgent) prepareContextContinuation(takeover bool) error {
 			return errQuestionHistoryRewriteUnsettled
 		}
 		if manager := a.recoveryManager(); manager != nil {
-			return manager.RewriteLog(identity.MainAgentID, messages)
+			persisted, err := manager.LoadMessages(identity.MainAgentID)
+			if err != nil {
+				return fmt.Errorf("load main transcript before continuation rewrite: %w", err)
+			}
+			if err := settleDroppedJobOutputReceipts(a.sessionDir, "", false, persisted, messages); err != nil {
+				return err
+			}
+			if err := manager.RewriteLog(identity.MainAgentID, messages); err != nil {
+				return err
+			}
+			confirmRetainedJobOutputReceipts(a.sessionDir, "", false, messages)
 		}
 		return nil
 	}, takeover)
@@ -94,7 +104,17 @@ func (s *SubAgent) prepareContextContinuation(takeover bool) error {
 	}
 	return prepareContextContinuation(s.ctxMgr, flush, func(messages []message.Message) error {
 		if manager := s.recoveryManager(); manager != nil {
-			return manager.RewriteLog(s.instanceID, messages)
+			persisted, err := subAgentDurableHistoryForRewrite(s, manager)
+			if err != nil {
+				return fmt.Errorf("load SubAgent transcript before continuation rewrite: %w", err)
+			}
+			if err := settleDroppedJobOutputReceipts(s.sessionDir, s.taskID, true, persisted, messages); err != nil {
+				return err
+			}
+			if err := manager.RewriteLog(s.instanceID, messages); err != nil {
+				return err
+			}
+			confirmRetainedJobOutputReceipts(s.sessionDir, s.taskID, true, messages)
 		}
 		return nil
 	}, takeover)

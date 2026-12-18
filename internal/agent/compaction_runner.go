@@ -801,6 +801,7 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr erro
 	// A manifest left in prepared state self-heals on the next restore: the
 	// reconciliation re-checks its target fingerprint against the transcript.
 	transactionCommitted = true
+	confirmRetainedJobOutputReceipts(a.sessionDir, "", false, compactedMessages)
 	if d.TransactionID != "" {
 		if err := updateCompactionTransactionStatus(d.TransactionSessionDir, d.TransactionID, compactionTransactionCommitted); err != nil {
 			log.Warnf("failed to commit compaction transaction transaction_id=%v error=%v", d.TransactionID, err)

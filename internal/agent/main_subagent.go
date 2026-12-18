@@ -1306,7 +1306,9 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 	}
 	if !caller.IsMain {
 		owner := a.subs.runtimeLocked(caller.AgentID)
-		if owner == nil || strings.TrimSpace(owner.TaskID()) != strings.TrimSpace(caller.TaskID) || !isNonTerminalTaskState(string(owner.State())) {
+		ownerSub := asSubAgent(owner)
+		if ownerSub == nil || strings.TrimSpace(ownerSub.TaskID()) != strings.TrimSpace(caller.TaskID) ||
+			!isNonTerminalTaskState(string(ownerSub.State())) || ownerSub.rejectsNewTurns() {
 			a.subs.mu.Unlock()
 			a.admissionMu.Unlock()
 			rt.abortStartup()

@@ -312,6 +312,7 @@ func (a *MainAgent) buildToolResultMessage(payload *ToolResultPayload, contextRe
 		FileState:         payload.FileState.Clone(),
 		Provenance:        provenance,
 		ToolRecoveryState: payload.RecoveryState,
+		JobOutputReceipt:  jobOutputReceiptForResult(payload.JobOutputReceipt, payload.Name, payload.CallID, isError, payload.RecoveryState),
 		SkillActivation:   skillActivationForResult(a.ctxMgr.Snapshot, a.skillActivationView, a.sessionEpoch, a.workDirState.load().Generation, payload.Name, payload.CallID, payload.Error, payload.SkillActivation),
 	}
 }
@@ -367,8 +368,8 @@ func (a *MainAgent) appendCompletedInterruptedToolResult(payload *ToolResultPayl
 	a.ctxMgr.Append(toolMsg)
 	if payload.Name == tools.NameGenerateImage {
 		a.persistImageResult(a.recoveryManager(), identity.MainAgentID, toolMsg, event, a.notePersistenceFailure)
-	} else if a.recoveryManager() != nil {
-		a.persistAsync(identity.MainAgentID, toolMsg)
+	} else {
+		a.persistToolResultMessage(payload, toolMsg)
 	}
 	a.recordEvidenceFromMessage(toolMsg)
 }
@@ -784,10 +785,8 @@ func (a *MainAgent) handleToolResult(evt Event) {
 		a.ctxMgr.Append(toolMsg)
 		if payload.Name == tools.NameGenerateImage {
 			a.persistImageResult(a.recoveryManager(), identity.MainAgentID, toolMsg, imageEvent, a.notePersistenceFailure)
-		} else if a.recoveryManager() != nil || requiresDurableMessage(toolMsg) {
-			if payload.deliveryCommit == nil {
-				a.persistAsync(identity.MainAgentID, toolMsg)
-			}
+		} else if payload.deliveryCommit == nil {
+			a.persistToolResultMessage(payload, toolMsg)
 		}
 		a.recordEvidenceFromMessage(toolMsg)
 	}

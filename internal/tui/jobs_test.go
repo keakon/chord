@@ -37,6 +37,23 @@ func startTestJob(t *testing.T, command, description string) string {
 	return id
 }
 
+func startTestJobInSession(t *testing.T, sessionDir, command, description string) string {
+	t.Helper()
+	id, err := tools.ExecuteJobForTest(tools.WithSessionDir(context.Background(), sessionDir), command, description, nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest(%q) error: %v", command, err)
+	}
+	t.Cleanup(func() { tools.StopJobByUser(sessionDir, id, "test cleanup") })
+	return id
+}
+
+type jobSessionInfoPanelAgent struct {
+	*infoPanelAgent
+	sessionDir string
+}
+
+func (a *jobSessionInfoPanelAgent) SessionDir() string { return a.sessionDir }
+
 func waitForJobTail(t *testing.T, id, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -64,9 +81,20 @@ func waitForJobStatus(t *testing.T, id, want string) {
 }
 
 func newJobsTestModel(t *testing.T, width, height int) *Model {
+	return newJobsTestModelWithAgent(t, width, height, newInfoPanelAgent())
+}
+
+func newJobsTestModelInSession(t *testing.T, width, height int, sessionDir string) *Model {
+	return newJobsTestModelWithAgent(t, width, height, &jobSessionInfoPanelAgent{
+		infoPanelAgent: newInfoPanelAgent(),
+		sessionDir:     sessionDir,
+	})
+}
+
+func newJobsTestModelWithAgent(t *testing.T, width, height int, a agent.AgentForTUI) *Model {
 	t.Helper()
 	resetJobsRegistry(t)
-	m := NewModelWithSize(newInfoPanelAgent(), width, height)
+	m := NewModelWithSize(a, width, height)
 	t.Cleanup(func() { _ = m.Close() })
 	m.updateRightPanelVisible()
 	m.recalcViewportSize()
@@ -403,6 +431,67 @@ func TestStopJobConfirmEnterStopsJob(t *testing.T) {
 	for _, state := range tools.SnapshotJobsForSession("") {
 		if state.ID == id && state.Status == jobStatusRunning {
 			t.Fatalf("enter must stop the job, status = %q", state.Status)
+		}
+	}
+}
+
+func TestStopJobConfirmEnterStopsJobInSelectedSession(t *testing.T) {
+	targetSession := t.TempDir()
+	otherSession := t.TempDir()
+	m := newJobsTestModelInSession(t, 120, 40, targetSession)
+	id := startTestJobInSession(t, targetSession, "sleep 60", "target session")
+	otherID := startTestJobInSession(t, otherSession, "sleep 60", "other session")
+	if id != otherID {
+		t.Fatalf("job IDs = %q and %q, want the same ID in separate sessions", id, otherID)
+	}
+
+	if cmd := m.openStopJobConfirm(id); cmd != nil {
+		t.Fatalf("opening stop confirmation returned unexpected command %v", cmd)
+	}
+	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+
+	target, ok := tools.JobStateByID(targetSession, id)
+	if !ok || target.Status == jobStatusRunning {
+		t.Fatalf("target session job state = %+v, ok=%t, want stopped", target, ok)
+	}
+	other, ok := tools.JobStateByID(otherSession, id)
+	if !ok || other.Status != jobStatusRunning {
+		t.Fatalf("other session job state = %+v, ok=%t, want running", other, ok)
+	}
+}
+
+func TestStopJobConfirmCancelWithSameJobIDAcrossSessionsKeepsBothRunning(t *testing.T) {
+	targetSession := t.TempDir()
+	otherSession := t.TempDir()
+	jobIDs := make(map[string]string)
+	m := newJobsTestModelInSession(t, 120, 40, targetSession)
+	t.Cleanup(func() {
+		for _, sessionDir := range []string{targetSession, otherSession} {
+			if id := jobIDs[sessionDir]; id != "" {
+				tools.StopJobByUser(sessionDir, id, "test cleanup")
+			}
+			if _, err := tools.StopAllJobsForSessionSwitch(sessionDir); err != nil {
+				t.Errorf("stop jobs for session %q during cleanup: %v", sessionDir, err)
+			}
+		}
+	})
+	id := startTestJobInSession(t, targetSession, "sleep 60", "target session cancel")
+	jobIDs[targetSession] = id
+	otherID := startTestJobInSession(t, otherSession, "sleep 60", "other session cancel")
+	jobIDs[otherSession] = otherID
+	if id != otherID {
+		t.Fatalf("job IDs = %q and %q, want the same ID in separate sessions", id, otherID)
+	}
+
+	if cmd := m.openStopJobConfirm(id); cmd != nil {
+		t.Fatalf("opening stop confirmation returned unexpected command %v", cmd)
+	}
+	m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+
+	for _, sessionDir := range []string{targetSession, otherSession} {
+		state, ok := tools.JobStateByID(sessionDir, id)
+		if !ok || state.Status != jobStatusRunning {
+			t.Fatalf("session %q job state = %+v, ok=%t, want running", sessionDir, state, ok)
 		}
 	}
 }

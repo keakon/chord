@@ -123,12 +123,12 @@ func TestRetainedJobResultOutboxReplaysOnceAndStaysQueued(t *testing.T) {
 	if err != nil || len(outbox) != 1 {
 		t.Fatalf("LoadJobResultOutbox() = %d, %v; want one", len(outbox), err)
 	}
-	a.replayRestoredJobResultOutbox(nil, outbox)
+	a.replayRestoredJobResultOutbox(nil, outbox, nil, nil)
 	rows, err := loadSubAgentMailboxMessages(a.SessionDir())
 	if err != nil {
 		t.Fatalf("loadSubAgentMailboxMessages: %v", err)
 	}
-	a.replayRestoredJobResultOutbox(rows, outbox)
+	a.replayRestoredJobResultOutbox(rows, outbox, nil, nil)
 
 	rows, err = loadSubAgentMailboxMessages(a.SessionDir())
 	if err != nil {
@@ -279,7 +279,7 @@ func TestRetainedJobResultOutboxReplayFallsBackToRecordAttempt(t *testing.T) {
 				t.Fatalf("LoadJobResultOutbox() = %d, %v; want one", len(outbox), err)
 			}
 
-			a.replayRestoredJobResultOutbox(nil, outbox)
+			a.replayRestoredJobResultOutbox(nil, outbox, nil, nil)
 
 			rows, err := loadSubAgentMailboxMessages(a.SessionDir())
 			if err != nil {

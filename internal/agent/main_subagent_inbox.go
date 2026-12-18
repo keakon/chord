@@ -128,8 +128,7 @@ func (a *MainAgent) releaseMailboxRestoreHold() {
 // the message was loaded from the durable mailbox log.
 func (a *MainAgent) deliverSubAgentMailbox(msg SubAgentMailboxMessage) {
 	ownerAgentID := strings.TrimSpace(msg.OwnerAgentID)
-	if ownerAgentID != "" && a.ownedMailboxHasQueuedMessages(ownerAgentID) {
-		a.enqueueOwnedSubAgentMailbox(msg)
+	if ownerAgentID != "" && a.enqueueOwnedSubAgentMailboxIfQueued(msg) {
 		if !a.mailboxDeliveryPaused.Load() {
 			a.releaseWaitingDescendantOwnerForMailbox(msg)
 		}
@@ -298,8 +297,8 @@ func (a *MainAgent) shouldAcceptSubAgentMailbox(sourceID string, msg *SubAgentMa
 			if agentID := strings.TrimSpace(msg.AgentID); agentID != "" && agentID != sourceID {
 				return false
 			}
-			return strings.TrimSpace(rec.OwnerAgentID) == strings.TrimSpace(msg.OwnerAgentID) &&
-				strings.TrimSpace(rec.OwnerTaskID) == strings.TrimSpace(msg.OwnerTaskID)
+			return strings.TrimSpace(rec.OwnerTaskID) == strings.TrimSpace(msg.OwnerTaskID) &&
+				a.mailboxOwnerIdentityMatchesTask(rec.OwnerTaskID, rec.OwnerAgentID, msg.OwnerAgentID)
 		}
 	}
 	if msg == nil || msg.Kind != SubAgentMailboxKindCompleted {
@@ -312,13 +311,28 @@ func (a *MainAgent) shouldAcceptSubAgentMailbox(sourceID string, msg *SubAgentMa
 	if rec == nil || strings.TrimSpace(rec.State) != string(SubAgentStateCompleted) {
 		return false
 	}
-	if strings.TrimSpace(rec.OwnerAgentID) != strings.TrimSpace(msg.OwnerAgentID) {
-		return false
-	}
 	if strings.TrimSpace(rec.OwnerTaskID) != strings.TrimSpace(msg.OwnerTaskID) {
 		return false
 	}
+	if !a.mailboxOwnerIdentityMatchesTask(rec.OwnerTaskID, rec.OwnerAgentID, msg.OwnerAgentID) {
+		return false
+	}
 	return durableTaskRecordIncludesInstance(rec, sourceID)
+}
+
+func (a *MainAgent) mailboxOwnerIdentityMatchesTask(ownerTaskID, recordOwnerAgentID, messageOwnerAgentID string) bool {
+	recordOwnerAgentID = strings.TrimSpace(recordOwnerAgentID)
+	messageOwnerAgentID = strings.TrimSpace(messageOwnerAgentID)
+	if recordOwnerAgentID == messageOwnerAgentID {
+		return true
+	}
+	ownerTaskID = strings.TrimSpace(ownerTaskID)
+	if ownerTaskID == "" {
+		return false
+	}
+	owner := a.taskRecordByTaskID(ownerTaskID)
+	return durableTaskRecordIncludesInstance(owner, recordOwnerAgentID) &&
+		durableTaskRecordIncludesInstance(owner, messageOwnerAgentID)
 }
 
 func (a *MainAgent) handleSubAgentMailboxEvent(evt Event) {

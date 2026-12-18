@@ -1507,7 +1507,9 @@ func TestOwnedMailboxDrainMarkerMovesWithOwnerIdentity(t *testing.T) {
 		Kind:         SubAgentMailboxKindProgress,
 		Summary:      "older notification",
 	}
-	a.enqueueOwnedSubAgentMailbox(older)
+	a.subAgentMailboxIDsMu.Lock()
+	a.enqueueOwnedSubAgentMailboxLocked(oldOwnerID, older)
+	a.subAgentMailboxIDsMu.Unlock()
 	oldOwner.lifecycleMu.Lock()
 	unlocked := false
 	unlockOldOwner := func() {
@@ -1549,7 +1551,11 @@ func TestOwnedMailboxDrainMarkerMovesWithOwnerIdentity(t *testing.T) {
 		}
 	}
 
-	a.migrateSubAgentOwnerIdentity(oldOwnerID, newOwnerID)
+	a.subAgentMailboxIDsMu.Lock()
+	a.subs.mu.Lock()
+	a.migrateSubAgentOwnerIdentityLocked(oldOwnerID, newOwnerID)
+	a.subs.mu.Unlock()
+	a.subAgentMailboxIDsMu.Unlock()
 	later := SubAgentMailboxMessage{
 		MessageID:    "mailbox-migration-later",
 		TaskID:       taskID,

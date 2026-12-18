@@ -570,6 +570,35 @@ func (r *RecoveryManager) LoadMessages(agentID string) ([]message.Message, error
 	return messages, nil
 }
 
+// LoadMessagesStrict reads every committed record of an agent's JSONL log.
+// Unlike LoadMessages, a malformed complete line is an error instead of the
+// end of a readable prefix, and a missing log is an error. An undecodable
+// unterminated last line ends the log like EOF: durable appends sync before
+// reporting success, so a torn tail is never a record a caller was told is
+// durable.
+func (r *RecoveryManager) LoadMessagesStrict(agentID string) ([]message.Message, error) {
+	path := r.messageLogPath(agentID)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open message log %q: %w", path, err)
+	}
+	defer f.Close()
+
+	var messages []message.Message
+	reader := newMessageLogReader(f)
+	for {
+		var msg message.Message
+		if err := reader.next(&msg); err != nil {
+			if err == io.EOF || errors.Is(err, errTruncatedRecord) {
+				return messages, nil
+			}
+			return nil, fmt.Errorf("read message log %q: %w", path, err)
+		}
+		fillMissingBinaryPartSizes(msg.Parts)
+		messages = append(messages, msg)
+	}
+}
+
 // fillMissingBinaryPartSizes stats the persisted file of every lazily loaded
 // binary part whose recorded size is missing, so PayloadBytes reports the real
 // payload for records written before the size was persisted. A stat failure
@@ -1091,10 +1120,21 @@ func (r *RecoveryManager) messageLogPath(agentID string) string {
 // SubAgent instance IDs that have JSONL files. The IDs are derived from the
 // file names (e.g. "builder-1.jsonl" → "builder-1").
 func (r *RecoveryManager) ListSubAgentIDs() []string {
+	ids, _ := r.ListSubAgentIDsChecked()
+	return ids
+}
+
+// ListSubAgentIDsChecked scans the {sessionDir}/agents/ directory and returns
+// every SubAgent instance ID with a JSONL log, distinguishing an empty or
+// missing directory from an incomplete enumeration.
+func (r *RecoveryManager) ListSubAgentIDsChecked() ([]string, error) {
 	agentsDir := filepath.Join(r.sessionDir, "agents")
 	entries, err := os.ReadDir(agentsDir)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list subagent message logs: %w", err)
 	}
 	var ids []string
 	for _, entry := range entries {
@@ -1110,5 +1150,5 @@ func (r *RecoveryManager) ListSubAgentIDs() []string {
 			ids = append(ids, id)
 		}
 	}
-	return ids
+	return ids, nil
 }

@@ -20,6 +20,10 @@ func (m Message) Clone() Message {
 	cloned.CompactionSkillActivation = m.CompactionSkillActivation.Clone()
 	cloned.CompactionTaskEvidence = m.CompactionTaskEvidence.Clone()
 	cloned.NativeTools = m.NativeTools.Clone()
+	if m.JobOutputReceipt != nil {
+		receipt := *m.JobOutputReceipt
+		cloned.JobOutputReceipt = &receipt
+	}
 	cloned.Question = append(json.RawMessage(nil), m.Question...)
 	if len(m.Parts) > 0 {
 		cloned.Parts = make([]ContentPart, len(m.Parts))

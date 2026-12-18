@@ -135,7 +135,12 @@ func (s *SubAgent) startNextToolBatch(turn *Turn) {
 					batchCancel()
 				}
 			}
-			tr := &toolResult{CallID: tc.ID, Name: tc.Name, ArgsJSON: execResult.EffectiveArgsJSON, Audit: execResult.Audit, Result: execResult.Result, Payload: execResult.Payload, Notes: append([]string(nil), execResult.Notes...), Images: execResult.Images, DeliveredFiles: message.CloneDeliveredFiles(execResult.DeliveredFiles), Error: err, TurnID: turn.ID, Diff: diff.Text, DiffAdded: diff.Added, DiffRemoved: diff.Removed, FileCreated: tc.Name == tools.NameWrite && !execResult.PreExisted, LSPReviews: append([]message.LSPReview(nil), execResult.LSPReviews...), FileState: execResult.FileState.Clone(), Duration: toolExecDuration(tc.Name, execResult, completedAt), walltimeTarget: execResult.walltimeTarget, RecoveryState: execResult.recoveryState(err), SkillActivation: execResult.SkillActivation, DirectoryDiscovery: execResult.DirectoryDiscovery}
+			var receipt *tools.JobResultOutboxKey
+			if execResult.JobOutputReceipt != nil {
+				candidate := *execResult.JobOutputReceipt
+				receipt = &candidate
+			}
+			tr := &toolResult{CallID: tc.ID, Name: tc.Name, ArgsJSON: execResult.EffectiveArgsJSON, Audit: execResult.Audit, Result: execResult.Result, Payload: execResult.Payload, Notes: append([]string(nil), execResult.Notes...), Images: execResult.Images, DeliveredFiles: message.CloneDeliveredFiles(execResult.DeliveredFiles), Error: err, TurnID: turn.ID, Diff: diff.Text, DiffAdded: diff.Added, DiffRemoved: diff.Removed, FileCreated: tc.Name == tools.NameWrite && !execResult.PreExisted, LSPReviews: append([]message.LSPReview(nil), execResult.LSPReviews...), FileState: execResult.FileState.Clone(), Duration: toolExecDuration(tc.Name, execResult, completedAt), walltimeTarget: execResult.walltimeTarget, RecoveryState: execResult.recoveryState(err), SkillActivation: execResult.SkillActivation, DirectoryDiscovery: execResult.DirectoryDiscovery, JobOutputReceipt: receipt}
 			// Keep the receipt available while the hook runs; the closeout may
 			// consume it, so the composed result must be a separate value.
 			composedResult := *tr
@@ -392,7 +397,7 @@ func (s *SubAgent) handleToolResult(result *toolResult) {
 	if result.Name == tools.NameGenerateImage {
 		s.parent.persistImageResult(s.recoveryManager(), s.instanceID, toolMsg, event, s.notePersistenceFailure)
 	} else if result.deliveryCommit == nil {
-		s.persistMessageAsync(toolMsg, "tool result", nil)
+		s.persistToolResultMessage(toolMsg, result.JobOutputReceipt, "tool result")
 	}
 	s.directoryInstructions.Load().collectDiscovery(result.DirectoryDiscovery)
 

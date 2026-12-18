@@ -52,7 +52,7 @@ func TestSharedCodingGuidelinesPrompt_ExcludesMainAgentOnlyCommunicationGuidance
 		"fewer files or lines is not the goal — the smallest correct result is",
 		"Do not introduce new abstractions, helper layers, configuration knobs, feature flags, checksums, new third-party dependencies, migrations, compatibility layers, or parameters reserved for hypothetical future needs",
 		"Do not add a final audit loop, re-review, or re-test pass only to demonstrate compliance with these rules",
-		"state a brief plan with verifiable success criteria per step",
+		"divide it into steps with verifiable success criteria",
 		"For analysis-only tasks, define success in terms of evidence gathered and conclusions supported, not implementation or acceptance-test completion",
 		"Run the narrowest check that can falsify the change first",
 		"usually run the full suite once at the end, again only when a later change invalidates its result",
@@ -138,6 +138,51 @@ func TestCodingGuidelinesPrompt_RoutesDecisionsByAudience(t *testing.T) {
 	}
 	if strings.Contains(sub, "surface the open product decisions to the user before implementing") {
 		t.Fatalf("sub guidelines should not route product decisions directly to the user: %q", sub)
+	}
+}
+
+// Shared guidelines set general planning policy; capability-specific dispatch
+// details remain owned by the coordination workflow.
+func TestCodingGuidelinesPrompt_UsesDependencyAwarePlanningAcrossRoles(t *testing.T) {
+	prompts := []struct {
+		name string
+		text string
+	}{
+		{"main", sharedCodingGuidelinesPrompt},
+		{"subagent", subAgentCodingGuidelinesPrompt},
+	}
+	for _, prompt := range prompts {
+		for _, want := range []string{
+			"For substantial or multi-step work, choose a plan based on the current request and verified repository state",
+			"divide it into steps with verifiable success criteria",
+			"check the current baseline rather than blindly following old notes",
+			"Identify independent work early",
+			"verify this role has an available and permitted delegate tool before planning or promising delegation",
+			"Delegate only when independent work materially benefits",
+			"will not overlap or conflict",
+			"otherwise work serially or use another parallel mechanism actually available to this role",
+			"Serialize dependent or shared-state work",
+			"leave cross-task synthesis and final verification to the task owner",
+		} {
+			if !strings.Contains(prompt.text, want) {
+				t.Fatalf("%s guidelines missing %q in %q", prompt.name, want, prompt.text)
+			}
+		}
+	}
+
+	coordination := delegationStrategyPromptLines(nil)
+	for _, owned := range []string{
+		"Delegate bounded investigation and local fixes when they can be evaluated independently",
+		"Dispatch tasks in parallel only when their work is independent",
+	} {
+		if !strings.Contains(coordination, owned) {
+			t.Fatalf("coordination workflow should own %q in %q", owned, coordination)
+		}
+		for _, prompt := range prompts {
+			if strings.Contains(prompt.text, owned) {
+				t.Fatalf("%s guidelines duplicate coordination-only rule %q", prompt.name, owned)
+			}
+		}
 	}
 }
 

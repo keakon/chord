@@ -287,16 +287,19 @@ func (a *MainAgent) rehydrateExternalTaskLeader(record *DurableTaskRecord, activ
 	if err = a.persistTaskRegistryRecord(registrationSessionDir, record.TaskID, registration); err != nil {
 		return nil, fmt.Errorf("persist external task activation: %w", err)
 	}
+	a.subAgentMailboxIDsMu.Lock()
 	a.subs.mu.Lock()
 	if a.subs.activations[record.TaskID] != activation || activation.cancelled {
 		a.subs.mu.Unlock()
+		a.subAgentMailboxIDsMu.Unlock()
 		return nil, fmt.Errorf("external task activation superseded")
 	}
 	a.publishSubAgentLocked(w, record.TaskID, registration)
 	change := a.workflowTaskChange(registration, a.subs.sessionEpoch)
+	a.migrateSubAgentOwnerIdentityLocked(record.LatestInstanceID, w.instanceID)
 	a.subs.mu.Unlock()
+	a.subAgentMailboxIDsMu.Unlock()
 	committed = true
-	a.migrateSubAgentOwnerIdentity(record.LatestInstanceID, w.instanceID)
 	if bumpedAttempt {
 		// The resume opened a new attempt for a settled task, so it announces
 		// the attempt start like a fresh admission. A same-attempt resume of a

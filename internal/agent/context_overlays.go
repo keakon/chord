@@ -33,7 +33,7 @@ const (
 	// instruction: this text is a system-reminder, not user speech.
 	manualCompactionNoticeText = "The user ran /compact; the runtime is executing an immediate context compaction. The runtime is already compacting in the background; this instruction stays in effect on every request until that compaction is applied.\n" +
 		"Call compact_context now, as the only tool call in this response, to commit a checkpoint instead — it replaces the runtime result. If you do not call it, the runtime result applies before the next request.\n" +
-		"Do not claim unfinished work is complete; record the next action in the checkpoint's continuation state. Reference existing notes files in state_files instead of creating new ones for this; updating notes first is not required."
+		"Do not claim unfinished work is complete; record the next action in the checkpoint's continuation state. Do not create a task-notes file solely for this manual checkpoint. If you rely on an existing task-notes file that is stale, update it before listing it in state_files. When recovery state is genuinely small or file writing is unavailable, carry it inline in structured arguments and leave state_files empty."
 )
 
 // manualCompactionNoticeTextFor returns the manual imperative notice, extended
@@ -555,6 +555,7 @@ func (a *MainAgent) maybeClearStaleContextNotices() {
 			a.contextNoticesStale.Store(true)
 			return
 		}
+		confirmRetainedJobOutputReceipts(a.sessionDir, "", false, kept)
 	}
 	a.ctxMgr.RestoreMessages(kept)
 	a.resetOverlayDeliveryAfterNoticeClear(scope)

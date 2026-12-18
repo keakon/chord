@@ -53,6 +53,51 @@ func TestMaybePruneJobLogsRateLimitsSweep(t *testing.T) {
 	}
 }
 
+func TestJobStartBlocksBeforePruningWhenJobIDMigrationIsUntrusted(t *testing.T) {
+	sessionDir := t.TempDir()
+	mailboxPath := filepath.Join(sessionDir, "subagents", "mailbox.jsonl")
+	if err := os.MkdirAll(filepath.Dir(mailboxPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mailboxPath, []byte("{\"message_id\":\"job-result-91\"}\nnot-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureJobIDCounterAtLeast(t.Context(), sessionDir, 0); err == nil {
+		t.Fatal("EnsureJobIDCounterAtLeast = nil, want corrupt legacy mailbox error")
+	}
+
+	logDir := sessionJobLogsDir(sessionDir)
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleLog := filepath.Join(logDir, "12.log")
+	if err := os.WriteFile(staleLog, []byte("keep until floor migration is trustworthy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * jobLogRetention)
+	if err := os.Chtimes(staleLog, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &JobRegistry{jobs: make(map[jobKey]*job)}
+	ctx := WithSessionDir(context.Background(), sessionDir)
+	if _, err := r.start(ctx, jobStartRequest{
+		Command: "printf started",
+		LogDir:  logDir,
+	}); err == nil {
+		t.Fatal("JobRegistry.start = nil, want untrusted job ID migration error")
+	}
+	if _, err := os.Stat(staleLog); err != nil {
+		t.Fatalf("stale job log was removed before migration became trustworthy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sessionDir, jobIDCounterFileName)); !os.IsNotExist(err) {
+		t.Fatalf("job ID counter exists after failed start: %v", err)
+	}
+	if len(r.jobs) != 0 {
+		t.Fatalf("started jobs = %d, want none", len(r.jobs))
+	}
+}
+
 // A failed disk write must not cost the model its output: io.MultiWriter stops
 // at the first error, so an error from the log sink would otherwise drop the
 // bytes from the in-memory window and kill the child process mid-run.

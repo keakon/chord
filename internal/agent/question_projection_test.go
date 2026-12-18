@@ -80,6 +80,25 @@ func TestQuestionProjectionUsesADeliveredRequestShape(t *testing.T) {
 	if !strings.Contains(pending[0].Content, tools.QuestionWaitTimeoutGuidance) {
 		t.Fatal("pending-question prompt omits the wait-timeout guidance")
 	}
+	for _, want := range []string{
+		"pending_ids list questions unresolved when that wait ended",
+		"default_allowed may resolve to its explicit default when its timer expires",
+		"optional may close with no_response when its timer expires",
+		"Only an unresolved user_required question requires user input",
+		"Silence or a wait timeout is not an answer, consent, or authorization",
+	} {
+		if !strings.Contains(pending[0].Content, want) {
+			t.Fatalf("pending-question overlay is missing %q:\n%s", want, pending[0].Content)
+		}
+	}
+	for _, misleading := range []string{
+		"those pending questions still need user input",
+		"if blocked, leave the question open and report that user input is still needed",
+	} {
+		if strings.Contains(pending[0].Content, misleading) {
+			t.Fatalf("pending-question overlay overstates timeout outcome with %q:\n%s", misleading, pending[0].Content)
+		}
+	}
 
 	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpAnswer, QuestionID: id, Answers: []string{"yes"}}, time.Time{})
 	decided := questionRequestContext(a.snapshotQuestionRequest(), nil)

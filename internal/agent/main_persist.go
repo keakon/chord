@@ -12,18 +12,20 @@ import (
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tools"
 )
 
 // persistEntry is a queued persistence request for ordered JSONL writes.
 type persistEntry struct {
-	durable        bool
-	agentID        string
-	msg            message.Message
-	recovery       *recovery.RecoveryManager // manager resolved at enqueue time; nil means the write's session is gone
-	after          func(error)
-	walltimeLedger *analytics.UsageLedger
-	walltimeEvent  *analytics.UsageEvent
-	barrier        chan struct{}
+	durable          bool
+	agentID          string
+	msg              message.Message
+	recovery         *recovery.RecoveryManager // manager resolved at enqueue time; nil means the write's session is gone
+	jobOutputReceipt *tools.JobResultOutboxKey
+	after            func(error)
+	walltimeLedger   *analytics.UsageLedger
+	walltimeEvent    *analytics.UsageEvent
+	barrier          chan struct{}
 }
 
 // persistencePump owns ordered async persistence and its drain lifecycle.
@@ -219,6 +221,8 @@ func (p *persistencePump) retryFailures(manager *recovery.RecoveryManager) error
 			} else {
 				blocked[failure.entry.agentID] = true
 			}
+		} else if after := jobOutputReceiptAfterPersistence(failure.entry.msg, failure.entry.jobOutputReceipt); after != nil {
+			after(nil)
 		}
 	}
 	return p.strictError(manager)
@@ -409,16 +413,24 @@ func (a *MainAgent) persistAsyncForEpoch(sessionEpoch uint64, agentID string, ms
 	return a.persistAsyncThrough(a.recoveryManagerForEpoch(sessionEpoch), agentID, msg, after)
 }
 
+func (a *MainAgent) persistAsyncForEpochWithJobOutputReceipt(sessionEpoch uint64, agentID string, msg message.Message, key *tools.JobResultOutboxKey, after func(error)) bool {
+	return a.persistAsyncThroughWithJobOutputReceipt(a.recoveryManagerForEpoch(sessionEpoch), agentID, msg, key, after)
+}
+
 func requiresDurableMessage(msg message.Message) bool {
 	// Journal acknowledgements must never survive the canonical receipt they
 	// retire, including receipts that record an unknown execution outcome.
-	return len(msg.Question) > 0 || msg.NativeTools != nil || msg.Kind == message.KindDirectoryInstructions || msg.SkillActivation != nil || msg.SkillDiscovery != nil || msg.CompactionSkillActivation != nil || msg.DirectoryInstructions != nil
+	return len(msg.Question) > 0 || msg.NativeTools != nil || msg.Kind == message.KindDirectoryInstructions || msg.SkillActivation != nil || msg.SkillDiscovery != nil || msg.CompactionSkillActivation != nil || msg.DirectoryInstructions != nil || msg.JobOutputReceipt != nil
 }
 
 // persistAsyncThrough queues one write against an already-resolved manager. A
 // nil manager still queues. Ordinary messages need no session file; durable
 // messages fail closed in the writer when there is no recovery manager.
 func (a *MainAgent) persistAsyncThrough(manager *recovery.RecoveryManager, agentID string, msg message.Message, after func(error)) bool {
+	return a.persistAsyncThroughWithJobOutputReceipt(manager, agentID, msg, nil, after)
+}
+
+func (a *MainAgent) persistAsyncThroughWithJobOutputReceipt(manager *recovery.RecoveryManager, agentID string, msg message.Message, key *tools.JobResultOutboxKey, after func(error)) bool {
 	if a.shuttingDown.Load() {
 		a.persist.rememberFailure(persistEntry{recovery: manager}, errPersistenceQueueUnavailable)
 		return false
@@ -427,11 +439,11 @@ func (a *MainAgent) persistAsyncThrough(manager *recovery.RecoveryManager, agent
 		// Nothing may be appended while main.jsonl holds an unknown transcript:
 		// a record written now could land after the published checkpoint and
 		// make the session describe two different histories.
-		a.persist.rememberFailure(persistEntry{agentID: agentID, msg: msg, recovery: manager, after: after, durable: requiresDurableMessage(msg)}, fmt.Errorf("message append blocked: %w", err))
+		a.persist.rememberFailure(persistEntry{agentID: agentID, msg: msg, recovery: manager, jobOutputReceipt: key, after: after, durable: requiresDurableMessage(msg)}, fmt.Errorf("message append blocked: %w", err))
 		return false
 	}
 	start := time.Now()
-	entry := persistEntry{agentID: agentID, msg: msg, recovery: manager, after: after, durable: requiresDurableMessage(msg)}
+	entry := persistEntry{agentID: agentID, msg: msg, recovery: manager, jobOutputReceipt: key, after: after, durable: requiresDurableMessage(msg)}
 	if !a.persist.enqueue(entry, a.stoppingCh) {
 		a.persist.rememberFailure(entry, errPersistenceQueueUnavailable)
 		return false
@@ -610,10 +622,21 @@ func (a *MainAgent) tryRecoverPersistenceBeforeTurn() {
 		return
 	}
 	a.flushPersist()
-	if err := manager.RewriteLog(identity.MainAgentID, a.ctxMgr.Snapshot()); err != nil {
+	messages := a.ctxMgr.Snapshot()
+	persisted, err := manager.LoadMessages(identity.MainAgentID)
+	if err != nil {
 		a.notePersistenceFailure(err)
 		return
 	}
+	if err := settleDroppedJobOutputReceipts(a.sessionDir, "", false, persisted, messages); err != nil {
+		a.notePersistenceFailure(err)
+		return
+	}
+	if err := manager.RewriteLog(identity.MainAgentID, messages); err != nil {
+		a.notePersistenceFailure(err)
+		return
+	}
+	confirmRetainedJobOutputReceipts(a.sessionDir, "", false, messages)
 	a.persist.clearCheckpointFailures(manager, identity.MainAgentID)
 	a.persistenceHealth.markRecovered()
 	log.Infof("main persistence recovered after transcript checkpoint")

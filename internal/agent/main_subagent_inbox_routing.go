@@ -19,6 +19,35 @@ func ownedMailboxDrainMarker(messageID string) bool {
 	return strings.HasPrefix(messageID, ownedMailboxDrainMarkerPrefix)
 }
 
+// subAgentMailboxOwnerQueueIDLocked resolves an owner alias to the latest
+// instance of the addressed task. Callers hold subAgentMailboxIDsMu and at
+// least subs.mu.RLock; owner identity migration takes both locks in that order.
+func (a *MainAgent) subAgentMailboxOwnerQueueIDLocked(ownerAgentID, ownerTaskID string) string {
+	ownerAgentID = strings.TrimSpace(ownerAgentID)
+	if ownerAgentID == "" {
+		return ""
+	}
+	ownerTaskID = strings.TrimSpace(ownerTaskID)
+	if ownerTaskID != "" {
+		if rec := a.subs.taskRecords[ownerTaskID]; rec != nil {
+			if durableTaskRecordIncludesInstance(rec, ownerAgentID) {
+				if latest := strings.TrimSpace(rec.LatestInstanceID); latest != "" {
+					return latest
+				}
+			}
+			return ownerAgentID
+		}
+	}
+	for _, rec := range a.subs.taskRecords {
+		if durableTaskRecordIncludesInstance(rec, ownerAgentID) {
+			if latest := strings.TrimSpace(rec.LatestInstanceID); latest != "" {
+				return latest
+			}
+		}
+	}
+	return ownerAgentID
+}
+
 func (a *MainAgent) nextOwnedMailboxDrainMarker() string {
 	return ownedMailboxDrainMarkerPrefix + strconv.FormatUint(a.subAgentMailboxSeq.Add(1), 10)
 }
@@ -387,7 +416,7 @@ func (a *MainAgent) ownedMailboxIsFromDescendant(msg SubAgentMailboxMessage, own
 	if sender == nil {
 		return false
 	}
-	return strings.TrimSpace(sender.OwnerAgentID) == strings.TrimSpace(msg.OwnerAgentID) &&
+	return a.mailboxOwnerIdentityMatchesTask(owner.TaskID, sender.OwnerAgentID, msg.OwnerAgentID) &&
 		strings.TrimSpace(sender.OwnerTaskID) == strings.TrimSpace(owner.TaskID) &&
 		strings.TrimSpace(msg.OwnerTaskID) == strings.TrimSpace(owner.TaskID)
 }
@@ -399,14 +428,36 @@ func (a *MainAgent) ownedMailboxMessageRoutable(msg SubAgentMailboxMessage) bool
 	return route != ownedMailboxRouteNone
 }
 
-func (a *MainAgent) ownedMailboxHasQueuedMessages(ownerAgentID string) bool {
-	ownerAgentID = strings.TrimSpace(ownerAgentID)
+func (a *MainAgent) ownedMailboxHasQueuedMessagesLocked(ownerAgentIDs ...string) bool {
+	for _, ownerAgentID := range ownerAgentIDs {
+		ownerAgentID = strings.TrimSpace(ownerAgentID)
+		if ownerAgentID != "" &&
+			(len(a.ownedSubAgentMailboxes[ownerAgentID]) > 0 || len(a.ownedMailboxSpool[ownerAgentID]) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// enqueueOwnedSubAgentMailboxIfQueued atomically resolves the current owner
+// instance, checks the canonical and raw alias queues, and appends behind an
+// existing queue barrier. Owner migration uses the same lock order, so its
+// publication cannot split the identity lookup from the barrier decision.
+func (a *MainAgent) enqueueOwnedSubAgentMailboxIfQueued(msg SubAgentMailboxMessage) bool {
+	ownerAgentID := strings.TrimSpace(msg.OwnerAgentID)
 	if ownerAgentID == "" {
 		return false
 	}
 	a.subAgentMailboxIDsMu.Lock()
-	defer a.subAgentMailboxIDsMu.Unlock()
-	return len(a.ownedSubAgentMailboxes[ownerAgentID]) > 0 || len(a.ownedMailboxSpool[ownerAgentID]) > 0
+	a.subs.mu.RLock()
+	ownerQueueID := a.subAgentMailboxOwnerQueueIDLocked(ownerAgentID, msg.OwnerTaskID)
+	queued := a.ownedMailboxHasQueuedMessagesLocked(ownerQueueID, ownerAgentID)
+	if queued {
+		a.enqueueOwnedSubAgentMailboxLocked(ownerQueueID, msg)
+	}
+	a.subs.mu.RUnlock()
+	a.subAgentMailboxIDsMu.Unlock()
+	return queued
 }
 
 func (a *MainAgent) releaseWaitingDescendantOwnerForMailbox(msg SubAgentMailboxMessage) bool {
@@ -463,17 +514,24 @@ func (a *MainAgent) releaseWaitingDescendantOwnerForMailbox(msg SubAgentMailboxM
 }
 
 func (a *MainAgent) enqueueOwnedSubAgentMailbox(msg SubAgentMailboxMessage) {
-	ownerAgentID := strings.TrimSpace(msg.OwnerAgentID)
+	if strings.TrimSpace(msg.OwnerAgentID) == "" {
+		return
+	}
+	a.subAgentMailboxIDsMu.Lock()
+	a.subs.mu.RLock()
+	ownerQueueID := a.subAgentMailboxOwnerQueueIDLocked(msg.OwnerAgentID, msg.OwnerTaskID)
+	a.enqueueOwnedSubAgentMailboxLocked(ownerQueueID, msg)
+	a.subs.mu.RUnlock()
+	a.subAgentMailboxIDsMu.Unlock()
+}
+
+// enqueueOwnedSubAgentMailboxLocked appends to an already-resolved owner queue.
+// The caller holds subAgentMailboxIDsMu; message identity is left untouched.
+func (a *MainAgent) enqueueOwnedSubAgentMailboxLocked(ownerAgentID string, msg SubAgentMailboxMessage) {
+	ownerAgentID = strings.TrimSpace(ownerAgentID)
 	if ownerAgentID == "" {
 		return
 	}
-	// The per-owner queues are also read by the TUI-facing diagnostics entry
-	// (see OrchestrationTaskDiagnostics), which runs on a different goroutine
-	// from the delivery paths, so every mutation happens under
-	// subAgentMailboxIDsMu. Helper reads of these maps (mailboxMemoryCount and
-	// friends) are only safe when called with this lock held.
-	a.subAgentMailboxIDsMu.Lock()
-	defer a.subAgentMailboxIDsMu.Unlock()
 	if a.ownedSubAgentMailboxes == nil {
 		a.ownedSubAgentMailboxes = make(map[string][]SubAgentMailboxMessage)
 	}
@@ -494,13 +552,15 @@ func (a *MainAgent) enqueueOwnedSubAgentMailbox(msg SubAgentMailboxMessage) {
 	a.orchestrationMetrics.mailboxSpoolQueued.Add(1)
 }
 
-func (a *MainAgent) migrateSubAgentOwnerIdentity(previousAgentID, nextAgentID string) {
+// migrateSubAgentOwnerIdentityLocked migrates all mailbox queue keys and
+// descendant task owner references. The caller holds subAgentMailboxIDsMu
+// followed by subs.mu.
+func (a *MainAgent) migrateSubAgentOwnerIdentityLocked(previousAgentID, nextAgentID string) {
 	previousAgentID = strings.TrimSpace(previousAgentID)
 	nextAgentID = strings.TrimSpace(nextAgentID)
 	if previousAgentID == "" || nextAgentID == "" || previousAgentID == nextAgentID {
 		return
 	}
-	a.subAgentMailboxIDsMu.Lock()
 	if queued, exists := a.ownedSubAgentMailboxes[previousAgentID]; exists {
 		if len(queued) > 0 {
 			for i := range queued {
@@ -516,14 +576,11 @@ func (a *MainAgent) migrateSubAgentOwnerIdentity(previousAgentID, nextAgentID st
 		}
 		delete(a.ownedMailboxSpool, previousAgentID)
 	}
-	a.subAgentMailboxIDsMu.Unlock()
-	a.subs.mu.Lock()
 	for _, rec := range a.subs.taskRecords {
 		if rec != nil && strings.TrimSpace(rec.OwnerAgentID) == previousAgentID {
 			rec.OwnerAgentID = nextAgentID
 		}
 	}
-	a.subs.mu.Unlock()
 }
 
 // ownedSubAgentMailboxHasRetained reports whether an owner has a durable

@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,6 +167,313 @@ func TestJobOutputTerminalReadMarksReported(t *testing.T) {
 	}
 	if ClaimJobReported("", id) {
 		t.Fatal("a terminal job_output read must suppress the duplicate completion notification")
+	}
+}
+
+func TestJobOutputTerminalOwnerReadEmitsReceiptOnce(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+
+	sessionDir := t.TempDir()
+	taskID := "task-owner"
+	attempt := uint64(1)
+	ownerCtx := WithTaskAttempt(WithTaskID(WithSessionDir(WithAgentID(context.Background(), jobTestOwner), sessionDir), taskID), attempt)
+	id, err := ExecuteJobForTest(ownerCtx, "printf done", "receipt owner read", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest: %v", err)
+	}
+	job, ok := globalJobRegistry.get(sessionDir, id)
+	if !ok {
+		t.Fatalf("job %s not found", id)
+	}
+	select {
+	case <-job.settled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not reach its settled boundary")
+	}
+
+	var receipts []JobResultOutboxKey
+	readCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output"), func(key JobResultOutboxKey) {
+		receipts = append(receipts, key)
+	})
+	if _, err := (JobOutputTool{}).Execute(readCtx, mustMarshal(t, map[string]any{"job_id": id})); err != nil {
+		t.Fatalf("JobOutputTool.Execute: %v", err)
+	}
+	want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: id}
+	if len(receipts) != 1 || receipts[0] != want {
+		t.Fatalf("receipt candidates = %+v, want one exact owner-attempt key %+v", receipts, want)
+	}
+	secondReadCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output-again"), func(key JobResultOutboxKey) {
+		receipts = append(receipts, key)
+	})
+	if _, err := (JobOutputTool{}).Execute(secondReadCtx, mustMarshal(t, map[string]any{"job_id": id})); err != nil {
+		t.Fatalf("second JobOutputTool.Execute: %v", err)
+	}
+	if len(receipts) != 1 {
+		t.Fatalf("receipt candidates after repeated read = %+v, want the first winning claim only", receipts)
+	}
+}
+
+func TestJobOutputDoesNotClaimBeforeOutboxCommit(t *testing.T) {
+	run := func(t *testing.T, commit bool) {
+		t.Helper()
+		resetJobRegistryOnlyForTest(t)
+		sessionDir := filepath.Join(t.TempDir(), "session")
+		if !commit {
+			if err := os.WriteFile(sessionDir, []byte("not a directory"), 0o600); err != nil {
+				t.Fatalf("WriteFile session blocker: %v", err)
+			}
+		}
+		taskID := "task-owner"
+		attempt := uint64(1)
+		jobID := "job-outbox-barrier"
+		sender := &outboxTestSender{}
+		j := &job{
+			ID:          jobID,
+			AgentID:     jobTestOwner,
+			TaskID:      taskID,
+			TaskAttempt: attempt,
+			SessionDir:  sessionDir,
+			LogFile:     "job.log",
+			StartedAt:   time.Now(),
+			output:      newTailWriter(1024),
+			done:        make(chan struct{}),
+			settled:     make(chan struct{}),
+			status:      jobStatusRunning,
+			detached:    true,
+			eventSender: sender,
+		}
+		key := keyForJob(sessionDir, jobID)
+		globalJobRegistry.mu.Lock()
+		globalJobRegistry.jobs[key] = j
+		globalJobRegistry.mu.Unlock()
+
+		unlockResult := globalJobRegistry.lockJobResult(key)
+		ownerCtx := WithTaskAttempt(
+			WithTaskID(
+				WithSessionDir(WithAgentID(context.Background(), jobTestOwner), sessionDir),
+				taskID,
+			),
+			attempt,
+		)
+		var receipts []JobResultOutboxKey
+		readCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output-barrier"), func(receipt JobResultOutboxKey) {
+			receipts = append(receipts, receipt)
+		})
+		type result struct {
+			output string
+			err    error
+		}
+		readDone := make(chan result, 1)
+		args := mustMarshal(t, map[string]any{"job_id": jobID, "wait": "output"})
+		finishDone := make(chan struct{})
+		go func() {
+			globalJobRegistry.finish(j, jobStatusCompleted, "", nil)
+			close(finishDone)
+		}()
+
+		waiterDeadline := time.NewTimer(time.Second)
+		defer waiterDeadline.Stop()
+		waiterPoll := time.NewTicker(time.Millisecond)
+		defer waiterPoll.Stop()
+		for {
+			select {
+			case <-finishDone:
+				unlockResult()
+				t.Fatal("finish crossed the job-result barrier before it was released")
+			default:
+			}
+			globalJobRegistry.mu.RLock()
+			lock := globalJobRegistry.resultLocks[key]
+			finishWaiting := lock != nil && lock.refs >= 2
+			globalJobRegistry.mu.RUnlock()
+			if finishWaiting {
+				break
+			}
+			select {
+			case <-waiterPoll.C:
+			case <-waiterDeadline.C:
+				unlockResult()
+				t.Fatal("finish did not join the job-result critical section")
+			}
+		}
+
+		go func() {
+			output, err := (JobOutputTool{}).Execute(readCtx, args)
+			readDone <- result{output: output, err: err}
+		}()
+
+		for {
+			j.mu.Lock()
+			_, readerStarted := j.readers[jobTestOwner]
+			j.mu.Unlock()
+			if readerStarted {
+				break
+			}
+			select {
+			case <-waiterPoll.C:
+			case <-waiterDeadline.C:
+				unlockResult()
+				t.Fatal("job_output did not enter its bounded output wait")
+			}
+		}
+
+		if _, err := j.output.Write([]byte("completed output")); err != nil {
+			unlockResult()
+			t.Fatalf("write job output: %v", err)
+		}
+		for {
+			select {
+			case got := <-readDone:
+				unlockResult()
+				t.Fatalf("job_output returned before finish committed its result: output=%q err=%v", got.output, got.err)
+			default:
+			}
+			globalJobRegistry.mu.RLock()
+			lock := globalJobRegistry.resultLocks[key]
+			readWaiting := lock != nil && lock.refs >= 3
+			globalJobRegistry.mu.RUnlock()
+			if readWaiting {
+				break
+			}
+			select {
+			case <-waiterPoll.C:
+			case <-waiterDeadline.C:
+				unlockResult()
+				t.Fatal("job_output did not join the job-result critical section")
+			}
+		}
+		unlockResult()
+
+		select {
+		case <-finishDone:
+		case <-time.After(time.Second):
+			t.Fatal("finish did not complete after releasing the outbox commit boundary")
+		}
+		if commit {
+			select {
+			case got := <-readDone:
+				want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: jobID}
+				if got.err != nil || !strings.Contains(got.output, "completed output") {
+					t.Fatalf("job_output after durable commit = (%q, %v), want the output", got.output, got.err)
+				}
+				if len(receipts) != 1 || receipts[0] != want {
+					t.Fatalf("receipt candidates = %+v, want exact committed key %+v", receipts, want)
+				}
+				if !JobResultOutboxExists(sessionDir, jobID) {
+					t.Fatal("outbox disappeared before the successful tool-result receipt was persisted")
+				}
+				if ClaimJobReported(sessionDir, jobID) {
+					t.Fatal("completion notification was not suppressed after the committed result was claimed")
+				}
+				if sender.count.Load() != 1 {
+					t.Fatalf("completion events = %d, want one durable result event", sender.count.Load())
+				}
+			case <-time.After(time.Second):
+				t.Fatal("job_output did not finish after the outbox commit")
+			}
+			return
+		}
+
+		globalJobRegistry.stopOutboxRetrier()
+		select {
+		case got := <-readDone:
+			if got.err == nil || !strings.Contains(got.err.Error(), "outbox") {
+				t.Fatalf("job_output before durable commit error = %v, want a pending-outbox error", got.err)
+			}
+			if len(receipts) != 0 {
+				t.Fatalf("pending result emitted receipt candidates %+v", receipts)
+			}
+			j.mu.Lock()
+			reported, outboxPending := j.reported, j.outboxPending
+			readerOffset := j.readers[jobTestOwner].offset
+			j.mu.Unlock()
+			if reported || !outboxPending || readerOffset != 0 {
+				t.Fatalf("pending state reported=%v outboxPending=%v cursor=%d, want unclaimed, pending, and unread", reported, outboxPending, readerOffset)
+			}
+			if sender.count.Load() != 0 {
+				t.Fatalf("completion events before durable commit = %d, want none", sender.count.Load())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("job_output did not return after the failed outbox commit")
+		}
+		if err := os.Remove(sessionDir); err != nil {
+			t.Fatalf("remove session blocker: %v", err)
+		}
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatalf("create session dir for retry: %v", err)
+		}
+		globalJobRegistry.retryJobResultOutboxOnce()
+		if !JobResultOutboxExists(sessionDir, jobID) {
+			t.Fatal("outbox retry did not commit the result")
+		}
+		if sender.count.Load() != 1 {
+			t.Fatalf("completion events after outbox retry = %d, want one", sender.count.Load())
+		}
+		retryCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output-retry"), func(receipt JobResultOutboxKey) {
+			receipts = append(receipts, receipt)
+		})
+		retryDone := make(chan result, 1)
+		retryArgs := mustMarshal(t, map[string]any{"job_id": jobID})
+		go func() {
+			output, err := (JobOutputTool{}).Execute(retryCtx, retryArgs)
+			retryDone <- result{output: output, err: err}
+		}()
+		select {
+		case got := <-retryDone:
+			want := JobResultOutboxKey{SessionDir: sessionDir, TaskID: taskID, Attempt: attempt, JobID: jobID}
+			if got.err != nil || !strings.Contains(got.output, "completed output") {
+				t.Fatalf("job_output after outbox retry = (%q, %v), want the same unread bytes", got.output, got.err)
+			}
+			if len(receipts) != 1 || receipts[0] != want {
+				t.Fatalf("retry receipt candidates = %+v, want exact committed key %+v", receipts, want)
+			}
+			if ClaimJobReported(sessionDir, jobID) {
+				t.Fatal("completion notification was not suppressed after the retry read claimed the committed result")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("job_output did not finish after the outbox retry")
+		}
+	}
+
+	t.Run("commit succeeds", func(t *testing.T) { run(t, true) })
+	t.Run("commit remains pending", func(t *testing.T) { run(t, false) })
+}
+
+func TestJobOutputMismatchedOwnerAttemptCannotClaimOrEmitReceipt(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+
+	sessionDir := t.TempDir()
+	taskID := "task-owner"
+	ownerCtx := WithTaskAttempt(WithTaskID(WithSessionDir(WithAgentID(context.Background(), jobTestOwner), sessionDir), taskID), 1)
+	id, err := ExecuteJobForTest(ownerCtx, "printf done", "wrong attempt read", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest: %v", err)
+	}
+	job, ok := globalJobRegistry.get(sessionDir, id)
+	if !ok {
+		t.Fatalf("job %s not found", id)
+	}
+	select {
+	case <-job.settled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not reach its settled boundary")
+	}
+
+	var receipts []JobResultOutboxKey
+	wrongAttempt := WithTaskAttempt(ownerCtx, 2)
+	readCtx := WithJobOutputReceiptSink(WithToolCallID(wrongAttempt, "call-job-output-wrong-attempt"), func(key JobResultOutboxKey) {
+		receipts = append(receipts, key)
+	})
+	if _, err := (JobOutputTool{}).Execute(readCtx, mustMarshal(t, map[string]any{"job_id": id})); err != nil {
+		t.Fatalf("JobOutputTool.Execute: %v", err)
+	}
+	if len(receipts) != 0 {
+		t.Fatalf("mismatched attempt emitted receipt candidates %+v", receipts)
+	}
+	if !ClaimJobReported(sessionDir, id) {
+		t.Fatal("mismatched attempt must not suppress the owner's completion notification")
 	}
 }
 

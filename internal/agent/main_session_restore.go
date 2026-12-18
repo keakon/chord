@@ -81,6 +81,8 @@ type loadedSessionState struct {
 	MailboxWritesBlockedErr              error
 	JobResultOutbox                      []tools.JobResultOutboxEntry
 	JobResultOutboxErr                   error
+	JobOutputReceipts                    []tools.JobResultOutboxKey
+	JobOutputReceiptScanFailures         map[string]error
 	Summary                              *SessionSummary
 }
 
@@ -559,6 +561,7 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	if err != nil {
 		return nil, err
 	}
+	_ = tools.EnsureJobIDCounterAtLeast(a.parentCtx, sessionPath, structuredJobIDSequenceFloor(msgs))
 
 	summaryStarted := time.Now()
 	summary := buildSessionSummaryForDir(sessionPath, false)
@@ -602,14 +605,19 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 		// repaired. The log is deliberately left untouched.
 		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
 	} else {
+		migrationErr := tools.EnsureJobIDCounterAtLeast(a.parentCtx, sessionPath, structuredJobIDSequenceFloor(msgs))
 		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
-		if compactErr := compactSubAgentMailboxLogs(sessionPath, mailboxMsgs); compactErr != nil {
-			log.Warnf("failed to compact SubAgent mailbox logs session=%v error=%v", sessionPath, compactErr)
-		}
-		if compacted, reloadErr := loadSubAgentMailboxMessages(sessionPath); reloadErr != nil {
-			log.Warnf("failed to reload compacted SubAgent mailbox log session=%v error=%v", sessionPath, reloadErr)
+		if migrationErr != nil {
+			log.Warnf("failed to migrate session job id sequence after mailbox repair session=%v error=%v", sessionPath, migrationErr)
 		} else {
-			mailboxMsgs = compacted
+			if compactErr := compactSubAgentMailboxLogs(sessionPath, mailboxMsgs); compactErr != nil {
+				log.Warnf("failed to compact SubAgent mailbox logs session=%v error=%v", sessionPath, compactErr)
+			}
+			if compacted, reloadErr := loadSubAgentMailboxMessages(sessionPath); reloadErr != nil {
+				log.Warnf("failed to reload compacted SubAgent mailbox log session=%v error=%v", sessionPath, reloadErr)
+			} else {
+				mailboxMsgs = compacted
+			}
 		}
 		loaded.MailboxMessages = mailboxMsgs
 	}
@@ -674,6 +682,15 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	}
 
 	snapshotDuration, subAgentRestoreDuration = a.applySessionSnapshot(loaded, sessionPath, tmpRecovery, started)
+	loaded.JobOutputReceipts, loaded.JobOutputReceiptScanFailures = collectRestoredJobOutputReceipts(
+		sessionPath,
+		tmpRecovery,
+		started,
+		loaded.Messages,
+		loaded.SubAgentStates,
+		loaded.TaskRecords,
+		loaded.JobResultOutbox,
+	)
 	if loaded.Pause != nil {
 		if err := tmpRecovery.ValidateInputDeliveryCheckpoint(loaded.Pause); err != nil {
 			return nil, err
@@ -979,6 +996,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.resetThinkingTranslationSeen()
 	a.advanceSessionIdentity(loaded.SessionPath)
 	a.installPausedSession(loaded)
+	tools.ResumeJobSession(loaded.SessionPath)
 	// The restored directory may have been compacted by another process since
 	// this snapshot was taken; see installSessionTarget.
 	if err := a.reseedCompactionIndexAllocator(loaded.SessionPath); err != nil {
@@ -1025,7 +1043,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.resetPersistenceHealthForSessionTarget()
 	a.setTaskRecords(loaded.TaskRecords)
 	a.normalizeRestoredExternalTaskRecords()
-	a.reconcileRestoredWaitingJobTasks(loaded.SessionPath, loaded.MailboxMessages, loaded.JobResultOutbox, loaded.JobResultOutboxErr)
+	a.reconcileRestoredWaitingJobTasks(loaded.SessionPath, loaded.MailboxMessages, loaded.JobResultOutbox, loaded.JobResultOutboxErr, loaded.JobOutputReceipts, loaded.JobOutputReceiptScanFailures)
 	a.resetTaskCoordination(a.sessionEpoch, loaded.TaskSettlements)
 	a.resetAgentRequests(loaded.AgentRequests)
 	a.guardDegradedAgentRequestSeq(loaded.AgentRequestsDegraded)
@@ -1086,7 +1104,7 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	// Rebuild notifications missing from committed terminal outcomes. A
 	// prepared mailbox without its settlement is not a terminal outcome.
 	a.restoreSynthesizeUndeliveredTerminalMailboxes(loaded.MailboxMessages)
-	a.replayRestoredJobResultOutbox(loaded.MailboxMessages, loaded.JobResultOutbox)
+	a.replayRestoredJobResultOutbox(loaded.MailboxMessages, loaded.JobResultOutbox, loaded.JobOutputReceipts, loaded.JobOutputReceiptScanFailures)
 	a.refreshSubAgentInboxSummary()
 
 	agentCount := a.restoreLoadedSubAgents(loaded.SubAgentStates)
@@ -1181,9 +1199,13 @@ func (a *MainAgent) enqueueRestoredMailboxMessage(msg SubAgentMailboxMessage) {
 // restore instead of losing the result. Rows whose MessageID is already in the
 // mailbox log are left to the normal mailbox replay/dedupe path, and nothing is
 // deleted here: only the consumed boundary may clean an outbox row.
-func (a *MainAgent) replayRestoredJobResultOutbox(mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry) {
+func (a *MainAgent) replayRestoredJobResultOutbox(mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry, receipts []tools.JobResultOutboxKey, receiptScanFailures map[string]error) {
 	if a == nil || len(outbox) == 0 {
 		return
+	}
+	consumed := make(map[tools.JobResultOutboxKey]struct{}, len(receipts))
+	for _, key := range receipts {
+		consumed[key] = struct{}{}
 	}
 	persisted := make(map[string]struct{}, len(mailboxMsgs))
 	for _, msg := range mailboxMsgs {
@@ -1192,6 +1214,17 @@ func (a *MainAgent) replayRestoredJobResultOutbox(mailboxMsgs []SubAgentMailboxM
 		}
 	}
 	for _, entry := range outbox {
+		if _, ok := consumed[entry.Key]; ok {
+			if err := tools.ConfirmJobOutputReceipt(entry.Key); err != nil {
+				log.Warnf("failed to clean consumed job result outbox; keeping receipt evidence job_id=%v error=%v", entry.Key.JobID, err)
+			}
+			continue
+		}
+		outboxTaskID := strings.TrimSpace(entry.Key.TaskID)
+		if cause, failed := receiptScanFailures[outboxTaskID]; outboxTaskID != "" && failed {
+			log.Warnf("job result outbox replay deferred task_id=%v job_id=%v error=%v", outboxTaskID, entry.Key.JobID, cause)
+			continue
+		}
 		jobID := strings.TrimSpace(entry.Key.JobID)
 		if jobID == "" {
 			continue

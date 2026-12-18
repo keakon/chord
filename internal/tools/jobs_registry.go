@@ -195,8 +195,9 @@ type job struct {
 	// outboxPending marks a detached job between the terminal transition and
 	// its durable result outbox commit (or while that commit is being retried).
 	// A waiting-job reconciler must not read such a job as having no result.
-	outboxPending bool
-	reported      bool
+	outboxPending  bool
+	reported       bool
+	resultConsumed bool
 	// stopOrigin records who cancelled the job; empty when it was not stopped.
 	// It travels with the completion event so a user stop is distinguishable
 	// from a deadline or a session-switch teardown.
@@ -258,6 +259,13 @@ type JobRegistry struct {
 	outboxStop    chan struct{}
 	outboxWake    chan struct{}
 	outboxDone    chan struct{}
+
+	resultLocks map[jobKey]*jobResultLock
+}
+
+type jobResultLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 var globalJobRegistry = &JobRegistry{jobs: make(map[jobKey]*job)}
@@ -322,9 +330,6 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	}
 	taskID := strings.TrimSpace(TaskIDFromContext(ctx))
 	taskAttempt := TaskAttemptFromContext(ctx)
-	// The sweep does directory I/O outside r.mu so it cannot block concurrent
-	// job_output / job_list calls.
-	r.maybePruneJobLogs(req.LogDir)
 	// The session directory the job belongs to scopes cancellation state and
 	// travels with the completion event so a job that finishes across a session
 	// switch is not delivered into the new session's transcript. It is resolved
@@ -340,6 +345,9 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	if err != nil {
 		return nil, fmt.Errorf("allocate background job id: %w", err)
 	}
+	// Migrate and validate the session ID floor before pruning any legacy logs;
+	// a failed migration must not destroy the records needed to retry it.
+	r.maybePruneJobLogs(req.LogDir)
 	var (
 		logWriter *rotatingJobLog
 		logPath   string
@@ -906,11 +914,14 @@ func (j *job) closeOutputPipes() {
 // A detached job's notification stays pending (see JobState.PendingWake) until
 // the consuming agent acks it with AckJobFinishedNotification.
 func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr error) {
+	unlockResult := r.lockJobResult(keyForJob(j.SessionDir, j.ID))
 	j.mu.Lock()
 	if j.finished {
 		j.mu.Unlock()
+		unlockResult()
 		return
 	}
+	defer j.finishSettlement()
 	j.finished = true
 	j.finishedAt = time.Now()
 	j.status = status
@@ -931,8 +942,8 @@ func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr er
 	// model as a user stop nor lose its completion toast.
 	userStopped := j.stopOrigin == jobStopOriginUser && status == jobStatusKilled
 	parentCancelled := j.stopOrigin == jobStopOriginParentCancel
+	consumed := j.resultConsumed
 	j.mu.Unlock()
-	defer j.finishSettlement()
 	sender := j.eventSender
 	if deliver && sender == nil {
 		// A detached or retained job that finished without a sender would
@@ -946,7 +957,12 @@ func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr er
 	if j.logWriter != nil {
 		_ = j.logWriter.Close()
 	}
-	if !deliver {
+	if !deliver || consumed {
+		j.mu.Lock()
+		j.outboxPending = false
+		j.notifyPending = false
+		j.mu.Unlock()
+		unlockResult()
 		return
 	}
 	statusText := j.statusText()
@@ -967,15 +983,16 @@ func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr er
 	// and a failed commit keeps the notification pending instead of losing it.
 	if err := r.commitJobResultOutbox(payload); err != nil {
 		r.deferJobResultOutbox(payload, sender, err)
+		unlockResult()
 		return
 	}
 	j.mu.Lock()
 	j.outboxPending = false
 	j.mu.Unlock()
-	if sender == nil {
-		return
+	unlockResult()
+	if sender != nil {
+		sender.SendAgentEvent(EventBackgroundObjectFinished, j.AgentID, payload)
 	}
-	sender.SendAgentEvent(EventBackgroundObjectFinished, j.AgentID, payload)
 }
 
 type jobResultOutboxRetry struct {
@@ -1099,6 +1116,26 @@ func (r *JobRegistry) retryJobResultOutboxOnce() {
 		if entry == nil || entry.payload == nil || entry.halted {
 			continue
 		}
+		unlockResult := r.lockJobResult(key)
+		r.outboxMu.Lock()
+		current := r.outboxRetries[key]
+		r.outboxMu.Unlock()
+		if current != entry {
+			unlockResult()
+			continue
+		}
+		if j, ok := r.get(key.sessionDir, key.id); ok {
+			j.mu.Lock()
+			consumed := j.resultConsumed
+			j.mu.Unlock()
+			if consumed {
+				r.outboxMu.Lock()
+				delete(r.outboxRetries, key)
+				r.outboxMu.Unlock()
+				unlockResult()
+				continue
+			}
+		}
 		if _, err := WriteJobResultOutbox(entry.payload); err != nil {
 			log.Warnf("job result outbox commit still failing; keeping completion pending job_id=%v error=%v", key.id, err)
 			_, conflict := errors.AsType[*JobResultOutboxConflictError](err)
@@ -1111,10 +1148,8 @@ func (r *JobRegistry) retryJobResultOutboxOnce() {
 				}
 			}
 			r.outboxMu.Unlock()
+			unlockResult()
 			continue
-		}
-		if entry.sender != nil {
-			entry.sender.SendAgentEvent(EventBackgroundObjectFinished, entry.payload.AgentID, entry.payload)
 		}
 		if j, ok := r.get(key.sessionDir, key.id); ok {
 			j.mu.Lock()
@@ -1124,6 +1159,10 @@ func (r *JobRegistry) retryJobResultOutboxOnce() {
 		r.outboxMu.Lock()
 		delete(r.outboxRetries, key)
 		r.outboxMu.Unlock()
+		unlockResult()
+		if entry.sender != nil {
+			entry.sender.SendAgentEvent(EventBackgroundObjectFinished, entry.payload.AgentID, entry.payload)
+		}
 	}
 }
 
@@ -1225,7 +1264,7 @@ func (j *job) stopByUser(reason string) bool {
 func (j *job) evictableFinishedTime() (time.Time, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.finished || j.notifyPending {
+	if !j.finished || j.notifyPending || j.outboxPending {
 		return time.Time{}, false
 	}
 	return j.finishedAt, true
@@ -1593,6 +1632,31 @@ func (r *JobRegistry) get(sessionDir, id string) (*job, bool) {
 	return j, ok
 }
 
+func (r *JobRegistry) lockJobResult(key jobKey) func() {
+	r.mu.Lock()
+	if r.resultLocks == nil {
+		r.resultLocks = make(map[jobKey]*jobResultLock)
+	}
+	lock := r.resultLocks[key]
+	if lock == nil {
+		lock = &jobResultLock{}
+		r.resultLocks[key] = lock
+	}
+	lock.refs++
+	r.mu.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		r.mu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(r.resultLocks, key)
+		}
+		r.mu.Unlock()
+	}
+}
+
 // accessibleFrom reports whether the caller identified by ctx may read or stop
 // this job.
 func (j *job) accessibleFrom(ctx context.Context) bool {
@@ -1650,11 +1714,58 @@ func (r *JobRegistry) claimReported(sessionDir, id string) bool {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.reported {
+	if j.reported || j.resultConsumed {
 		return false
 	}
 	j.reported = true
 	return true
+}
+
+func (r *JobRegistry) jobOutputOwnerAttemptMatches(ctx context.Context, j *job) bool {
+	if j == nil {
+		return false
+	}
+	sessionDir := strings.TrimSpace(SessionDirFromContext(ctx))
+	taskID := strings.TrimSpace(TaskIDFromContext(ctx))
+	attempt := TaskAttemptFromContext(ctx)
+	agentID := strings.TrimSpace(AgentIDFromContext(ctx))
+	if sessionDir != strings.TrimSpace(j.SessionDir) || taskID != strings.TrimSpace(j.TaskID) ||
+		attempt != j.TaskAttempt || agentID == "" || agentID != strings.TrimSpace(j.AgentID) {
+		return false
+	}
+	if sessionDir != "" && !((taskID == "" && attempt == 0) || (taskID != "" && attempt > 0)) {
+		return false
+	}
+	return true
+}
+
+// claimJobOutputLocked requires the job-result lock from lockJobResult.
+func (r *JobRegistry) claimJobOutputLocked(ctx context.Context, j *job) (JobResultOutboxKey, bool, bool) {
+	if !r.jobOutputOwnerAttemptMatches(ctx, j) {
+		return JobResultOutboxKey{}, false, false
+	}
+	sessionDir := strings.TrimSpace(SessionDirFromContext(ctx))
+	registryKey := keyForJob(j.SessionDir, j.ID)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, retired := r.retiredSessions[sessionDir]; retired || r.jobs[registryKey] != j {
+		return JobResultOutboxKey{}, false, false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.finished || j.reported || j.resultConsumed || j.outboxPending {
+		return JobResultOutboxKey{}, false, false
+	}
+	j.reported = true
+	key := JobResultOutboxKey{
+		SessionDir: strings.TrimSpace(j.SessionDir),
+		TaskID:     strings.TrimSpace(j.TaskID),
+		Attempt:    j.TaskAttempt,
+		JobID:      strings.TrimSpace(j.ID),
+	}
+	eligible := key.SessionDir != "" && key.JobID != "" &&
+		((key.TaskID == "" && key.Attempt == 0) || (key.TaskID != "" && key.Attempt > 0))
+	return key, true, eligible
 }
 
 // isReported reports whether the terminal result was already surfaced.

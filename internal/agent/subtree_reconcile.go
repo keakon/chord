@@ -19,9 +19,13 @@ func (a *MainAgent) reconcileTerminalTaskChildren(parentTaskID string, parentSta
 	}
 
 	cancelling := a.workflowEngine.CancellingTaskRefs()
+	// CreateSubAgent holds admissionMu through publication, so a publication
+	// that already passed its owner check must be visible in this snapshot.
+	a.admissionMu.Lock()
 	a.subs.mu.Lock()
 	if taskInCancellationTree(a.subs.taskRecords, workflowCancellationRoots(a.subs.taskRecords, cancelling), parentTaskID) {
 		a.subs.mu.Unlock()
+		a.admissionMu.Unlock()
 		return false
 	}
 	joined := make([]*DurableTaskRecord, 0)
@@ -44,6 +48,7 @@ func (a *MainAgent) reconcileTerminalTaskChildren(parentTaskID string, parentSta
 		detached = append(detached, next)
 	}
 	a.subs.mu.Unlock()
+	a.admissionMu.Unlock()
 
 	changed := false
 	for _, rec := range detached {
@@ -79,7 +84,18 @@ func (a *MainAgent) cancelTaskTreeVisit(taskID, reason string, visited map[strin
 		return
 	}
 	visited[taskID] = struct{}{}
-	for _, childTaskID := range a.directChildTaskIDs(taskID) {
+	// Serialize closing the owner's turn gate and snapshotting its children
+	// against Delegate publication; recurse and settle only after unlocking.
+	a.admissionMu.Lock()
+	if hook := a.taskCascadeVisitHook; hook != nil {
+		hook(taskID)
+	}
+	if sub := a.subAgentByTaskID(taskID); sub != nil {
+		sub.requestStop()
+	}
+	children := a.directChildTaskIDs(taskID)
+	a.admissionMu.Unlock()
+	for _, childTaskID := range children {
 		a.cancelTaskTreeVisit(childTaskID, reason, visited)
 	}
 	a.cancelTaskTreeNode(taskID, reason)

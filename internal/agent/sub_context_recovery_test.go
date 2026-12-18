@@ -15,6 +15,8 @@ import (
 	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tools"
 )
 
 func snapshotSubAgentSessionFiles(t *testing.T, dir string) map[string]struct{} {
@@ -264,6 +266,261 @@ func TestSubAgentDeterministicCompactionDropsInitialMessageAndPutsCheckpointFirs
 		if msg.Role == message.RoleUser && msg.Content == "initial task" {
 			t.Fatal("initial task survived as a raw user message after the checkpoint")
 		}
+	}
+}
+
+func TestSubAgentCompactionSettlesReceiptAcrossMergedHistoryBeforeRestartReplay(t *testing.T) {
+	restoreJobs := tools.ResetJobRegistryForTest()
+	defer restoreJobs()
+
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	const (
+		oldInstanceID = "worker-prior"
+		callID        = "call-job-output-prior"
+	)
+	key := tools.JobResultOutboxKey{
+		SessionDir: sub.sessionDir,
+		TaskID:     sub.taskID,
+		Attempt:    1,
+		JobID:      "job-output-prior",
+	}
+	receipt := &message.JobOutputReceipt{JobID: key.JobID, TaskID: key.TaskID, Attempt: key.Attempt}
+	messages := []message.Message{
+		{Role: message.RoleUser, Content: "do work"},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: callID, Name: tools.NameJobOutput}}},
+		{Role: message.RoleTool, ToolCallID: callID, ToolStatus: message.ToolStatusSuccess, JobOutputReceipt: receipt},
+	}
+	for range 12 {
+		messages = append(messages,
+			message.Message{Role: message.RoleAssistant, Content: strings.Repeat("analysis ", 160)},
+			message.Message{Role: message.RoleUser, Content: "continue"},
+		)
+	}
+	if err := sub.recoveryManager().RewriteLog(oldInstanceID, messages); err != nil {
+		t.Fatalf("RewriteLog(old instance): %v", err)
+	}
+	record := &DurableTaskRecord{
+		TaskID:           sub.taskID,
+		TaskDesc:         "do work",
+		Attempt:          key.Attempt,
+		LatestInstanceID: sub.instanceID,
+		InstanceHistory:  []string{oldInstanceID, sub.instanceID},
+		State:            string(SubAgentStateIdle),
+	}
+	parent.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: record})
+	if err := parent.persistTaskRegistry(); err != nil {
+		t.Fatalf("persist task registry: %v", err)
+	}
+	if _, err := tools.WriteJobResultOutbox(&tools.JobFinishedPayload{
+		BackgroundID: key.JobID,
+		AgentID:      oldInstanceID,
+		TaskID:       key.TaskID,
+		TaskAttempt:  key.Attempt,
+		SessionDir:   key.SessionDir,
+		Status:       "completed",
+		Message:      "completed",
+	}); err != nil {
+		t.Fatalf("WriteJobResultOutbox: %v", err)
+	}
+	sub.ctxMgr.RestoreMessages(messages)
+	compressed, applied := sub.compactContextForTarget(messages, estimateMessagesTokens(sub.ctxMgr, messages)/2, "context budget protection")
+	if !applied {
+		t.Fatal("compaction did not run")
+	}
+	if keys := jobOutputReceiptKeysForMessages(sub.sessionDir, sub.taskID, compressed, true); len(keys) != 0 {
+		t.Fatalf("compressed history retained receipt rows: %+v", keys)
+	}
+	if tools.JobResultOutboxExists(sub.sessionDir, key.JobID) {
+		t.Fatal("dropped receipt from a prior instance did not settle its outbox")
+	}
+
+	if err := sub.recoveryManager().Close(); err != nil {
+		t.Fatalf("close recovery manager before restart: %v", err)
+	}
+	restartedManager := recovery.NewRecoveryManager(sub.sessionDir)
+	defer restartedManager.Close()
+	restartedRecords, err := loadDurableTaskRecords(sub.sessionDir)
+	if err != nil {
+		t.Fatalf("load task registry after restart: %v", err)
+	}
+	restartedHistory, err := loadTaskHistoryMessages(restartedManager, restartedRecords[sub.taskID], nil)
+	if err != nil {
+		t.Fatalf("load merged task history after restart: %v", err)
+	}
+	receipts := jobOutputReceiptKeysForMessages(sub.sessionDir, sub.taskID, restartedHistory, true)
+	outbox, err := tools.LoadJobResultOutbox(sub.sessionDir)
+	if err != nil {
+		t.Fatalf("LoadJobResultOutbox after restart: %v", err)
+	}
+	parent.replayRestoredJobResultOutbox(nil, outbox, receipts, nil)
+	mailbox, err := loadSubAgentMailboxMessages(sub.sessionDir)
+	if err != nil {
+		t.Fatalf("load mailbox after restart replay: %v", err)
+	}
+	if len(mailbox) != 0 {
+		t.Fatalf("restart replay created mailbox rows despite the durable compaction: %#v", mailbox)
+	}
+}
+
+func TestSubAgentCompactionKeepsMergedReceiptWhenOutboxCleanupFails(t *testing.T) {
+	restoreJobs := tools.ResetJobRegistryForTest()
+	defer restoreJobs()
+
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	const (
+		oldInstanceID = "worker-prior"
+		callID        = "call-job-output-prior"
+	)
+	key := tools.JobResultOutboxKey{
+		SessionDir: sub.sessionDir,
+		TaskID:     sub.taskID,
+		Attempt:    1,
+		JobID:      "job-output-prior",
+	}
+	messages := []message.Message{
+		{Role: message.RoleUser, Content: "do work"},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: callID, Name: tools.NameJobOutput}}},
+		{Role: message.RoleTool, ToolCallID: callID, ToolStatus: message.ToolStatusSuccess,
+			JobOutputReceipt: &message.JobOutputReceipt{JobID: key.JobID, TaskID: key.TaskID, Attempt: key.Attempt}},
+	}
+	for range 12 {
+		messages = append(messages,
+			message.Message{Role: message.RoleAssistant, Content: strings.Repeat("analysis ", 160)},
+			message.Message{Role: message.RoleUser, Content: "continue"},
+		)
+	}
+	manager := sub.recoveryManager()
+	if err := manager.RewriteLog(oldInstanceID, messages); err != nil {
+		t.Fatalf("RewriteLog(old instance): %v", err)
+	}
+	parent.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: {
+		TaskID:           sub.taskID,
+		TaskDesc:         "do work",
+		Attempt:          key.Attempt,
+		LatestInstanceID: sub.instanceID,
+		InstanceHistory:  []string{oldInstanceID, sub.instanceID},
+		State:            string(SubAgentStateIdle),
+	}})
+	if _, err := tools.WriteJobResultOutbox(&tools.JobFinishedPayload{
+		BackgroundID: key.JobID,
+		AgentID:      oldInstanceID,
+		TaskID:       key.TaskID,
+		TaskAttempt:  key.Attempt,
+		SessionDir:   key.SessionDir,
+		Status:       "completed",
+		Message:      "completed",
+	}); err != nil {
+		t.Fatalf("WriteJobResultOutbox: %v", err)
+	}
+	outboxPath := filepath.Join(sub.sessionDir, "subagents", "job-results", key.JobID+".json")
+	if err := os.WriteFile(outboxPath, []byte("{"), 0o600); err != nil {
+		t.Fatalf("corrupt outbox fixture: %v", err)
+	}
+	sub.ctxMgr.RestoreMessages(messages)
+
+	compressed, applied := sub.compactContextForTarget(messages, estimateMessagesTokens(sub.ctxMgr, messages)/2, "context budget protection")
+	if applied || compressed != nil {
+		t.Fatalf("compaction = (%d messages, %v), want cleanup failure before durable rewrite", len(compressed), applied)
+	}
+	current, err := manager.LoadMessages(sub.instanceID)
+	if err != nil {
+		t.Fatalf("LoadMessages(current instance): %v", err)
+	}
+	if len(current) != 0 {
+		t.Fatalf("current instance was rewritten despite receipt cleanup failure: %#v", current)
+	}
+	prior, err := manager.LoadMessages(oldInstanceID)
+	if err != nil {
+		t.Fatalf("LoadMessages(prior instance): %v", err)
+	}
+	if keys := jobOutputReceiptKeysForMessages(sub.sessionDir, sub.taskID, prior, true); len(keys) != 1 || keys[0] != key {
+		t.Fatalf("prior receipt evidence = %+v, want %+v", keys, key)
+	}
+	if !tools.JobResultOutboxExists(sub.sessionDir, key.JobID) {
+		t.Fatal("outbox evidence disappeared after cleanup failure")
+	}
+}
+
+func TestSubAgentCompactionRewriteFailureRetainsMergedReceiptAndOutbox(t *testing.T) {
+	restoreJobs := tools.ResetJobRegistryForTest()
+	defer restoreJobs()
+
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	const (
+		oldInstanceID = "worker-prior"
+		callID        = "call-job-output-prior"
+	)
+	key := tools.JobResultOutboxKey{
+		SessionDir: sub.sessionDir,
+		TaskID:     sub.taskID,
+		Attempt:    1,
+		JobID:      "job-output-prior",
+	}
+	messages := []message.Message{{Role: message.RoleUser, Content: "do work"}}
+	for range 12 {
+		messages = append(messages,
+			message.Message{Role: message.RoleAssistant, Content: strings.Repeat("analysis ", 160)},
+			message.Message{Role: message.RoleUser, Content: "continue"},
+		)
+	}
+	messages = append(messages,
+		message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: callID, Name: tools.NameJobOutput}}},
+		message.Message{Role: message.RoleTool, ToolCallID: callID, ToolStatus: message.ToolStatusSuccess,
+			JobOutputReceipt: &message.JobOutputReceipt{JobID: key.JobID, TaskID: key.TaskID, Attempt: key.Attempt}},
+	)
+	target := estimateMessagesTokens(sub.ctxMgr, messages) / 2
+	candidate := ctxmgr.CompressForTarget(messages, target)
+	if keys := jobOutputReceiptKeysForMessages(sub.sessionDir, sub.taskID, candidate, true); len(keys) != 1 || keys[0] != key {
+		t.Fatalf("compaction candidate receipt rows = %+v, want %+v retained", keys, key)
+	}
+	manager := sub.recoveryManager()
+	if err := manager.RewriteLog(oldInstanceID, messages); err != nil {
+		t.Fatalf("RewriteLog(old instance): %v", err)
+	}
+	parent.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: {
+		TaskID:           sub.taskID,
+		TaskDesc:         "do work",
+		Attempt:          key.Attempt,
+		LatestInstanceID: sub.instanceID,
+		InstanceHistory:  []string{oldInstanceID, sub.instanceID},
+		State:            string(SubAgentStateIdle),
+	}})
+	if _, err := tools.WriteJobResultOutbox(&tools.JobFinishedPayload{
+		BackgroundID: key.JobID,
+		AgentID:      oldInstanceID,
+		TaskID:       key.TaskID,
+		TaskAttempt:  key.Attempt,
+		SessionDir:   key.SessionDir,
+		Status:       "completed",
+		Message:      "completed",
+	}); err != nil {
+		t.Fatalf("WriteJobResultOutbox: %v", err)
+	}
+	sub.ctxMgr.RestoreMessages(messages)
+
+	_, applied, reason := sub.compactContextForTargetWithCheckpoint(messages, target, "context budget protection", func(removed int, archiveRef string) string {
+		if err := manager.Close(); err != nil {
+			t.Fatalf("close recovery manager before rewrite: %v", err)
+		}
+		return buildSubAgentStructuredCheckpoint(sub, messages, removed, "context budget protection", archiveRef)
+	})
+	if applied || reason != subModelDrivenSkipRewriteFailed {
+		t.Fatalf("compaction = (%v, %q), want rewrite failure", applied, reason)
+	}
+	if !tools.JobResultOutboxExists(sub.sessionDir, key.JobID) {
+		t.Fatal("retained receipt outbox was removed before the rewritten history was published")
+	}
+	restartedManager := recovery.NewRecoveryManager(sub.sessionDir)
+	defer restartedManager.Close()
+	prior, err := restartedManager.LoadMessages(oldInstanceID)
+	if err != nil {
+		t.Fatalf("LoadMessages(prior instance) after rewrite failure: %v", err)
+	}
+	if keys := jobOutputReceiptKeysForMessages(sub.sessionDir, sub.taskID, prior, true); len(keys) != 1 || keys[0] != key {
+		t.Fatalf("prior receipt evidence after rewrite failure = %+v, want %+v", keys, key)
 	}
 }
 

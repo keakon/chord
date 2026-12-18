@@ -581,8 +581,9 @@ func (a *MainAgent) retryPendingWaitingJobResults() {
 // reuses the same task ID and attempt cannot keep this wait alive, because its
 // completion is dropped as cross-session. A lost result must not silently
 // clear the wait: the task settles as failed so its owner can see what
-// happened.
-func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry, outboxErr error) {
+// happened. A durable result whose replay is deferred keeps the wait and is
+// reported, so the task does not wake without it.
+func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxMsgs []SubAgentMailboxMessage, outbox []tools.JobResultOutboxEntry, outboxErr error, receipts []tools.JobResultOutboxKey, deferredOutbox map[string]error) {
 	if a == nil {
 		return
 	}
@@ -609,10 +610,17 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxM
 		}
 		pending := normalizePendingJobIDs(rec.PendingJobIDs)
 		remaining := intersectJobIDs(pending, active)
-		var lost []string
+		deferredCause := deferredOutbox[taskID]
+		var lost, deferred []string
 		for _, id := range pending {
 			if slices.Contains(remaining, id) || restoredWaitingJobResultDurable(mailboxMsgs, taskID, wait.attempt, id) ||
-				restoredWaitingJobOutboxDurable(outbox, taskID, wait.attempt, id) {
+				restoredWaitingJobReceiptDurable(receipts, sessionDir, taskID, wait.attempt, id) {
+				continue
+			}
+			if restoredWaitingJobOutboxDurable(outbox, taskID, wait.attempt, id) {
+				if deferredCause != nil {
+					deferred = append(deferred, id)
+				}
 				continue
 			}
 			lost = append(lost, id)
@@ -630,6 +638,14 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxM
 			a.settleLostWaitingJobResult(taskID, wait.attempt, lost)
 			continue
 		}
+		if len(deferred) > 0 {
+			// The result is durable, but this restore could not prove it was
+			// never consumed, so its replay is deferred. Waking the task now
+			// would leave it idle without that result.
+			a.subs.mu.Unlock()
+			a.reportWaitingJobRecoveryBlocked(taskID, wait.attempt, deferred, deferredCause)
+			continue
+		}
 		if len(remaining) > 0 {
 			rec.PendingJobIDs = remaining
 			a.subs.mu.Unlock()
@@ -643,6 +659,21 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxM
 		a.subs.notifyTaskChangeLocked()
 		a.subs.mu.Unlock()
 	}
+}
+
+func restoredWaitingJobReceiptDurable(receipts []tools.JobResultOutboxKey, sessionDir, taskID string, attempt uint64, jobID string) bool {
+	wanted := tools.JobResultOutboxKey{
+		SessionDir: strings.TrimSpace(sessionDir),
+		TaskID:     strings.TrimSpace(taskID),
+		Attempt:    attempt,
+		JobID:      strings.TrimSpace(jobID),
+	}
+	for _, receipt := range receipts {
+		if receipt == wanted {
+			return true
+		}
+	}
+	return false
 }
 
 // settleLostWaitingJobResult commits the durable failed settlement for a
@@ -697,7 +728,8 @@ func restoredWaitingJobOutboxDurable(outbox []tools.JobResultOutboxEntry, taskID
 
 // reportWaitingJobRecoveryBlocked keeps the durable wait visible when recovery
 // cannot commit its terminal fact: without a complete outbox enumeration or a
-// landed settlement append, the task must not settle as lost.
+// landed settlement append, the task must not settle as lost, and while its
+// durable result's replay is deferred, it must not wake without that result.
 func (a *MainAgent) reportWaitingJobRecoveryBlocked(taskID string, attempt uint64, pending []string, cause error) {
 	err := fmt.Errorf("SubAgent waiting-job recovery is blocked task_id=%v attempt=%d pending=%v: %w", taskID, attempt, pending, cause)
 	log.Errorf("%v", err)

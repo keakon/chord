@@ -655,6 +655,15 @@ func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.
 		restoreManager()
 		return "", fmt.Errorf("read transcript before compaction: %w", err)
 	}
+	persistedMessages, err := rm.LoadMessages(identity.MainAgentID)
+	if err != nil {
+		restoreManager()
+		return "", fmt.Errorf("load transcript before compaction: %w", err)
+	}
+	if err := settleDroppedJobOutputReceipts(a.sessionDir, "", false, persistedMessages, messages); err != nil {
+		restoreManager()
+		return "", err
+	}
 	originalFingerprint := ""
 	if originalPresent {
 		originalFingerprint = compactionBytesFingerprint(originalBytes)

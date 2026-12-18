@@ -265,7 +265,7 @@ func TestRestoreWaitingJobIgnoresReplacedSessionJob(t *testing.T) {
 		},
 	})
 
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil, nil, nil)
 
 	got := waitingJobRecordForTest(t, a, "task-replaced-session")
 	if got.State != string(SubAgentStateFailed) {
@@ -587,7 +587,7 @@ func TestRestoreWaitingJobLostResultSurfacesFailure(t *testing.T) {
 		},
 	})
 
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil, nil, nil)
 
 	got := waitingJobRecordForTest(t, a, "task-lost")
 	if got.State != string(SubAgentStateFailed) {
@@ -638,7 +638,7 @@ func TestReconcileRestoredWaitingJobTasksKeepsActiveExactAttemptJobs(t *testing.
 	rec.PendingJobIDs = []string{jobID}
 	a.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: rec})
 
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil, nil, nil)
 
 	got := waitingJobRecordForTest(t, a, sub.taskID)
 	if got.State != string(SubAgentStateWaitingJob) {
@@ -655,7 +655,7 @@ func TestReconcileRestoredWaitingJobTasksKeepsActiveExactAttemptJobs(t *testing.
 	rec = waitingJobRecordForTest(t, a, sub.taskID)
 	rec.Attempt = sub.Attempt() + 1
 	a.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: rec})
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil, nil, nil)
 	got = waitingJobRecordForTest(t, a, sub.taskID)
 	if got.State != string(SubAgentStateFailed) {
 		t.Fatalf("old-attempt wait state = %q, want failed", got.State)
@@ -835,7 +835,7 @@ func TestRestoreWaitingJobDurableResultWakesOwnTask(t *testing.T) {
 		Summary:      "[Background job job-replay finished]",
 	}}
 
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), rows, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), rows, nil, nil, nil, nil)
 
 	rec := waitingJobRecordForTest(t, a, "task-replay")
 	if rec.State != string(SubAgentStateIdle) {
@@ -897,7 +897,7 @@ func TestJobFinishedLiveMailboxUsesStableMessageID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSubAgentMailboxMessages: %v", err)
 	}
-	a.replayRestoredJobResultOutbox(rows, entries)
+	a.replayRestoredJobResultOutbox(rows, entries, nil, nil)
 	if got := countStableRows(); got != 1 {
 		t.Fatalf("mailbox rows after outbox replay = %d, want the stable row deduped", got)
 	}
@@ -920,7 +920,7 @@ func TestJobFinishedLiveMailboxUsesStableMessageID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSubAgentMailboxMessages: %v", err)
 	}
-	a.replayRestoredJobResultOutbox(rows, []tools.JobResultOutboxEntry{entries[0]})
+	a.replayRestoredJobResultOutbox(rows, []tools.JobResultOutboxEntry{entries[0]}, nil, nil)
 	if tools.JobResultOutboxExists(a.sessionDir, "job-stable-live") {
 		t.Fatal("consumed outbox row was not cleaned by the restore replay")
 	}
@@ -944,7 +944,7 @@ func TestRestoreWaitingJobOutboxEnumerationErrorKeepsWait(t *testing.T) {
 				ResumePolicy:      taskResumePolicyNotify,
 			},
 		})
-		a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, errors.New("outbox directory unreadable"))
+		a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, errors.New("outbox directory unreadable"), nil, nil)
 		rec := waitingJobRecordForTest(t, a, "task-outbox-blocked")
 		if rec.State != string(SubAgentStateWaitingJob) || !slices.Equal(rec.PendingJobIDs, []string{"job-missing"}) {
 			t.Fatalf("record = state %q pending %v, want the wait kept while enumeration is incomplete", rec.State, rec.PendingJobIDs)
@@ -975,7 +975,7 @@ func TestRestoreWaitingJobOutboxEnumerationErrorKeepsWait(t *testing.T) {
 		if err == nil {
 			t.Fatal("LoadJobResultOutbox() error = nil, want corruption reported")
 		}
-		a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, entries, err)
+		a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, entries, err, nil, nil)
 		rec := waitingJobRecordForTest(t, a, "task-outbox-blocked")
 		if rec.State != string(SubAgentStateWaitingJob) || !slices.Equal(rec.PendingJobIDs, []string{"job-missing"}) {
 			t.Fatalf("record = state %q pending %v, want the wait kept while enumeration is incomplete", rec.State, rec.PendingJobIDs)
@@ -1041,7 +1041,7 @@ func TestRestoreWaitingJobOutboxResultWakesTask(t *testing.T) {
 		t.Fatalf("LoadJobResultOutbox() = %d entries, %v; want one", len(outbox), err)
 	}
 
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, outbox, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, outbox, nil, nil, nil)
 
 	rec := waitingJobRecordForTest(t, a, "task-outbox")
 	if rec.State != string(SubAgentStateIdle) {
@@ -1051,7 +1051,7 @@ func TestRestoreWaitingJobOutboxResultWakesTask(t *testing.T) {
 		t.Fatalf("record PendingJobIDs = %v, want cleared", rec.PendingJobIDs)
 	}
 
-	a.replayRestoredJobResultOutbox(nil, outbox)
+	a.replayRestoredJobResultOutbox(nil, outbox, nil, nil)
 
 	rows, err := loadSubAgentMailboxMessages(a.sessionDir)
 	if err != nil {
@@ -1340,7 +1340,7 @@ func TestRestoreWaitingJobLostResultKeepsWaitWhenSettlementAppendFails(t *testin
 		t.Fatalf("MkdirAll journal path: %v", err)
 	}
 
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil, nil, nil)
 
 	rec := waitingJobRecordForTest(t, a, "task-lost-degraded")
 	if rec.State != string(SubAgentStateWaitingJob) {
@@ -1358,7 +1358,7 @@ func TestRestoreWaitingJobLostResultKeepsWaitWhenSettlementAppendFails(t *testin
 	if err := os.Remove(journalPath); err != nil {
 		t.Fatalf("Remove journal dir: %v", err)
 	}
-	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil)
+	a.reconcileRestoredWaitingJobTasks(a.SessionDir(), nil, nil, nil, nil, nil)
 	rec = waitingJobRecordForTest(t, a, "task-lost-degraded")
 	if rec.State != string(SubAgentStateFailed) {
 		t.Fatalf("record state after retry = %q, want failed", rec.State)

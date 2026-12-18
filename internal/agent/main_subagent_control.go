@@ -1032,6 +1032,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 		cancel()
 		return nil, "", false, fmt.Errorf("persist rehydrated durable task registration: %w", persistErr)
 	}
+	a.subAgentMailboxIDsMu.Lock()
 	a.subs.mu.Lock()
 	// Re-check the record at the commit point: the sweep or a cascade cancel
 	// may have settled this attempt while the registration was being persisted.
@@ -1053,6 +1054,7 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 			restoreRecord = cloneDurableTaskRecord(currentRecord)
 		}
 		a.subs.mu.Unlock()
+		a.subAgentMailboxIDsMu.Unlock()
 		_ = os.Remove(subAgentMetaPath(registrationSessionDir, sub.instanceID))
 		if restoreRecord != nil {
 			_ = a.persistTaskRegistryRecord(registrationSessionDir, taskID, restoreRecord)
@@ -1079,13 +1081,14 @@ func (a *MainAgent) rehydrateTaskAsActivationLeader(record *DurableTaskRecord, a
 	}
 	rehydratedRecord = a.reconcileRehydratedSubAgentModelPoolLocked(sub, rehydratedRecord)
 	a.publishSubAgentLocked(sub, taskID, rehydratedRecord)
+	a.migrateSubAgentOwnerIdentityLocked(previousAgentID, sub.instanceID)
 	a.subs.mu.Unlock()
+	a.subAgentMailboxIDsMu.Unlock()
 	a.persistSubAgentRecoverySnapshot(sub, taskID)
 	clientCommitted = true
 	if baseWasTerminal {
 		a.fireTaskStartHook(registrationSessionDir, rehydratedRecord, false)
 	}
-	a.migrateSubAgentOwnerIdentity(previousAgentID, sub.instanceID)
 	a.focusedTaskMu.RLock()
 	focusedTaskID := a.focusedTaskID
 	a.focusedTaskMu.RUnlock()

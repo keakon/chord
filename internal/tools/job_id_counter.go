@@ -18,11 +18,19 @@ import (
 const jobIDCounterFileName = "job-id-sequence"
 
 var (
-	jobIDCounterLocks sync.Map
-	sessionlessJobID  uint64
+	jobIDCounterLocks          sync.Map
+	jobIDCounterMigrationMu    sync.Mutex
+	jobIDCounterMigrationError = make(map[string]jobIDCounterMigrationFailure)
+	sessionlessJobID           uint64
 )
 
+type jobIDCounterMigrationFailure struct {
+	floor uint64
+	err   error
+}
+
 func allocateJobID(ctx context.Context, sessionDir string) (string, error) {
+	sessionDir = strings.TrimSpace(sessionDir)
 	unlock, err := acquireJobIDCounter(ctx, sessionDir)
 	if err != nil {
 		return "", err
@@ -39,73 +47,151 @@ func allocateJobID(ctx context.Context, sessionDir string) (string, error) {
 		sessionlessJobID++
 		return strconv.FormatUint(sessionlessJobID, 10), nil
 	}
-	return nextPersistentJobIDLocked(ctx, sessionDir)
-}
-
-func nextPersistentJobID(ctx context.Context, sessionDir string) (string, error) {
-	if err := ctx.Err(); err != nil {
+	if err := ensureJobIDCounterReadyForAllocationLocked(ctx, sessionDir); err != nil {
 		return "", err
 	}
-	unlock, err := acquireJobIDCounter(ctx, sessionDir)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
 	return nextPersistentJobIDLocked(ctx, sessionDir)
 }
 
 // EnsureJobIDCounterAtLeast advances a session's persistent job ID sequence
 // without allocating the ID at the floor.
 func EnsureJobIDCounterAtLeast(ctx context.Context, sessionDir string, floor uint64) error {
+	_, err := ensureJobIDCounterAtLeast(ctx, sessionDir, floor, privatefs.SyncDir)
+	return err
+}
+
+// JobIDCounterHighWater returns the highest trusted sequence value persisted
+// for a session, migrating legacy structured records when necessary.
+func JobIDCounterHighWater(ctx context.Context, sessionDir string) (uint64, error) {
+	return ensureJobIDCounterAtLeast(ctx, sessionDir, 0, privatefs.SyncDir)
+}
+
+func ensureJobIDCounterAtLeast(ctx context.Context, sessionDir string, floor uint64, syncDir func(string) error) (uint64, error) {
 	sessionDir = strings.TrimSpace(sessionDir)
 	if sessionDir == "" {
-		return fmt.Errorf("session job id counter has no session directory")
+		return 0, fmt.Errorf("session job id counter has no session directory")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if floor == 0 {
-		return nil
+		recordJobIDCounterMigrationFailure(sessionDir, floor, err)
+		return 0, err
 	}
 	unlock, err := acquireJobIDCounter(ctx, sessionDir)
 	if err != nil {
-		return err
+		recordJobIDCounterMigrationFailure(sessionDir, floor, err)
+		return 0, err
 	}
 	defer unlock()
 
+	forceLegacyScan := false
+	if previous, ok := loadJobIDCounterMigrationFailure(sessionDir); ok {
+		if previous.floor > floor {
+			floor = previous.floor
+		}
+		forceLegacyScan = true
+	}
+	current, err := ensureJobIDCounterAtLeastLocked(ctx, sessionDir, floor, forceLegacyScan, syncDir)
+	if err != nil {
+		recordJobIDCounterMigrationFailure(sessionDir, floor, err)
+		return 0, err
+	}
+	clearJobIDCounterMigrationFailure(sessionDir)
+	return current, nil
+}
+
+func ensureJobIDCounterAtLeastLocked(ctx context.Context, sessionDir string, floor uint64, forceLegacyScan bool, syncDir func(string) error) (uint64, error) {
 	counterPath := filepath.Join(sessionDir, jobIDCounterFileName)
 	data, err := readJobIDCounterFile(sessionDir, counterPath)
 	counterMissing := errors.Is(err, os.ErrNotExist)
 	var current uint64
 	switch {
 	case counterMissing:
-		current, err = legacyJobIDCounter(ctx, sessionDir)
-		if err != nil {
-			return fmt.Errorf("read session job id counter: %w", err)
-		}
 	case err != nil:
-		return fmt.Errorf("read session job id counter: %w", err)
+		return 0, fmt.Errorf("read session job id counter: %w", err)
 	default:
 		current, err = parseJobIDCounter(data)
 		if err != nil {
-			return fmt.Errorf("read session job id counter: %w", err)
+			return 0, fmt.Errorf("read session job id counter: %w", err)
+		}
+	}
+	stored := current
+	if counterMissing || forceLegacyScan {
+		legacyFloor, err := legacyJobIDCounter(ctx, sessionDir)
+		if err != nil {
+			return 0, fmt.Errorf("read session job id counter: %w", err)
+		}
+		if legacyFloor > current {
+			current = legacyFloor
 		}
 	}
 	if current < floor {
 		current = floor
-	} else if !counterMissing {
-		return nil
+	}
+	if current == 0 {
+		return current, nil
+	}
+	if !counterMissing && current == stored {
+		if forceLegacyScan {
+			// A previous migration may have replaced the counter before its directory sync failed.
+			if err := syncDir(sessionDir); err != nil {
+				return 0, fmt.Errorf("sync session job id counter directory: %w", err)
+			}
+		}
+		return current, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if err := privatefs.WriteFileAtomic(sessionDir, counterPath, []byte(strconv.FormatUint(current, 10)+"\n")); err != nil {
-		return fmt.Errorf("write session job id counter: %w", err)
+		return 0, fmt.Errorf("write session job id counter: %w", err)
 	}
-	if err := privatefs.SyncDir(sessionDir); err != nil {
-		return fmt.Errorf("sync session job id counter directory: %w", err)
+	if err := syncDir(sessionDir); err != nil {
+		return 0, fmt.Errorf("sync session job id counter directory: %w", err)
+	}
+	return current, nil
+}
+
+func ensureJobIDCounterReadyForAllocationLocked(ctx context.Context, sessionDir string) error {
+	floor := uint64(0)
+	forceLegacyScan := false
+	previous, blocked := loadJobIDCounterMigrationFailure(sessionDir)
+	if blocked {
+		floor = previous.floor
+		forceLegacyScan = true
+	}
+	if _, err := ensureJobIDCounterAtLeastLocked(ctx, sessionDir, floor, forceLegacyScan, privatefs.SyncDir); err != nil {
+		recordJobIDCounterMigrationFailure(sessionDir, floor, err)
+		return fmt.Errorf("migrate session job id sequence before allocation: %w", err)
+	}
+	if blocked {
+		recordJobIDCounterMigrationFailure(sessionDir, floor, previous.err)
+		return fmt.Errorf("session job id sequence is blocked until a clean session restore confirms migration: %w", previous.err)
 	}
 	return nil
+}
+
+func loadJobIDCounterMigrationFailure(sessionDir string) (jobIDCounterMigrationFailure, bool) {
+	jobIDCounterMigrationMu.Lock()
+	defer jobIDCounterMigrationMu.Unlock()
+	failure, ok := jobIDCounterMigrationError[sessionDir]
+	return failure, ok
+}
+
+func recordJobIDCounterMigrationFailure(sessionDir string, floor uint64, err error) {
+	if sessionDir == "" {
+		return
+	}
+	jobIDCounterMigrationMu.Lock()
+	defer jobIDCounterMigrationMu.Unlock()
+	if previous, ok := jobIDCounterMigrationError[sessionDir]; ok && previous.floor > floor {
+		floor = previous.floor
+	}
+	jobIDCounterMigrationError[sessionDir] = jobIDCounterMigrationFailure{floor: floor, err: err}
+}
+
+func clearJobIDCounterMigrationFailure(sessionDir string) {
+	jobIDCounterMigrationMu.Lock()
+	delete(jobIDCounterMigrationError, sessionDir)
+	jobIDCounterMigrationMu.Unlock()
 }
 
 func nextPersistentJobIDLocked(ctx context.Context, sessionDir string) (id string, err error) {
@@ -118,6 +204,9 @@ func nextPersistentJobIDLocked(ctx context.Context, sessionDir string) (id strin
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		current, err = legacyJobIDCounter(ctx, sessionDir)
+		if err != nil {
+			return "", fmt.Errorf("read legacy session job ids: %w", err)
+		}
 	case err != nil:
 		return "", fmt.Errorf("read session job id counter: %w", err)
 	default:
@@ -243,10 +332,18 @@ func scanLegacyTaskIDs(path string, jsonLines bool, highest *uint64) error {
 			}
 		}
 	}
+	dec := json.NewDecoder(f)
 	var records []taskRecord
-	if err := json.NewDecoder(f).Decode(&records); err != nil {
+	if err := dec.Decode(&records); err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil
+			return fmt.Errorf("decode legacy session task records: empty tasks.json")
+		}
+		return fmt.Errorf("decode legacy session task records: %w", err)
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("decode legacy session task records: trailing JSON value")
 		}
 		return fmt.Errorf("decode legacy session task records: %w", err)
 	}

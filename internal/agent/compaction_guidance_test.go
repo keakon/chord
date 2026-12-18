@@ -11,6 +11,7 @@ import (
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 // guidancePromptProvider records the last user message of every summarize
@@ -285,6 +286,45 @@ func TestManualIntentCarriesGuidance(t *testing.T) {
 			t.Fatalf("cleared intent still carries guidance %q", got)
 		}
 	})
+}
+
+func TestManualCompactionNoticeMatchesCheckpointNotesContract(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []string{
+		"Do not create a task-notes file solely for this manual checkpoint.",
+		"If you rely on an existing task-notes file that is stale, update it before listing it in state_files.",
+		"When recovery state is genuinely small or file writing is unavailable, carry it inline in structured arguments and leave state_files empty.",
+	} {
+		if !strings.Contains(manualCompactionNoticeText, want) {
+			t.Errorf("manual /compact notice must mention %q, got:\n%s", want, manualCompactionNoticeText)
+		}
+	}
+
+	tool := tools.NewCompactContextTool(tools.CompactContextValidator{})
+	description := tool.Description()
+	if want := "For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files."; !strings.Contains(description, want) {
+		t.Errorf("compact_context description must retain its task-notes guidance %q, got:\n%s", want, description)
+	}
+	if want := "When recovery state is genuinely small or file writing is unavailable, carry it fully in structured arguments and leave state_files empty."; !strings.Contains(description, want) {
+		t.Errorf("compact_context description must retain inline recovery guidance %q, got:\n%s", want, description)
+	}
+
+	properties, ok := tool.Parameters()["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("compact_context parameters must expose properties")
+	}
+	stateFiles, ok := properties["state_files"].(map[string]any)
+	if !ok {
+		t.Fatal("compact_context parameters must expose state_files")
+	}
+	stateFilesDescription, ok := stateFiles["description"].(string)
+	if !ok {
+		t.Fatal("state_files description must be a string")
+	}
+	if want := "Refresh the files you rely on before referencing their contents."; !strings.Contains(stateFilesDescription, want) {
+		t.Errorf("state_files description must require refreshing relied-on files %q, got:\n%s", want, stateFilesDescription)
+	}
 }
 
 func TestCompactionArchiveMetaRecordsGuidance(t *testing.T) {

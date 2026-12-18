@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/tools"
 )
 
 func newSubtreeTestSubAgent(t *testing.T, parent *MainAgent, instanceID, taskID string) *SubAgent {
@@ -255,5 +258,281 @@ func TestCancelTaskTreeInternalTerminatesOnOwnershipCycle(t *testing.T) {
 		if rec := a.taskRecordByTaskID(id); rec == nil || rec.State != string(SubAgentStateCancelled) {
 			t.Fatalf("record %s = %#v, want cancelled", id, rec)
 		}
+	}
+}
+
+func cancelTaskTreeForTest(t *testing.T, a *MainAgent, taskID string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		a.cancelTaskTreeInternal(taskID, "test cleanup")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Errorf("cancelTaskTreeInternal(%q) did not finish during cleanup", taskID)
+	}
+}
+
+func TestTerminalParentCascadeRejectsDelegateAfterChildSnapshot(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 3)
+	parent := newSubtreeTestSubAgent(t, a, "worker-parent", "parent-task")
+	child := newSubtreeTestSubAgent(t, a, "worker-child", "child-task")
+	if !parent.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set parent runtime running")
+	}
+	if !child.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set child runtime running")
+	}
+	parent.depth = 1
+	child.delegation = config.DelegationConfig{MaxChildren: 10, MaxDepth: 3}
+	child.ownerMu.Lock()
+	child.ownerAgentID = parent.instanceID
+	child.ownerTaskID = parent.taskID
+	child.depth = 2
+	child.joinToOwner = true
+	child.ownerMu.Unlock()
+	a.syncTaskRecordFromSub(parent, "")
+	a.syncTaskRecordFromSub(child, "")
+
+	delegate := tools.NewDelegateTool(subAgentDelegateCreator{parent: a, ruleset: child.currentRuleset})
+	delegateCtx := tools.WithTaskID(
+		tools.WithAgentID(context.Background(), child.instanceID),
+		child.taskID,
+	)
+	delegateCtx, cancelDelegate := context.WithCancel(delegateCtx)
+	var delegateAttempted bool
+	var delegateErr error
+	done := make(chan struct{})
+	a.terminalCommitGuardHook = func() {
+		if delegateAttempted || !child.isStopping() {
+			return
+		}
+		delegateAttempted = true
+		_, delegateErr = delegate.Execute(delegateCtx, []byte(`{"description":"nested work","agent_type":"worker"}`))
+	}
+	t.Cleanup(func() {
+		cancelDelegate()
+		select {
+		case <-done:
+			for _, taskID := range a.directChildTaskIDs(child.taskID) {
+				cancelTaskTreeForTest(t, a, taskID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("terminal parent cascade did not stop during cleanup")
+		}
+	})
+
+	go func() {
+		a.handleSubAgentCloseRequestedEvent(Event{
+			Type:     EventSubAgentCloseRequested,
+			SourceID: parent.instanceID,
+			Payload: &SubAgentCloseRequestedPayload{
+				Reason: "parent failed", ClosedReason: "parent failed", FinalState: SubAgentStateFailed,
+			},
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal parent cascade did not finish")
+	}
+
+	if !delegateAttempted {
+		t.Fatal("Delegate was not attempted after the child stop gate closed")
+	}
+	if delegateErr == nil {
+		t.Fatal("Delegate succeeded after its owner began terminal cascade")
+	}
+	if !strings.Contains(delegateErr.Error(), "delegate owner task is no longer active") {
+		t.Fatalf("Delegate error = %v, want inactive owner rejection", delegateErr)
+	}
+	if got := a.directChildTaskIDs(child.taskID); len(got) != 0 {
+		t.Fatalf("nonterminal descendants remain under cancelled child: %v", got)
+	}
+	if record := a.taskRecordByTaskID(child.taskID); record == nil || record.State != string(SubAgentStateCancelled) {
+		t.Fatalf("child record = %#v, want cancelled", record)
+	}
+}
+
+func TestTerminalCascadeIncludesDelegatePublishedAfterItStarts(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	configureNestedDelegationTestRuntime(a, 3)
+	parent := newSubtreeTestSubAgent(t, a, "worker-parent", "parent-task")
+	child := newSubtreeTestSubAgent(t, a, "worker-child", "child-task")
+	if !parent.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set parent runtime running")
+	}
+	if !child.setState(SubAgentStateRunning, "working") {
+		t.Fatal("failed to set child runtime running")
+	}
+	parent.depth = 1
+	child.delegation = config.DelegationConfig{MaxChildren: 10, MaxDepth: 3}
+	child.ownerMu.Lock()
+	child.ownerAgentID = parent.instanceID
+	child.ownerTaskID = parent.taskID
+	child.depth = 2
+	child.joinToOwner = true
+	child.ownerMu.Unlock()
+	a.syncTaskRecordFromSub(parent, "")
+	a.syncTaskRecordFromSub(child, "")
+
+	publishPaused := make(chan struct{})
+	releasePublish := make(chan struct{})
+	childSnapshotReached := make(chan struct{})
+	releaseChildSnapshot := make(chan struct{})
+	var releaseOnce sync.Once
+	var releaseSnapshotOnce sync.Once
+	var pauseOnce sync.Once
+	var childSnapshotOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releasePublish) }) }
+	releaseSnapshot := func() { releaseSnapshotOnce.Do(func() { close(releaseChildSnapshot) }) }
+	a.taskRegistryPersistHook = func() {
+		pauseOnce.Do(func() {
+			// CreateSubAgent invokes this after its final owner check, while
+			// admissionMu is still held and before publishing the runtime.
+			close(publishPaused)
+			select {
+			case <-releasePublish:
+			case <-time.After(15 * time.Second):
+				t.Error("timed out waiting to release delegate publication")
+			}
+		})
+	}
+	a.taskCascadeVisitHook = func(taskID string) {
+		if taskID != child.taskID {
+			return
+		}
+		childSnapshotOnce.Do(func() {
+			close(childSnapshotReached)
+			select {
+			case <-releaseChildSnapshot:
+			case <-time.After(15 * time.Second):
+				t.Error("timed out waiting to release child snapshot")
+			}
+		})
+	}
+
+	delegateCtx := tools.WithTaskID(
+		tools.WithAgentID(context.Background(), child.instanceID),
+		child.taskID,
+	)
+	delegateCtx, cancelDelegate := context.WithTimeout(delegateCtx, 10*time.Second)
+	type createResult struct {
+		handle tools.TaskHandle
+		err    error
+	}
+	created := make(chan createResult, 1)
+	cascadeStarted := make(chan struct{})
+	cascadeDone := make(chan struct{})
+	var result createResult
+	createResultReceived := false
+	cascadeLaunched := false
+	t.Cleanup(func() {
+		release()
+		releaseSnapshot()
+		cancelDelegate()
+		if cascadeLaunched {
+			select {
+			case <-cascadeDone:
+			case <-time.After(5 * time.Second):
+				t.Error("terminal cascade did not stop during cleanup")
+			}
+		}
+		if !createResultReceived {
+			select {
+			case result = <-created:
+				createResultReceived = true
+			case <-time.After(5 * time.Second):
+				t.Error("CreateSubAgent did not stop during cleanup")
+			}
+		}
+		if record := a.taskRecordByTaskID(result.handle.TaskID); record != nil && isNonTerminalTaskState(record.State) {
+			cancelTaskTreeForTest(t, a, result.handle.TaskID)
+		}
+	})
+	go func() {
+		handle, err := a.CreateSubAgent(delegateCtx, tools.SubAgentRequest{
+			Description: "nested work",
+			AgentType:   "worker",
+		})
+		created <- createResult{handle: handle, err: err}
+	}()
+
+	select {
+	case <-publishPaused:
+	case <-time.After(5 * time.Second):
+		release()
+		cancelDelegate()
+		t.Fatal("CreateSubAgent did not pause before publication")
+	}
+
+	cascadeLaunched = true
+	go func() {
+		close(cascadeStarted)
+		a.cancelTaskTreeInternal(parent.taskID, "terminal cascade test")
+		close(cascadeDone)
+	}()
+	select {
+	case <-cascadeStarted:
+	case <-time.After(5 * time.Second):
+		release()
+		cancelDelegate()
+		t.Fatal("terminal cascade did not start")
+	}
+	release()
+	select {
+	case <-childSnapshotReached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal cascade did not reach the child snapshot")
+	}
+	descendants := a.directChildTaskIDs(child.taskID)
+	if len(descendants) != 1 {
+		t.Fatalf("published direct descendants before cascade snapshot = %v, want one task", descendants)
+	}
+	publishedTaskID := descendants[0]
+	if record := a.taskRecordByTaskID(publishedTaskID); record == nil ||
+		record.OwnerTaskID != child.taskID || !isNonTerminalTaskState(record.State) {
+		t.Fatalf("published descendant record = %#v, want nonterminal child of %q", record, child.taskID)
+	}
+	releaseSnapshot()
+
+	select {
+	case result = <-created:
+		createResultReceived = true
+	case <-time.After(5 * time.Second):
+		cancelDelegate()
+		t.Fatal("CreateSubAgent did not finish after publication was released")
+	}
+	cancelDelegate()
+	if result.err != nil {
+		t.Fatalf("CreateSubAgent: %v", result.err)
+	}
+	if result.handle.Status != "started" || result.handle.TaskID == "" {
+		t.Fatalf("CreateSubAgent handle = %#v, want a started task", result.handle)
+	}
+	if result.handle.TaskID != publishedTaskID {
+		t.Fatalf("CreateSubAgent task_id = %q, snapshot saw %q", result.handle.TaskID, publishedTaskID)
+	}
+
+	select {
+	case <-cascadeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal cascade did not finish")
+	}
+	record := a.taskRecordByTaskID(result.handle.TaskID)
+	if record == nil || record.State != string(SubAgentStateCancelled) {
+		t.Fatalf("published descendant record = %#v, want cancelled", record)
+	}
+	if a.subAgentByTaskID(result.handle.TaskID) != nil {
+		t.Fatalf("published descendant %q still has a live runtime", result.handle.TaskID)
+	}
+	if got := a.directChildTaskIDs(child.taskID); len(got) != 0 {
+		t.Fatalf("nonterminal descendants remain under cancelled child: %v", got)
 	}
 }

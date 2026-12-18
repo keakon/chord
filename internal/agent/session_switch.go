@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/filedelivery"
 	"github.com/keakon/chord/internal/filelock"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/skill"
@@ -31,9 +33,10 @@ func (a *MainAgent) cloneMessageForForkSeed(msg message.Message, dstDir string) 
 	if err != nil {
 		return msg, fmt.Errorf("relocate generated images: %w", err)
 	}
+	cloned.JobOutputReceipt = nil
 	msg = cloned
 	if len(msg.Parts) == 0 {
-		return cloned, nil
+		return msg, nil
 	}
 	parts := make([]message.ContentPart, len(msg.Parts))
 	copy(parts, msg.Parts)
@@ -178,25 +181,46 @@ func (a *MainAgent) handleNewSessionCommand() {
 }
 
 func (a *MainAgent) prepareSessionSwitch() (*recovery.RecoveryManager, context.Context, error) {
+	return a.prepareSessionSwitchAfterJobSettlement(nil)
+}
+
+func (a *MainAgent) prepareSessionSwitchAfterJobSettlement(afterJobSettlement func() error) (*recovery.RecoveryManager, context.Context, error) {
+	sourceSessionDir := a.SessionDir()
 	a.admissionMu.Lock()
 	a.admissionPaused.Store(true)
-	a.admissionEpoch.Add(1)
 	a.admissionMu.Unlock()
 
+	var stoppedBackground int
+	var stopJobsErr error
+	if a.stopJobsForSessionSwitch != nil {
+		stoppedBackground, stopJobsErr = a.stopJobsForSessionSwitch(sourceSessionDir)
+	} else {
+		stoppedBackground, stopJobsErr = tools.StopAllJobsForSessionSwitch(sourceSessionDir)
+	}
+	if stopJobsErr != nil {
+		a.admissionMu.Lock()
+		a.admissionPaused.Store(false)
+		a.admissionMu.Unlock()
+		return nil, nil, stopJobsErr
+	}
+	if afterJobSettlement != nil {
+		if err := afterJobSettlement(); err != nil {
+			tools.ResumeJobSession(sourceSessionDir)
+			a.admissionMu.Lock()
+			a.admissionPaused.Store(false)
+			a.admissionMu.Unlock()
+			return nil, nil, err
+		}
+	}
+	a.admissionMu.Lock()
+	a.admissionEpoch.Add(1)
+	a.admissionMu.Unlock()
 	a.subs.cancelTaskActivations(fmt.Errorf("task activation cancelled by session switch"))
 	a.cancelSubAgentAdmissions()
 	a.newTurn("")
 	turnCtx := a.turn.Ctx
 	if abandoned := a.abandonSubAgentsForSessionSwitch(); abandoned > 0 {
 		log.Infof("abandoned running subagents for session switch count=%v instance=%v", abandoned, a.instanceID)
-	}
-
-	stoppedBackground, stopJobsErr := tools.StopAllJobsForSessionSwitch(a.SessionDir())
-	if stopJobsErr != nil {
-		a.admissionMu.Lock()
-		a.admissionPaused.Store(false)
-		a.admissionMu.Unlock()
-		return nil, nil, stopJobsErr
 	}
 	if stoppedBackground > 0 {
 		log.Infof("terminated background objects for session switch count=%v instance=%v", stoppedBackground, a.instanceID)
@@ -507,9 +531,17 @@ func (a *MainAgent) ForkSession(msgIndex int) {
 
 func (a *MainAgent) editTailUserMessageInPlace(prefix []message.Message, forkMsg message.Message) error {
 	if manager := a.recoveryManager(); manager != nil {
-		if err := manager.RewriteLog("main", prefix); err != nil {
+		persisted, err := manager.LoadMessages(identity.MainAgentID)
+		if err != nil {
+			return fmt.Errorf("load current session log before rewrite: %w", err)
+		}
+		if err := settleDroppedJobOutputReceipts(a.sessionDir, "", false, persisted, prefix); err != nil {
+			return err
+		}
+		if err := manager.RewriteLog(identity.MainAgentID, prefix); err != nil {
 			return fmt.Errorf("rewrite current session log: %w", err)
 		}
+		confirmRetainedJobOutputReceipts(a.sessionDir, "", false, prefix)
 	}
 
 	if r := a.directoryInstructions.Swap(nil); r != nil {
@@ -643,6 +675,7 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 	if !a.stopCompactionForSessionSwitch() {
 		return
 	}
+	sourceSessionDir := a.SessionDir()
 	msgs := a.ctxMgr.Snapshot()
 	if msgIndex < 0 || msgIndex >= len(msgs) {
 		log.Warnf("handleForkSessionCommand: msgIndex out of range msgIndex=%v len=%v", msgIndex, len(msgs))
@@ -653,7 +686,7 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 	// The message at msgIndex becomes the editable draft; prefix is messages before it.
 	prefix := append([]message.Message(nil), msgs[:msgIndex]...)
 	forkMsg := msgs[msgIndex]
-	forkedFrom := filepath.Base(a.sessionDir)
+	forkedFrom := filepath.Base(sourceSessionDir)
 	if !message.IsUserAuthored(forkMsg) {
 		log.Warnf("handleForkSessionCommand: msgIndex does not point to a user-authored message msgIndex=%v role=%v kind=%v", msgIndex, forkMsg.Role, forkMsg.Kind)
 		a.setIdleAndDrainPending()
@@ -705,7 +738,7 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 	// Fork copies the source session's persisted manual-MCP enabled intent so the
 	// forked session reconnects the same servers (connections are rebuilt fresh).
 	forkMeta := recovery.SessionMeta{ForkedFrom: forkedFrom}
-	if sourceMeta, loadErr := recovery.LoadSessionMeta(a.sessionDir); loadErr == nil && sourceMeta != nil {
+	if sourceMeta, loadErr := recovery.LoadSessionMeta(sourceSessionDir); loadErr == nil && sourceMeta != nil {
 		forkMeta.MCPEnabledServers = recovery.NormalizeMCPEnabledServers(sourceMeta.MCPEnabledServers)
 	} else if loadErr != nil {
 		log.Warnf("fork session: failed to load source metadata for MCP intent error=%v", loadErr)
@@ -715,7 +748,7 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		a.setIdleAndDrainPending()
 		return
 	}
-	if err := filedelivery.CopyArtifacts(a.parentCtx, message.CollectDeliveredFiles(prefix), a.SessionDir(), newSessionDir); err != nil {
+	if err := filedelivery.CopyArtifacts(a.parentCtx, message.CollectDeliveredFiles(prefix), sourceSessionDir, newSessionDir); err != nil {
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: copy delivered artifacts: %w", err)})
 		a.setIdleAndDrainPending()
 		return
@@ -729,23 +762,37 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		return
 	}
 	prefix = seeded
-	if floor := forkJobIDSequenceFloor(prefix); floor > 0 {
-		if seedErr := tools.EnsureJobIDCounterAtLeast(a.parentCtx, newSessionDir, floor); seedErr != nil {
-			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: seed job id sequence: %w", seedErr)})
-			a.setIdleAndDrainPending()
-			return
-		}
+	ensureJobIDCounter := tools.EnsureJobIDCounterAtLeast
+	if a.ensureForkJobIDCounter != nil {
+		ensureJobIDCounter = a.ensureForkJobIDCounter
 	}
 	seededMessages := len(prefix)
 
-	oldRecovery, _, err := a.prepareSessionSwitch()
+	var forkJobCounterErr error
+	oldRecovery, _, err := a.prepareSessionSwitchAfterJobSettlement(func() error {
+		sourceFloor, err := tools.JobIDCounterHighWater(a.parentCtx, sourceSessionDir)
+		if err != nil {
+			forkJobCounterErr = fmt.Errorf("fork session: read source job id sequence: %w", err)
+			return forkJobCounterErr
+		}
+		floor := max(sourceFloor, structuredJobIDSequenceFloor(prefix))
+		if err := ensureJobIDCounter(a.parentCtx, newSessionDir, floor); err != nil {
+			forkJobCounterErr = fmt.Errorf("fork session: seed job id sequence: %w", err)
+			return forkJobCounterErr
+		}
+		return nil
+	})
 	if err != nil {
-		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("session switch: %w", err)})
+		if forkJobCounterErr != nil {
+			a.emitToTUI(ErrorEvent{Err: forkJobCounterErr})
+		} else {
+			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("session switch: %w", err)})
+		}
 		a.setIdleAndDrainPending()
 		return
 	}
 	oldLock := a.sessionLock
-	oldSessionDir := a.SessionDir()
+	oldSessionDir := sourceSessionDir
 	if err := a.freezeCurrentSession(oldRecovery); err != nil {
 		tools.ResumeJobSession(oldSessionDir)
 		a.emitToTUI(ErrorEvent{Err: err})
@@ -808,20 +855,55 @@ func forkMsgParts(msg message.Message) []message.ContentPart {
 	return nil
 }
 
-func forkJobIDSequenceFloor(messages []message.Message) uint64 {
+func structuredJobIDSequenceFloor(messages []message.Message) uint64 {
 	var floor uint64
+	toolCalls := make(map[string]message.ToolCall)
 	for _, msg := range messages {
-		if msg.Kind != message.KindBackgroundResult || msg.Mailbox == nil {
+		if msg.Role == message.RoleAssistant {
+			for _, call := range msg.ToolCalls {
+				if call.ID != "" {
+					toolCalls[call.ID] = call
+				}
+			}
 			continue
 		}
-		id, ok := strings.CutPrefix(strings.TrimSpace(msg.Mailbox.MessageID), tools.JobResultMessageIDPrefix)
-		if !ok {
-			continue
+		if msg.Role == message.RoleTool &&
+			msg.ToolStatus == message.ToolStatusSuccess {
+			call, ok := toolCalls[msg.ToolCallID]
+			if ok && (call.Name == tools.NameJobOutput || call.Name == tools.NameJobKill) {
+				observeJobToolArgsFloor(&floor, call.Args)
+				if msg.Audit != nil && msg.Audit.EffectiveArgsJSON != "" {
+					observeJobToolArgsFloor(&floor, []byte(msg.Audit.EffectiveArgsJSON))
+				}
+			}
 		}
-		value, err := strconv.ParseUint(id, 10, 64)
-		if err == nil && value > floor {
-			floor = value
+		if msg.Kind == message.KindBackgroundResult && msg.Mailbox != nil {
+			observeJobResultMessageID(&floor, msg.Mailbox.MessageID)
 		}
 	}
 	return floor
+}
+
+func observeJobToolArgsFloor(floor *uint64, argsJSON []byte) {
+	var args struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(argsJSON, &args); err == nil {
+		observeJobIDFloor(floor, args.JobID)
+	}
+}
+
+func observeJobIDFloor(floor *uint64, id string) {
+	value, err := strconv.ParseUint(strings.TrimSpace(id), 10, 64)
+	if err == nil && value > *floor {
+		*floor = value
+	}
+}
+
+func observeJobResultMessageID(floor *uint64, messageID string) {
+	id, ok := strings.CutPrefix(strings.TrimSpace(messageID), tools.JobResultMessageIDPrefix)
+	if !ok {
+		return
+	}
+	observeJobIDFloor(floor, id)
 }

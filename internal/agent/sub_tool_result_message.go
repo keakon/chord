@@ -25,6 +25,7 @@ func (s *SubAgent) buildToolResultMessage(result *toolResult, contextResult stri
 		Audit:                     result.Audit.Clone(),
 		Provenance:                toolProvenanceFromContext(s.ctxMgr, result.CallID),
 		ToolRecoveryState:         result.RecoveryState,
+		JobOutputReceipt:          jobOutputReceiptForResult(result.JobOutputReceipt, result.Name, result.CallID, isError, result.RecoveryState),
 		SkillActivation:           skillActivationForResult(s.ctxMgr.Snapshot, s.skillActivationView, s.sessionEpoch, s.workDirState.load().Generation, result.Name, result.CallID, result.Error, result.SkillActivation),
 	}
 }

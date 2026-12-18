@@ -225,10 +225,20 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	if s.parent != nil {
 		s.parent.flushPersist()
 	}
+	persistedMessages, loadErr := subAgentDurableHistoryForRewrite(s, manager)
+	if loadErr != nil {
+		log.Warnf("SubAgent context compression could not load durable history agent=%v error=%v", s.instanceID, loadErr)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
+	if err := settleDroppedJobOutputReceipts(s.sessionDir, s.taskID, true, persistedMessages, compressed); err != nil {
+		log.Warnf("SubAgent context compression could not settle dropped job output receipt agent=%v error=%v", s.instanceID, err)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
 	if rewriteErr := manager.RewriteLog(s.instanceID, compressed); rewriteErr != nil {
 		log.Warnf("SubAgent context compression could not rewrite durable history agent=%v error=%v", s.instanceID, rewriteErr)
 		return nil, false, subModelDrivenSkipRewriteFailed
 	}
+	confirmRetainedJobOutputReceipts(s.sessionDir, s.taskID, true, compressed)
 	if s.parent != nil {
 		s.parent.persist.clearCheckpointFailures(manager, s.instanceID)
 	}

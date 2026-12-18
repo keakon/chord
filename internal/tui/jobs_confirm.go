@@ -152,11 +152,12 @@ func (m *Model) copyStopJobCommand() tea.Cmd {
 
 func (m *Model) confirmStopJob() tea.Cmd {
 	jobID := m.stopJobConfirm.jobID
+	sessionDir := m.stopJobConfirm.sessionDir
 	closeCmd := m.closeStopJobConfirm()
 	if jobID == "" {
 		return closeCmd
 	}
-	if !tools.StopJobByUser(m.stopJobConfirm.sessionDir, jobID, stopJobConfirmReason) {
+	if !tools.StopJobByUser(sessionDir, jobID, stopJobConfirmReason) {
 		return tea.Batch(closeCmd, m.enqueueToast(fmt.Sprintf("Job %s is no longer running", jobID), "info"))
 	}
 	return tea.Batch(closeCmd, m.syncJobAnimation())

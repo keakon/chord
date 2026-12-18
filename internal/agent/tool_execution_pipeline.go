@@ -173,7 +173,19 @@ func (p toolExecutionPipeline) executeToolForCall(ctx context.Context, tc messag
 		tool = question.Synchronous()
 	}
 	execResult.ExecutionStarted = true
-	return tool.Execute(tools.WithToolCallID(ctx, tc.ID), args)
+	ctx = tools.WithToolCallID(ctx, tc.ID)
+	if tools.NormalizeName(tc.Name) == tools.NameJobOutput && execResult != nil {
+		var receipt *tools.JobResultOutboxKey
+		ctx = tools.WithJobOutputReceiptSink(ctx, func(key tools.JobResultOutboxKey) {
+			candidate := key
+			receipt = &candidate
+		})
+		result, err := tool.Execute(ctx, args)
+		execResult.JobOutputReceipt = receipt
+		execResult.ReceiptSessionEpoch = p.skillSessionEpoch
+		return result, err
+	}
+	return tool.Execute(ctx, args)
 }
 
 // boundToolForCall is shared by batching, leases and execution. Rebinding
@@ -473,7 +485,7 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 		}
 	}()
 	tc.Name = tools.NormalizeName(tc.Name)
-	execResult = ToolExecutionResult{EffectiveArgsJSON: string(tc.Args)}
+	execResult = ToolExecutionResult{EffectiveArgsJSON: string(tc.Args), ReceiptSessionEpoch: p.skillSessionEpoch}
 	select {
 	case <-frozen:
 		return execResult, &executiongate.ErrSessionPaused{}

@@ -24,8 +24,10 @@ type ToolExecutionResult struct {
 	DirectoryDiscovery *directoryInstructionDiscovery
 	// ExecutionStarted records whether the tool body actually entered Execute.
 	// Gate admission, hooks and journal writes do not establish this fact.
-	ExecutionStarted bool
-	Result           string
+	ExecutionStarted    bool
+	JobOutputReceipt    *tools.JobResultOutboxKey
+	ReceiptSessionEpoch uint64
+	Result              string
 	// Payload is the tool's raw output before any diagnostic note is appended.
 	// Only set when toolPayloadIsStructured(toolName): for ordinary free-text
 	// output Content already holds everything, so a second copy would just

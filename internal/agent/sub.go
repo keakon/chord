@@ -50,6 +50,7 @@ type toolResult struct {
 	DeliveredFiles     []message.DeliveredFile
 	SkillActivation    *skillActivationCandidate
 	DirectoryDiscovery *directoryInstructionDiscovery
+	JobOutputReceipt   *tools.JobResultOutboxKey
 	CallID             string
 	Name               string // tool name, used for empty-args detection
 	ArgsJSON           string // original args JSON string for malformed detection
@@ -621,10 +622,21 @@ func (s *SubAgent) checkpointTranscript() error {
 		s.notePersistenceFailure(err)
 		return err
 	}
-	if err := manager.RewriteLog(s.instanceID, s.ctxMgr.Snapshot()); err != nil {
+	messages := s.ctxMgr.Snapshot()
+	persisted, err := subAgentDurableHistoryForRewrite(s, manager)
+	if err != nil {
 		s.notePersistenceFailure(err)
 		return err
 	}
+	if err := settleDroppedJobOutputReceipts(s.sessionDir, s.taskID, true, persisted, messages); err != nil {
+		s.notePersistenceFailure(err)
+		return err
+	}
+	if err := manager.RewriteLog(s.instanceID, messages); err != nil {
+		s.notePersistenceFailure(err)
+		return err
+	}
+	confirmRetainedJobOutputReceipts(s.sessionDir, s.taskID, true, messages)
 	if s.parent != nil {
 		s.parent.persist.clearCheckpointFailures(manager, s.instanceID)
 	}

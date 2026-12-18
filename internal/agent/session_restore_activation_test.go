@@ -64,6 +64,67 @@ func TestActivateLoadedSessionUsesLoadedStateWithoutRecomputingMerge(t *testing.
 	}
 }
 
+func TestActivateLoadedSessionReopensJobAdmissionAfterReturningToSession(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	resetJobRegistryForAgentTests(t)
+	sessionA := a.SessionDir()
+	sessionB := t.TempDir()
+
+	if _, err := tools.StopAllJobsForSessionSwitch(sessionA); err != nil {
+		t.Fatalf("retire session A: %v", err)
+	}
+	a.activateLoadedSession(&loadedSessionState{SessionPath: sessionB})
+	a.activateLoadedSession(&loadedSessionState{SessionPath: sessionA})
+
+	ctx := tools.WithSessionDir(context.Background(), sessionA)
+	jobID, err := tools.ExecuteJobForTest(ctx, "sleep 60", "resumed session job", nil)
+	if err != nil {
+		t.Fatalf("start job after returning to session A: %v", err)
+	}
+	if _, err := tools.StopAllJobsForSessionSwitch(sessionA); err != nil {
+		t.Fatalf("stop resumed session job: %v", err)
+	}
+	if jobID == "" {
+		t.Fatal("ExecuteJobForTest returned an empty job ID")
+	}
+}
+
+func TestActivateLoadedSessionSeedsJobCounterFromSuccessfulToolResult(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	resetJobRegistryForAgentTests(t)
+	sessionDir := a.SessionDir()
+	t.Cleanup(func() {
+		_, _ = tools.StopAllJobsForSessionSwitch(sessionDir)
+	})
+
+	for _, msg := range []message.Message{
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{
+			ID:   "job-output-call",
+			Name: tools.NameJobOutput,
+			Args: []byte(`{"job_id":"37"}`),
+		}}},
+		{Role: message.RoleTool, ToolCallID: "job-output-call", ToolStatus: message.ToolStatusSuccess},
+	} {
+		if err := a.recoveryManager().PersistMessage("main", msg); err != nil {
+			t.Fatalf("PersistMessage: %v", err)
+		}
+	}
+	loaded, err := a.loadSessionState(sessionDir)
+	if err != nil {
+		t.Fatalf("loadSessionState: %v", err)
+	}
+	a.activateLoadedSession(loaded)
+
+	ctx := tools.WithSessionDir(context.Background(), sessionDir)
+	jobID, err := tools.ExecuteJobForTest(ctx, "sleep 60", "resumed session job", nil)
+	if err != nil {
+		t.Fatalf("start job after restore: %v", err)
+	}
+	if jobID != "38" {
+		t.Fatalf("restored session job id = %q, want 38", jobID)
+	}
+}
+
 func TestActivateLoadedSessionReportsFilteredTodoCount(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())

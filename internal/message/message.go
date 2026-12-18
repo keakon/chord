@@ -238,6 +238,14 @@ type LSPReview struct {
 	Warnings int    `json:"warnings,omitzero"`
 }
 
+// JobOutputReceipt records that an owner durably consumed a terminal job
+// result through job_output.
+type JobOutputReceipt struct {
+	JobID   string `json:"job_id"`
+	TaskID  string `json:"task_id,omitempty"`
+	Attempt uint64 `json:"attempt,omitzero"`
+}
+
 // Clone returns a deep copy of the audit payload.
 func (a *ToolArgsAudit) Clone() *ToolArgsAudit {
 	if a == nil {
@@ -373,6 +381,7 @@ type Message struct {
 	InputRequestID   string                `json:"input_request_id,omitempty"`
 	InputID          string                `json:"input_id,omitempty"`
 	NativeTools      *NativeToolHistory    `json:"native_tools,omitzero"`
+	JobOutputReceipt *JobOutputReceipt     `json:"job_output_receipt,omitzero"`
 	Question         json.RawMessage       `json:"question,omitzero"`
 	Role             Role                  `json:"role"` // "user", "assistant", "tool"
 	Content          string                `json:"content"`

@@ -114,6 +114,7 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 	// and the incremental read consumes what it returns.
 	reader := strings.TrimSpace(AgentIDFromContext(ctx))
 	blocked := false
+	waitAborted := false
 	waitOutcome := jobWaitNotStarted
 	waitStartedAt := time.Time{}
 	if wait == jobWaitExit {
@@ -126,7 +127,18 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		signal, unread := j.outputWaitState(reader)
 		if !unread {
 			blocked = true
-			waitForOutput(ctx, j, signal)
+			waitAborted = waitForOutput(ctx, j, signal)
+		}
+	}
+	ownerAttempt := globalJobRegistry.jobOutputOwnerAttemptMatches(ctx, j)
+	if ownerAttempt {
+		unlockResult := globalJobRegistry.lockJobResult(keyForJob(j.SessionDir, j.ID))
+		defer unlockResult()
+		j.mu.Lock()
+		outboxPending := j.outboxPending
+		j.mu.Unlock()
+		if outboxPending {
+			return "", fmt.Errorf("job %s result is not available until its durable outbox commit completes", j.ID)
 		}
 	}
 	chunk, dropped := j.readIncremental(reader)
@@ -151,17 +163,21 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		// looks like an ordinary successful read.
 		return "", fmt.Errorf("Tool call rejected automatically: job %s. %s\n[status: %s]", state.ID, jobOutputPollNotice(streak, active), status)
 	}
-	if !active && reader == strings.TrimSpace(state.AgentID) {
+	if ownerAttempt && !active && !waitAborted && waitOutcome != jobWaitTimeout && waitOutcome != jobWaitCancelled {
 		// The owner has seen the terminal result, so its completion
 		// notification would be a duplicate. Claim it through the same one-shot
 		// state machine the event uses; if the event claimed it first the
 		// explicit read still returns the content the caller asked for.
 		//
-		// Only the owner may claim: the notification is delivered to the owner,
-		// and access extends to the main agent and to the caller's owner, so a
-		// non-owner read would otherwise consume a notification the owner never
-		// receives — leaving it waiting on a job it was promised a wake for.
-		globalJobRegistry.claimReported(j.SessionDir, j.ID)
+		// Only the exact job owner attempt may claim. Access extends to the main
+		// agent and to the caller's owner, so other readers must not consume an
+		// owner's notification or a result from another task attempt.
+		key, claimed, eligible := globalJobRegistry.claimJobOutputLocked(ctx, j)
+		if claimed && eligible {
+			if sink := jobOutputReceiptSinkFromContext(ctx); sink != nil && ToolCallIDFromContext(ctx) != "" {
+				sink(key)
+			}
+		}
 	}
 	exitTimeouts := j.noteExitWaitOutcome(reader, waitOutcome == jobWaitTimeout, producedOutput || !active)
 	var note string
@@ -207,15 +223,18 @@ func waitForJob(ctx context.Context, j *job) jobWaitOutcome {
 
 // waitForOutput retains the existing output-wake semantics. A write is not a
 // terminal result, so it deliberately does not produce an exit wait outcome.
-func waitForOutput(ctx context.Context, j *job, signal <-chan struct{}) {
+func waitForOutput(ctx context.Context, j *job, signal <-chan struct{}) bool {
 	timer := time.NewTimer(time.Duration(jobOutputWaitMs) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-j.done:
+		return false
 	case <-signal:
+		return false
 	case <-timer.C:
+		return !j.isFinished()
 	case <-ctx.Done():
-		// Cancellation must still report what the job produced.
+		return !j.isFinished()
 	}
 }
 

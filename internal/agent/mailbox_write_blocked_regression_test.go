@@ -37,6 +37,9 @@ func newBlockedMailboxTaskAgent(t *testing.T) (*MainAgent, *DurableTaskRecord) {
 	if err != nil {
 		t.Fatalf("loadSessionState: %v", err)
 	}
+	if len(loaded.MailboxMessages) != 1 || loaded.MailboxMessages[0].MessageID != "mailbox-prefix-1" {
+		t.Fatalf("restored mailbox prefix = %#v, want valid mailbox-prefix-1 row", loaded.MailboxMessages)
+	}
 	restoreErr := loaded.MailboxWritesBlockedErr
 	if restoreErr == nil {
 		t.Fatal("corrupt mailbox restore did not block writes")
@@ -77,6 +80,18 @@ func newBlockedMailboxTaskAgent(t *testing.T) (*MainAgent, *DurableTaskRecord) {
 		t.Fatalf("blocked error = %v, want sentinel + restored corruption cause only", blocked)
 	}
 	return a, record
+}
+
+func TestCorruptMailboxRestoreBlocksJobIDAllocation(t *testing.T) {
+	a, _ := newBlockedMailboxTaskAgent(t)
+	sessionDir := a.SessionDir()
+	ctx := tools.WithSessionDir(context.Background(), sessionDir)
+	if _, err := tools.ExecuteJobForTest(ctx, "printf should-not-run", "blocked mailbox job ID", nil); err == nil {
+		t.Fatal("ExecuteJobForTest = nil, want unsafe job ID allocation blocked")
+	}
+	if _, err := os.Stat(filepath.Join(sessionDir, "job-id-sequence")); !os.IsNotExist(err) {
+		t.Fatalf("job ID counter exists after blocked start: %v", err)
+	}
 }
 
 func TestBlockedMailboxNotifyLeavesParkedTaskUnchanged(t *testing.T) {

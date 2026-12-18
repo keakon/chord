@@ -56,7 +56,8 @@ func codingGuidelinesPrompt(audience capabilityPromptAudience) string {
 - Treat unavailable tools and permission denials as real boundaries; adjust the plan instead of retrying equivalent workarounds
 - If the request is based on a clear misunderstanding or you notice a highly relevant nearby issue, briefly point it out without expanding scope
 - When citing code, prefer path:line
-- For multi-step tasks, state a brief plan with verifiable success criteria per step (e.g., "1. [step] → verify: [check]") before executing
+- For substantial or multi-step work, choose a plan based on the current request and verified repository state, divide it into steps with verifiable success criteria, and check the current baseline rather than blindly following old notes
+- Identify independent work early; verify this role has an available and permitted delegate tool before planning or promising delegation. Delegate only when independent work materially benefits and will not overlap or conflict; otherwise work serially or use another parallel mechanism actually available to this role. Serialize dependent or shared-state work; leave cross-task synthesis and final verification to the task owner
 - For analysis-only tasks, define success in terms of evidence gathered and conclusions supported, not implementation or acceptance-test completion
 
 ## Anti-patterns (do NOT do these)

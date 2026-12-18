@@ -147,6 +147,40 @@ func TestQuestionExecuteReportsRuntimeResults(t *testing.T) {
 		t.Fatal("unavailable callback accepted")
 	}
 }
+
+func TestQuestionExecutePreservesAnswersAlongsidePendingIDsAfterTimeout(t *testing.T) {
+	const answeredID, pendingID = "q-answered", "q-pending"
+	tool := NewQuestionTool(func(_ context.Context, args QuestionArgs) (QuestionResult, error) {
+		if len(args.WaitFor) != 2 || args.WaitFor[0] != answeredID || args.WaitFor[1] != pendingID {
+			t.Fatalf("wait_for = %v, want [%s %s]", args.WaitFor, answeredID, pendingID)
+		}
+		return QuestionResult{
+			Status: QuestionStatusWaitTimedOut,
+			Answers: []QuestionAnswer{{
+				QuestionID: answeredID,
+				Header:     "First",
+				Selected:   []string{"Yes"},
+				Outcome:    QuestionOutcomeAnswered,
+			}},
+			PendingIDs: []string{pendingID},
+		}, nil
+	})
+	result, err := tool.Execute(context.Background(), json.RawMessage(`{"wait_for":["q-answered","q-pending"]}`))
+	if err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	var got QuestionResult
+	if err := json.Unmarshal([]byte(result), &got); err != nil {
+		t.Fatalf("decode result %q: %v", result, err)
+	}
+	if got.Status != QuestionStatusWaitTimedOut || len(got.Answers) != 1 ||
+		got.Answers[0].QuestionID != answeredID || got.Answers[0].Outcome != QuestionOutcomeAnswered ||
+		len(got.Answers[0].Selected) != 1 || got.Answers[0].Selected[0] != "Yes" ||
+		len(got.PendingIDs) != 1 || got.PendingIDs[0] != pendingID {
+		t.Fatalf("timeout result = %+v, want one valid answer plus the pending question", got)
+	}
+}
+
 func TestQuestionSchemaUsesOneQuestionDefinition(t *testing.T) {
 	tool := NewQuestionTool(nil)
 	props := tool.Parameters()["properties"].(map[string]any)
@@ -271,13 +305,29 @@ func TestQuestionDescriptionStatesTheWaitContract(t *testing.T) {
 		"questions and wait_for are exclusive",
 		"reports only their outcome",
 		"returns early with pending_ids",
-		"the user may be away, but you do not know",
+		"pending_ids list questions unresolved when that wait ended",
+		"any answers returned with the result remain valid",
+		"This reports only the wait-end state, not what will happen next",
+		"Follow each question's response_policy and configured timer",
+		"default_allowed may resolve to its explicit default when its timer expires",
+		"optional may close with no_response when its timer expires",
+		"Only an unresolved user_required question requires user input",
+		"The timeout does not show whether the user is away; do not infer their availability",
 		"Do not repeat wait_for automatically",
 		"Silence or a wait timeout is not an answer, consent, or authorization",
 		"Never poll or recreate pending questions",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("description is missing %q:\n%s", want, text)
+		}
+	}
+	for _, misleading := range []string{
+		"no answer arrived during that wait",
+		"those pending questions still need user input",
+		"if blocked, leave the question open and report that user input is still needed",
+	} {
+		if strings.Contains(text, misleading) {
+			t.Fatalf("description incorrectly overstates the timed-out wait result with %q:\n%s", misleading, text)
 		}
 	}
 	if strings.Contains(text, " + ") || strings.Contains(text, "func ") {

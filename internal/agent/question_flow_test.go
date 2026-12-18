@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -71,6 +72,32 @@ func createTestQuestions(t *testing.T, a *MainAgent, items []tools.QuestionItem,
 	}
 	return r
 }
+
+// recvQuestionWaitTimeout drives a wait-timeout through its durable commit so
+// the wait settles. The caller installs the wait first and keeps its reply
+// channel; only commit/retry events advance the transaction, so waiting on the
+// reply alone would block forever outside the agent event loop.
+func recvQuestionWaitTimeout(t *testing.T, a *MainAgent, waitID string, reply <-chan QuestionReceipt) QuestionReceipt {
+	t.Helper()
+	a.handleQuestionCommand(&questionCommand{operation: QuestionOperation{Operation: questionOpWaitTimeout, OperationID: waitID}})
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case receipt := <-reply:
+			return receipt
+		case evt := <-a.eventCh:
+			switch evt.Type {
+			case EventQuestionCommitted:
+				a.handleQuestionCommitted(evt.Payload.(*questionCommit))
+			case EventQuestionCommitRetry:
+				a.retryQuestionCommit(evt.Payload.(*questionCommit))
+			}
+		case <-deadline:
+			t.Fatal("question wait timeout did not return")
+		}
+	}
+}
+
 func applyTestQuestion(t *testing.T, a *MainAgent, op QuestionOperation, at time.Time) QuestionReceipt {
 	t.Helper()
 	if op.Operation == QuestionOpPresented && op.Version == 0 {
@@ -353,6 +380,98 @@ func TestQuestionOutsideWaitSetInterruptsWithoutClosingQuestions(t *testing.T) {
 	}
 	if !a.questions.records[ids[0]].pending() {
 		t.Fatal("interruption closed unanswered question")
+	}
+}
+func TestQuestionWaitTimeoutReturnsCompletedAnswersAndPendingIDs(t *testing.T) {
+	t.Parallel()
+	a := newQuestionTestAgent(t)
+	ids := createTestQuestions(t, a, questionItems("First", "Second"), true).Result.QuestionIDs
+	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpAnswer, QuestionID: ids[0], Answers: []string{"yes"}}, time.Time{})
+	wantAnswer := a.questions.records[ids[0]].answer()
+
+	waitID := "wait-partial-timeout"
+	wait := &questionCommand{
+		operation: QuestionOperation{Operation: questionOpWait, OperationID: waitID},
+		args:      tools.QuestionArgs{WaitFor: ids},
+		owner:     identity.MainAgentID,
+		task:      identity.MainAgentID,
+		scope:     a.questions.scope,
+		original:  true,
+		modelWait: true,
+		reply:     make(chan QuestionReceipt, 1),
+	}
+	a.installQuestionWait(wait)
+	if _, ok := a.questions.waits[waitID]; !ok {
+		t.Fatal("wait with one pending question should remain installed")
+	}
+
+	receipt := recvQuestionWaitTimeout(t, a, waitID, wait.reply)
+	if !receipt.Accepted || receipt.Result.Status != tools.QuestionStatusWaitTimedOut {
+		t.Fatalf("timeout receipt = %+v", receipt)
+	}
+	if len(receipt.Result.Answers) != 1 || !reflect.DeepEqual(receipt.Result.Answers[0], wantAnswer) {
+		t.Fatalf("timeout answers = %+v, want completed answer %+v", receipt.Result.Answers, wantAnswer)
+	}
+	if len(receipt.Result.PendingIDs) != 1 || receipt.Result.PendingIDs[0] != ids[1] {
+		t.Fatalf("timeout pending IDs = %v, want [%s]", receipt.Result.PendingIDs, ids[1])
+	}
+}
+func TestQuestionWaitTimeoutAllowsConfiguredPoliciesToResolveLater(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, policy, wantOutcome string
+		wantSelectedID            string
+	}{
+		{name: "default_allowed", policy: tools.QuestionPolicyDefaultAllowed, wantOutcome: tools.QuestionOutcomeDefaulted, wantSelectedID: "no"},
+		{name: "optional", policy: tools.QuestionPolicyOptional, wantOutcome: tools.QuestionOutcomeNoResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newQuestionTestAgent(t)
+			a.globalConfig.QuestionAutoSelectTimeout = 3600
+			a.globalConfig.QuestionTimeout = 3600
+			item := questionItems("Choice")[0]
+			item.ResponsePolicy = tc.policy
+			if tc.policy == tools.QuestionPolicyDefaultAllowed {
+				item.DefaultOptionID = tc.wantSelectedID
+			}
+			id := createTestQuestions(t, a, []tools.QuestionItem{item}, false).Result.QuestionIDs[0]
+			now := time.Now()
+			applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpPresented, QuestionID: id, SupportsInteraction: true}, now)
+
+			waitID := "wait-policy-" + tc.name
+			wait := &questionCommand{
+				operation: QuestionOperation{Operation: questionOpWait, OperationID: waitID},
+				args:      tools.QuestionArgs{WaitFor: []string{id}},
+				owner:     identity.MainAgentID,
+				task:      identity.MainAgentID,
+				scope:     a.questions.scope,
+				modelWait: true,
+				reply:     make(chan QuestionReceipt, 1),
+			}
+			a.installQuestionWait(wait)
+			receipt := recvQuestionWaitTimeout(t, a, waitID, wait.reply)
+			if receipt.Result.Status != tools.QuestionStatusWaitTimedOut ||
+				len(receipt.Result.Answers) != 0 ||
+				len(receipt.Result.PendingIDs) != 1 || receipt.Result.PendingIDs[0] != id {
+				t.Fatalf("timeout result = %+v, want this unresolved question only in pending_ids", receipt.Result)
+			}
+			if !a.questions.records[id].pending() {
+				t.Fatal("wait timeout resolved the question")
+			}
+
+			q := a.questions.records[id]
+			applyTestQuestion(t, a, QuestionOperation{
+				Operation: questionOpExpire, QuestionID: id, Version: q.Version,
+			}, q.Deadline)
+			q = a.questions.records[id]
+			if q.Outcome != tc.wantOutcome || q.pending() {
+				t.Fatalf("timer outcome = %+v, want terminal %q", q, tc.wantOutcome)
+			}
+			if tc.wantSelectedID != "" && (len(q.SelectedIDs) != 1 || q.SelectedIDs[0] != tc.wantSelectedID) {
+				t.Fatalf("default selection = %v, want [%s]", q.SelectedIDs, tc.wantSelectedID)
+			}
+		})
 	}
 }
 func TestQuestionHistoryRevisionWithNewPendingQuestion(t *testing.T) {
