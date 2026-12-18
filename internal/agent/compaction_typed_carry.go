@@ -82,6 +82,13 @@ const (
 	// read as resolved. Like every other rendered checkpoint string it stays
 	// ASCII, so the section renders identically in any locale.
 	typedStateCarriedIssuesLabel = "Carried from earlier checkpoints and not restated here (historical, unconfirmed, not current blockers). Do not re-investigate each; re-check only what bears on the next step or acceptance:"
+	// typedStateCarriedDecisionsLabel introduces the decisions an earlier
+	// generation recorded that the current submission did not restate. The
+	// agent records its own gates (authorization scope, run-once limits,
+	// resource thresholds) as decisions; carried flat beside the fresh ones,
+	// such a gate kept reading as current after the user had lifted it. The
+	// label ranks them below the user's own words without deleting them.
+	typedStateCarriedDecisionsLabel = "Carried agent decisions not restated here; they are not user constraints and yield to Session Anchors / User decisions; retire any that conflict:"
 	// typedClaimStatusActive / typedClaimStatusInvalidated /
 	// typedClaimStatusStale are the claim-status vocabulary of the carried
 	// typed claims. Active is the posture of a claim the current generation
@@ -123,6 +130,12 @@ type checkpointTypedState struct {
 	// the fresh submission's issues made a stale item read exactly like a
 	// freshly confirmed one. See mergeTypedStateOpenIssues.
 	CarriedOpenIssues []string
+	// CarriedDecisions is the same split for decisions: entries an earlier
+	// generation recorded that the current submission did not restate. Unlike
+	// open issues the split is unconditional — a decision the model did not
+	// restate is never a decision of this checkpoint. See
+	// mergeCheckpointTypedStates.
+	CarriedDecisions []string
 
 	Claims map[string]checkpointClaim
 }
@@ -245,6 +258,7 @@ func typedStateFromBody(body string) (state checkpointTypedState, found bool, ma
 			Decisions         []string                   `json:"decisions"`
 			OpenIssues        []string                   `json:"open_issues"`
 			CarriedOpenIssues []string                   `json:"carried_open_issues"`
+			CarriedDecisions  []string                   `json:"carried_decisions"`
 			EvidenceRefs      []string                   `json:"evidence_refs"`
 			StageID           string                     `json:"stage_id"`
 			StageStatus       string                     `json:"stage_status"`
@@ -264,6 +278,7 @@ func typedStateFromBody(body string) (state checkpointTypedState, found bool, ma
 			StageStatus:       strings.TrimSpace(decoded.StageStatus),
 			Kind:              strings.TrimSpace(decoded.Kind),
 			CarriedOpenIssues: boundTypedStateItems(decoded.CarriedOpenIssues),
+			CarriedDecisions:  boundTypedStateItems(decoded.CarriedDecisions),
 			Claims:            decoded.Claims,
 		}, true, false
 	}
@@ -285,6 +300,7 @@ func renderTypedStateJSON(state checkpointTypedState) string {
 		Decisions         []string                   `json:"decisions,omitempty"`
 		OpenIssues        []string                   `json:"open_issues,omitempty"`
 		CarriedOpenIssues []string                   `json:"carried_open_issues,omitempty"`
+		CarriedDecisions  []string                   `json:"carried_decisions,omitempty"`
 		EvidenceRefs      []string                   `json:"evidence_refs,omitempty"`
 		StageID           string                     `json:"stage_id,omitempty"`
 		StageStatus       string                     `json:"stage_status,omitempty"`
@@ -295,6 +311,7 @@ func renderTypedStateJSON(state checkpointTypedState) string {
 		Decisions:         boundTypedStateItems(state.Decisions),
 		OpenIssues:        boundTypedStateItems(state.OpenIssues),
 		CarriedOpenIssues: boundTypedStateItems(state.CarriedOpenIssues),
+		CarriedDecisions:  boundTypedStateItems(state.CarriedDecisions),
 		EvidenceRefs:      boundTypedStateItems(state.EvidenceRefs),
 		StageID:           state.StageID,
 		StageStatus:       state.StageStatus,
@@ -350,7 +367,10 @@ func boundTypedStateItems(items []string) []string {
 //
 // Open issues are split only when the fresh submission explicitly marks its
 // list complete; otherwise the incremental compact_context contract keeps
-// omitted current issues active (see mergeTypedStateOpenIssues).
+// omitted current issues active (see mergeTypedStateOpenIssues). Decisions
+// are always split: the fresh submission's own decisions are this
+// checkpoint's, and every carried one it did not restate goes to the
+// labeled carried set, where it stays visible until retired.
 // openIssuesOmitted is the part of omitted that the shared open-issue budget
 // dropped, so the renderer can disclose it inside the ## Open Problems section
 // rather than only under the decisions it also bounds.
@@ -359,7 +379,7 @@ func mergeCheckpointTypedStates(prior, current checkpointTypedState) (merged che
 	merged.Completed, dropped = mergeTypedStateList(prior.Completed, current.Completed, typedStateCarryMaxCompleted)
 	omitted += dropped
 	merged.Completed = boundTypedStateItems(merged.Completed)
-	merged.Decisions, dropped = mergeTypedStateList(prior.Decisions, current.Decisions, typedStateCarryMaxDecisions)
+	merged.Decisions, merged.CarriedDecisions, dropped = mergeTypedStateSplit(current.Decisions, prior.Decisions, prior.CarriedDecisions, true, typedStateCarryMaxDecisions)
 	omitted += dropped
 	// Open issues do not merge flat: the current generation's own issues and
 	// the historical ones it did not restate share one budget but stay in
@@ -369,7 +389,6 @@ func mergeCheckpointTypedStates(prior, current checkpointTypedState) (merged che
 	omitted += openIssuesOmitted
 	merged.EvidenceRefs, dropped = mergeTypedStateList(prior.EvidenceRefs, current.EvidenceRefs, typedStateCarryMaxEvidenceRefs)
 	omitted += dropped
-	merged.Decisions = boundTypedStateItems(merged.Decisions)
 	merged.EvidenceRefs = boundTypedStateItems(merged.EvidenceRefs)
 	merged.Claims, claimsOmitted = mergeTypedClaims(prior.Claims, current.Claims)
 	// Stage metadata is re-declared by the model on every submission and a
@@ -419,14 +438,25 @@ func mergeCheckpointTypedStates(prior, current checkpointTypedState) (merged che
 // whitespace — including a truncated entry copied verbatim with its marker —
 // moves the entry into the confirmed set instead of duplicating it.
 func mergeTypedStateOpenIssues(prior, current checkpointTypedState, cap int) (confirmed []string, carried []string, omitted int) {
+	return mergeTypedStateSplit(current.OpenIssues, prior.OpenIssues, prior.CarriedOpenIssues, current.OpenIssuesComplete, cap)
+}
+
+// mergeTypedStateSplit merges one carried list that renders as two sets: the
+// current generation's confirmed entries and the carried ones it did not
+// restate. demotePrior moves the prior generation's confirmed entries that
+// were not restated into the carried set; without it they stay confirmed.
+// Confirmed entries fill the shared cap first, then prior confirmed, then the
+// older carried set; entries past the cap are counted as omitted, and
+// identity is checkpointItemKey across both sets.
+func mergeTypedStateSplit(current, priorConfirmed, priorCarried []string, demotePrior bool, cap int) (confirmed []string, carried []string, omitted int) {
 	if cap <= 0 {
-		return nil, nil, len(current.OpenIssues) + len(prior.OpenIssues) + len(prior.CarriedOpenIssues)
+		return nil, nil, len(current) + len(priorConfirmed) + len(priorCarried)
 	}
-	confirmed = make([]string, 0, min(cap, len(current.OpenIssues)))
-	seen := make(map[string]struct{}, min(cap, len(current.OpenIssues)+len(prior.OpenIssues)+len(prior.CarriedOpenIssues)))
+	confirmed = make([]string, 0, min(cap, len(current)))
+	seen := make(map[string]struct{}, min(cap, len(current)+len(priorConfirmed)+len(priorCarried)))
 	// add records one candidate under its identity and reports whether the
 	// caller should keep it. A duplicate is dropped silently (it is the same
-	// issue, not a lost one); an entry past the shared cap is counted as
+	// entry, not a lost one); an entry past the shared cap is counted as
 	// omitted.
 	add := func(item string) bool {
 		key := checkpointItemKey(item)
@@ -443,25 +473,25 @@ func mergeTypedStateOpenIssues(prior, current checkpointTypedState, cap int) (co
 		seen[key] = struct{}{}
 		return true
 	}
-	for _, item := range current.OpenIssues {
+	for _, item := range current {
 		if add(item) {
 			confirmed = append(confirmed, item)
 		}
 	}
-	for _, item := range prior.OpenIssues {
+	for _, item := range priorConfirmed {
 		if !add(item) {
 			continue
 		}
-		// The compact_context contract is incremental by default: omission
-		// does not mean resolution. A prior current issue stays current unless
-		// the model explicitly supplied a complete snapshot.
-		if current.OpenIssuesComplete {
+		// Open issues follow the incremental compact_context contract:
+		// omission does not mean resolution, so a prior current issue stays
+		// current unless the model explicitly supplied a complete snapshot.
+		if demotePrior {
 			carried = append(carried, item)
 		} else {
 			confirmed = append(confirmed, item)
 		}
 	}
-	for _, item := range prior.CarriedOpenIssues {
+	for _, item := range priorCarried {
 		if add(item) {
 			carried = append(carried, item)
 		}

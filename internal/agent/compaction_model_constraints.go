@@ -15,6 +15,8 @@ import (
 // instruction text. Only live user instructions after the last checkpoint can
 // introduce a constraint; historical quotes cannot reactivate a retired one.
 // Carrying the complete matching unit preserves conditions the model may have omitted.
+// A quote that matches no user instruction may select a live answered
+// question instead; it then carries as that question's user decision.
 func resolveCheckpointConstraints(history []message.Message, constraints []string) ([]evidenceItem, error) {
 	if len(constraints) == 0 {
 		return nil, nil
@@ -29,6 +31,8 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 	}
 	var resolved []evidenceItem
 	var problems []error
+	var liveDecisions []userDecisionSource
+	decisionsScanned := false
 	for i, quote := range constraints {
 		quote = strings.TrimSpace(strings.ReplaceAll(quote, "\r\n", "\n"))
 		if quote == "" {
@@ -65,6 +69,22 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			continue
 		}
 		if source == "" {
+			if !decisionsScanned {
+				liveDecisions = userDecisionsInMessages(live)
+				decisionsScanned = true
+			}
+			decision, found, err := matchUserDecision(liveDecisions, quote)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("constraints[%d]: %w", i, err))
+				continue
+			}
+			if found {
+				resolved = append(resolved, buildUserDecisionEvidence("runtime question answer", decision.text))
+				continue
+			}
+			if slices.Contains(active.Decisions, quote) {
+				continue
+			}
 			originalKey := anchorDedupKey(message.CompactionAnchorLine(active.OriginalRequest, compactAnchorsOriginalConstraintChars))
 			originalActive := quote == active.OriginalRequest && !slices.ContainsFunc(active.SupersededConstraints, func(line string) bool {
 				return anchorDedupKey(line) == originalKey
@@ -72,7 +92,7 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			if slices.Contains(active.Constraints, quote) || originalActive {
 				continue
 			}
-			problems = append(problems, fmt.Errorf("constraints[%d]: no matching user instruction after the latest checkpoint; copy user-authored text, not file contents, tool output, or historical quotes, or omit this entry", i))
+			problems = append(problems, fmt.Errorf("constraints[%d]: no matching user instruction or answered question after the latest checkpoint; copy user-authored text or part of an answered question, not file contents, tool output, or historical quotes, or omit this entry", i))
 			continue
 		}
 		if utf8.RuneCountInString(source) > compactAnchorsOriginalConstraintChars {
@@ -230,20 +250,33 @@ marker:
 // checkpointConstraintEvidence merges verified selections with runtime
 // evidence. Ordering follows the source messages, not the model's array order.
 // Whole-source identity also folds a selected instruction into an existing
-// runtime row when it is the same complete instruction unit.
+// runtime row when it is the same complete instruction unit. A selected user
+// decision folds into the runtime row with the same text, and once any is
+// selected every decision is re-ordered by when the user answered, so a
+// selected earlier answer cannot replace a later one of the same question.
 func checkpointConstraintEvidence(history []message.Message, items, selected []evidenceItem) []evidenceItem {
 	if len(selected) == 0 {
 		return items
 	}
 	merged := slices.Clone(items)
+	selectedDecision := false
 	for _, item := range selected {
 		matched := false
 		for i := range merged {
+			if item.Kind == evidenceUserDecision {
+				if merged[i].Kind == evidenceUserDecision && compactionEvidenceAnchorLine(merged[i]) == compactionEvidenceAnchorLine(item) {
+					matched = true
+				}
+				continue
+			}
 			if !isAnchorConstraintKind(merged[i].Kind) || merged[i].RequestSource != item.RequestSource ||
 				compactionEvidenceAnchorLine(merged[i]) != compactionEvidenceAnchorLine(item) {
 				continue
 			}
 			matched = true
+		}
+		if item.Kind == evidenceUserDecision {
+			selectedDecision = true
 		}
 		if !matched {
 			merged = append(merged, item)
@@ -262,6 +295,17 @@ func checkpointConstraintEvidence(history []message.Message, items, selected []e
 	for i := range merged {
 		if order := latest[merged[i].RequestSource]; order > 0 && isAnchorConstraintKind(merged[i].Kind) {
 			merged[i].Sequence = base + order
+		}
+	}
+	if selectedDecision {
+		answered := make(map[string]int)
+		for _, decision := range userDecisionsInMessages(history) {
+			answered[decision.text] = decision.order
+		}
+		for i := range merged {
+			if order := answered[merged[i].AnchorText]; order > 0 && merged[i].Kind == evidenceUserDecision {
+				merged[i].Sequence = base + order
+			}
 		}
 	}
 	return merged

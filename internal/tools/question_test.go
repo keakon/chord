@@ -340,3 +340,11 @@ func TestQuestionDescriptionStatesTheWaitContract(t *testing.T) {
 		t.Fatal("synchronous question description omits the wait-timeout guidance")
 	}
 }
+
+func TestQuestionDescriptionPointsAtPriorUserDecisions(t *testing.T) {
+	for _, tool := range []*QuestionTool{NewQuestionTool(nil), NewQuestionTool(nil).Synchronous()} {
+		if !strings.Contains(tool.Description(), questionPriorDecisionGuidance) {
+			t.Fatalf("question description must point at earlier user decisions:\n%s", tool.Description())
+		}
+	}
+}

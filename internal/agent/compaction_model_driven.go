@@ -41,6 +41,10 @@ type modelDrivenCheckpointRequest struct {
 	// from Args, which carries only the current generation's confirmed issues.
 	// It is nil for a request that carried no prior typed state.
 	CarriedOpenIssues []string
+	// CarriedDecisions is the same historical set for decisions: the ones an
+	// earlier generation recorded that this submission did not restate.
+	// Args.Decisions carries only the current generation's own decisions.
+	CarriedDecisions []string
 }
 
 // requestAcceptedToolResult is the canonical compact_context success text.

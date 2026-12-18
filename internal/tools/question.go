@@ -34,6 +34,11 @@ const (
 // QuestionWaitTimeoutGuidance is shared by the tool description and pending-question prompt.
 const QuestionWaitTimeoutGuidance = "After wait_timed_out, pending_ids list questions unresolved when that wait ended; any answers returned with the result remain valid. This reports only the wait-end state, not what will happen next. The timeout does not show whether the user is away; do not infer their availability. Follow each question's response_policy and configured timer: default_allowed may resolve to its explicit default when its timer expires, and optional may close with no_response when its timer expires. Only an unresolved user_required question requires user input and blocks work that depends on that decision. A configured default or missing answer is not user consent or authorization. Do not repeat wait_for automatically. Wait again only if the user asks or a concrete reason makes another bounded wait useful. Otherwise continue independent work; if blocked by a user_required question, leave it open and report that user input is still needed. Silence or a wait timeout is not an answer, consent, or authorization. Do not decide a user_required question from silence. If the user's request already explicitly authorizes this decision, stay within that scope instead of asking or waiting."
 
+// questionPriorDecisionGuidance keeps an answered authorization from being
+// asked for again: checkpoints carry answered questions as User decisions in
+// the Session Anchors.
+const questionPriorDecisionGuidance = "Before asking for authorization, check any Session Anchors and User decisions in context: an answered authorization covers repeated operations of the same class unless the user limited its scope."
+
 type QuestionItem struct {
 	Question        string           `json:"question"`
 	Header          string           `json:"header"`
@@ -90,7 +95,7 @@ func (QuestionTool) IsReadOnly() bool     { return true }
 func (t *QuestionTool) IsAvailable() bool { return t.questionFn != nil }
 func (t *QuestionTool) Description() string {
 	s := fmt.Sprintf("Ask for user decisions in the user's language. Users can select options or enter text. user_required (default) questions never expire; each blocking wait lasts up to %s and may return wait_timed_out with pending_ids. A wait timeout ends only the wait; it does not answer or close the question. ", QuestionWaitTimeout)
-	s += QuestionWaitTimeoutGuidance + " default_allowed requires an explicit single-choice default; optional may close unanswered. A system default or missing answer is not user consent or authorization."
+	s += QuestionWaitTimeoutGuidance + " default_allowed requires an explicit single-choice default; optional may close unanswered. A system default or missing answer is not user consent or authorization. " + questionPriorDecisionGuidance
 	if !t.synchronous {
 		// The wait contract has to be spelled out here: nothing else tells the
 		// model what a wait returns. A later wait reports only outcomes already

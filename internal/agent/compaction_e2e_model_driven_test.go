@@ -87,12 +87,13 @@ func e2eCheckpointAt(t *testing.T, a *MainAgent) message.Message {
 // (decisions, open issues, evidence references) accumulates newest-first
 // across real durable applies without a natural-language carry.
 //
-// Open issues are the one list that does not accumulate flat once a
-// submission declares its list complete, as every submission of this chain
-// does: its issues are the current generation's blockers, and an issue it did
-// not restate is retained in the separate historical bucket. The distinction is the point — a
-// carried-only issue must stay recoverable without reading as a current
-// blocker, which is what this test's round-2 and round-3 assertions pin.
+// Open issues do not accumulate flat once a submission declares its list
+// complete, as every submission of this chain does: its issues are the
+// current generation's blockers, and an issue it did not restate is retained
+// in the separate historical bucket. Decisions always split that way. The
+// distinction is the point — a carried-only entry must stay recoverable
+// without reading as current, which is what this test's round-2 and round-3
+// assertions pin.
 func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
@@ -132,10 +133,11 @@ func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 		"plan", "candidate", "provisional",
 	))
 	second := e2eTypedStateOf(t, e2eCheckpointAt(t, a))
-	// The round-1 decision survived the durable apply and re-merged behind the
-	// fresh round-2 submission.
-	if slices.Equal(second.Decisions, []string{"d2: fresh submission must win the merge", "d1: unify context reduction and compaction state"}) == false {
-		t.Fatalf("round-2 decisions = %v", second.Decisions)
+	// The round-1 decision survived the durable apply and is carried in the
+	// labeled set behind the fresh round-2 submission.
+	if slices.Equal(second.Decisions, []string{"d2: fresh submission must win the merge"}) == false ||
+		slices.Equal(second.CarriedDecisions, []string{"d1: unify context reduction and compaction state"}) == false {
+		t.Fatalf("round-2 decisions = %v carried = %v", second.Decisions, second.CarriedDecisions)
 	}
 	// Only the round-2 submission's own issue is a current blocker: the
 	// round-1 issue it did not restate is demoted to the historical bucket,
@@ -161,8 +163,9 @@ func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 	))
 	final := e2eCheckpointAt(t, a)
 	finalState := e2eTypedStateOf(t, final)
-	if slices.Equal(finalState.Decisions, []string{"d3: session-level tests pin the chain", "d2: fresh submission must win the merge", "d1: unify context reduction and compaction state"}) == false {
-		t.Fatalf("round-3 decisions = %v", finalState.Decisions)
+	if slices.Equal(finalState.Decisions, []string{"d3: session-level tests pin the chain"}) == false ||
+		slices.Equal(finalState.CarriedDecisions, []string{"d2: fresh submission must win the merge", "d1: unify context reduction and compaction state"}) == false {
+		t.Fatalf("round-3 decisions = %v carried = %v", finalState.Decisions, finalState.CarriedDecisions)
 	}
 	if slices.Equal(finalState.OpenIssues, []string{"o3: benchmark guard still missing"}) == false {
 		t.Fatalf("round-3 open issues = %v", finalState.OpenIssues)
@@ -263,8 +266,9 @@ func TestE2EModelDrivenLatestRequestOverridesCheckpointedClaim(t *testing.T) {
 		t.Fatal("round-2 checkpoint must not re-anchor the superseded B request")
 	}
 	state := e2eTypedStateOf(t, final)
-	if slices.Equal(state.Decisions, []string{"abandon plan B; adopt plan C", "adopt plan B after A/B comparison"}) == false {
-		t.Fatalf("decisions must lead with the fresh C submission: %v", state.Decisions)
+	if slices.Equal(state.Decisions, []string{"abandon plan B; adopt plan C"}) == false ||
+		slices.Equal(state.CarriedDecisions, []string{"adopt plan B after A/B comparison"}) == false {
+		t.Fatalf("decisions must lead with the fresh C submission: %v carried = %v", state.Decisions, state.CarriedDecisions)
 	}
 	if slices.Equal(state.EvidenceRefs, []string{"ev-c", "ev-b"}) == false {
 		t.Fatalf("evidence refs must lead with the fresh submission: %v", state.EvidenceRefs)
@@ -402,8 +406,9 @@ func TestE2EModelDrivenStageSwitchAcrossUnrelatedTasks(t *testing.T) {
 	}
 	// The completed stage's decision survives as history but is no longer the
 	// current direction marker.
-	if slices.Equal(state.Decisions, []string{"task two: rewrite the loader", "task one completed cleanly"}) == false {
-		t.Fatalf("completed-stage decision must still be carried: %v", state.Decisions)
+	if slices.Equal(state.Decisions, []string{"task two: rewrite the loader"}) == false ||
+		slices.Equal(state.CarriedDecisions, []string{"task one completed cleanly"}) == false {
+		t.Fatalf("completed-stage decision must still be carried: %v carried = %v", state.Decisions, state.CarriedDecisions)
 	}
 }
 

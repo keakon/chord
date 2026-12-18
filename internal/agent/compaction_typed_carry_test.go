@@ -97,14 +97,14 @@ func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 		Kind:        "provisional",
 	}
 	// Decisions cap is 8, so nothing is dropped here; the fresh submission's
-	// items come first and the carried ones follow, and the fresh stage
-	// metadata wins.
+	// items are the stated set and the carried ones follow in their own set,
+	// and the fresh stage metadata wins.
 	merged, omitted, _, _ := mergeCheckpointTypedStates(prior, current)
 	if omitted != 0 {
 		t.Fatalf("omitted = %d, want 0", omitted)
 	}
-	if strings.Join(merged.Decisions, "|") != "d-new-1|d-new-2|d-old-1|d-old-2|d-old-3" {
-		t.Fatalf("decisions = %v", merged.Decisions)
+	if strings.Join(merged.Decisions, "|") != "d-new-1|d-new-2" || strings.Join(merged.CarriedDecisions, "|") != "d-old-1|d-old-2|d-old-3" {
+		t.Fatalf("decisions = %v carried = %v", merged.Decisions, merged.CarriedDecisions)
 	}
 	if merged.StageStatus != "candidate" || merged.Kind != "provisional" {
 		t.Fatalf("stage must come from the fresh submission: %+v", merged)
@@ -118,8 +118,8 @@ func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 		over.Decisions = append(over.Decisions, "old-"+string(rune('a'+i)))
 	}
 	merged, omitted, _, _ = mergeCheckpointTypedStates(over, current)
-	if len(merged.Decisions) != typedStateCarryMaxDecisions {
-		t.Fatalf("merged decisions = %d, want cap %d", len(merged.Decisions), typedStateCarryMaxDecisions)
+	if got := len(typedStateAllDecisions(merged)); got != typedStateCarryMaxDecisions {
+		t.Fatalf("merged decisions = %d, want cap %d", got, typedStateCarryMaxDecisions)
 	}
 	if omitted != 4 {
 		t.Fatalf("omitted = %d, want 4", omitted)
@@ -214,8 +214,8 @@ func TestCheckpointBodyTypedStateSurvivesGenerationChain(t *testing.T) {
 			t.Fatalf("typed block missing from generation:\n%s", summary)
 		}
 		for _, item := range want {
-			if !containsString(state.Decisions, item) {
-				t.Fatalf("decisions = %v, want it to contain %q", state.Decisions, item)
+			if !containsString(typedStateAllDecisions(state), item) {
+				t.Fatalf("decisions = %v, want it to contain %q", typedStateAllDecisions(state), item)
 			}
 		}
 	}
@@ -236,6 +236,12 @@ func containsString(items []string, want string) bool {
 func typedStateForTest(body string) (checkpointTypedState, bool) {
 	state, found, malformed := typedStateFromBody(body)
 	return state, found && !malformed
+}
+
+// typedStateAllDecisions lists every carried decision, the stated ones first:
+// survival assertions do not care which side of the split an entry is on.
+func typedStateAllDecisions(state checkpointTypedState) []string {
+	return append(slices.Clone(state.Decisions), state.CarriedDecisions...)
 }
 
 func TestTypedClaimsCarryIdentityAndStatus(t *testing.T) {
@@ -391,13 +397,13 @@ func TestMergePriorTypedCheckpointStateReadsFullBodyBeyondDisplayTruncation(t *t
 		t.Fatal("merge must return a distinct request when a typed block is carried")
 	}
 	hasCarriedDecision := false
-	for _, item := range merged.Args.Decisions {
+	for _, item := range merged.CarriedDecisions {
 		if strings.HasPrefix(item, "carried-d-") {
 			hasCarriedDecision = true
 		}
 	}
-	if !hasCarriedDecision || merged.Args.Decisions[0] != "fresh-decision" {
-		t.Fatalf("full-body merge must carry prior-only decisions behind the fresh one: %v", merged.Args.Decisions)
+	if !hasCarriedDecision || !slices.Equal(merged.Args.Decisions, []string{"fresh-decision"}) {
+		t.Fatalf("full-body merge must carry prior-only decisions behind the fresh one: %v / %v", merged.Args.Decisions, merged.CarriedDecisions)
 	}
 }
 
@@ -621,8 +627,8 @@ func TestMergeTypedStatesDoesNotInheritTerminalCarriedStage(t *testing.T) {
 	if merged.StageID != "" || merged.StageStatus != "" || merged.Kind != "" {
 		t.Fatalf("terminal carried stage must not become the current stage on an empty restate: %+v", merged)
 	}
-	if !containsString(merged.Decisions, "task one done") {
-		t.Fatalf("completed work must stay carried as history: %v", merged.Decisions)
+	if !containsString(merged.CarriedDecisions, "task one done") {
+		t.Fatalf("completed work must stay carried as history: %v", merged.CarriedDecisions)
 	}
 }
 
@@ -784,8 +790,8 @@ func TestTypedCarrySurvivesUsageSummaryBetweenModelDrivenCheckpoints(t *testing.
 	if !ok {
 		t.Fatalf("round-3 checkpoint must carry a typed block:\n%s", third)
 	}
-	if !containsString(state.Decisions, "d1: model-driven decision") {
-		t.Fatalf("first generation's decision must survive the usage summary in between: %v", state.Decisions)
+	if !containsString(state.CarriedDecisions, "d1: model-driven decision") {
+		t.Fatalf("first generation's decision must survive the usage summary in between: %v", typedStateAllDecisions(state))
 	}
 	if state.Decisions[0] != "d3: fresh decision" {
 		t.Fatalf("fresh decision must lead: %v", state.Decisions)
@@ -834,8 +840,8 @@ func TestTypedCarryRecoveredFromUsageCheckpointAppendix(t *testing.T) {
 	if !ok {
 		t.Fatalf("round-3 checkpoint must carry a typed block:\n%s", third)
 	}
-	if !containsString(state.Decisions, "d1: archived decision") {
-		t.Fatalf("typed state carried inside the Previous Checkpoint appendix must be merged: %v", state.Decisions)
+	if !containsString(state.CarriedDecisions, "d1: archived decision") {
+		t.Fatalf("typed state carried inside the Previous Checkpoint appendix must be merged: %v", typedStateAllDecisions(state))
 	}
 	if state.Decisions[0] != "d3: fresh decision" {
 		t.Fatalf("fresh decision must lead: %v", state.Decisions)
@@ -938,8 +944,8 @@ func TestTypedStateSurvivesTwoRealGenericAppliesIntoModelDriven(t *testing.T) {
 	if !found || malformed {
 		t.Fatalf("model-driven generation after two usage applies must carry a parseable typed block found=%v malformed=%v:\n%s", found, malformed, third)
 	}
-	if !containsString(state.Decisions, "d1: loader port complete") {
-		t.Fatalf("round-0 decision must survive two real generic applies: %v", state.Decisions)
+	if !containsString(state.CarriedDecisions, "d1: loader port complete") {
+		t.Fatalf("round-0 decision must survive two real generic applies: %v", typedStateAllDecisions(state))
 	}
 	if state.Decisions[0] != "fresh decision" {
 		t.Fatalf("fresh decision must lead: %v", state.Decisions)
@@ -1121,10 +1127,66 @@ func TestTypedCarrySurvivesOverLimitAppendixThroughUsageSummary(t *testing.T) {
 	if !ok {
 		t.Fatalf("round-3 checkpoint must carry a typed block:\n%s", third)
 	}
-	if !containsString(thirdState.Decisions, "d1: model-driven decision") {
-		t.Fatalf("first generation's decision must survive the over-limit appendix: %v", thirdState.Decisions)
+	if !containsString(thirdState.CarriedDecisions, "d1: model-driven decision") {
+		t.Fatalf("first generation's decision must survive the over-limit appendix: %v", typedStateAllDecisions(thirdState))
 	}
 	if got := thirdState.Claims["feature works"]; got.Kind != "observed" || len(got.EvidenceRefs) != 1 {
 		t.Fatalf("first generation's claim must survive the over-limit appendix: %#v", got)
+	}
+}
+
+// TestMergeCheckpointTypedStatesSplitsCarriedDecisions pins that a decision
+// the fresh submission does not restate is carried in its own labeled set: an
+// agent gate the user has since relaxed must not keep reading as a decision of
+// the current checkpoint, but it is not deleted either.
+func TestMergeCheckpointTypedStatesSplitsCarriedDecisions(t *testing.T) {
+	const gate = "run the load benchmark only after free memory reaches 60%"
+	prior := checkpointTypedState{
+		Decisions:        []string{gate, "keep the arena allocator"},
+		CarriedDecisions: []string{"retry each shard at most once"},
+	}
+	current := checkpointTypedState{Decisions: []string{"keep the arena allocator", "batch the parser writes"}}
+	merged, omitted, _, _ := mergeCheckpointTypedStates(prior, current)
+	if !slices.Equal(merged.Decisions, current.Decisions) {
+		t.Fatalf("stated decisions = %q, want %q", merged.Decisions, current.Decisions)
+	}
+	if want := []string{gate, "retry each shard at most once"}; !slices.Equal(merged.CarriedDecisions, want) || omitted != 0 {
+		t.Fatalf("carried decisions = %q (omitted %d), want %q", merged.CarriedDecisions, omitted, want)
+	}
+
+	// The carried set shares the decision cap with the stated set.
+	many := checkpointTypedState{}
+	for i := range typedStateCarryMaxDecisions {
+		many.Decisions = append(many.Decisions, fmt.Sprintf("decision %d", i))
+	}
+	bounded, omitted, _, _ := mergeCheckpointTypedStates(prior, many)
+	if len(bounded.Decisions)+len(bounded.CarriedDecisions) != typedStateCarryMaxDecisions || omitted != 3 {
+		t.Fatalf("decision carry must stay bounded: %+v omitted=%d", bounded, omitted)
+	}
+
+	// The carried set round-trips through the typed block, retirement reaches
+	// it, and the Key Decisions section renders it behind its label.
+	request := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
+		Decisions:    current.Decisions,
+		RetiredItems: []string{"retry each shard at most once"},
+	}}
+	mergedReq, _, _, _, malformed := mergePriorTypedCheckpointState(request, message.CompactionTypedStateHeading+"\n"+renderTypedStateJSON(prior))
+	if malformed || !slices.Equal(mergedReq.CarriedDecisions, []string{gate}) {
+		t.Fatalf("retired carried decision survived: %+v", mergedReq)
+	}
+	state, ok := typedStateForTest(message.CompactionTypedStateHeading + "\n" + renderTypedCheckpointState(mergedReq))
+	if !ok || !slices.Equal(state.CarriedDecisions, []string{gate}) || !slices.Equal(state.Decisions, current.Decisions) {
+		t.Fatalf("typed block lost the decision split: %+v", state)
+	}
+	section := renderKeyDecisionsSection(mergedReq)
+	labelAt := strings.Index(section, typedStateCarriedDecisionsLabel)
+	if labelAt < 0 || strings.Index(section, "batch the parser writes") > labelAt || strings.Index(section, gate) < labelAt {
+		t.Fatalf("carried decisions must render behind their label:\n%s", section)
+	}
+
+	// Restating a carried decision moves it back to the stated set.
+	restated, _, _, _ := mergeCheckpointTypedStates(merged, checkpointTypedState{Decisions: []string{gate}})
+	if !slices.Equal(restated.Decisions, []string{gate}) || slices.Contains(restated.CarriedDecisions, gate) {
+		t.Fatalf("restated decision stayed carried: %+v", restated)
 	}
 }

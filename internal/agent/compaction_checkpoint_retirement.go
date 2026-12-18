@@ -16,6 +16,7 @@ func retireCheckpointItems(state checkpointTypedState, retired []string) checkpo
 	state.Decisions = removeCheckpointItems(state.Decisions, retired)
 	state.OpenIssues = removeCheckpointItems(state.OpenIssues, retired)
 	state.CarriedOpenIssues = removeCheckpointItems(state.CarriedOpenIssues, retired)
+	state.CarriedDecisions = removeCheckpointItems(state.CarriedDecisions, retired)
 	state.Claims = maps.Clone(state.Claims)
 	for _, item := range retired {
 		delete(state.Claims, checkpointItemKey(item))

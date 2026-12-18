@@ -10,12 +10,23 @@ import (
 const checkpointToolErrorReason = "This records a past failure, not its current resolution status; check later outcomes before treating it as a blocker."
 
 func (a *MainAgent) recordEvidenceFromMessage(msg message.Message) {
+	a.recordEvidenceFromMessageWithCalls(msg, a.contextToolCall)
+}
+
+// recordEvidenceFromMessageWithCalls records msg's evidence; questionCalls
+// pairs a question tool result with the call that asked it.
+func (a *MainAgent) recordEvidenceFromMessageWithCalls(msg message.Message, questionCalls toolCallLookup) {
 	if msg.IsCompactionSummary {
 		return
 	}
 	if item, ok := subAgentMailboxEvidence(msg, "runtime SubAgent mailbox"); ok {
 		a.addEvidenceCandidate(item)
 		return
+	}
+	// An answered question is a user decision even though it is neither user
+	// prose nor, for a synchronous answer, a user-role message.
+	for _, text := range userDecisionTexts(msg, questionCalls) {
+		a.addEvidenceCandidate(buildUserDecisionEvidence("runtime question answer", text))
 	}
 	if msg.Role == message.RoleUser && !message.IsUserAuthored(msg) {
 		return
@@ -65,8 +76,11 @@ func (a *MainAgent) recordEvidenceFromMessage(msg message.Message) {
 
 func (a *MainAgent) resetRuntimeEvidenceFromMessages(messages []message.Message) {
 	a.clearEvidenceCandidates()
+	// The rebuilt list may not be the live context yet, so question results
+	// pair with calls from the same list.
+	questionCalls := questionCallLookupFromMessages(messages)
 	for _, msg := range messages {
-		a.recordEvidenceFromMessage(msg)
+		a.recordEvidenceFromMessageWithCalls(msg, questionCalls)
 	}
 }
 

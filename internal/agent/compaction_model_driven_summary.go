@@ -68,7 +68,7 @@ func (a *MainAgent) buildModelDrivenCheckpointSummary(bundle modelDrivenBarrierS
 	// Completed work is the primary readable home for facts that are already
 	// done. Do not repeat an identical item in decisions or open issues; keep
 	// near-matches because they may intentionally describe a different state.
-	decisions := renderModelStateList(removeCheckpointItems(req.Args.Decisions, req.Args.Completed), "(none reported by the model)")
+	decisions := renderKeyDecisionsSection(req)
 	openIssues := renderOpenProblemsSection(req, openIssuesCarryOmitted)
 	// The Externalized State footer describes the archive the continuation
 	// actually receives, which is the archival-filtered pack
@@ -286,12 +286,15 @@ func mergePriorTypedCheckpointState(req *modelDrivenCheckpointRequest, prior str
 	merged, omitted, claimsOmitted, openIssuesOmitted := mergeCheckpointTypedStates(priorState, typedStateFromArgs(req.Args))
 	copyReq := *req
 	copyReq.Args.Completed = merged.Completed
-	copyReq.Args.Decisions = merged.Decisions
 	// Args.OpenIssues holds only the current generation's confirmed issues;
 	// the ones this submission did not restate travel on the historical set
 	// below so they can never render as current blockers.
 	copyReq.Args.OpenIssues = merged.OpenIssues
 	copyReq.CarriedOpenIssues = merged.CarriedOpenIssues
+	// Decisions split the same way, unconditionally: Args keeps only the
+	// decisions this submission stated.
+	copyReq.Args.Decisions = merged.Decisions
+	copyReq.CarriedDecisions = merged.CarriedDecisions
 	copyReq.Args.EvidenceRefs = merged.EvidenceRefs
 	copyReq.Args.StageID = merged.StageID
 	copyReq.Args.StageStatus = merged.StageStatus
@@ -332,6 +335,7 @@ func renderTypedCheckpointState(req *modelDrivenCheckpointRequest) string {
 	// next checkpoint, and the ordinal is what keeps a carried entry's
 	// provenance stable across generations.
 	state.CarriedOpenIssues = req.CarriedOpenIssues
+	state.CarriedDecisions = req.CarriedDecisions
 	return renderTypedStateJSON(state)
 }
 
@@ -452,6 +456,31 @@ func renderOpenProblemsSection(req *modelDrivenCheckpointRequest, carriedOmitted
 	}
 	if carriedOmitted > 0 {
 		section += "\n" + typedStateOpenIssuesOmittedNote
+	}
+	return section
+}
+
+// renderKeyDecisionsSection renders the ## Key Decisions section: the
+// decisions this submission stated, then the ones carried from earlier
+// checkpoints behind a label that ranks them below the user's instructions.
+//
+// The agent records its own gates here (authorization scope, run-once
+// limits, resource thresholds). Carried flat, such a gate kept reading as a
+// current decision after the user had relaxed it, and the continuation
+// re-asked for permission the user had already granted. The carried entries
+// stay visible — omission does not delete them — but the label tells the
+// continuation that the session anchors and user decisions win and that a
+// conflicting entry should be retired.
+func renderKeyDecisionsSection(req *modelDrivenCheckpointRequest) string {
+	if req == nil {
+		return "- (none reported by the model)"
+	}
+	// Completed work is the primary readable home for facts that are already
+	// done. Do not repeat an identical item in decisions; keep near-matches
+	// because they may intentionally describe a different state.
+	section := renderModelStateList(removeCheckpointItems(req.Args.Decisions, req.Args.Completed), "(none reported by the model)")
+	if carried := removeCheckpointItems(req.CarriedDecisions, req.Args.Completed); len(carried) > 0 {
+		section += "\n- " + typedStateCarriedDecisionsLabel + "\n" + renderModelStateList(carried, "")
 	}
 	return section
 }

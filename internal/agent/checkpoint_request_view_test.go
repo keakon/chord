@@ -56,7 +56,7 @@ func TestCheckpointRequestProjectionPreservesDurableCarryAndCorrections(t *testi
 		t.Fatal("resume changes request view")
 	}
 	req, _, _, _, broken := mergePriorTypedCheckpointState(&modelDrivenCheckpointRequest{}, restored[0].Content)
-	if broken || len(req.Args.Decisions) != 1 || req.Args.Decisions[0] != "preserve empty input" {
+	if broken || len(req.CarriedDecisions) != 1 || req.CarriedDecisions[0] != "preserve empty input" {
 		t.Fatal("durable carry lost")
 	}
 }

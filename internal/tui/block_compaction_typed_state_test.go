@@ -14,6 +14,7 @@ func TestWrapCompactionTypedStateForDisplayWrapsPayload(t *testing.T) {
 	want := "## Current User Request\n- continue\n\n" + message.CompactionTypedStateHeading +
 		"\n### Stage\n- ID: display\n- Status: (not recorded)\n- Checkpoint kind: (not recorded)\n\n" +
 		"### Completed\n- None recorded\n\n### Decisions\n- keep the machine payload verbatim\n\n" +
+		"### Carried Decisions\n- None carried\n\n" +
 		"### Open Issues\n- None recorded\n\n### Carried Open Issues\n- None carried\n\n" +
 		"### Evidence References\n- None recorded\n\n### Claims\n- None recorded\n\n## Next Step\n- ship"
 

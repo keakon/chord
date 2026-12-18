@@ -132,8 +132,10 @@ func filterCompactionEvidenceForArchival(items []evidenceItem) []evidenceItem {
 		// diffs) plus the constraint/error records provisional stages lean
 		// on. tool_diff is in the list so an ID the completed-evidence
 		// widening admits is always visible inside the checkpoint instead of
-		// passing validation but being unreachable after the apply.
-		case evidenceUserCorrection, evidenceStatedConstraint, evidenceToolDiff, evidenceToolError, evidenceEscalate:
+		// passing validation but being unreachable after the apply. User
+		// decisions are kept because the archival profile builds its session
+		// anchors from this filtered set.
+		case evidenceUserCorrection, evidenceStatedConstraint, evidenceUserDecision, evidenceToolDiff, evidenceToolError, evidenceEscalate:
 			out = append(out, item)
 		}
 	}

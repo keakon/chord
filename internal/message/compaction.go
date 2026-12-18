@@ -28,11 +28,16 @@ const (
 	CompactionAnchorsOpenTag  = "[Session Anchors]\n"
 	CompactionAnchorsCloseTag = "\n[/Session Anchors]"
 
-	// The labels name the three lists inside a session-anchors block. The
+	// The labels name the lists inside a session-anchors block. The
 	// superseded label states the meaning itself: a reader of the checkpoint
 	// has no other legend telling it these lines are no longer in force.
+	// User decisions are the user's answers to questions; they stay apart
+	// from standing constraints because an answer is replaced by a later
+	// answer to the same question, not superseded by a contradicting
+	// instruction.
 	CompactionAnchorsRequestLabel     = "Original request:"
 	CompactionAnchorsConstraintsLabel = "Standing constraints:"
+	CompactionAnchorsDecisionsLabel   = "User decisions:"
 	CompactionAnchorsSupersededLabel  = "Superseded constraints (no longer in force):"
 
 	// CompactionAnchorRequestChars bounds the original-request anchor a

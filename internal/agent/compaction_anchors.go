@@ -44,11 +44,19 @@ type compactionAnchors struct {
 	// compactions so the omission stays visible instead of being silently
 	// re-lost.
 	OmittedNote string
+	// Decisions are the user's answers to questions (see
+	// compaction_user_decisions.go), one line per question header. They are
+	// kept apart from Constraints: a later answer to the same question
+	// replaces the earlier one, while a constraint is only ever superseded by
+	// a contradicting instruction.
+	Decisions []string
+	// DecisionsOmittedNote is OmittedNote for the bounded decision list.
+	DecisionsOmittedNote string
 }
 
 func (a compactionAnchors) empty() bool {
 	return strings.TrimSpace(a.OriginalRequest) == "" && len(a.Constraints) == 0 &&
-		len(a.SupersededConstraints) == 0
+		len(a.SupersededConstraints) == 0 && len(a.Decisions) == 0
 }
 
 type compactionAnchorsSection int
@@ -56,6 +64,7 @@ type compactionAnchorsSection int
 const (
 	anchorsSectionRequest compactionAnchorsSection = iota
 	anchorsSectionConstraints
+	anchorsSectionDecisions
 	anchorsSectionSuperseded
 )
 
@@ -90,16 +99,22 @@ func parseCompactionAnchors(section string) compactionAnchors {
 		case message.CompactionAnchorsConstraintsLabel:
 			current = anchorsSectionConstraints
 			continue
+		case message.CompactionAnchorsDecisionsLabel:
+			current = anchorsSectionDecisions
+			continue
 		case message.CompactionAnchorsSupersededLabel:
 			current = anchorsSectionSuperseded
 			continue
 		}
 		bullet, ok := strings.CutPrefix(line, "- ")
 		if !ok {
-			// A bare line inside the constraints section is the overflow note;
-			// carry it through parsing so the next compaction can re-emit it.
+			// A bare line inside a bounded list is its overflow note; carry it
+			// through parsing so the next compaction can re-emit it.
 			if current == anchorsSectionConstraints && anchors.OmittedNote == "" {
 				anchors.OmittedNote = strings.TrimSpace(line)
+			}
+			if current == anchorsSectionDecisions && anchors.DecisionsOmittedNote == "" {
+				anchors.DecisionsOmittedNote = strings.TrimSpace(line)
 			}
 			continue
 		}
@@ -110,6 +125,8 @@ func parseCompactionAnchors(section string) compactionAnchors {
 		switch current {
 		case anchorsSectionConstraints:
 			anchors.Constraints = append(anchors.Constraints, bullet)
+		case anchorsSectionDecisions:
+			anchors.Decisions = append(anchors.Decisions, bullet)
 		case anchorsSectionSuperseded:
 			anchors.SupersededConstraints = append(anchors.SupersededConstraints, bullet)
 		default:
@@ -159,6 +176,7 @@ func buildCompactionAnchors(previous compactionAnchors, originalRequest string, 
 		OriginalRequest:       previous.OriginalRequest,
 		Constraints:           slices.Clone(previous.Constraints),
 		SupersededConstraints: slices.Clone(previous.SupersededConstraints),
+		Decisions:             mergeUserDecisionAnchors(previous.Decisions, evidenceItems),
 	}
 	if next.OriginalRequest == "" {
 		next.OriginalRequest = message.CompactionAnchorLine(originalRequest, compactAnchorsRequestChars)
@@ -258,6 +276,14 @@ func buildCompactionAnchors(previous compactionAnchors, originalRequest string, 
 	} else if previous.OmittedNote != "" {
 		next.OmittedNote = previous.OmittedNote
 	}
+	preBound = len(next.Decisions)
+	next.Decisions = boundAnchorConstraints(next.Decisions)
+	if dropped := preBound - len(next.Decisions); dropped > 0 {
+		next.DecisionsOmittedNote = fmt.Sprintf("%d earlier user decision(s) omitted here; the full list remains in the archived session history", dropped)
+		log.Infof("compaction anchor user decisions overflow: dropped=%d kept=%d", dropped, len(next.Decisions))
+	} else if previous.DecisionsOmittedNote != "" {
+		next.DecisionsOmittedNote = previous.DecisionsOmittedNote
+	}
 	return next
 }
 
@@ -308,6 +334,20 @@ func renderCompactionAnchors(anchors compactionAnchors) string {
 		}
 		if note != "" {
 			sb.WriteString(note)
+			sb.WriteByte('\n')
+		}
+	}
+	decisionsNote := strings.TrimSpace(anchors.DecisionsOmittedNote)
+	if len(anchors.Decisions) > 0 || decisionsNote != "" {
+		sb.WriteString(message.CompactionAnchorsDecisionsLabel)
+		sb.WriteByte('\n')
+		for _, decision := range anchors.Decisions {
+			sb.WriteString("- ")
+			sb.WriteString(decision)
+			sb.WriteByte('\n')
+		}
+		if decisionsNote != "" {
+			sb.WriteString(decisionsNote)
 			sb.WriteByte('\n')
 		}
 	}

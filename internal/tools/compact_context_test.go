@@ -1058,3 +1058,18 @@ func TestCompactContextWorkerParserAcceptsCoreFields(t *testing.T) {
 		t.Fatalf("state_files must round-trip, got %v", args.StateFiles)
 	}
 }
+
+func TestCompactContextDescribesAgentGatesAsDecisions(t *testing.T) {
+	main := NewCompactContextTool(testCompactValidator()).Parameters()["properties"].(map[string]any)
+	for _, name := range []string{"decisions", "retired_items"} {
+		desc, _ := main[name].(map[string]any)["description"].(string)
+		if !strings.Contains(desc, compactContextAgentGateDecisions) || !strings.Contains(desc, "retired_items") && name == "decisions" {
+			t.Errorf("main %s description must classify agent gates as retirable decisions, got %q", name, desc)
+		}
+	}
+	worker := NewCompactContextTool(CompactContextValidator{WorkerSurface: true, ContinuationStateMaxTokens: 2048}).Parameters()["properties"].(map[string]any)
+	desc, _ := worker["decisions"].(map[string]any)["description"].(string)
+	if !strings.Contains(desc, compactContextAgentGateDecisions) || strings.Contains(desc, "retired_items") {
+		t.Errorf("worker decisions description must keep the gate rule without naming retired_items, got %q", desc)
+	}
+}

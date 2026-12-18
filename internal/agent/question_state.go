@@ -1001,8 +1001,14 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 			a.interruptQuestionWaits()
 		}
 		a.wakeQuestionWaits(commit.fact)
-		if message.IsUserAuthored(commit.msg) && (len(commit.fact.Updates) == 0 || commit.fact.Updates[0].ScopeID == r.scope) {
+		authored := message.IsUserAuthored(commit.msg) && (len(commit.fact.Updates) == 0 || commit.fact.Updates[0].ScopeID == r.scope)
+		// A recorded decision is not user prose, but an answered one is the
+		// user's choice and must reach the compaction evidence; the recorder
+		// keeps only the answered outcome.
+		if authored || message.IsQuestionDecision(commit.msg) {
 			a.recordEvidenceFromMessage(commit.msg)
+		}
+		if authored {
 			a.explicitUserTurnCount.Add(1)
 		}
 		if commit.fact.Paused != nil && !*commit.fact.Paused && !r.waiting {

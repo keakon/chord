@@ -18,6 +18,7 @@ type typedCheckpointDisplayClaim struct {
 type typedCheckpointDisplayState struct {
 	Completed         []string                               `json:"completed"`
 	Decisions         []string                               `json:"decisions"`
+	CarriedDecisions  []string                               `json:"carried_decisions"`
 	OpenIssues        []string                               `json:"open_issues"`
 	CarriedOpenIssues []string                               `json:"carried_open_issues"`
 	EvidenceRefs      []string                               `json:"evidence_refs"`
@@ -121,6 +122,7 @@ func renderTypedCheckpointDisplay(state typedCheckpointDisplayState) []string {
 	}
 	appendList("Completed", state.Completed, "None recorded")
 	appendList("Decisions", state.Decisions, "None recorded")
+	appendList("Carried Decisions", state.CarriedDecisions, "None carried")
 	appendList("Open Issues", state.OpenIssues, "None recorded")
 	appendList("Carried Open Issues", state.CarriedOpenIssues, "None carried")
 	appendList("Evidence References", state.EvidenceRefs, "None recorded")

@@ -383,8 +383,8 @@ func TestCarriedOpenIssueSurvivesUsageSummaryAppendixWithoutUpgrade(t *testing.T
 	if !ok {
 		t.Fatalf("the next generation must carry a typed block:\n%s", next)
 	}
-	if !slices.Equal(state.Decisions, []string{"d1: archived decision"}) {
-		t.Fatalf("prior decisions lost across the appendix: %v", state.Decisions)
+	if len(state.Decisions) != 0 || !slices.Equal(state.CarriedDecisions, []string{"d1: archived decision"}) {
+		t.Fatalf("prior decisions lost across the appendix: %v / %v", state.Decisions, state.CarriedDecisions)
 	}
 	if len(state.OpenIssues) != 0 {
 		t.Fatalf("the appendix must not upgrade a historical entry to current: %v", state.OpenIssues)

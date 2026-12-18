@@ -215,7 +215,7 @@ Requirements:
 - Focus on durable continuation context, not narrative recap. When task notes are registered, preserve their paths and relevant section names as the detail source; keep the summary to current progress, blockers and the next action instead of duplicating the notes. If notes are absent or incomplete, preserve the missing recovery facts in the summary.
 - Do not duplicate long verbatim excerpts already present in the evidence pack or recent tail anchor.
 - Prefer short references over restating details the next agent can recover from the listed files or the archived history.
-- Durable session anchors are preserved outside your summary. ` + checkpointConstraintPriority + ` Under "User Constraints", record later revisions and constraints not already in the anchors, or write "(none)".
+- Durable session anchors are preserved outside your summary. ` + checkpointConstraintPriority + ` Under "User Constraints", record later revisions and constraints not already in the anchors, or write "(none)". List only user-authored text there; limits the agent introduced itself (authorization scope, run-once limits, resource thresholds) belong under "Key Decisions", labeled as agent decisions.
 - If details are missing because earliest messages were omitted, say so explicitly instead of inventing facts.`
 
 type evidenceKind string
@@ -246,6 +246,10 @@ const (
 	// call: user feedback on that call, not a request the checkpoint anchors
 	// to (resolveLatestUserRequestAnchor does not read it).
 	evidenceToolRejection evidenceKind = "tool_rejection"
+	// evidenceUserDecision is the user's answer to a question (see
+	// compaction_user_decisions.go). It carries the same authority as a user
+	// correction but folds into its own session-anchor list.
+	evidenceUserDecision evidenceKind = "user_decision"
 )
 
 type evidenceItem struct {
@@ -330,7 +334,7 @@ const (
 
 func evidencePriority(kind evidenceKind) int {
 	switch kind {
-	case evidenceUserCorrection:
+	case evidenceUserCorrection, evidenceUserDecision:
 		return 100
 	case evidenceDoneRejected:
 		// Treat a Done rejection as equal-weight user feedback: when both a
@@ -418,7 +422,8 @@ func looksLikeUserCorrection(text string) bool {
 
 // statedConstraintMarkers recognize declarative compatibility / output-contract /
 // file-scope constraints ("keep the existing API behavior unchanged",
-// "输出格式保持不变") that carry no imperative correction marker and would
+// "输出格式保持不变") and standing authorizations that carry no imperative
+// correction marker and would
 // otherwise slip past the userCorrectionMarkers gate and get dropped when the
 // message is compacted away. Precision is lower than for corrections on purpose:
 // a message miscast as a stated constraint still keeps its full source reference
@@ -433,6 +438,11 @@ var statedConstraintMarkers = []string{
 	"不能改变", "不得改变", "不要改变", "不要修改", "不改动", "不改变",
 	"输出格式", "接口不变", "行为不变", "格式不变", "兼容性",
 	"只允许修改", "仅限于", "文件范围",
+	// Standing authorizations and approval waivers lift a gate for the rest
+	// of the task, so losing one sends the agent back to asking for
+	// permission the user already gave.
+	"no need to ask", "you're authorized", "you are authorized", "don't need my approval", "do not need my approval",
+	"已授权", "不需要我批准", "无需批准", "不用确认", "无需确认", "不用再问",
 }
 
 func looksLikeStatedConstraint(text string) bool {
@@ -534,7 +544,7 @@ func buildStatedConstraintEvidence(source, text string) evidenceItem {
 	return requestEvidenceSource(buildEvidenceItem(
 		evidenceStatedConstraint,
 		"Stated constraint",
-		"This declarative compatibility / output-contract / file-scope constraint must survive compaction even though it is not phrased as an imperative correction.",
+		"This declarative compatibility / output-contract / file-scope constraint or standing authorization must survive compaction even though it is not phrased as an imperative correction.",
 		source,
 		requesttrim.TextSnippet(text, compactUserConstraintExcerptChars),
 	), text)
@@ -662,13 +672,40 @@ func (t *evidenceCandidateTracker) add(item evidenceItem) {
 	t.items = append(t.items, item)
 	t.seen[key] = len(t.items) - 1
 	if len(t.items) > maxEvidenceCandidates {
-		drop := len(t.items) - maxEvidenceCandidates
-		t.items = append([]evidenceItem(nil), t.items[drop:]...)
+		t.items = evictOldestEvidenceCandidates(t.items, len(t.items)-maxEvidenceCandidates)
 		clear(t.seen)
 		for i, kept := range t.items {
 			t.seen[kept.Key] = i
 		}
 	}
+}
+
+// evictOldestEvidenceCandidates drops the drop oldest items, sparing user
+// decisions while anything else can go: a decision exists only in this window
+// until a checkpoint lifts it into the session anchors, and a busy window can
+// record more tool diffs and errors than the tracker holds. Decisions are
+// evicted oldest-first only when nothing else is left to drop.
+func evictOldestEvidenceCandidates(items []evidenceItem, drop int) []evidenceItem {
+	others := 0
+	for _, item := range items {
+		if item.Kind != evidenceUserDecision {
+			others++
+		}
+	}
+	spareDecisions := min(drop, others)
+	decisionDrops := drop - spareDecisions
+	kept := make([]evidenceItem, 0, len(items)-drop)
+	for _, item := range items {
+		switch {
+		case item.Kind != evidenceUserDecision && spareDecisions > 0:
+			spareDecisions--
+		case item.Kind == evidenceUserDecision && decisionDrops > 0:
+			decisionDrops--
+		default:
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 func (t *evidenceCandidateTracker) len() int                 { return len(t.items) }
@@ -748,6 +785,13 @@ func evidenceItemsFromCandidates(candidates []evidenceItem, contextLimit int) []
 		}
 		required := false
 		switch item.Kind {
+		case evidenceUserDecision:
+			// Every answered question is kept: the session anchors are the
+			// only place a decision survives once its source message is
+			// archived, and anchors are built from the selected items. Each
+			// decision is a bounded single line, and the candidate tracker
+			// bounds how many exist.
+			required = true
 		case evidenceUserCorrection:
 			required = !haveCorrection
 		case evidenceDoneRejected:
@@ -798,6 +842,7 @@ func collectEvidenceItems(messages []message.Message) []evidenceItem {
 	items := make([]evidenceItem, 0, 8)
 	seen := make(map[string]bool)
 	capturedLatestUserRequest := false
+	questionCalls := questionCallLookupFromMessages(messages)
 	for i, msg := range slices.Backward(messages) {
 
 		sourceSeq := i + 1
@@ -808,6 +853,14 @@ func collectEvidenceItems(messages []message.Message) []evidenceItem {
 				items = append(items, item)
 			}
 			continue
+		}
+		for _, text := range userDecisionTexts(msg, questionCalls) {
+			item := buildUserDecisionEvidence(fmt.Sprintf("message %d (question answer)", i+1), text)
+			item.Sequence = sourceSeq
+			if !seen[item.Key] {
+				seen[item.Key] = true
+				items = append(items, item)
+			}
 		}
 		switch msg.Role {
 		case "user":
