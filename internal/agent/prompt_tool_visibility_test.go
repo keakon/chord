@@ -180,13 +180,11 @@ func TestDelegationPromptsRouteOnlyToVisibleControls(t *testing.T) {
 					t.Fatalf("delegation strategy missing: %s", prompt)
 				}
 				for _, want := range []string{
-					"state only facts the owner verified and could see before dispatch",
-					"exact paths, line numbers, stable symbols, call relationships, attempted actions, and observed results",
-					"label unknowns and assumptions instead of guessing",
-					"Use a worker result as starting context only when it was actually received and verified before this dispatch, and identify its source and inspectable evidence",
-					"Do not present results that were not received or verified before this dispatch, or results produced after this dispatch or merely predicted, as starting context",
-					"this boundary does not restrict relaying an actually received result after checking it against the current artifact and evidence",
-					"Workers must still read and verify the context themselves and may broaden the search",
+					"give the facts you have already observed (exact paths, line numbers, stable symbols, attempted actions and their observed results)",
+					"label unverified leads and assumptions as such",
+					"Do not verify facts only to write the brief: the worker reads and verifies the context itself and may broaden the search",
+					"Use as starting context only worker results actually received before this dispatch, and name their source and where its evidence is",
+					"never present predicted or not-yet-received results as facts",
 				} {
 					if !strings.Contains(prompt, want) {
 						t.Errorf("delegation boundary missing %q: %s", want, prompt)

@@ -809,6 +809,16 @@ func TestBackgroundJobHandleNamesSavedLog(t *testing.T) {
 	if !strings.Contains(handle, "log_file: /tmp/session/jobs/job-9.log") {
 		t.Fatalf("handle does not name the job log: %q", handle)
 	}
+	if !strings.Contains(handle, "Do independent work that does not need this result first; end your turn only when none remains.") {
+		t.Fatalf("handle must ask for independent work before ending the turn: %q", handle)
+	}
+}
+
+func TestShellDescriptionPrefersIndependentWorkWhileBackgroundJobsRun(t *testing.T) {
+	desc := ShellTool{}.Description()
+	if !strings.Contains(desc, "first do any independent work that does not need the result, and end your turn to wait for the notification only when none remains") {
+		t.Fatalf("shell description must ask for independent work before ending the turn: %q", desc)
+	}
 }
 
 func TestShellReadOnlySpawnEnvDoesNotExecuteBashStartupHooks(t *testing.T) {

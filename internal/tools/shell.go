@@ -325,7 +325,7 @@ func shellToolDescription(visible map[string]struct{}, shellType string) string 
 	}
 	parts = append(parts,
 		"This tool also runs background jobs. Set run_in_background:true for services or work you do not need to wait for; the call returns a job id immediately and job_output/job_list/job_kill manage it.",
-		fmt.Sprintf("Long one-shot commands (builds, test suites) are promoted to a background job after the yield budget (default %s), or when the command exits while its process group still runs, and keep running; you will be notified when they finish. Do not sleep-wait or busy-poll — do independent work, or end your turn and wait for the notification.", durationLabel(ShellDefaultYieldMs)),
+		fmt.Sprintf("Long one-shot commands (builds, test suites) are promoted to a background job after the yield budget (default %s), or when the command exits while its process group still runs, and keep running; you will be notified when they finish. Do not sleep-wait or busy-poll: first do any independent work that does not need the result, and end your turn to wait for the notification only when none remains.", durationLabel(ShellDefaultYieldMs)),
 		"Dependent commands must run in order: chain them in one call with `&&` or `;`, or wait for the previous result. A background job runs concurrently with other tool calls, so never start a command that depends on a job's output before that job finishes.",
 		"Set timeout_ms or yield_time_ms only when you need a deadline or foreground budget other than the defaults their parameters describe.",
 	)
@@ -591,7 +591,7 @@ func backgroundJobHandle(j *job, reason string) string {
 	}
 	sb.WriteString("The command keeps running and its output will not be lost. You will be notified when it finishes; do not sleep-wait or busy-poll. If this worker is released (parked) before it finishes, the completion is reported to the main transcript instead.\n")
 	sb.WriteString("It may run concurrently with other tool calls: do not start a command that depends on its output before it completes.\n")
-	fmt.Fprintf(&sb, "Do independent work or end your turn; read incremental output with job_output(%s).", j.ID)
+	fmt.Fprintf(&sb, "Do independent work that does not need this result first; end your turn only when none remains. Read incremental output with job_output(%s).", j.ID)
 	return sb.String()
 }
 

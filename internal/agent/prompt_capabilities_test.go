@@ -145,6 +145,15 @@ delegate: allow
 		"do not present waiting, blocked, failed, or cancelled work as running",
 		"After choosing substantial independent work to delegate",
 		"Continue independent work that cannot conflict with it",
+		"Take the runtime-observed facts in a worker result (actual changed files, background job completion notices) as given",
+		"reuse checks the worker reports with their command and exit status or log instead of rerunning them",
+		"when file attribution is incomplete or the reported and actual changed files differ",
+		"or when the user or a newer result contradicts it",
+		"Forward only what changes the recipient's next action",
+		"once a reviewer confirms a fix, integrate it",
+		"Re-review the same finding at most once by default, looking at the fix diff and the callers or contracts whose behavior it changes",
+		"open another round only for a new must-fix with a concrete trigger or reproduction",
+		"Report remaining doubts as residual risk instead of dispatching more reviews",
 		"Until you receive an escalation, a completion, or a clear error/blocked signal from a worker, do not take over implementation just because a SubAgent is briefly quiet",
 	} {
 		if !strings.Contains(got, want) {

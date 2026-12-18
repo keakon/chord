@@ -191,13 +191,11 @@ func TestSubAgentSystemPromptIncludesDelegationStrategyWhenNested(t *testing.T) 
 		"prefer `notify` on the existing task instead of creating a new delegate",
 		"prefer a new `delegate` instead of overloading an existing worker",
 		"Write a self-contained description for a fresh-context worker",
-		"state only facts the owner verified and could see before dispatch",
-		"exact paths, line numbers, stable symbols, call relationships, attempted actions, and observed results",
-		"label unknowns and assumptions instead of guessing",
-		"Use a worker result as starting context only when it was actually received and verified before this dispatch, and identify its source and inspectable evidence",
-		"Do not present results that were not received or verified before this dispatch, or results produced after this dispatch or merely predicted, as starting context",
-		"this boundary does not restrict relaying an actually received result after checking it against the current artifact and evidence",
-		"Workers must still read and verify the context themselves and may broaden the search",
+		"give the facts you have already observed (exact paths, line numbers, stable symbols, attempted actions and their observed results)",
+		"label unverified leads and assumptions as such",
+		"Do not verify facts only to write the brief: the worker reads and verifies the context itself and may broaden the search",
+		"Use as starting context only worker results actually received before this dispatch, and name their source and where its evidence is",
+		"never present predicted or not-yet-received results as facts",
 		"include known commands and acceptance criteria",
 		"Delegate bounded investigation and local fixes",
 		"keep overall synthesis, cross-task decisions, and final acceptance with the owner",
@@ -210,6 +208,13 @@ func TestSubAgentSystemPromptIncludesDelegationStrategyWhenNested(t *testing.T) 
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("nested SubAgent system prompt missing %q", want)
+		}
+	}
+	// Result intake and review-round bounds belong to the main agent's
+	// SubAgent Workflow; the shared delegation strategy does not carry them.
+	for _, mainOnly := range []string{"Take the runtime-observed facts in a worker result", "Bound review rounds"} {
+		if strings.Contains(prompt, mainOnly) {
+			t.Fatalf("nested SubAgent system prompt must not carry main-only rule %q", mainOnly)
 		}
 	}
 }

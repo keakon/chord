@@ -1110,7 +1110,7 @@ func appendContextPressureVerificationGuidance(text string) string {
 // conversation's tool results, then archived payloads, and only then the
 // checkpoint's own prose.
 const checkpointVerificationGuidance = "Before continuing, confirm that the preserved Current User Request and Next Step still match the actual state. " +
-	"Use registered notes as the detail source: read the sections needed for the next action unless already injected, before repeating exploration. Reuse verified results while their code and conditions remain unchanged. " +
+	"Use registered notes as the detail source: read their current handoff first unless already injected, and other sections only when the next action needs their details, before repeating exploration. Reuse verified results while their code and conditions remain unchanged. " +
 	"If the checkpoint conflicts with a newer source, the newer source wins, in this order: the latest user message or Done rejection, then current runtime state (todos, subagents, background tasks), then current source and configuration files, then tool results still in this conversation, then archived artifacts, then task notes, and only then the checkpoint's own text."
 
 // subCheckpointVerificationGuidance is the post-checkpoint reading rule in the
@@ -1119,5 +1119,5 @@ const checkpointVerificationGuidance = "Before continuing, confirm that the pres
 // subagents of its own, and the owner instruction instead of the user
 // request.
 const subCheckpointVerificationGuidance = "Before continuing, confirm that the preserved Active Objective and Next Step still match the actual state. " +
-	"Use registered state files as the detail source: read the sections needed for the next action before repeating exploration. Reuse verified results while their code and conditions remain unchanged. " +
+	"Use registered state files as the detail source: read their current handoff first, and other sections only when the next action needs their details, before repeating exploration. Reuse verified results while their code and conditions remain unchanged. " +
 	"If the checkpoint conflicts with a newer source, the newer source wins, in this order: the latest owner instruction, then current tool results in this conversation, then current source and configuration files, then archived artifacts, then task notes, and only then the checkpoint's own text."

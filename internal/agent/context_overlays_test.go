@@ -732,7 +732,7 @@ func TestAutoContinuePromptVerificationGuidance(t *testing.T) {
 	if !strings.Contains(prompt, "Before continuing, confirm that the preserved Current User Request and Next Step still match the actual state.") {
 		t.Fatalf("auto-continue prompt must carry the post-apply verification guidance: %q", prompt)
 	}
-	if !strings.Contains(prompt, "Use registered notes as the detail source: read the sections needed for the next action unless already injected, before repeating exploration.") {
+	if !strings.Contains(prompt, "Use registered notes as the detail source: read their current handoff first unless already injected, and other sections only when the next action needs their details, before repeating exploration.") {
 		t.Fatalf("auto-continue prompt must reference state_files re-read: %q", prompt)
 	}
 }

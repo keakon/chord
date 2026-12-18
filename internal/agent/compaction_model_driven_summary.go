@@ -547,7 +547,7 @@ func renderStateFilesSection(paths []string, archivedEvidence []evidenceItem, ev
 			fmt.Sprintf("- No durable state file was registered: %d archived evidence item(s) exist, and this state references %d of them. Cite an archived ID to make its detail survive later checkpoints. When reusable working details accumulate and file writing is permitted, save them in task notes and register the file at the next checkpoint.", len(archivedEvidence), referenced)
 	}
 	var sb strings.Builder
-	sb.WriteString("- Model-declared references only; existence is not verified. Use these task notes for working details; read only the sections needed for the next action unless already injected:\n")
+	sb.WriteString("- Model-declared references only; existence is not verified. Use these task notes for working details; read their current handoff first unless already injected, and other sections only when the next action needs them:\n")
 	for _, p := range paths {
 		for line := range strings.SplitSeq(p, "\n") {
 			sb.WriteString("- ")

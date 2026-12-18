@@ -22,7 +22,7 @@ func TestMainAgentRolePromptBlock_UsesPlannerPromptOnlyForPlannerRole(t *testing
 	// selects the block; the bare role name no longer does.
 	a.activeConfig = &config.AgentConfig{Name: "planner", PromptPreset: config.PromptPresetPlanning}
 	got := a.mainAgentRolePromptBlock()
-	for _, want := range []string{"Save the plan document under .chord/plans/ as YYYYMMDD-<slug>.md, using today's date and a short descriptive slug derived from the task title", "Explore the codebase using the tools and permissions available in this role.", "Answer directly and stop — no plan document and no `handoff` — when the user\nasks for any", "When the user rejects handoff"} {
+	for _, want := range []string{"Save the plan document under .chord/plans/ as YYYYMMDD-<slug>.md, using today's date and a short descriptive slug derived from the task title", "Explore the codebase using the tools and permissions available in this role.", "Answer directly and stop — no plan document and no `handoff` — when the user\nasks for any", "When the user rejects handoff", "Include only the user's request and the work it depends on; optional improvements,\n  opportunistic refactors and extra diagnostics are not tasks", "list it after the tasks as a candidate with its reason"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("planner prompt missing %q in %q", want, got)
 		}

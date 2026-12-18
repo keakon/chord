@@ -38,11 +38,17 @@ func TestModelDrivenContextPromptBlockInjectedWhenEnabled(t *testing.T) {
 		"registered task notes",
 		"archived history",
 		"checkpoint and any injected file content",
-		"only for missing or changed information",
+		"read their current handoff first unless already injected",
+		"read other sections only when the next action needs missing or changed details from them",
 		"tool description governs checkpoint timing",
 		"required environment variables and arguments",
-		"Append verified reusable findings to the existing notes file together with the next action's tool calls rather than in a separate step",
+		"Update notes at milestones rather than after every finding or tool call",
+		"after finishing a unit of work (a commit, a module, or a batch of findings), before a checkpoint, and before a handoff",
+		"Combine related findings into one edit",
+		"append new entries at the end of the matching section instead of rewriting the middle of long lines",
 		"replace the short handoff status instead of appending to it",
+		"Keep that handoff within about 40 lines and the whole file within about 32 KiB, one fact per line in short sentences",
+		"move resolved details to a dated archive file in the same directory and link it instead of appending further",
 		"Distinguish passed, failed, skipped and environment-blocked checks",
 		"Put an index and a short current handoff",
 		"Create it at the first verified milestone of a multi-step task or before delivering a long analysis",
@@ -66,6 +72,8 @@ func TestModelDrivenContextPromptBlockInjectedWhenEnabled(t *testing.T) {
 		"Distinguish passed, failed, skipped and environment-blocked checks",
 		"refresh existing task notes",
 		"reconcile stale pending items",
+		"Update notes at milestones",
+		"within about 32 KiB",
 	} {
 		if got := strings.Count(prompt, sentence); got != 1 {
 			t.Fatalf("main prompt renders %q %d times, want 1", sentence, got)
