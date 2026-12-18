@@ -486,6 +486,33 @@ func TestExportToMarkdownHeader(t *testing.T) {
 	}
 }
 
+func TestExportToMarkdownLabelsRuntimeNoticesApartFromUserMessages(t *testing.T) {
+	session := Export([]message.Message{
+		{Role: message.RoleUser, Content: "review the pending commits"},
+		{Role: message.RoleUser, Kind: message.KindSubAgentMailbox, Content: "SubAgent mailbox update: switch to a read-only review"},
+		{Role: message.RoleUser, Kind: message.KindBackgroundResult, Content: "Background job 12 finished"},
+		{Role: message.RoleUser, Kind: message.KindContextNotice, Content: "context is approaching the limit"},
+		{Role: message.RoleUser, IsCompactionSummary: true, Content: "[Context Summary]"},
+	}, nil, nil)
+
+	md := ExportToMarkdown(session)
+
+	for _, want := range []string{
+		convformat.LabelUser + "\n\nreview the pending commits",
+		convformat.RuntimeNoticeLabel(message.KindSubAgentMailbox) + "\n\nSubAgent mailbox update",
+		convformat.RuntimeNoticeLabel(message.KindBackgroundResult) + "\n\nBackground job 12 finished",
+		convformat.RuntimeNoticeLabel(message.KindContextNotice) + "\n\ncontext is approaching the limit",
+		convformat.RuntimeNoticeLabel(exportCheckpointNoticeKind) + "\n\n[Context Summary]",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+	if got := strings.Count(md, convformat.LabelUser+"\n"); got != 1 {
+		t.Fatalf("markdown has %d %q blocks, want only the user's own message:\n%s", got, convformat.LabelUser, md)
+	}
+}
+
 func TestExportToMarkdownSessionIDPrefersSessionIDKey(t *testing.T) {
 	meta := map[string]string{
 		"session_id":  "1730000000000",

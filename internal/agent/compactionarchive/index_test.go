@@ -70,6 +70,54 @@ func TestScanCompactionArchiveSegmentsClassifiesBlocks(t *testing.T) {
 	}
 }
 
+func TestBuildCompactionArchiveIndexSeparatesRuntimeNotices(t *testing.T) {
+	md := strings.Join([]string{
+		"# Session Export",
+		"",
+		"---",
+		"",
+		convformat.LabelUser,
+		"",
+		"review the pending commits",
+		"",
+		"---",
+		"",
+		convformat.RuntimeNoticeLabel("subagent_mailbox"),
+		"",
+		"SubAgent mailbox update: switch to a read-only review",
+		"",
+		"---",
+		"",
+		convformat.LabelRuntimeNotice,
+		"",
+		"bare notice",
+		"",
+	}, "\n")
+	segs := scanCompactionArchiveSegments(md)
+	if len(segs) != 3 {
+		t.Fatalf("len(segs) = %d, want 3: %+v", len(segs), segs)
+	}
+	if segs[0].kind != "User" {
+		t.Fatalf("segment 0 = %+v, want the user's message", segs[0])
+	}
+	if segs[1].kind != archiveRuntimeNoticeKind || segs[1].name != "subagent_mailbox" {
+		t.Fatalf("segment 1 = %+v, want a subagent_mailbox runtime notice", segs[1])
+	}
+	if segs[2].kind != archiveRuntimeNoticeKind || segs[2].name != "" {
+		t.Fatalf("segment 2 = %+v, want a bare runtime notice", segs[2])
+	}
+	index := WithIndex(md)
+	if !strings.Contains(index, `: User: "review the pending commits"`) {
+		t.Fatalf("index lacks the user entry:\n%s", index)
+	}
+	if !strings.Contains(index, `: Runtime notice (subagent_mailbox): "SubAgent mailbox update`) {
+		t.Fatalf("index lacks the runtime notice entry:\n%s", index)
+	}
+	if strings.Contains(index, `User: "SubAgent mailbox update`) {
+		t.Fatalf("index presents a runtime notice as a user message:\n%s", index)
+	}
+}
+
 func TestScanCompactionArchiveSegmentsIgnoresContentNoise(t *testing.T) {
 	md := "Session Export\n\n---\n\n" +
 		"User:\n\n" +

@@ -94,6 +94,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Fixes
 
 - When the compaction summary model is unavailable, the fallback checkpoint no longer turns the latest tool output or SubAgent notice into the current objective and next step. It now follows the latest user request, including a request carried over from the previous checkpoint, and truncated checkpoints apply the same request and todo handling.
+- Session exports and compaction archives no longer label SubAgent messages, background job results, context notices, or checkpoints as `User:` messages. They appear as `Runtime notice (<kind>):` blocks, so the model and readers no longer mistake them for user requests.
 - Delivered SVG files no longer fail in the fullscreen image viewer with an unknown-format error. They preview as XML source in the file viewer, where `o` opens them in a desktop application and `p` copies the path. The image viewer also exposes `p` to copy a file-backed image's local path, including when loading fails.
 - The `?` cheatsheet no longer repeats navigation and close keys that each overlay already shows. It keeps mode-specific actions and configured key bindings; the Help and Image Viewer groups are omitted entirely.
 - Blocking model waits for structured questions now time out after five minutes with the still-pending IDs, allowing the model to resume and process queued SubAgent notifications. The user-facing question and any required decision remain open; external permission prompts and workflow inputs still wait for their answers.

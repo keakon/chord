@@ -296,7 +296,7 @@ func ExportToMarkdown(session *ExportedSession) string {
 			if _, cmd, output, failed, ok := convformat.TryParseUserShellPersistedMessage(em.Content); ok {
 				sb.WriteString(convformat.LocalShellBlockString(cmd, output, failed))
 			} else {
-				sb.WriteString(convformat.LabelUser)
+				sb.WriteString(userRoleBlockLabel(em))
 				sb.WriteString("\n\n")
 				sb.WriteString(em.Content)
 			}
@@ -449,3 +449,21 @@ func (es *ExportedSession) ToMessages() []message.Message {
 
 	return msgs
 }
+
+// userRoleBlockLabel labels a user-role row. The user's own input keeps
+// LabelUser; a row the runtime injected (mailbox, job result, notice,
+// checkpoint) gets the runtime-notice label, decided by the same rule
+// message.IsUserAuthored applies to live history.
+func userRoleBlockLabel(em ExportedMessage) string {
+	if em.IsCompactionSummary {
+		return convformat.RuntimeNoticeLabel(exportCheckpointNoticeKind)
+	}
+	if message.IsUserAuthored(message.Message{Role: message.RoleUser, Kind: em.Kind}) {
+		return convformat.LabelUser
+	}
+	return convformat.RuntimeNoticeLabel(em.Kind)
+}
+
+// exportCheckpointNoticeKind names a compaction checkpoint row in export
+// labels; checkpoints carry no message kind of their own.
+const exportCheckpointNoticeKind = "checkpoint"

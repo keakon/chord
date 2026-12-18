@@ -31,6 +31,10 @@ const (
 	// archiveIndexLargeLines flags tool-result segments at or above this many
 	// lines as LARGE so the model does not read them by accident.
 	archiveIndexLargeLines = 40
+	// archiveRuntimeNoticeKind indexes a runtime-injected user-role row
+	// (mailbox, job result, notice, checkpoint) apart from the user's own
+	// messages.
+	archiveRuntimeNoticeKind = "Runtime notice"
 	// archiveIndexSnippetRunes caps the quoted first-line snippet.
 	archiveIndexSnippetRunes = 60
 )
@@ -66,9 +70,9 @@ func WithIndex(md string) string {
 
 // scanCompactionArchiveSegments walks the archive markdown and returns one
 // segment per message block. A new segment starts at a recognised message
-// label line (User:, Assistant:, TERMINAL (!):, # Tool result: <name>) that
-// directly follows a `---` block separator, which is how the export writer
-// opens every message block. Requiring both conditions keeps pasted content
+// label line (User:, Runtime notice (<kind>):, Assistant:, TERMINAL (!):,
+// # Tool result: <name>) that directly follows a `---` block separator, which
+// is how the export writer opens every message block. Requiring both conditions keeps pasted content
 // that happens to contain a label or a divider from splitting segments.
 func scanCompactionArchiveSegments(md string) []archiveSegment {
 	lines := strings.Split(md, "\n")
@@ -128,6 +132,9 @@ func archiveSegmentStartKind(line string) (kind, name string, ok bool) {
 		// segment when the writer's block starts with it, so still indexed.
 		return "Tool call", strings.TrimPrefix(line, "# Tool call: "), true
 	default:
+		if noticeKind, ok := convformat.ParseRuntimeNoticeLabel(line); ok {
+			return archiveRuntimeNoticeKind, noticeKind, true
+		}
 		return "", "", false
 	}
 }
@@ -184,6 +191,16 @@ func renderArchiveIndexEntry(seg archiveSegment, shift int) string {
 	sb.WriteString(seg.kind)
 	switch seg.kind {
 	case "User", "User (terminal)", "Assistant":
+		if seg.snippet != "" {
+			sb.WriteString(": ")
+			sb.WriteString(seg.snippet)
+		}
+	case archiveRuntimeNoticeKind:
+		if seg.name != "" {
+			sb.WriteString(" (")
+			sb.WriteString(seg.name)
+			sb.WriteString(")")
+		}
 		if seg.snippet != "" {
 			sb.WriteString(": ")
 			sb.WriteString(seg.snippet)

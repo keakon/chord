@@ -27,7 +27,43 @@ const (
 	LabelBlock     = "Block:"
 	LabelError     = "Error:"
 	LabelBoundary  = "Boundary:"
+
+	// LabelRuntimeNotice heads a user-role row that the runtime injected (a
+	// SubAgent mailbox message, a background job result, a context notice, a
+	// checkpoint) rather than one the user wrote, so a reader of an export or
+	// compaction archive never mistakes it for a user request.
+	LabelRuntimeNotice = "Runtime notice:"
 )
+
+const runtimeNoticeLabelPrefix = "Runtime notice"
+
+// RuntimeNoticeLabel returns the block label for a runtime-injected user-role
+// row, naming its message kind when known, e.g. "Runtime notice
+// (subagent_mailbox):".
+func RuntimeNoticeLabel(kind string) string {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return LabelRuntimeNotice
+	}
+	return runtimeNoticeLabelPrefix + " (" + kind + "):"
+}
+
+// ParseRuntimeNoticeLabel reports whether line is a label produced by
+// RuntimeNoticeLabel and returns the kind it names ("" for the bare label).
+func ParseRuntimeNoticeLabel(line string) (kind string, ok bool) {
+	if line == LabelRuntimeNotice {
+		return "", true
+	}
+	rest, found := strings.CutPrefix(line, runtimeNoticeLabelPrefix+" (")
+	if !found {
+		return "", false
+	}
+	kind, found = strings.CutSuffix(rest, "):")
+	if !found || kind == "" || strings.ContainsAny(kind, "()") {
+		return "", false
+	}
+	return kind, true
+}
 
 const (
 	localShellPayloadPrefix   = "local_shell_payload: "
