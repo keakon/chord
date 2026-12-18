@@ -198,6 +198,7 @@ func (m *Model) buildDiagnosticsMetadata(now time.Time, trigger, baseDir, bundle
 	fmt.Fprintf(&sb, "Chord diagnostics bundle\n")
 	fmt.Fprintf(&sb, "generated_at: %s\n", now.Format(time.RFC3339Nano))
 	writeBuildInfoDiagnostics(&sb, buildinfo.Current(), baseDir)
+	fmt.Fprintf(&sb, "llm_body_cache_retained_bytes: %d\n", llm.BodyCacheRetainedBytes())
 	fmt.Fprintf(&sb, "trigger: %s\n", strings.TrimSpace(trigger))
 	fmt.Fprintf(&sb, "bundle_path: %s\n", sanitizeDiagnosticText(bundlePath, baseDir))
 	fmt.Fprintf(&sb, "working_dir: %s\n", sanitizeDiagnosticText(baseDir, baseDir))
@@ -218,7 +219,58 @@ func (m *Model) buildDiagnosticsMetadata(now time.Time, trigger, baseDir, bundle
 	}); ok {
 		writeOrchestrationDiagnostics(&sb, provider.OrchestrationStats(), provider.OrchestrationTaskDiagnostics())
 	}
+	if provider, ok := m.agent.(interface {
+		FocusedLLMRetryDiagnostics() llm.RetryDiagnosticsSnapshot
+	}); ok {
+		writeRetryDiagnostics(&sb, provider.FocusedLLMRetryDiagnostics(), baseDir)
+	}
 	return sb.String()
+}
+
+func writeRetryDiagnostics(sb *strings.Builder, snapshot llm.RetryDiagnosticsSnapshot, baseDir string) {
+	fmt.Fprintf(sb, "llm_retry_requests: count=%d\n", len(snapshot.Requests))
+	for _, request := range snapshot.Requests {
+		fmt.Fprintf(sb, "llm_retry_request: id=%d context_seq=%d state=%s round=%d started=%s updated=%s finished=%s omitted_targets=%d\n",
+			request.RequestID, request.ContextRequestSeq, request.State, request.Round,
+			diagnosticTimestamp(request.StartedAt), diagnosticTimestamp(request.UpdatedAt),
+			diagnosticTimestamp(request.FinishedAt), request.OmittedTargetCount)
+		for _, target := range request.Targets {
+			fmt.Fprintf(sb, "llm_retry_target: request_id=%d index=%d provider=%q model=%q variant=%q action=%s reason=%s attempts=%d dispatched=%d skipped=%d http_status=%d error_type=%q retry_at=%s key_state_at=%s keyless=%t key_slots=%d key_available=%d key_healthy=%d key_recovering=%d key_cooling=%d key_invalid=%d key_other_unavailable=%d key_next_available_at=%s\n",
+				request.RequestID, target.Index,
+				sanitizeDiagnosticField(target.Provider, baseDir),
+				sanitizeDiagnosticField(target.Model, baseDir),
+				sanitizeDiagnosticField(target.Variant, baseDir),
+				target.LastAction, target.LastReason, target.Attempts, target.Dispatched, target.Skipped,
+				target.LastHTTPStatus, target.LastErrorType, diagnosticTimestamp(target.RetryAt),
+				diagnosticTimestamp(target.KeyStateObservedAt), target.KeyState.Keyless, target.KeyState.Slots,
+				target.KeyState.Available, target.KeyState.Healthy, target.KeyState.Recovering,
+				target.KeyState.Cooling, target.KeyState.Invalid, target.KeyState.OtherUnavailable,
+				diagnosticTimestamp(target.KeyState.NextAvailableAt))
+		}
+		fmt.Fprintf(sb, "llm_retry_events: request_id=%d retained=%d dropped=%d\n",
+			request.RequestID, len(request.Events), request.DroppedEvents)
+		for _, event := range request.Events {
+			fmt.Fprintf(sb, "llm_retry_event: request_id=%d round=%d target=%d action=%s reason=%s at=%s attempts=%d dispatched=%d skipped=%d http_status=%d error_type=%q retry_at=%s keyless=%t key_available=%d key_slots=%d key_healthy=%d key_recovering=%d key_cooling=%d key_invalid=%d key_other_unavailable=%d key_next_available_at=%s\n",
+				request.RequestID, event.Round, event.Target, event.Action, event.Reason,
+				diagnosticTimestamp(event.At), event.Attempts, event.Dispatched, event.Skipped,
+				event.HTTPStatus, event.ErrorType, diagnosticTimestamp(event.RetryAt), event.KeyState.Keyless,
+				event.KeyState.Available, event.KeyState.Slots, event.KeyState.Healthy,
+				event.KeyState.Recovering, event.KeyState.Cooling, event.KeyState.Invalid,
+				event.KeyState.OtherUnavailable, diagnosticTimestamp(event.KeyState.NextAvailableAt))
+		}
+	}
+}
+
+func diagnosticTimestamp(t time.Time) string {
+	if t.IsZero() {
+		return "none"
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func sanitizeDiagnosticField(s, baseDir string) string {
+	s = sanitizeDiagnosticText(s, baseDir)
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
 }
 
 func writeOrchestrationDiagnostics(sb *strings.Builder, stats agent.OrchestrationStats, tasks []agent.TaskDiagnosticSnapshot) {

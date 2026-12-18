@@ -341,7 +341,7 @@ func TestCompleteStreamNoneBackoffMultiModelUsesFailureLadder(t *testing.T) {
 			nil,
 			func(delta message.StreamDelta) {
 				if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying && !delta.Status.Deadline.IsZero() {
-					waits = append(waits, delta.Status.Deadline.Sub(time.Now()))
+					waits = append(waits, time.Until(delta.Status.Deadline))
 				}
 			},
 			true,
@@ -489,7 +489,7 @@ func TestCompleteStreamRetryBudgetAndBackoffArePerTarget(t *testing.T) {
 			nil,
 			func(delta message.StreamDelta) {
 				if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying && strings.HasPrefix(delta.Status.Detail, "round ") {
-					waits = append(waits, delta.Status.Deadline.Sub(time.Now()))
+					waits = append(waits, time.Until(delta.Status.Deadline))
 				}
 			},
 			true,
@@ -1347,17 +1347,39 @@ func TestRetryPlanJittersOnlyDefaultBackoff(t *testing.T) {
 	cfg := testProviderConfig("provider", "model-1")
 	now := time.Now()
 	summary := streamRoundAttemptSummary{retryWaitTargets: []roundRetryWaitTarget{{
+		key:      streamRetryTarget{provider: cfg, modelID: "model-1"}.key(),
 		provider: cfg, observed: now, failureCount: 10,
 	}}}
-	deadlines := make(map[int]time.Time)
+	deadlines := make(map[streamTargetKey]time.Time)
 	summary.nextRetryWaitPlan(1, deadlines)
-	if d := deadlines[0].Sub(now); d < time.Minute/2 || d >= time.Minute {
+	key := streamRetryTarget{provider: cfg, modelID: "model-1"}.key()
+	if d := deadlines[key].Sub(now); d < time.Minute/2 || d >= time.Minute {
 		t.Fatalf("default retry delay = %v, want [30s, 60s)", d)
 	}
 	cfg.retryPacingExplicit = true
 	summary.nextRetryWaitPlan(1, deadlines)
-	if d := deadlines[0].Sub(now); d != time.Minute {
+	if d := deadlines[key].Sub(now); d != time.Minute {
 		t.Fatalf("explicit retry delay = %v, want 60s", d)
+	}
+}
+
+func TestRetryPlanSharesDeadlineAcrossDuplicateTargetEntries(t *testing.T) {
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
+	cfg := testProviderConfig("provider", "model-1")
+	cfg.retryBackoff = config.RetryBackoffNone
+	now := time.Now()
+	key := streamRetryTarget{provider: cfg, modelID: "model-1"}.key()
+	summary := streamRoundAttemptSummary{retryWaitTargets: []roundRetryWaitTarget{
+		{key: key, provider: cfg, observed: now, failureCount: 1},
+		{key: key, provider: cfg, observed: now, failureCount: 1},
+	}}
+	deadlines := make(map[streamTargetKey]time.Time)
+	summary.nextRetryWaitPlan(2, deadlines)
+	if len(deadlines) != 1 {
+		t.Fatalf("retry deadlines = %d, want one shared deadline for duplicate target entries", len(deadlines))
+	}
+	if got := deadlines[key]; !got.Equal(now.Add(failureRetryBase)) {
+		t.Fatalf("shared retry deadline = %v, want %v", got, now.Add(failureRetryBase))
 	}
 }
 

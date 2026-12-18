@@ -431,6 +431,45 @@ func TestCompleteStreamKeylessDuplicateTargetDoesNotRequestTwicePerRound(t *test
 	})
 }
 
+func TestCompleteStreamKeyedDuplicateTargetDoesNotRequestTwicePerRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
+		order := &poolAttemptRecorder{}
+		pCfg, pImpl := newPoolTestProvider(t, "P", "shared-model", []string{"p-key"}, order, []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporary overload"}},
+			{resp: &message.Response{Content: "p recovered"}},
+		})
+		qCfg, qImpl := newPoolTestProvider(t, "Q", "shared-model", []string{"q-key"}, order, []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporary overload"}},
+		})
+		for _, cfg := range []*ProviderConfig{pCfg, qCfg} {
+			cfg.retryBackoff = config.RetryBackoffNone
+			cfg.retryDelayBase = 0
+		}
+		client := NewClient(pCfg, pImpl, "shared-model", 4096, "sys")
+		client.SetFallbackModels([]FallbackModel{
+			{ProviderConfig: pCfg, ProviderImpl: pImpl, ModelID: "shared-model", MaxTokens: 4096},
+			{ProviderConfig: qCfg, ProviderImpl: qImpl, ModelID: "shared-model", MaxTokens: 4096},
+		})
+		client.SetStreamRetryRounds(2)
+
+		start := time.Now()
+		resp, err := client.CompleteStream(context.Background(), []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
+		if err != nil || resp == nil || resp.Content != "p recovered" {
+			t.Fatalf("CompleteStream = (%#v, %v), want P to recover in the next round; attempts=%v", resp, err, order.snapshot())
+		}
+		if got := pImpl.CallCount(); got != 2 {
+			t.Fatalf("P calls = %d, want one attempt in each round; attempts=%v", got, order.snapshot())
+		}
+		if got := qImpl.CallCount(); got != 1 {
+			t.Fatalf("Q calls = %d, want one competing attempt before P's retry; attempts=%v", got, order.snapshot())
+		}
+		if elapsed := time.Since(start); elapsed != 10*time.Millisecond {
+			t.Fatalf("elapsed = %v, want one 10ms contention backoff", elapsed)
+		}
+	})
+}
+
 func TestCompleteStreamKeylessDuplicateTargetSingleRoundKeepsWireFailure(t *testing.T) {
 	order := &poolAttemptRecorder{}
 	pCfg, pImpl := newPoolTestProvider(t, "P", "shared-model", nil, order, []scriptedCall{
@@ -637,6 +676,21 @@ func TestCompleteStreamKeyCooldownWaitIsBoundedAndRecovers(t *testing.T) {
 		}
 		if got := impl.CallCount(); got != 2 {
 			t.Fatalf("provider calls = %d, want 2", got)
+		}
+		diagnostics := client.RetryDiagnosticsSnapshot()
+		if len(diagnostics.Requests) != 1 {
+			t.Fatalf("retry diagnostic requests = %d, want 1", len(diagnostics.Requests))
+		}
+		var capturedCooldown bool
+		for _, event := range diagnostics.Requests[0].Events {
+			if event.HTTPStatus == 429 && event.KeyState.Cooling == 1 &&
+				event.KeyState.Available == 0 && event.KeyState.NextAvailableAt.After(event.At) {
+				capturedCooldown = true
+				break
+			}
+		}
+		if !capturedCooldown {
+			t.Fatalf("retry diagnostics did not capture the 429 cooldown transition: %+v", diagnostics.Requests[0].Events)
 		}
 	})
 }

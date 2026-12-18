@@ -128,3 +128,27 @@ func (a *MainAgent) FocusedContextDiagnostics() ContextDiagnosticsView {
 	}
 	return a.contextDiagnosticsSnapshot()
 }
+
+func (a *MainAgent) FocusedLLMRetryDiagnostics() llm.RetryDiagnosticsSnapshot {
+	if a == nil {
+		return llm.RetryDiagnosticsSnapshot{}
+	}
+	if s := a.focusedAgent.Load(); s != nil {
+		client, _ := s.llmSnapshot()
+		if client != nil {
+			return client.RetryDiagnosticsSnapshot()
+		}
+		return llm.RetryDiagnosticsSnapshot{}
+	}
+	a.focusedTaskMu.RLock()
+	task := a.focusedTaskID
+	a.focusedTaskMu.RUnlock()
+	if task != "" && task != identity.MainAgentID {
+		return llm.RetryDiagnosticsSnapshot{}
+	}
+	client, _, _, _ := a.llmSnapshot()
+	if client == nil {
+		return llm.RetryDiagnosticsSnapshot{}
+	}
+	return client.RetryDiagnosticsSnapshot()
+}

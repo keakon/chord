@@ -163,6 +163,7 @@ func TestBuildDiagnosticsMetadataIncludesProcessInstanceID(t *testing.T) {
 		"chord_build_time:",
 		"chord_vcs_time:",
 		"chord_dirty:",
+		"llm_body_cache_retained_bytes:",
 		"go_version:",
 		"goos:",
 		"goarch:",
@@ -172,6 +173,56 @@ func TestBuildDiagnosticsMetadataIncludesProcessInstanceID(t *testing.T) {
 		if !strings.Contains(meta, want) {
 			t.Fatalf("metadata missing %q\n%s", want, meta)
 		}
+	}
+}
+
+func TestWriteRetryDiagnosticsIncludesTargetEventsWithoutCredentialValues(t *testing.T) {
+	var sb strings.Builder
+	retryAt := time.Date(2026, time.December, 18, 12, 1, 2, 0, time.UTC)
+	writeRetryDiagnostics(&sb, llm.RetryDiagnosticsSnapshot{Requests: []llm.RetryRequestDiagnostic{{
+		RequestID:         17,
+		ContextRequestSeq: 4,
+		State:             "active",
+		Round:             3,
+		StartedAt:         retryAt.Add(-time.Minute),
+		UpdatedAt:         retryAt,
+		Targets: []llm.RetryTargetDiagnostic{{
+			Index:              1,
+			Provider:           "sample\napi_key=secret-value",
+			Model:              "sample-model",
+			Attempts:           2,
+			Dispatched:         2,
+			Skipped:            1,
+			LastAction:         "skipped",
+			LastReason:         "target_retry_wait",
+			RetryAt:            retryAt,
+			KeyStateObservedAt: retryAt,
+			KeyState:           llm.KeyRetrySummary{Slots: 2, Available: 1, Healthy: 1, Cooling: 1, NextAvailableAt: retryAt},
+		}},
+		Events: []llm.RetryTargetEvent{{
+			Round: 3, Target: 1, Action: "skipped", Reason: "target_retry_wait",
+			At: retryAt, RetryAt: retryAt,
+			KeyState: llm.KeyRetrySummary{Slots: 2, Available: 1, Healthy: 1, Cooling: 1, NextAvailableAt: retryAt},
+		}},
+		DroppedEvents: 2,
+	}}}, t.TempDir())
+	got := sb.String()
+	for _, want := range []string{
+		"llm_retry_requests: count=1",
+		"llm_retry_request: id=17 context_seq=4 state=active round=3",
+		`llm_retry_target: request_id=17 index=1 provider="sample api_key=<redacted>"`,
+		"reason=target_retry_wait",
+		"key_cooling=1",
+		"llm_retry_events: request_id=17 retained=1 dropped=2",
+		"llm_retry_event: request_id=17 round=3 target=1 action=skipped reason=target_retry_wait",
+		"retry_at=2026-12-18T12:01:02Z",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("diagnostics missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "secret-value") {
+		t.Fatalf("diagnostics leaked a credential-like value:\n%s", got)
 	}
 }
 

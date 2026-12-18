@@ -72,3 +72,39 @@ func TestDiagnosticReductionFrozenRatioAndUnavailableWorker(t *testing.T) {
 		t.Fatal("retired runtime resurrected")
 	}
 }
+
+func TestFocusedLLMRetryDiagnosticsUsesFocusedAgent(t *testing.T) {
+	t.Parallel()
+	a := newReadyTestMainAgent(t)
+	newClient := func(providerName string) *llm.Client {
+		t.Helper()
+		cfg := llm.NewProviderConfig(providerName, config.ProviderConfig{
+			Type:   config.ProviderTypeChatCompletions,
+			Models: map[string]config.ModelConfig{"sample-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}}},
+		}, []string{"sample-key"})
+		client := llm.NewClient(cfg, &blockingStreamProvider{calls: []scriptedStreamCall{{
+			resp: &message.Response{Content: "sample"},
+		}}}, "sample-model", 4096, "system")
+		if _, err := client.CompleteStream(context.Background(), []message.Message{{Role: message.RoleUser, Content: "sample"}}, nil, nil); err != nil {
+			t.Fatalf("CompleteStream(%s): %v", providerName, err)
+		}
+		return client
+	}
+
+	mainClient := newClient("sample-main")
+	a.swapLLMClientWithRef(mainClient, "sample-model", 128000, "sample-main/sample-model")
+	workerClient := newClient("sample-worker")
+	a.focusedAgent.Store(&SubAgent{llmClient: workerClient})
+
+	snapshot := a.FocusedLLMRetryDiagnostics()
+	if len(snapshot.Requests) != 1 || len(snapshot.Requests[0].Targets) != 1 ||
+		snapshot.Requests[0].Targets[0].Provider != "sample-worker" {
+		t.Fatalf("focused worker retry diagnostics = %+v", snapshot)
+	}
+
+	a.focusedAgent.Store(nil)
+	snapshot = a.FocusedLLMRetryDiagnostics()
+	if len(snapshot.Requests) != 1 || snapshot.Requests[0].Targets[0].Provider != "sample-main" {
+		t.Fatalf("main retry diagnostics = %+v", snapshot)
+	}
+}

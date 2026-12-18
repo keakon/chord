@@ -35,7 +35,7 @@ type streamRoundAttemptSummary struct {
 }
 
 type roundRetryWaitTarget struct {
-	index        int
+	key          streamTargetKey
 	provider     *ProviderConfig
 	observed     time.Time
 	failureCount int
@@ -145,7 +145,7 @@ func countActiveRetryTargets(
 	return active
 }
 
-func (s streamRoundAttemptSummary) nextRetryWaitPlan(activeTargets int, retryAt map[int]time.Time) roundRetryWaitPlan {
+func (s streamRoundAttemptSummary) nextRetryWaitPlan(activeTargets int, retryAt map[streamTargetKey]time.Time) roundRetryWaitPlan {
 	var plan roundRetryWaitPlan
 	set := false
 	now := time.Now()
@@ -171,7 +171,7 @@ func (s streamRoundAttemptSummary) nextRetryWaitPlan(activeTargets int, retryAt 
 			connectWait := target.connectDelay - elapsed
 			if connectWait > 0 {
 				// A key may become usable early, but it cannot bypass this target's connect backoff.
-				retryAt[target.index] = target.observed.Add(target.connectDelay)
+				retryAt[target.key] = target.observed.Add(target.connectDelay)
 			}
 			consider(max(target.coolingWait.sleep-elapsed, connectWait), max(target.coolingWait.recovery-elapsed, connectWait), true, target.coolingCause)
 			continue
@@ -184,7 +184,7 @@ func (s streamRoundAttemptSummary) nextRetryWaitPlan(activeTargets int, retryAt 
 			delay = failureRetryDelay(target.failureCount)
 		}
 		deadline := target.observed.Add(max(target.connectDelay, delay))
-		retryAt[target.index] = deadline
+		retryAt[target.key] = deadline
 		wait := deadline.Sub(now)
 		consider(wait, wait, false, nil)
 	}
@@ -361,7 +361,13 @@ func (c *Client) completeStreamWithRetry(
 	var lastErr error
 	var lastTerminalTargetErr error
 	var pendingRoundPlan roundRetryWaitPlan
-	retryAt := make(map[int]time.Time)
+	var routeDiagnostics *retryDiagnosticsRecorder
+	defer func() {
+		if routeDiagnostics != nil {
+			routeDiagnostics.finish(resp, err, ctx)
+		}
+	}()
+	retryAt := make(map[streamTargetKey]time.Time)
 	retryStates := make(map[streamTargetKey]*targetRetryState)
 	// A relay-scoped rejection stays withheld while a sibling remains retriable.
 	var withheldTerminalErr error
@@ -547,6 +553,10 @@ func (c *Client) completeStreamWithRetry(
 			fallbackEnabled,
 			fallbackModels,
 		)
+		if routeDiagnostics == nil {
+			routeDiagnostics = c.beginRetryDiagnostics(ctx, targets)
+		}
+		routeDiagnostics.setRound(round)
 		retryRoundPrepared := false
 		targetStart := roundTargetStart % len(targets)
 		for offset := range targets {
@@ -562,25 +572,30 @@ func (c *Client) completeStreamWithRetry(
 				retryStates[replayTarget] = targetState
 			}
 			if _, attempted := keylessRoundAttempts[replayTarget]; attempted {
-				delete(retryAt, ti)
+				delete(retryAt, replayTarget)
+				routeDiagnostics.skip(round, ti, t, "keyless_failed_in_round", time.Time{})
 				log.Infof("skipping model: keyless target already failed in this round provider=%v model=%v variant=%v", t.provider.Name(), t.modelID, t.variant)
 				continue
 			}
 			if _, exhausted := exhaustedTargets[replayTarget]; exhausted {
-				delete(retryAt, ti)
+				delete(retryAt, replayTarget)
+				routeDiagnostics.skip(round, ti, t, "target_exhausted", time.Time{})
 				continue
 			}
 			if _, rejected := replayEchoRejectedTargets[replayTarget]; rejected {
-				delete(retryAt, ti)
+				delete(retryAt, replayTarget)
+				routeDiagnostics.skip(round, ti, t, "replay_evidence_rejected", time.Time{})
 				log.Infof("skipping model: target repeated replay evidence in this request provider=%v model=%v variant=%v", t.provider.Name(), t.modelID, t.variant)
 				continue
 			}
 			if skipReason, ok := skippedProviders[t.provider]; ok {
+				routeDiagnostics.skip(round, ti, t, "provider_skip_"+skipReason, time.Time{})
 				log.Infof("skipping model: provider skipped for current round provider=%v model=%v reason=%v", t.provider.Name(), t.modelID, skipReason)
 				continue
 			}
 			if hardCap && maxAttempts > 0 && targetState.attempts >= maxAttempts {
-				delete(retryAt, ti)
+				delete(retryAt, replayTarget)
+				routeDiagnostics.skip(round, ti, t, "target_attempt_budget_exhausted", time.Time{})
 				continue
 			}
 			now := time.Now()
@@ -593,25 +608,28 @@ func (c *Client) completeStreamWithRetry(
 					if waitCap := coolingWaitCap(fallbackEnabled, fallbackModels); waitCap > 0 {
 						sleep = min(sleep, waitCap)
 					}
-					delete(retryAt, ti)
+					delete(retryAt, replayTarget)
+					routeDiagnostics.skip(round, ti, t, "context_length_recovery_wait", wait.recoveryAt)
 					roundAttemptSummary.retriableTargets++
 					roundAttemptSummary.retryWaitTargets = append(roundAttemptSummary.retryWaitTargets, roundRetryWaitTarget{
-						index: ti, provider: t.provider, observed: now,
+						key: replayTarget, provider: t.provider, observed: now,
 						coolingWait: roundCoolingWait{sleep: sleep, recovery: remaining},
 					})
 					continue
 				}
 			}
 			if oversizeSeen.seen(t.provider.Name(), t.modelID, t.variant) {
+				routeDiagnostics.skip(round, ti, t, "oversize_seen", time.Time{})
 				log.Infof("skipping model: oversize already confirmed for this provider/model target in this round provider=%v model=%v variant=%v", t.provider.Name(), t.modelID, t.variant)
 				continue
 			}
-			if deadline, ok := retryAt[ti]; ok {
+			if deadline, ok := retryAt[replayTarget]; ok {
 				if time.Now().Before(deadline) {
+					routeDiagnostics.skip(round, ti, t, "target_retry_wait", deadline)
 					roundAttemptSummary.retriableTargets++
 					continue
 				}
-				delete(retryAt, ti)
+				delete(retryAt, replayTarget)
 			}
 			// The target is fixed before request preparation and its status events.
 			c.noteAttemptModelRef(t.displayRef())
@@ -644,6 +662,7 @@ func (c *Client) completeStreamWithRetry(
 				replayState = &targetReplayState{}
 				replayStates[replayTarget] = replayState
 			}
+			routeDiagnostics.startTarget(round, ti, t)
 			targetResult, updatedLastInputTokens, targetErr := c.completeStreamTarget(streamTargetAttempt{
 				ctx:              ctx,
 				target:           t,
@@ -665,6 +684,7 @@ func (c *Client) completeStreamWithRetry(
 				roundKeys:        roundKeys,
 				replayState:      replayState,
 			})
+			routeDiagnostics.finishTarget(round, ti, t, targetResult, targetErr)
 			if targetErr == nil && targetResult.requestDispatched && targetResult.lastErr != nil && t.provider.KeyCount() == 0 {
 				keylessRoundAttempts[replayTarget] = struct{}{}
 			}
@@ -747,7 +767,7 @@ func (c *Client) completeStreamWithRetry(
 				budgetExhausted := hardCap && maxAttempts > 0 && targetState.attempts >= maxAttempts
 				if roundAttemptSummary.retriableTargets > previous && !targetResult.continuationExhausted && !budgetExhausted {
 					roundAttemptSummary.retryWaitTargets = append(roundAttemptSummary.retryWaitTargets, roundRetryWaitTarget{
-						index: ti, provider: t.provider, observed: time.Now(),
+						key: replayTarget, provider: t.provider, observed: time.Now(),
 						failureCount: targetState.consecutiveFailures,
 						connectDelay: connectDelay,
 						coolingWait:  targetResult.pendingRoundWait, coolingCause: targetResult.coolingCause,
@@ -767,6 +787,7 @@ func (c *Client) completeStreamWithRetry(
 				}
 			}
 		} // end targets loop
+		routeDiagnostics.logRound(round)
 		retriableTargets = roundAttemptSummary.retriableTargets
 		if roundFirstAttemptSnapshot != nil {
 			roundEndSnapshot := &RequestSnapshot{

@@ -85,6 +85,9 @@ type Client struct {
 	// instead of degrading every later turn for the rest of the session.
 	replayCompatMu       sync.Mutex
 	replayCompatByTarget map[string]replayCompatEntry
+
+	retryDiagnosticsMu sync.RWMutex
+	retryDiagnostics   []retryDiagnosticsEntry
 }
 
 // replayCompatEntry pins an escalated replay level to the conversation turn
