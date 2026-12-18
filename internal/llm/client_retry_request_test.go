@@ -1083,19 +1083,19 @@ func unresolvedHostErr() error {
 	})
 }
 
-// shrinkConnectFailureLadder shrinks the connect-failure ladder for a test and
+// shrinkFailureRetryLadder shrinks the failure retry ladder for a test and
 // restores the production shape on cleanup.
-func shrinkConnectFailureLadder(t *testing.T, base, ceiling time.Duration, jitter bool) {
+func shrinkFailureRetryLadder(t *testing.T, base, ceiling time.Duration, jitter bool) {
 	t.Helper()
-	prevBase, prevCeiling, prevJitter := connectFailureRetryBase, connectFailureRetryCeiling, connectFailureRetryJitter
-	connectFailureRetryBase, connectFailureRetryCeiling, connectFailureRetryJitter = base, ceiling, jitter
+	prevBase, prevCeiling, prevJitter := failureRetryBase, failureRetryCeiling, failureRetryJitter
+	failureRetryBase, failureRetryCeiling, failureRetryJitter = base, ceiling, jitter
 	t.Cleanup(func() {
-		connectFailureRetryBase, connectFailureRetryCeiling, connectFailureRetryJitter = prevBase, prevCeiling, prevJitter
+		failureRetryBase, failureRetryCeiling, failureRetryJitter = prevBase, prevCeiling, prevJitter
 	})
 }
 
-func TestConnectFailureRetryDelayLadder(t *testing.T) {
-	shrinkConnectFailureLadder(t, time.Second, 20*time.Second, false)
+func TestFailureRetryDelayLadder(t *testing.T) {
+	shrinkFailureRetryLadder(t, time.Second, 20*time.Second, false)
 	// One rung per consecutive failure for the same target: 1s doubling to the 20s cap.
 	for _, tc := range []struct {
 		failures int
@@ -1110,14 +1110,14 @@ func TestConnectFailureRetryDelayLadder(t *testing.T) {
 		{7, 20 * time.Second},
 		{50, 20 * time.Second},
 	} {
-		if got := connectFailureRetryDelay(tc.failures); got != tc.want {
-			t.Fatalf("connectFailureRetryDelay(%d) = %v, want %v", tc.failures, got, tc.want)
+		if got := failureRetryDelay(tc.failures); got != tc.want {
+			t.Fatalf("failureRetryDelay(%d) = %v, want %v", tc.failures, got, tc.want)
 		}
 	}
 	// With jitter the wait keeps at least half the rung and randomizes the rest.
-	shrinkConnectFailureLadder(t, time.Second, 20*time.Second, true)
+	shrinkFailureRetryLadder(t, time.Second, 20*time.Second, true)
 	for range 50 {
-		got := connectFailureRetryDelay(1)
+		got := failureRetryDelay(1)
 		if got < 500*time.Millisecond || got >= time.Second {
 			t.Fatalf("jittered first rung = %v, want in [500ms, 1s)", got)
 		}
@@ -1136,7 +1136,7 @@ func TestClientCompleteStreamConnectFailureLadderUnderNoneBackoff(t *testing.T) 
 	}
 	c := NewClient(cfg, impl, "primary-model", 4096, "sys")
 
-	shrinkConnectFailureLadder(t, 10*time.Millisecond, 40*time.Millisecond, true)
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, true)
 
 	type retryStatus struct {
 		at       time.Time
@@ -1179,6 +1179,10 @@ func TestClientCompleteStreamConnectFailureLadderUnderNoneBackoff(t *testing.T) 
 }
 
 func TestClientCompleteStreamConnectFailureLadderResetsAfterServerRound(t *testing.T) {
+	synctest.Test(t, checkConnectFailureLadderResetAfterServerRound)
+}
+
+func checkConnectFailureLadderResetAfterServerRound(t *testing.T) {
 	cfg := testProviderConfigWithKeys("primary-prov", "primary-model", []string{"k1"})
 	disableRetryDelayForTest(cfg)
 	impl := &recordingProvider{}
@@ -1192,7 +1196,7 @@ func TestClientCompleteStreamConnectFailureLadderResetsAfterServerRound(t *testi
 
 	// Jitter off: each rung is exact, so the second connect failure must wait
 	// the first rung (10ms) again, not the second (20ms).
-	shrinkConnectFailureLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
 
 	type retryStatus struct {
 		at       time.Time
@@ -1285,7 +1289,7 @@ func TestClientCompleteStreamConnectFailureDoesNotDelayEarlierCoolingTarget(t *t
 			{ProviderConfig: primaryCfg, ProviderImpl: primaryImpl, ModelID: "primary-model", MaxTokens: 4096, ContextLimit: 128000},
 			{ProviderConfig: fallbackCfg, ProviderImpl: fallbackImpl, ModelID: "fallback-model", MaxTokens: 4096, ContextLimit: 128000},
 		}, 0)
-		shrinkConnectFailureLadder(t, 120*time.Millisecond, 120*time.Millisecond, false)
+		shrinkFailureRetryLadder(t, 120*time.Millisecond, 120*time.Millisecond, false)
 
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -1333,7 +1337,7 @@ func TestClientCompleteStreamConnectLadderIgnoresNeverSentSibling(t *testing.T) 
 		{ProviderConfig: siblingCfg, ProviderImpl: siblingImpl, ModelID: "sibling-model", MaxTokens: 4096, ContextLimit: 128000},
 	}, 0)
 
-	shrinkConnectFailureLadder(t, 10*time.Millisecond, 40*time.Millisecond, true)
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, true)
 
 	var statuses []message.StatusDelta
 	resp, err := client.CompleteStream(context.Background(), []message.Message{{Role: "user", Content: "hi"}}, nil, func(delta message.StreamDelta) {
@@ -1399,7 +1403,7 @@ func checkConnectLadderReset(t *testing.T) {
 
 	// Jitter off: each rung is exact, so primary's next connect wait must be
 	// the first rung (10ms), not the second (20ms), after its 500 response.
-	shrinkConnectFailureLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
 
 	type retryStatus struct {
 		at       time.Time

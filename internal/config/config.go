@@ -52,7 +52,7 @@ type Config struct {
 	MCP                 MCPConfig                   `json:"mcp,omitempty" yaml:"mcp,omitempty"`                             // MCP server configs
 	Hooks               HookConfig                  `json:"hooks" yaml:"hooks,omitempty"`                                   // lifecycle hook configs
 	MaxOutputTokens     int                         `json:"max_output_tokens" yaml:"max_output_tokens"`                     // global output token cap (0 = use DefaultOutputTokenMax)
-	StreamRetryRounds   int                         `json:"stream_retry_rounds" yaml:"stream_retry_rounds"`                 // hard cap on public LLM retry rounds (0 = keep retrying until success/cancel)
+	StreamRetryRounds   int                         `json:"stream_retry_rounds" yaml:"stream_retry_rounds"`                 // hard cap on request attempts per model-pool target for public LLM streaming (0 = unlimited per target)
 	Proxy               string                      `json:"proxy,omitempty" yaml:"proxy,omitempty"`                         // global proxy URL (http/https/socks5), empty = no proxy
 	Memory              MemoryConfig                `json:"memory" yaml:"memory,omitempty"`                                 // project memory auto-extraction
 	WebFetch            WebFetchConfig              `json:"web_fetch" yaml:"web_fetch,omitempty"`                           // WebFetch-specific options

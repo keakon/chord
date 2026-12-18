@@ -1139,17 +1139,19 @@ An explicit provider `user_agent` still wins over a generated one.
 
 ## Provider retry delays
 
-Provider-level retry settings control the target's generated delay between
-complete retry rounds. The first round of a request starts at the current
-sticky model-pool cursor and walks the pool entries and their eligible keys in
-configured order, circularly, without sleeping between fallback targets. A
-later round starts at the target after the one invoked last and skips cooling
-targets. An attempt that succeeds ends the request and that target becomes
-the sticky cursor, so the next request starts there with that provider's
-settings. The next round uses the earliest eligible target retry time. An
-unconfigured target honors a valid `Retry-After` bounded by
-`retry_after_max_s`, while an explicitly configured target uses its configured
-retry pacing instead.
+Provider-level retry settings control each target's generated delay before its
+next retry attempt. During a request, each target counts its own consecutive
+failures and tracks its own next ready time; configured backoff follows that
+target's failures rather than the pool-wide round number. The first round of a
+request starts at the current sticky model-pool cursor and walks the pool
+entries and their eligible keys in configured order, circularly, without
+sleeping between fallback targets. A later round starts at the target after
+the one invoked last and skips targets that are not ready yet. An attempt that
+succeeds ends the request and that target becomes the sticky cursor, so the
+next request starts there with that provider's settings. The wait before the
+next round uses the earliest eligible target retry time. An unconfigured target
+honors a valid `Retry-After` bounded by `retry_after_max_s`, while an
+explicitly configured target uses its configured retry pacing instead.
 
 Retry advice in Responses stream errors and WebSocket error frames follows
 the same cap as HTTP headers. Retryable stream errors and HTTP 5xx responses
@@ -1211,20 +1213,27 @@ providers:
 ```
 
 - `retry_backoff: exponential` is the default. It starts at `retry_delay_ms`
-  (default `1000`) and doubles each round, capped at 60 seconds.
-  If you omit both retry settings, Chord randomizes the wait between half
-  and all of that round's delay to spread out requests after an outage.
-- `retry_backoff: fixed` uses `retry_delay_ms` for every round.
-- `retry_backoff: none` disables generated round backoff for rounds where the
-  server responded. An ordinary 429 marks the failed key as recovering
-  without a timed cooldown, including when it carries `Retry-After`, so healthy keys and
-  fallback targets still take priority. Rounds are unlimited by default, so
-  with `none` a fast-failing upstream is retried back-to-back without delay.
-  Requests that never reach the server (DNS resolution, dial, TLS
-  verification) are paced independently of this setting: the wait starts at
-  1 second and doubles per consecutive failure, and the ladder itself caps
-  at 20 seconds. The final wait is the longer of the ladder and the
-  configured backoff, so under `exponential` it keeps growing past 20
+  (default `1000`) for a target's first consecutive failure and doubles with
+  each further failure of that target, capped at 60 seconds.
+  If you omit both retry settings, Chord randomizes each target's wait between
+  half and all of that failure's delay to spread out requests after an outage.
+- `retry_backoff: fixed` uses `retry_delay_ms` for every retry attempt of each
+  target.
+- `retry_backoff: none` turns off configured retry backoff. An ordinary 429
+  still marks the failed key as recovering without a timed cooldown,
+  including when it carries `Retry-After`, so healthy keys and fallback
+  targets stay preferred. A target whose server failure produces no usable
+  reply retries immediately only while no other non-exhausted target remains
+  in the pool, such as in a single-model pool or after siblings reach terminal
+  failures or spend their attempt budgets. While an eligible sibling remains, including one
+  waiting on its own backoff or cooldown, the zero-delay target uses the
+  built-in failure ladder based on its own consecutive failures: waits start
+  at 1 second, double per failure with jitter, and cap at 20 seconds. Retry
+  rounds remain unlimited unless `stream_retry_rounds` sets a per-target
+  attempt budget. Requests that never reach the server (DNS resolution, dial,
+  TLS verification) always use this ladder independently of this setting,
+  including in a single-model pool. The final wait is the longer of the ladder
+  and the configured backoff, so under `exponential` it keeps growing past 20
   seconds up to that mode's 60-second cap.
 - `retry_delay_ms` accepts `0` through `60000`; `0` / omitted means 1000ms.
   Invalid modes, negative values, and values above the cap are reported as
@@ -1381,8 +1390,12 @@ of the request. It can still try other models in the pool and retry those
 that encountered temporary failures.
 
 Leave `stream_retry_rounds` unset or set it to `0` to keep retrying through
-outages. A positive value limits the number of full passes through the model
-pool, including the first pass. Each pass can try multiple models and keys.
+outages. A positive value limits how many request attempts each model-pool
+target can make during one request, including its first attempt. A visit
+skipped because its keys are cooling or its own retry deadline has not arrived
+consumes no budget; trying multiple keys for the target in one visit counts
+once. After one target reaches its limit, other targets can keep retrying until
+they succeed, cancel, reach a terminal failure, or exhaust their own budgets.
 
 Provider HTTP 400 handling is intentionally conservative:
 
@@ -2238,7 +2251,7 @@ The full top-level keys of `config.yaml` (both global `~/.config/chord/config.ya
 | `mcp`                   | `map[name]MCP`        | empty                            | global / project / agent | Per-MCP-server config. See [MCP](#mcp).                                                                                  |
 | `hooks`                 | object                | empty                            | global / project / agent | Hooks per trigger point. See [Hooks](./hooks.md).                                                                        |
 | `max_output_tokens`     | int                   | `64000`                          | global / project         | Global cap on requested output tokens. Effective limit is also clamped by each model's `limit.output`; reasoning requests also respect it. |
-| `stream_retry_rounds`   | int                   | `0` (retry until success/cancel) | global / project         | Hard cap on public LLM full-round retries. `0` keeps retrying until success, cancellation, or terminal failure. |
+| `stream_retry_rounds`   | int                   | `0` (retry until success/cancel) | global / project         | Hard cap on request attempts per model-pool target for public LLM streaming requests. `0` leaves each target unlimited until success, cancellation, or terminal failure. |
 | `proxy`                 | string                | empty (use env / direct)         | global / project         | Global proxy URL: `http://...` / `https://...` / `socks5://...`, or `direct` to ignore proxy environment variables entirely. When unset, standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` apply. Per-target overrides: provider `proxy` field and `web_fetch.proxy`. See [Network proxy](./environment.md#network-proxy). |
 | `web_fetch`             | object                | empty                            | global / project         | `user_agent`, `proxy` (inherits global when omitted; empty string = direct). See [WebFetch](#webfetch).                       |
 | `worktree`              | object                | empty                            | global / project         | `branch_prefix` names worktree branches; `root` sets where checkouts are created (a relative value resolves against the repository root; the default stays outside it under the state dir). See [Worktrees](./usage.md#worktrees). |
@@ -2295,8 +2308,8 @@ cached-content APIs/usage fields, not from a Chord session id header.
 | `retry_after_max_s` | int    | Longest `Retry-After` wait honored, in seconds (1-86400), when retry pacing is not explicitly configured. `preset: codex` defaults to `86400`; every other provider defaults to `3600`. |
 | `key_rotation` | string | `on_failure` (default) / `per_request`. Controls when a credential / API key is reselected.                                                            |
 | `key_order`    | string | `sequential` (non-Codex default) / `random` / `smart` (Codex only). Controls how Chord chooses among selectable keys.                                   |
-| `retry_backoff`| string | `exponential` (default) / `fixed` / `none`. Controls generated delay between complete rounds and, when explicitly set, overrides `Retry-After` for that provider's retryable target. Confirmed quota resets and hard credential states still win. Requests that never reach the server (DNS resolution, dial, TLS verification) are paced by the built-in connect ladder — 1s doubling per consecutive failure, the ladder itself capped at 20s — regardless of this setting; the final wait is the longer of the ladder and the configured backoff. |
-| `retry_delay_ms`| int   | Base/fixed round and ordinary-429 delay in milliseconds, from `0` through `60000`; `0` / omitted defaults to 1000ms. Setting the field—including explicit `0`—is an override even when `retry_backoff` is omitted. Ignored for `none`. Out-of-range values are logged and fall back to the default instead of failing startup. |
+| `retry_backoff`| string | `exponential` (default) / `fixed` / `none`. Controls each target's generated retry delay and, when explicitly set, overrides `Retry-After` for that provider's retryable target. Confirmed quota resets and hard credential states still win. Each target's configured exponential backoff follows its own consecutive failures. Under `none`, a target with no usable reply from a server error retries immediately only when no other non-exhausted target remains in the pool; while an eligible sibling exists, including one waiting on its own backoff or cooldown, it uses the built-in failure ladder — 1s doubling per consecutive failure with jitter, capped at 20s — so one target cannot starve siblings. Requests that never reach the server (DNS resolution, dial, TLS verification) always use that ladder regardless of this setting; the final wait is the longer of the ladder and the configured backoff. |
+| `retry_delay_ms`| int   | Base/fixed per-target retry and ordinary-429 delay in milliseconds, from `0` through `60000`; `0` / omitted defaults to 1000ms. Setting the field—including explicit `0`—is an override even when `retry_backoff` is omitted. Ignored for `none`. Out-of-range values are logged and fall back to the default instead of failing startup. |
 | `compress`     | string | Upstream request body compression encoding: `off`, `gzip` or `zstd`; unset = the preset default — `preset: codex` sends `zstd`, other presets send the body uncompressed. Applies only when compression shrinks the payload. Boolean values are invalid: they are ignored and reported by `chord doctor config`. |
 | `proxy`        | string | Three-state — omitted (default) inherits the global `proxy`; `""` (empty string) forces direct connections and bypasses proxy environment variables; `http://...` / `https://...` / `socks5://...` uses that proxy. See [Network proxy](./environment.md#network-proxy). |
 | `response_header_timeout` | int | Seconds from starting an HTTP request until response headers arrive, including connection setup and upload. `0` / omitted uses 25 seconds for streaming requests and no header deadline for non-streaming ones; a positive value applies to both. See [Timeouts](#provider-timeouts). |

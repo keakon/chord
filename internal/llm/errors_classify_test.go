@@ -217,36 +217,31 @@ func TestChunkTimeoutDoesNotSkipSiblingModelsOnProvider(t *testing.T) {
 
 func TestShouldContinueRetryDefaultsProviderErrorsToRetry(t *testing.T) {
 	t.Parallel()
-	const attempts = 3
 	concurrentErr := &APIError{StatusCode: 429, Message: `{"error":"Too many concurrent requests for this model"}`}
 	quotaErr := &APIError{StatusCode: 429, Message: "daily quota exceeded"}
 	unknownErr := &APIError{StatusCode: 418, Type: "vendor_specific_error", Code: "custom_state", Message: "provider-specific response"}
 	requestText := &APIError{StatusCode: 400, Message: "missing required parameter: input"}
 	serverText := &APIError{StatusCode: 503, Type: "invalid_request_error", Message: "missing required parameter: input"}
 	for _, err := range []*APIError{concurrentErr, quotaErr, unknownErr, requestText, serverText} {
-		if !shouldContinueRetryMode(attempts, attempts, err, false) {
+		if !shouldContinueRetryMode(err) {
 			t.Errorf("provider error %v should continue without a hard cap", err)
 		}
 	}
 }
 
-func TestShouldContinueRetryStopsForTerminalErrorsAndExplicitHardCap(t *testing.T) {
+func TestShouldContinueRetryStopsForTerminalErrors(t *testing.T) {
 	t.Parallel()
-	const attempts = 3
 	requestShape := &APIError{StatusCode: 500, Code: "missing_required_parameter", Message: "bad field"}
-	if shouldContinueRetryMode(0, 0, requestShape, false) {
+	if shouldContinueRetryMode(requestShape) {
 		t.Fatal("request-shape failure should stop without a retry cap")
 	}
 	certificate := &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
-	if shouldContinueRetryMode(0, 0, certificate, false) {
+	if shouldContinueRetryMode(certificate) {
 		t.Fatal("permanent TLS certificate verification failure should stop without a retry cap")
 	}
 	unknown := &APIError{StatusCode: 418, Message: "provider-specific response"}
-	if !shouldContinueRetryMode(attempts, attempts, unknown, false) {
-		t.Fatal("unclassified provider error should continue beyond the soft limit")
-	}
-	if shouldContinueRetryMode(attempts, attempts, unknown, true) {
-		t.Fatal("explicit hard retry cap should stop after the configured number of rounds")
+	if !shouldContinueRetryMode(unknown) {
+		t.Fatal("unclassified provider error should continue")
 	}
 }
 

@@ -37,6 +37,15 @@ func isAllKeysCoolingError(err error) bool {
 	return ok
 }
 
+// isHostedAdmissionError reports a local pre-dispatch rejection. It still
+// consumes the target's hard-capped attempt budget: leaving the budget intact
+// would keep the target "active" forever and spin the retry loop without ever
+// handing the RetryAt wait back to the caller's pool scheduler.
+func isHostedAdmissionError(err error) bool {
+	_, ok := errors.AsType[*HostedAdmissionError](err)
+	return ok
+}
+
 // preservedInterruptionCooldownBase seeds the cooldown applied to the
 // credential that just streamed a preserved partial before the interruption is
 // escalated for continuation. ProviderConfig.MarkTransportCooldown grows the
@@ -161,36 +170,37 @@ func mergeCoolingWindow(current roundCoolingWait, candidate, cap time.Duration) 
 	return current
 }
 
-// connectFailureRetryBase and connectFailureRetryCeiling shape the per-target
-// retry ladder for requests that fail before reaching the server. They are vars
-// so tests can shrink the waits instead of sleeping them out; production keeps
-// 1s doubling to a 20s cap.
+// failureRetryBase and failureRetryCeiling shape the built-in failure retry
+// ladder. They pace connect failures per target and, when configured retry
+// pacing produces no wait, failures that reached the server as well. They are
+// vars so tests can shrink the waits instead of sleeping them out; production
+// keeps 1s doubling to a 20s cap.
 var (
-	connectFailureRetryBase    = time.Second
-	connectFailureRetryCeiling = 20 * time.Second
-	// connectFailureRetryJitter keeps at least half of each rung's wait and
-	// randomizes the rest, so concurrent probers on one provider (a main
-	// request and a compaction round) do not align; tests can turn it off for
-	// exact rung assertions.
-	connectFailureRetryJitter = true
+	failureRetryBase    = time.Second
+	failureRetryCeiling = 20 * time.Second
+	// failureRetryJitter keeps at least half of each rung's wait and randomizes
+	// the rest, so concurrent probers on one provider (a main request and a
+	// compaction round) do not align; tests can turn it off for exact rung
+	// assertions.
+	failureRetryJitter = true
 )
 
-// connectFailureRetryDelay returns the wait before the same target's next
-// request after n consecutive failures before reaching the server: base
-// doubling per failure up to the ceiling, with equal jitter (lower half plus a
-// random share of the rest). The condition behind such failures — network
-// down, resolver down — changes on the scale of seconds, so probing faster
-// than the first rung only spins; the ladder stays unlimited in rounds, which
-// is what lets an in-flight turn ride out a minutes-long outage.
-func connectFailureRetryDelay(consecutiveTargetFailures int) time.Duration {
-	d := connectFailureRetryBase
-	for i := 1; i < consecutiveTargetFailures && d < connectFailureRetryCeiling; i++ {
+// failureRetryDelay returns the wait before a target's next retry attempt after
+// n consecutive failures: base doubling per failure up to the ceiling, with
+// equal jitter (lower half plus a random share of the rest). Connect outages
+// and persistent server failures under retry_backoff none change on the scale
+// of seconds, so probing faster than the first rung only spins; the ladder
+// stays unlimited, which is what lets an in-flight turn ride out a
+// minutes-long outage.
+func failureRetryDelay(consecutiveFailures int) time.Duration {
+	d := failureRetryBase
+	for i := 1; i < consecutiveFailures && d < failureRetryCeiling; i++ {
 		d *= 2
 	}
-	if d > connectFailureRetryCeiling {
-		d = connectFailureRetryCeiling
+	if d > failureRetryCeiling {
+		d = failureRetryCeiling
 	}
-	if !connectFailureRetryJitter {
+	if !failureRetryJitter {
 		return d
 	}
 	return equalJitter(d)
@@ -204,20 +214,7 @@ func equalJitter(d time.Duration) time.Duration {
 	return half + time.Duration(randv2.Int64N(int64(half)))
 }
 
-func nextRetryCount(current int, roundHadRequestAttempt, roundHadUsableReply bool, lastErr error, hardCap bool) int {
-	if roundHadUsableReply {
-		return 0
-	}
-	if !hardCap && !roundHadRequestAttempt && isAllKeysCoolingError(lastErr) {
-		return current
-	}
-	return current + 1
-}
-
-func shouldContinueRetryMode(retryCount, maxAttempts int, lastErr error, hardCap bool) bool {
-	if hardCap && maxAttempts > 0 && retryCount >= maxAttempts {
-		return false
-	}
+func shouldContinueRetryMode(lastErr error) bool {
 	return !isTerminalModelPoolFailureForProvider(nil, lastErr)
 }
 

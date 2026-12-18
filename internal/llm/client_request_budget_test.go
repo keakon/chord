@@ -209,6 +209,7 @@ func TestClientMixedFallbackErrorsDoNotReportAllAttemptedCandidatesContextLength
 }
 
 func TestClientContextLengthDoesNotStopWhileSiblingRetryIsDeferred(t *testing.T) {
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
 	primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
 		Type:         config.ProviderTypeChatCompletions,
 		RetryBackoff: config.RetryBackoffFixed,

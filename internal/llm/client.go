@@ -45,7 +45,7 @@ type Client struct {
 	modelID                string
 	maxTokens              int
 	outputTokenMax         int // global output token cap (Layer 1); 0 means use DefaultOutputTokenMax
-	streamRetryRounds      int // explicit hard cap for callers that manage bounded retry policy; 0 means unlimited
+	streamRetryRounds      int // explicit hard cap on request attempts per model-pool target; 0 means unlimited
 	terminalAPIStatusCodes map[int]struct{}
 	tuning                 RequestTuning
 	nextTuning             *RequestTuning
@@ -749,9 +749,10 @@ func (c *Client) SetOutputTokenMax(n int) {
 	c.outputTokenMax = n
 }
 
-// SetStreamRetryRounds applies an explicit full-round cap for callers that
-// manage bounded diagnostic or higher-level retry policies. Zero leaves the
-// client's retry loop unlimited.
+// SetStreamRetryRounds applies an explicit per-target attempt cap for callers
+// that manage bounded diagnostic or higher-level retry policies. Each
+// model-pool target may make at most n request attempts during one request.
+// Zero leaves every target's retry budget unlimited.
 func (c *Client) SetStreamRetryRounds(n int) {
 	if n < 0 {
 		n = 0
@@ -1095,9 +1096,9 @@ func fallbackModelCanReplayToolResultModalities(model FallbackModel, modalities 
 // that provider. Visible stream interruptions retry on the same key, except
 // auth and 429 errors, which cool the key down and rotate to the next one.
 //
-// Retries happen in full rounds with provider-configured pacing between rounds;
-// each round walks the model pool and each model's selectable keys, rotating
-// the first retryable candidate so a terminal sibling is not retried first.
+// Retries happen in rounds with per-target pacing between attempts; each round
+// walks the model pool and each model's selectable keys, rotating the first
+// retryable candidate so a terminal sibling is not retried first.
 //
 // If additional model-pool entries are configured and the current cursor-head
 // model fails with a fallback-eligible error after exhausting keys (and any

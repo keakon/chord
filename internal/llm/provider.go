@@ -971,9 +971,9 @@ func mergeHeaderPointerMaps(base, override map[string]*string) map[string]*strin
 	return merged
 }
 
-// GetRetryDelay returns the delay before the next retry round.
-// The current model-pool cursor provider owns the generated delay between full
-// retry rounds; fallback targets never sleep independently within a round.
+// GetRetryDelay returns the generated delay before this target's next retry
+// attempt after attempt consecutive failures. Each model-pool target owns its
+// own pacing; attempts against siblings do not advance this target's backoff.
 // Mandatory key cooldown waits remain active even when this returns zero.
 func (p *ProviderConfig) GetRetryDelay(attempt int) time.Duration {
 	if attempt <= 0 {

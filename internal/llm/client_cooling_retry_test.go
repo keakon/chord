@@ -3,7 +3,9 @@ package llm
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/keakon/chord/internal/config"
@@ -193,6 +195,7 @@ func TestCompleteStreamWithRetryKeepsRetryingWhileAllKeysCooling(t *testing.T) {
 }
 
 func TestCompleteStreamRetryRoundUsesEarliestTargetPacing(t *testing.T) {
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
 	primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
 		Type:         config.ProviderTypeChatCompletions,
 		RetryBackoff: config.RetryBackoffFixed,
@@ -233,6 +236,385 @@ func TestCompleteStreamRetryRoundUsesEarliestTargetPacing(t *testing.T) {
 	}
 	if got := fallbackImpl.CallCount(); got != 2 {
 		t.Fatalf("fallback calls = %d, want 2", got)
+	}
+}
+
+func TestCompleteStreamNoneBackoffSingleModelRetriesImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := NewProviderConfig("primary-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffNone,
+			Models: map[string]config.ModelConfig{
+				"test-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k1"})
+		impl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{resp: &message.Response{Content: "recovered"}},
+		}}
+		c := NewClient(cfg, impl, "test-model", 4096, "sys")
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		var retryDeadline time.Time
+		retries := 0
+		resp, err := callCompleteStreamWithRetryForTest(
+			c,
+			ctx,
+			cfg,
+			impl,
+			"test-model",
+			4096,
+			RequestTuning{},
+			"",
+			[]message.Message{{Role: "user", Content: "hello"}},
+			nil,
+			func(delta message.StreamDelta) {
+				if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying {
+					retries++
+					retryDeadline = delta.Status.Deadline
+				}
+			},
+			false,
+			nil,
+			-2,
+			&CallStatus{},
+		)
+		if err != nil || resp == nil || resp.Content != "recovered" {
+			t.Fatalf("response=%#v err=%v, want immediate recovery on the single model", resp, err)
+		}
+		if impl.CallCount() != 2 {
+			t.Fatalf("provider calls = %d, want 2", impl.CallCount())
+		}
+		if retries != 1 || !retryDeadline.IsZero() {
+			t.Fatalf("single-model retry statuses=%d deadline=%v, want one immediate retry without a countdown", retries, retryDeadline)
+		}
+	})
+}
+
+func TestCompleteStreamNoneBackoffMultiModelUsesFailureLadder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
+		primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffNone,
+			Models: map[string]config.ModelConfig{
+				"primary-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k1"})
+		siblingCfg := NewProviderConfig("sibling-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffFixed,
+			RetryDelayMS: new(60000),
+			Models: map[string]config.ModelConfig{
+				"sibling-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k2"})
+		primaryImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{resp: &message.Response{Content: "recovered"}},
+		}}
+		siblingImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+		}}
+		c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
+		defer c.Close()
+		c.SetModelPool([]FallbackModel{
+			{ProviderConfig: primaryCfg, ProviderImpl: primaryImpl, ModelID: "primary-model", MaxTokens: 4096, ContextLimit: 128000},
+			{ProviderConfig: siblingCfg, ProviderImpl: siblingImpl, ModelID: "sibling-model", MaxTokens: 4096, ContextLimit: 128000},
+		}, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var waits []time.Duration
+		resp, err := callCompleteStreamWithRetryForTest(
+			c,
+			ctx,
+			primaryCfg,
+			primaryImpl,
+			"primary-model",
+			4096,
+			RequestTuning{},
+			"",
+			[]message.Message{{Role: "user", Content: "hello"}},
+			nil,
+			func(delta message.StreamDelta) {
+				if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying && !delta.Status.Deadline.IsZero() {
+					waits = append(waits, delta.Status.Deadline.Sub(time.Now()))
+				}
+			},
+			true,
+			[]FallbackModel{{ProviderConfig: siblingCfg, ProviderImpl: siblingImpl, ModelID: "sibling-model", MaxTokens: 4096, ContextLimit: 128000}},
+			-4,
+			&CallStatus{},
+		)
+		if err != nil || resp == nil || resp.Content != "recovered" {
+			t.Fatalf("response=%#v err=%v, want recovery after three failures", resp, err)
+		}
+		if primaryImpl.CallCount() != 4 {
+			t.Fatalf("primary calls = %d, want 4", primaryImpl.CallCount())
+		}
+		if siblingImpl.CallCount() != 1 {
+			t.Fatalf("sibling calls = %d, want 1 while its backoff remains active", siblingImpl.CallCount())
+		}
+		want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond}
+		if len(waits) != len(want) {
+			t.Fatalf("retry waits = %v, want %v", waits, want)
+		}
+		for i := range want {
+			if waits[i] != want[i] {
+				t.Fatalf("retry waits = %v, want %v", waits, want)
+			}
+		}
+	})
+}
+
+func TestCompleteStreamNoneBackoffMultiModelDoesNotStarveSibling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shrinkFailureRetryLadder(t, time.Second, 20*time.Second, false)
+		primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffNone,
+			Models: map[string]config.ModelConfig{
+				"primary-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k1"})
+		siblingCfg := NewProviderConfig("sibling-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffFixed,
+			RetryDelayMS: new(20),
+			Models: map[string]config.ModelConfig{
+				"sibling-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k2"})
+		primaryImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+		}}
+		siblingImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{resp: &message.Response{Content: "sibling recovered"}},
+		}}
+		c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
+		defer c.Close()
+		fallbacks := []FallbackModel{{ProviderConfig: siblingCfg, ProviderImpl: siblingImpl, ModelID: "sibling-model", MaxTokens: 4096, ContextLimit: 128000}}
+		c.SetModelPool([]FallbackModel{
+			{ProviderConfig: primaryCfg, ProviderImpl: primaryImpl, ModelID: "primary-model", MaxTokens: 4096, ContextLimit: 128000},
+			fallbacks[0],
+		}, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		resp, err := callCompleteStreamWithRetryForTest(
+			c,
+			ctx,
+			primaryCfg,
+			primaryImpl,
+			"primary-model",
+			4096,
+			RequestTuning{},
+			"",
+			[]message.Message{{Role: "user", Content: "hello"}},
+			nil,
+			nil,
+			true,
+			fallbacks,
+			-4,
+			&CallStatus{},
+		)
+		if err != nil || resp == nil || resp.Content != "sibling recovered" {
+			t.Fatalf("response=%#v err=%v, want sibling recovery without the zero-delay model monopolizing retries", resp, err)
+		}
+		if primaryImpl.CallCount() != 1 {
+			t.Fatalf("primary calls = %d, want 1 before the sibling's retry deadline", primaryImpl.CallCount())
+		}
+		if siblingImpl.CallCount() != 2 {
+			t.Fatalf("sibling calls = %d, want 2", siblingImpl.CallCount())
+		}
+	})
+}
+
+func TestCompleteStreamRetryBudgetAndBackoffArePerTarget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffExponential,
+			RetryDelayMS: new(5),
+			Models: map[string]config.ModelConfig{
+				"primary-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k1"})
+		siblingCfg := NewProviderConfig("sibling-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffExponential,
+			RetryDelayMS: new(100),
+			Models: map[string]config.ModelConfig{
+				"sibling-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k2"})
+		primaryImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+		}}
+		siblingImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{resp: &message.Response{Content: "sibling recovered"}},
+		}}
+		c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
+		defer c.Close()
+		fallbacks := []FallbackModel{{ProviderConfig: siblingCfg, ProviderImpl: siblingImpl, ModelID: "sibling-model", MaxTokens: 4096, ContextLimit: 128000}}
+		c.SetModelPool([]FallbackModel{
+			{ProviderConfig: primaryCfg, ProviderImpl: primaryImpl, ModelID: "primary-model", MaxTokens: 4096, ContextLimit: 128000},
+			fallbacks[0],
+		}, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		var waits []time.Duration
+		resp, err := callCompleteStreamWithRetryForTest(
+			c,
+			ctx,
+			primaryCfg,
+			primaryImpl,
+			"primary-model",
+			4096,
+			RequestTuning{},
+			"",
+			[]message.Message{{Role: "user", Content: "hello"}},
+			nil,
+			func(delta message.StreamDelta) {
+				if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying && strings.HasPrefix(delta.Status.Detail, "round ") {
+					waits = append(waits, delta.Status.Deadline.Sub(time.Now()))
+				}
+			},
+			true,
+			fallbacks,
+			-4,
+			&CallStatus{},
+		)
+		if err != nil || resp == nil || resp.Content != "sibling recovered" {
+			t.Fatalf("response=%#v err=%v, want sibling recovery after the primary attempt budget is spent", resp, err)
+		}
+		if primaryImpl.CallCount() != 4 {
+			t.Fatalf("primary calls = %d, want its per-target budget of 4", primaryImpl.CallCount())
+		}
+		if siblingImpl.CallCount() != 3 {
+			t.Fatalf("sibling calls = %d, want 3 after its own two failures and recovery", siblingImpl.CallCount())
+		}
+		want := []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 65 * time.Millisecond, 200 * time.Millisecond}
+		if len(waits) != len(want) {
+			t.Fatalf("retry waits = %v, want %v", waits, want)
+		}
+		for i := range want {
+			if waits[i] != want[i] {
+				t.Fatalf("retry waits = %v, want %v", waits, want)
+			}
+		}
+		if elapsed := time.Since(start); elapsed != 300*time.Millisecond {
+			t.Fatalf("elapsed = %v, want 300ms across per-target retry rounds", elapsed)
+		}
+	})
+}
+
+func TestCompleteStreamNoneBackoffExhaustedSiblingRetriesImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
+		primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffNone,
+			Models: map[string]config.ModelConfig{
+				"primary-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k1"})
+		siblingCfg := NewProviderConfig("sibling-prov", config.ProviderConfig{
+			Type:         config.ProviderTypeChatCompletions,
+			RetryBackoff: config.RetryBackoffNone,
+			Models: map[string]config.ModelConfig{
+				"sibling-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}},
+			},
+		}, []string{"k2"})
+		primaryImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}},
+			{resp: &message.Response{Content: "primary recovered"}},
+		}}
+		siblingImpl := &recordingProvider{calls: []scriptedCall{
+			{err: &APIError{StatusCode: 404, Message: "model not found"}},
+		}}
+		c := NewClient(primaryCfg, primaryImpl, "primary-model", 4096, "sys")
+		defer c.Close()
+		fallbacks := []FallbackModel{{ProviderConfig: siblingCfg, ProviderImpl: siblingImpl, ModelID: "sibling-model", MaxTokens: 4096, ContextLimit: 128000}}
+		c.SetModelPool([]FallbackModel{
+			{ProviderConfig: primaryCfg, ProviderImpl: primaryImpl, ModelID: "primary-model", MaxTokens: 4096, ContextLimit: 128000},
+			fallbacks[0],
+		}, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		var retryCount int
+		var retryDeadline time.Time
+		resp, err := callCompleteStreamWithRetryForTest(
+			c,
+			ctx,
+			primaryCfg,
+			primaryImpl,
+			"primary-model",
+			4096,
+			RequestTuning{},
+			"",
+			[]message.Message{{Role: "user", Content: "hello"}},
+			nil,
+			func(delta message.StreamDelta) {
+				if delta.Status != nil && delta.Status.Type == message.StatusDeltaRetrying && strings.HasPrefix(delta.Status.Detail, "round ") {
+					retryCount++
+					retryDeadline = delta.Status.Deadline
+				}
+			},
+			true,
+			fallbacks,
+			0,
+			&CallStatus{},
+		)
+		if err != nil || resp == nil || resp.Content != "primary recovered" {
+			t.Fatalf("response=%#v err=%v, want immediate primary recovery after the sibling is exhausted", resp, err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("elapsed = %v, want no retry wait when the exhausted sibling is no longer active", elapsed)
+		}
+		if primaryImpl.CallCount() != 2 || siblingImpl.CallCount() != 1 {
+			t.Fatalf("calls=(%d,%d), want primary retried once and terminal sibling called once", primaryImpl.CallCount(), siblingImpl.CallCount())
+		}
+		if retryCount != 1 || !retryDeadline.IsZero() {
+			t.Fatalf("retry statuses=%d deadline=%v, want one immediate retry without a countdown", retryCount, retryDeadline)
+		}
+	})
+}
+
+func TestCountActiveRetryTargets(t *testing.T) {
+	target := func(name string) streamRetryTarget {
+		return streamRetryTarget{provider: testProviderConfig(name, "model"), modelID: "model"}
+	}
+	active := target("active")
+	spare := target("spare")
+	budgetSpent := target("budget-spent")
+	exhausted := target("exhausted")
+	rejected := target("rejected")
+	targets := []streamRetryTarget{active, spare, budgetSpent, exhausted, rejected, active}
+	states := map[streamTargetKey]*targetRetryState{
+		spare.key():       {attempts: 1},
+		budgetSpent.key(): {attempts: 2},
+	}
+	exhaustedTargets := map[streamTargetKey]struct{}{exhausted.key(): {}}
+	rejectedTargets := map[streamTargetKey]struct{}{rejected.key(): {}}
+	if got := countActiveRetryTargets(targets, states, exhaustedTargets, rejectedTargets, true, 2); got != 2 {
+		t.Fatalf("active targets = %d, want 2 with per-target budgets, terminal siblings, and duplicate keys excluded", got)
+	}
+	if got := countActiveRetryTargets(targets, states, exhaustedTargets, rejectedTargets, false, 2); got != 3 {
+		t.Fatalf("active targets without hard cap = %d, want 3 including the spent-budget target", got)
 	}
 }
 
@@ -473,6 +855,7 @@ func TestCompleteStreamRetriesEarlierSiblingBeforeRetryAfterExpires(t *testing.T
 }
 
 func TestCompleteStreamRetryBackoffFollowsPinnedCursor(t *testing.T) {
+	shrinkFailureRetryLadder(t, 10*time.Millisecond, 40*time.Millisecond, false)
 	primaryCfg := NewProviderConfig("primary-prov", config.ProviderConfig{
 		Type:         config.ProviderTypeChatCompletions,
 		RetryBackoff: config.RetryBackoffFixed,
@@ -963,14 +1346,16 @@ func TestCompleteStreamRetryRoundEmitsDeadlineForScheduledWait(t *testing.T) {
 func TestRetryPlanJittersOnlyDefaultBackoff(t *testing.T) {
 	cfg := testProviderConfig("provider", "model-1")
 	now := time.Now()
-	summary := streamRoundAttemptSummary{retryWaitTargets: []roundRetryWaitTarget{{provider: cfg, observed: now}}}
+	summary := streamRoundAttemptSummary{retryWaitTargets: []roundRetryWaitTarget{{
+		provider: cfg, observed: now, failureCount: 10,
+	}}}
 	deadlines := make(map[int]time.Time)
-	summary.nextRetryWaitPlan(10, 0, deadlines)
+	summary.nextRetryWaitPlan(1, deadlines)
 	if d := deadlines[0].Sub(now); d < time.Minute/2 || d >= time.Minute {
 		t.Fatalf("default retry delay = %v, want [30s, 60s)", d)
 	}
 	cfg.retryPacingExplicit = true
-	summary.nextRetryWaitPlan(10, 0, deadlines)
+	summary.nextRetryWaitPlan(1, deadlines)
 	if d := deadlines[0].Sub(now); d != time.Minute {
 		t.Fatalf("explicit retry delay = %v, want 60s", d)
 	}

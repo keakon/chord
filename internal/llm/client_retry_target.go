@@ -25,7 +25,6 @@ type streamTargetAttemptResult struct {
 	hadRequestAttempt     bool
 	requestDispatched     bool
 	requestTimedOut       bool
-	roundHadUsableReply   bool
 	skipProvider          bool
 	// Connection evidence accumulates across keys and retries independently
 	// of lastErr; a later local or connection failure cannot erase a response.
@@ -587,7 +586,6 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 			if resp.NativeTools == nil && !resp.UsageReported {
 				recordResponseTiming(resp, timing.startedAt, tracker)
 			}
-			result.roundHadUsableReply = true
 			t.provider.MarkKeySuccess(apiKey)
 			t.provider.ClearTransportCooldown(apiKey)
 			t.provider.WakeCodexRateLimitPolling()
