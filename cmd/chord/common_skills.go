@@ -62,6 +62,7 @@ func trustedSkillDirsForWorkDir(ac *AppContext, workDir string) ([]SkillDir, []s
 		ContentRoot: ac.ContentRoot,
 		WorkDir:     workDir,
 		ConfigHome:  ac.ConfigHome,
+		UserHome:    ac.UserHome,
 		Extra:       extra,
 	})
 	if !ac.projectLayerApplied() {

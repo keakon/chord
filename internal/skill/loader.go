@@ -17,8 +17,9 @@ import (
 // into the agent runtime. Discovery only needs lightweight metadata; the full
 // markdown body is loaded on demand when the Skill tool is invoked.
 //
-// Scan order: project .chord/skills/ → project .agents/skills/ → global <config-home>/skills/ → extra paths.
-// First occurrence of a skill name wins (earlier directories override later ones).
+// Scan order: project .chord/skills/ → project .agents/skills/ → <config-home>/skills/
+// → <home>/.agents/skills/ → extra paths. The exact list is resolved by the
+// caller; first occurrence of a skill name wins.
 
 // Meta represents discovered skill metadata without loading the full body.
 type Meta struct {

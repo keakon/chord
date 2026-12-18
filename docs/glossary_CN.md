@@ -88,7 +88,7 @@ Chord 管理的 git worktree（默认位于 `<state-dir>/worktrees/<repo-id>/<sl
 
 ## Skill
 
-一段可复用的「专长」模块，由 Markdown 正文和 YAML frontmatter 组成（`SKILL.md`），按需加载。模型在相关时调用 `skill` 工具加载，Chord 不会把所有 skill 都预灌到每次 prompt。从 `.chord/skills/`、`.agents/skills/`、`~/.config/chord/skills/` 以及 `skills.paths` 配置的额外目录发现。详见 [扩展与定制：Skills](./customization_CN.md#skills)。
+一段可复用的「专长」模块，由 Markdown 正文和 YAML frontmatter 组成（`SKILL.md`），按需加载。模型在相关时调用 `skill` 工具加载，Chord 不会把所有 skill 都预灌到每次 prompt。从 `.chord/skills/`、`.agents/skills/`、`~/.config/chord/skills/`、`~/.agents/skills/`（与其他 coding agent 共享）以及 `skills.paths` 配置的额外目录发现。详见 [扩展与定制：Skills](./customization_CN.md#skills)。
 
 ## Hook
 

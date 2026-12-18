@@ -49,7 +49,10 @@ Chord discovers Skills from these directories by default:
 - `.chord/skills/`
 - `.agents/skills/`
 - `~/.config/chord/skills/`
+- `~/.agents/skills/` (shared with other coding agents that use the same convention)
 - additional directories configured via `skills.paths`
+
+Earlier directories win when two declare the same skill name, so a project skill beats a user-level one, and Chord's own config-home directory beats the shared `~/.agents/skills/`. The user-level directories are yours and are not subject to project trust.
 
 At runtime, Chord does not preload every skill body into the system prompt. The model calls the `skill` tool to load matching skill content on demand. Within the current turn, Chord keeps the latest successful load of each skill complete in every request, even as older tool output is trimmed; a new message from you starts a new turn, and Chord's own notices do not. Loading the same skill again with the same arguments while that load is still current returns a short already-loaded envelope that points at the earlier copy instead of appending the instructions a second time. A body from an earlier turn or a copy superseded by a newer load can be summarized like other old tool output. Durable compaction can still archive the body, and oversize recovery still applies; loading the skill again returns the full text.
 

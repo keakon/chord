@@ -13,7 +13,8 @@ import (
 const (
 	// skillDirOriginProject marks a <root>/.chord/skills directory.
 	skillDirOriginProject = "project"
-	// skillDirOriginAgents marks a <root>/.agents/skills directory.
+	// skillDirOriginAgents marks a .agents/skills directory, both under a
+	// project root and under the user's home.
 	skillDirOriginAgents = "agents"
 	// skillDirOriginGlobal marks the <config-home>/skills directory.
 	skillDirOriginGlobal = "global"
@@ -32,7 +33,8 @@ const (
 	// skillDirScopeContentRoot marks the content root's fallback
 	// directories, used for project skills a checkout does not contain.
 	skillDirScopeContentRoot = "content_root_fallback"
-	// skillDirScopeGlobal marks the config home's skills directory.
+	// skillDirScopeGlobal marks user-owned directories outside any project:
+	// the config home's skills directory and <home>/.agents/skills.
 	skillDirScopeGlobal = "global"
 	// skillDirScopeExtra marks a configured skills.paths entry.
 	skillDirScopeExtra = "extra"
@@ -61,8 +63,11 @@ type SkillDirsInput struct {
 	// WorkDir is the directory the session runs in. It decides the checkout
 	// root and the intermediate .agents/skills chain.
 	WorkDir string
-	// ConfigHome holds the global skills directory.
+	// ConfigHome holds the config-home skills directory.
 	ConfigHome string
+	// UserHome holds the home directory whose .agents/skills is shared with
+	// other coding agents. Empty disables that directory.
+	UserHome string
 	// Extra holds the configured skills.paths entries.
 	Extra []string
 }
@@ -87,9 +92,10 @@ func SkillContentRoots(contentRoot, workDir string) []string {
 // ResolveSkillDirs returns the skill search path in runtime priority order:
 // the checkout's own directories, the intermediate .agents/skills chain from
 // the checkout root down to the working directory, the content root's
-// fallback directories, the global directory, and finally the configured
-// extra paths. The doctor diagnostics reuse it so a report describes the
-// directories the runtime actually scans.
+// fallback directories, the config-home directory, the user's shared
+// <home>/.agents/skills, and finally the configured extra paths. The doctor
+// diagnostics reuse it so a report describes the directories the runtime
+// actually scans.
 func ResolveSkillDirs(in SkillDirsInput) []SkillDir {
 	roots := SkillContentRoots(in.ContentRoot, in.WorkDir)
 	dirs := make([]SkillDir, 0, 2*len(roots)+4)
@@ -115,6 +121,12 @@ func ResolveSkillDirs(in SkillDirsInput) []SkillDir {
 	}
 	if strings.TrimSpace(in.ConfigHome) != "" {
 		dirs = append(dirs, SkillDir{Path: filepath.Join(in.ConfigHome, "skills"), Origin: skillDirOriginGlobal, Scope: skillDirScopeGlobal})
+	}
+	// The shared user-level directory follows Chord's own config-home so an
+	// explicit Chord skill wins on a name collision. It has the same user-owned
+	// scope, so it bypasses the project trust gate like the config-home dir.
+	if strings.TrimSpace(in.UserHome) != "" {
+		dirs = append(dirs, SkillDir{Path: filepath.Join(in.UserHome, ".agents", "skills"), Origin: skillDirOriginAgents, Scope: skillDirScopeGlobal})
 	}
 	for _, p := range in.Extra {
 		if strings.TrimSpace(p) == "" {

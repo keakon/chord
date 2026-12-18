@@ -441,6 +441,7 @@ func runDoctorSkills(opts doctorSkillsOptions) error {
 	// that is the main worktree, not the directory the command runs in.
 	contentRoot := resolveContentRoot(context.Background(), cwd)
 	configHome, _ := config.ConfigHomeDir()
+	userHome, _ := os.UserHomeDir()
 
 	cfg, configNote, err := loadDoctorSkillsGlobalConfig()
 	if err != nil {
@@ -466,6 +467,7 @@ func runDoctorSkills(opts doctorSkillsOptions) error {
 		ContentRoot: contentRoot,
 		WorkDir:     cwd,
 		ConfigHome:  configHome,
+		UserHome:    userHome,
 		Extra:       cfg.Skills.Paths,
 	})
 	dirReport := make([]doctorSkillDir, 0, len(dirs))

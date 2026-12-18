@@ -120,6 +120,22 @@ func TestRunDoctorSkills_RepeatedDirectoryPreservesEachScanOrigin(t *testing.T) 
 	if len(report.Entries) != 3 {
 		t.Fatalf("entries=%d, want 3 scan occurrences", len(report.Entries))
 	}
+	// The extra paths are the last two directories in the search path; derive
+	// their priorities instead of hardcoding positions that shift when the
+	// default search path grows.
+	dirs := ResolveSkillDirs(SkillDirsInput{
+		ContentRoot: root,
+		WorkDir:     root,
+		ConfigHome:  os.Getenv("CHORD_CONFIG_HOME"),
+		UserHome:    os.Getenv("HOME"),
+		Extra:       []string{dir, dir},
+	})
+	extraPriorities := map[int]bool{}
+	for i, d := range dirs {
+		if d.Scope == skillDirScopeExtra {
+			extraPriorities[i+1] = true
+		}
+	}
 	seen := make(map[int]bool)
 	for _, entry := range report.Entries {
 		if seen[entry.Priority] {
@@ -127,8 +143,7 @@ func TestRunDoctorSkills_RepeatedDirectoryPreservesEachScanOrigin(t *testing.T) 
 		}
 		seen[entry.Priority] = true
 		if entry.Shadowed {
-			if entry.Source != skillDirOriginExtra || entry.Scope != skillDirScopeExtra ||
-				(entry.Priority != 4 && entry.Priority != 5) {
+			if entry.Source != skillDirOriginExtra || entry.Scope != skillDirScopeExtra || !extraPriorities[entry.Priority] {
 				t.Fatalf("incorrect duplicate origin: %+v", entry)
 			}
 			assertDoctorDescriptionAbsent(t, entry)

@@ -755,8 +755,8 @@ func projectScopeSkillDirs(contentRoot, workDir string, projectExtras []string) 
 	dirs := ResolveSkillDirs(SkillDirsInput{
 		ContentRoot: contentRoot,
 		WorkDir:     workDir,
-		// The global config home and the global skills.paths entries are not
-		// project-controlled and stay out of the gate.
+		// The config home, the shared <home>/.agents/skills and the global
+		// skills.paths entries are user-owned and stay out of the gate.
 	})
 	var out []SkillDir
 	for _, dir := range dirs {

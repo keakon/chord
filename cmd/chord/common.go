@@ -58,6 +58,7 @@ type AppContext struct {
 	// shell cwd, and the LSP root resolve against it.
 	WorkDir        string
 	ConfigHome     string
+	UserHome       string
 	PathLocator    *config.PathLocator
 	ProjectLocator *config.ProjectLocator
 	SessionDir     string
@@ -159,6 +160,7 @@ type initAppStartupPlan struct {
 	PathLocator       *config.PathLocator
 	ProjectLocator    *config.ProjectLocator
 	ConfigHome        string
+	UserHome          string
 	GlobalConfig      *config.Config
 	ProjectConfig     *config.Config
 	Config            *config.Config
@@ -240,12 +242,20 @@ func planInitAppStartup(contentRoot, workDir string, trustGate *projectTrustGate
 	if len(catalogLogLines) > 0 {
 		catalogLogLines = append(catalogLogLines, catalogSummary)
 	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		// The shared ~/.agents/skills directory is an optional convenience;
+		// an unresolvable home must not fail startup.
+		log.Warnf("resolve user home for shared skills: %v", err)
+		userHome = ""
+	}
 	return &initAppStartupPlan{
 		ContentRoot:           contentRoot,
 		WorkDir:               workDir,
 		PathLocator:           pathLocator,
 		ProjectLocator:        projectLocator,
 		ConfigHome:            pathLocator.ConfigHome,
+		UserHome:              userHome,
 		GlobalConfig:          globalCfg,
 		ProjectConfig:         projectCfg,
 		Config:                cfg,
@@ -266,6 +276,7 @@ func applyInitAppStartupPlan(ac *AppContext, plan *initAppStartupPlan) {
 	ac.PathLocator = plan.PathLocator
 	ac.ProjectLocator = plan.ProjectLocator
 	ac.ConfigHome = plan.ConfigHome
+	ac.UserHome = plan.UserHome
 	ac.GlobalCfg = plan.GlobalConfig
 	ac.ProjectCfg = plan.ProjectConfig
 	ac.Cfg = plan.Config

@@ -552,6 +552,76 @@ func TestSkillLoadDirsIncludesAgentsSkillsByDefault(t *testing.T) {
 	}
 }
 
+func TestSkillLoadDirsIncludeUserAgentsSkills(t *testing.T) {
+	projectRoot := t.TempDir()
+	chordHome := t.TempDir()
+	userHome := t.TempDir()
+	ac := &AppContext{
+		ContentRoot: projectRoot,
+		WorkDir:     projectRoot,
+		ConfigHome:  chordHome,
+		UserHome:    userHome,
+		Cfg:         &config.Config{},
+		TrustPlan:   authorizedProjectTrustPlan(),
+	}
+
+	dirs, _ := trustedSkillDirsForWorkDir(ac, ac.WorkDir)
+	got := SkillDirPaths(dirs)
+	want := []string{
+		filepath.Join(projectRoot, ".chord", "skills"),
+		filepath.Join(projectRoot, ".agents", "skills"),
+		filepath.Join(chordHome, "skills"),
+		filepath.Join(userHome, ".agents", "skills"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len(skillLoadDirs) = %d, want %d (%v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("skillLoadDirs()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	userDir := dirs[3]
+	if userDir.Origin != skillDirOriginAgents || userDir.Scope != skillDirScopeGlobal || userDir.Root != "" {
+		t.Fatalf("user .agents dir = %+v, want origin=%s scope=%s empty root", userDir, skillDirOriginAgents, skillDirScopeGlobal)
+	}
+	// A user-owned directory must not be held back by the project trust gate.
+	allowed, blocked := filterSkillDirsByTrust([]SkillDir{userDir}, nil)
+	if len(allowed) != 1 || len(blocked) != 0 {
+		t.Fatalf("user .agents dir under trust gate: allowed=%v blocked=%v", allowed, blocked)
+	}
+	if got := globalScopeSkillDirs(dirs); len(got) != 2 || got[0].Path != filepath.Join(chordHome, "skills") || got[1].Path != filepath.Join(userHome, ".agents", "skills") {
+		t.Fatalf("startup (project layer absent) dirs = %v, want config home and user .agents", got)
+	}
+}
+
+func TestSkillLoadDirsOmitUserAgentsSkillsWithoutHome(t *testing.T) {
+	projectRoot := t.TempDir()
+	ac := &AppContext{
+		ContentRoot: projectRoot,
+		WorkDir:     projectRoot,
+		ConfigHome:  t.TempDir(),
+		Cfg:         &config.Config{},
+		TrustPlan:   authorizedProjectTrustPlan(),
+	}
+
+	dirs, _ := trustedSkillDirsForWorkDir(ac, ac.WorkDir)
+	got := SkillDirPaths(dirs)
+	want := []string{
+		filepath.Join(projectRoot, ".chord", "skills"),
+		filepath.Join(projectRoot, ".agents", "skills"),
+		filepath.Join(ac.ConfigHome, "skills"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len(skillLoadDirs) = %d, want %d (%v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("skillLoadDirs()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestInitialSkillLoadDirsExcludeUncoveredProjectDeclarations(t *testing.T) {
 	projectRoot := t.TempDir()
 	alpha := filepath.Join(projectRoot, ".chord", "skills", "alpha", "SKILL.md")

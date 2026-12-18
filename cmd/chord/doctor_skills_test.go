@@ -81,9 +81,20 @@ func setupDoctorSkillsProject(t *testing.T) (projectRoot, configHome string) {
 	t.Helper()
 	setupDoctorConfigHome(t, "providers:\n  sample:\n    type: responses\n    models:\n      test-model:\n        limit:\n          context: 100000\n          output: 64000\n")
 	configHome = os.Getenv("CHORD_CONFIG_HOME")
+	// The doctor command now scans <home>/.agents/skills. Pin the home so a
+	// skill installed on the test machine cannot change these reports.
+	isolateDoctorUserHome(t)
 	projectRoot = t.TempDir()
 	t.Chdir(projectRoot)
 	return projectRoot, configHome
+}
+
+func isolateDoctorUserHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
 }
 
 func runDoctorSkillsJSON(t *testing.T, strict bool) doctorSkillsReport {
@@ -303,6 +314,7 @@ func TestRunDoctorSkills_Denied(t *testing.T) {
 		ContentRoot: projectRoot,
 		WorkDir:     projectRoot,
 		ConfigHome:  os.Getenv("CHORD_CONFIG_HOME"),
+		UserHome:    os.Getenv("HOME"),
 	})
 	loader := skill.NewLoader(SkillDirPaths(dirs))
 	metas, err := loader.ScanMeta()
@@ -424,6 +436,27 @@ func TestRunDoctorSkills_DanglingRoot(t *testing.T) {
 	}
 	if !strings.Contains(text.String(), "Scan issues (1):") {
 		t.Fatalf("text report should list scan issues:\n%s", text.String())
+	}
+}
+
+func TestRunDoctorSkills_DiscoversUserAgentsSkills(t *testing.T) {
+	setupDoctorSkillsProject(t)
+	home := os.Getenv("HOME")
+	writeDoctorSkill(t, filepath.Join(home, ".agents", "skills"), "shared-skill", "Shared skill", "Body\n")
+
+	report := runDoctorSkillsJSON(t, false)
+	var found *doctorSkillEntry
+	for i := range report.Entries {
+		if report.Entries[i].Name == "shared-skill" {
+			found = &report.Entries[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("user .agents/skills skill not discovered: %+v", report.Entries)
+	}
+	if found.Source != skillDirOriginAgents || found.Scope != skillDirScopeGlobal {
+		t.Fatalf("user skill source=%q scope=%q, want %q/%q", found.Source, found.Scope, skillDirOriginAgents, skillDirScopeGlobal)
 	}
 }
 
