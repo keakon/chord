@@ -441,6 +441,13 @@ func (t ShellTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	if !a.RunInBackground {
 		promotable = autoBackgroundAllowed(a.Command)
 	}
+	// Resolve the search shape from the caller's original intent: a foreground
+	// search that is later promoted still gets its exit-code-1 explanation,
+	// while an explicitly detached job never does.
+	searchKind := shellanalysis.SearchNone
+	if !a.RunInBackground {
+		searchKind = shellanalysis.ClassifyStandaloneSearch(a.Command, t.shellType)
+	}
 	yieldBudget := time.Duration(0)
 	if yieldMs := resolveShellYieldMs(a.YieldTimeMs); yieldMs > 0 && promotable {
 		yieldBudget = time.Duration(yieldMs) * time.Millisecond
@@ -467,6 +474,7 @@ func (t ShellTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 		ShellType:   t.shellType,
 		LogDir:      logDir,
 		Detached:    a.RunInBackground,
+		SearchKind:  searchKind,
 		// The verdict must come from the same args the scheduler classified:
 		// stripping is the env-side half of the read-only concurrency grant.
 		ReadOnlyShell: shellReadOnlyArgsVerdict(raw, t.shellType).ReadOnly,
@@ -647,7 +655,7 @@ func exitSignalName(err error) string {
 	return status.Signal().String()
 }
 
-func shellExitErrorForCommand(command string, exitErr *exec.ExitError, output string) error {
+func shellExitErrorForCommand(command string, exitErr *exec.ExitError, output string, searchKind shellanalysis.SearchKind) error {
 	if exitErr == nil {
 		return fmt.Errorf("command failed")
 	}
@@ -662,7 +670,45 @@ func shellExitErrorForCommand(command string, exitErr *exec.ExitError, output st
 			msg += ". Test or verification command failed. Inspect the first relevant failure; before rerunning a broad test, prefer a focused reproduction for the affected package/test. Do not repeat the same failing command unchanged unless there is a clear reason to expect a different result"
 		}
 	}
+	if hint := searchNoMatchNotice(searchKind, exitErr, output); hint != "" {
+		msg += ". " + hint
+	}
 	return fmt.Errorf("%s", msg)
+}
+
+// searchNoMatchNotice renders the shared exit-code-1 explanation for a
+// standalone grep/rg that printed nothing. It is used by the foreground error,
+// the background completion notification, and the terminal job_output text, so
+// all three surfaces speak with one voice. The decision reads the raw
+// *exec.ExitError and the raw merged output; it never parses model-facing error
+// text. A signal, any other exit code, or any output at all yields no notice.
+func searchNoMatchNotice(searchKind shellanalysis.SearchKind, rawExitErr error, output string) string {
+	tool, ok := searchNoMatchCandidate(searchKind, rawExitErr)
+	if !ok || output != "" {
+		return ""
+	}
+	return "This standalone " + tool + " command exited with code 1 and produced no output; this may mean no lines were selected. Check the pattern and paths (and whether -v was used)."
+}
+
+// searchNoMatchCandidate reports whether the search kind and raw exit error can
+// produce the notice, without touching the output window. Callers check it
+// before reading rawOutput so an ordinary failure never copies the retained
+// window (up to 10MB) just to discover there is nothing to explain.
+func searchNoMatchCandidate(searchKind shellanalysis.SearchKind, rawExitErr error) (string, bool) {
+	tool := ""
+	switch searchKind {
+	case shellanalysis.SearchGrep:
+		tool = "grep"
+	case shellanalysis.SearchRipgrep:
+		tool = "rg"
+	default:
+		return "", false
+	}
+	exitErr, ok := errors.AsType[*exec.ExitError](rawExitErr)
+	if !ok || exitSignalName(exitErr) != "" || exitErr.ExitCode() != 1 {
+		return "", false
+	}
+	return tool, true
 }
 
 // testOutputShowsBuildFailure reports whether a failed test command died in

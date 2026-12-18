@@ -6,10 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/keakon/chord/internal/shellanalysis"
 )
 
 func resetJobRegistryOnlyForTest(t *testing.T) {
@@ -252,8 +255,78 @@ func TestShellExitErrorReportsSignal(t *testing.T) {
 	if !ok {
 		t.Fatalf("Run error = %T %v, want *exec.ExitError", err, err)
 	}
-	if got := shellExitErrorForCommand("", exitErr, "").Error(); !strings.Contains(got, "signal:") || !strings.Contains(got, "terminated") {
+	if got := shellExitErrorForCommand("", exitErr, "", shellanalysis.SearchNone).Error(); !strings.Contains(got, "signal:") || !strings.Contains(got, "terminated") {
 		t.Fatalf("shellExitErrorForCommand = %q, want signal termination", got)
+	}
+}
+
+// exitErrorWithCode produces the *exec.ExitError a command failing with code
+// would yield, without needing a real failing command.
+func exitErrorWithCode(t *testing.T, code int) *exec.ExitError {
+	t.Helper()
+	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("Run error = %T %v, want *exec.ExitError", err, err)
+	}
+	return exitErr
+}
+
+// A standalone grep/rg that exits 1 with no output is a normal "no lines
+// selected" outcome, and only that exact shape gets the explanation appended.
+func TestShellExitErrorSearchNoMatchHint(t *testing.T) {
+	const hint = "may mean no lines were selected"
+	tests := []struct {
+		name       string
+		command    string
+		exitCode   int
+		output     string
+		searchKind shellanalysis.SearchKind
+		wantHint   bool
+	}{
+		{name: "grep no match", command: "grep -r pattern .", exitCode: 1, searchKind: shellanalysis.SearchGrep, wantHint: true},
+		{name: "rg no match", command: "rg --no-config pattern .", exitCode: 1, searchKind: shellanalysis.SearchRipgrep, wantHint: true},
+		{name: "not a standalone search", command: "ls", exitCode: 1},
+		{name: "other exit code", command: "grep -r pattern .", exitCode: 2, searchKind: shellanalysis.SearchGrep},
+		{name: "count output is not empty", command: "grep -c pattern .", exitCode: 1, output: "0\n", searchKind: shellanalysis.SearchGrep},
+		{name: "diagnostic output is not empty", command: "rg --no-config pattern .", exitCode: 1, output: "rg: nothing to search\n", searchKind: shellanalysis.SearchRipgrep},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := shellExitErrorForCommand(tc.command, exitErrorWithCode(t, tc.exitCode), tc.output, tc.searchKind)
+			if got := strings.Contains(err.Error(), hint); got != tc.wantHint {
+				t.Fatalf("hint present = %v, want %v: %v", got, tc.wantHint, err)
+			}
+			if !strings.Contains(err.Error(), "exit code "+strconv.Itoa(tc.exitCode)) {
+				t.Fatalf("error = %v, want exit code %d preserved", err, tc.exitCode)
+			}
+		})
+	}
+	// A signal is not a natural exit 1: the signal error stands alone even for
+	// a search command.
+	sigErr := exec.Command("sh", "-c", "kill -TERM $$").Run()
+	sigExit, ok := sigErr.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("Run error = %T %v, want *exec.ExitError", sigErr, sigErr)
+	}
+	got := shellExitErrorForCommand("grep -r pattern .", sigExit, "", shellanalysis.SearchGrep).Error()
+	if !strings.Contains(got, "signal:") || strings.Contains(got, hint) {
+		t.Fatalf("signal error = %q, want the signal only", got)
+	}
+}
+
+// A promoted foreground search keeps the explanation: the kind comes from the
+// original run_in_background argument, never from j.detached.
+func TestShellSearchNoMatchHintSurvivesPromotion(t *testing.T) {
+	j := &job{
+		Command:    "grep -r pattern .",
+		searchKind: shellanalysis.SearchGrep,
+		detached:   true,
+		output:     newTailWriter(maxOutputBytes),
+	}
+	err := j.formatRuntimeError(exitErrorWithCode(t, 1))
+	if !strings.Contains(err.Error(), "may mean no lines were selected") {
+		t.Fatalf("promoted search error = %v, want the no-match explanation", err)
 	}
 }
 

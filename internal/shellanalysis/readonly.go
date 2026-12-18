@@ -44,6 +44,171 @@ func ClassifyReadOnly(command, shellType string, runInBackground bool) ReadOnlyV
 	return verdict
 }
 
+// SearchKind names a standalone grep/rg invocation whose exit status 1 can be
+// read as "no lines were selected".
+type SearchKind uint8
+
+const (
+	SearchNone SearchKind = iota
+	SearchGrep
+	SearchRipgrep
+)
+
+// ClassifyStandaloneSearch reports whether command is exactly one standalone
+// grep/rg call, and which. It is deliberately narrower than ClassifyReadOnly: a
+// redirect, connector, pipe, assignment, wrapper, background/coprocess/disown/
+// negation modifier, path-qualified or dynamically built command word, or an
+// option outside the read-only table's no-value allowlist makes the exit status
+// ambiguous, so all of them return SearchNone. The pattern operand must be
+// recoverable as a static word, otherwise the shell could rewrite it before
+// grep sees it. The verdict is also gated on ClassifyReadOnly, which is what
+// requires rg to carry --no-config.
+func ClassifyStandaloneSearch(command, shellType string) SearchKind {
+	if strings.TrimSpace(shellType) == "powershell" {
+		return SearchNone
+	}
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		return SearchNone
+	}
+	parser := syntax.NewParser(syntax.Variant(shellLangVariant(shellType)))
+	file, err := parser.Parse(strings.NewReader(trimmed), "")
+	if err != nil {
+		return SearchNone
+	}
+	kind := classifyStandaloneSearchFile(file)
+	if kind == SearchNone {
+		return SearchNone
+	}
+	if !ClassifyReadOnly(trimmed, shellType, false).ReadOnly {
+		return SearchNone
+	}
+	return kind
+}
+
+func classifyStandaloneSearchFile(file *syntax.File) SearchKind {
+	if file == nil || len(file.Stmts) != 1 {
+		return SearchNone
+	}
+	stmt := file.Stmts[0]
+	if stmt == nil || stmt.Background || stmt.Coprocess || stmt.Disown || stmt.Negated || len(stmt.Redirs) > 0 {
+		return SearchNone
+	}
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || call == nil || len(call.Assigns) > 0 || len(call.Args) == 0 {
+		return SearchNone
+	}
+	words := evalCallWordValues(call)
+	if !words[0].Static {
+		return SearchNone
+	}
+	var kind SearchKind
+	switch words[0].Value {
+	case "grep":
+		kind = SearchGrep
+	case "rg":
+		kind = SearchRipgrep
+	default:
+		return SearchNone
+	}
+	spec := lookupShellReadonlySpec(words[0].Value)
+	if spec == nil || !searchHasPatternOperand(words[1:], spec, words[0].Value) {
+		return SearchNone
+	}
+	return kind
+}
+
+// searchHasPatternOperand reports whether the argument list has an operand that
+// grep/rg would treat as its pattern: the first operand after option parsing.
+// Only flags the read-only table knows pass, and a flag may consume the next
+// word as its value exactly as rg does (-m/-g, --glob/--iglob/--max-count), so
+// a value can never be mistaken for the pattern. A missing or unreadable value
+// vetoes, as do -e/-f (patterns from an argument or file), unknown flags, and
+// any dynamic word. "--" ends option parsing so a pattern may itself start
+// with "-".
+func searchHasPatternOperand(args []shellWordValue, spec *shellReadonlyCmdSpec, tool string) bool {
+	found := false
+	seenDashDash := false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if !w.Static {
+			return false
+		}
+		s := w.Value
+		if !seenDashDash {
+			if s == "--" {
+				seenDashDash = true
+				continue
+			}
+			if strings.HasPrefix(s, "-") && s != "-" {
+				takesValue, ok := searchFlag(s, spec, tool)
+				if !ok {
+					return false
+				}
+				if takesValue {
+					i++
+					if i >= len(args) || !args[i].Static {
+						return false
+					}
+				}
+				continue
+			}
+		}
+		found = true
+	}
+	return found
+}
+
+// searchFlag validates one flag word and reports whether it consumes the next
+// word as its value. Valued options come only from the read-only table, so rg's
+// -m/-g and --glob/--iglob/--max-count are accepted while grep keeps its
+// no-value allowlist. An inline --name=value needs no extra word; a short
+// cluster's valued flag takes the rest of the cluster, or the next word when it
+// is last, which matches rg.
+func searchFlag(flag string, spec *shellReadonlyCmdSpec, tool string) (takesValue, ok bool) {
+	if strings.HasPrefix(flag, "--") {
+		name, _, hasEq := splitLongFlag(flag)
+		if name == "" || spec.denyLong(name) {
+			return false, false
+		}
+		valued := spec.LongValued[name]
+		noValue := spec.LongNoValue[name]
+		switch {
+		case valued && noValue:
+			return false, false
+		case valued:
+			return !hasEq, true
+		case noValue:
+			return false, !hasEq
+		default:
+			return false, false
+		}
+	}
+	for i := 1; i < len(flag); i++ {
+		c := flag[i]
+		if tool == "grep" && c == 'V' {
+			// grep -V prints the version and exits 0, and a cluster like -nV
+			// is the same shape: the words after it are not a search.
+			return false, false
+		}
+		valued := spec.ShortValued[c]
+		noValue := spec.ShortNoValue[c]
+		switch {
+		case spec.DenyShort[c] || (valued && noValue):
+			return false, false
+		case valued:
+			if i+1 < len(flag) {
+				// The rest of the cluster is the value.
+				return false, true
+			}
+			return true, true
+		case !noValue:
+			return false, false
+		}
+	}
+	return false, true
+}
+
 func classifyShellReadOnlyUncached(command, shellType string) ReadOnlyVerdict {
 	variant := shellLangVariant(shellType)
 	parser := syntax.NewParser(syntax.Variant(variant))

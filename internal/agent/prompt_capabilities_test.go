@@ -62,6 +62,45 @@ func TestToolSelectionPromptBlock_UsesEditSpecificGuidance(t *testing.T) {
 	}
 }
 
+// Ordinary content search stays on the built-in grep whenever shell is also
+// visible, independent of read and glob: the routing line follows the
+// discovery line rather than replacing it and never appears on a partial
+// surface.
+func TestToolSelectionPromptBlock_PrefersBuiltinGrepOverShellContentSearch(t *testing.T) {
+	const routing = "an empty result from `grep` is normal"
+	tests := []struct {
+		name    string
+		visible map[string]struct{}
+		want    int
+	}{
+		{name: "grep and shell only", visible: map[string]struct{}{tools.NameGrep: {}, tools.NameShell: {}}, want: 1},
+		{name: "grep and shell with read and glob", visible: map[string]struct{}{tools.NameGrep: {}, tools.NameShell: {}, tools.NameRead: {}, tools.NameGlob: {}}, want: 1},
+		{name: "grep without shell", visible: map[string]struct{}{tools.NameGrep: {}, tools.NameRead: {}, tools.NameGlob: {}}},
+		{name: "shell without grep", visible: map[string]struct{}{tools.NameShell: {}, tools.NameRead: {}}},
+		{name: "neither grep nor shell", visible: map[string]struct{}{tools.NameRead: {}, tools.NameGlob: {}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := toolSelectionPromptBlock(tc.visible)
+			if n := strings.Count(got, routing); n != tc.want {
+				t.Fatalf("grep-versus-shell routing count = %d, want %d in %q", n, tc.want, got)
+			}
+			if tc.want == 0 {
+				return
+			}
+			for _, want := range []string{
+				"for discovery and navigation.",
+				"prefer `grep` over running `rg` or `grep` through `shell`",
+				"can exit 1",
+			} {
+				if !strings.Contains(got, want) {
+					t.Fatalf("toolSelectionPromptBlock() missing %q in %q", want, got)
+				}
+			}
+		})
+	}
+}
+
 func TestTodoWriteDescription_DelegateWorkflowAllowsMultipleInProgress(t *testing.T) {
 	a := &MainAgent{tools: tools.NewRegistry()}
 	a.tools.Register(tools.NewTodoWriteTool(nil))

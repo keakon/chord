@@ -123,6 +123,12 @@ func toolSelectionPromptBlock(visible map[string]struct{}) string {
 
 	if len(discoveryTools) > 0 {
 		lines = append(lines, "- Use "+strings.Join(discoveryTools, " / ")+" for discovery and navigation.")
+		// A shell search that matches nothing exits 1, which reads as a failed
+		// command and invites retries, while an empty result from grep is a
+		// normal answer; ordinary content search belongs to the built-in tool.
+		if hasVisibleTool(visible, tools.NameGrep) && hasVisibleTool(visible, tools.NameShell) {
+			lines = append(lines, "- For ordinary file-content searches prefer "+toolPromptName(tools.NameGrep)+" over running `rg` or `grep` through "+toolPromptName(tools.NameShell)+": an empty result from "+toolPromptName(tools.NameGrep)+" is normal, while a shell search with no matches can exit 1 and look like a failure. Use "+toolPromptName(tools.NameShell)+" for content search only when you need options "+toolPromptName(tools.NameGrep)+" does not offer or a shell pipeline.")
+		}
 		if hasVisibleTool(visible, tools.NameGrep) && hasVisibleTool(visible, tools.NameRead) {
 			lines = append(lines, "- When "+toolPromptName(tools.NameGrep)+" returns path:line:snippet hits, use those line numbers to read narrow ranges around relevant matches instead of scanning broad file chunks; when several matches land in the same file or the file is central to the change, one fuller read of that file beats repeated narrow reads.")
 			lines = append(lines, "- For single-line content too large for "+toolPromptName(tools.NameRead)+", use "+toolPromptName(tools.NameGrep)+" for targeted text matches instead of repeating line-based reads.")

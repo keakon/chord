@@ -17,6 +17,7 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/shell"
+	"github.com/keakon/chord/internal/shellanalysis"
 )
 
 const (
@@ -128,6 +129,11 @@ type jobStartRequest struct {
 	// against the bash dynamic-env vectors that could redirect a PATH-named
 	// program to different code (see shellSpawnEnv).
 	ReadOnlyShell bool
+	// SearchKind records a standalone grep/rg search started in the foreground.
+	// It is resolved from the caller's original run_in_background argument, not
+	// from a later promotion, so an auto-promoted search keeps its exit-code-1
+	// explanation while an explicitly detached job does not get one.
+	SearchKind shellanalysis.SearchKind
 }
 
 type job struct {
@@ -146,6 +152,10 @@ type job struct {
 	LogFile       string
 	StartedAt     time.Time
 	MaxRuntimeSec int
+	// searchKind is the standalone-search shape resolved at start; it is
+	// immutable for the job's life and never derived from j.detached, because a
+	// foreground search may be promoted after it was started.
+	searchKind shellanalysis.SearchKind
 	// workDir is the directory the command runs in, written once at start
 	// alongside cmd.Dir. It is immutable for the job's life, so readers can
 	// compare it without taking the job lock.
@@ -180,10 +190,15 @@ type job struct {
 	// awaitGroupDrain). Guarded by mu.
 	groupWitness []int
 
-	mu         sync.Mutex
-	status     jobStatus
-	detail     string
-	exitErr    error
+	mu      sync.Mutex
+	status  jobStatus
+	detail  string
+	exitErr error
+	// rawExitErr is the direct command's own cmd.Wait error, kept before
+	// formatRuntimeError rewrites it into model-facing text. Terminal rendering
+	// (completion message, job_output) decides from this raw value instead of
+	// parsing the formatted error. Guarded by mu.
+	rawExitErr error
 	finished   bool
 	finishedAt time.Time
 	detached   bool
@@ -410,6 +425,7 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 		StartedAt:    time.Now(),
 		status:       jobStatusRunning,
 		detached:     req.Detached,
+		searchKind:   req.SearchKind,
 		workDir:      req.Workdir,
 		cancelCh:     make(chan string, 1),
 		done:         make(chan struct{}),
@@ -800,6 +816,9 @@ func exitOutcome(j *job, rawErr error, groupDrained bool) (jobStatus, string, er
 	if rawErr == nil {
 		return jobStatusCompleted, exitDetailLine("exit code 0", groupDrained), nil
 	}
+	j.mu.Lock()
+	j.rawExitErr = rawErr
+	j.mu.Unlock()
 	return jobStatusFailed, exitDetailLine(shortExitDetail(rawErr), groupDrained), j.formatRuntimeError(rawErr)
 }
 
@@ -1316,6 +1335,7 @@ func (j *job) statusText() string {
 	return j.statusTextLocked()
 }
 
+// statusTextLocked renders the status line; callers must hold j.mu.
 func (j *job) statusTextLocked() string {
 	switch j.status {
 	case jobStatusCompleted:
@@ -1337,6 +1357,27 @@ func (j *job) statusTextLocked() string {
 	default:
 		return string(j.status)
 	}
+}
+
+// statusLineWithSearchNotice returns the job_output status line and, for a
+// failed standalone grep/rg that produced no output, the shared explanation.
+// Both come from one locked snapshot: reading them under separate locks would
+// let the job finish in between and print "failed (exit code 1)" without the
+// notice. The output window is read only after the snapshot has proven the job
+// terminal, when its collector has already stopped writing.
+func (j *job) statusLineWithSearchNotice() (string, string) {
+	j.mu.Lock()
+	statusText := j.statusTextLocked()
+	kind, rawExitErr := j.searchKind, j.rawExitErr
+	failed := j.finished && j.status == jobStatusFailed
+	j.mu.Unlock()
+	if !failed {
+		return statusText, ""
+	}
+	if _, ok := searchNoMatchCandidate(kind, rawExitErr); !ok {
+		return statusText, ""
+	}
+	return statusText, searchNoMatchNotice(kind, rawExitErr, j.rawOutput())
 }
 
 func (j *job) state() JobState {
@@ -1387,9 +1428,29 @@ func (j *job) formatRuntimeError(err error) error {
 		return FormatNonInteractiveRuntimeError(NameShell, j.Command, err, output)
 	}
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return shellExitErrorForCommand(j.Command, exitErr, output)
+		return shellExitErrorForCommand(j.Command, exitErr, output, j.searchKind)
 	}
 	return fmt.Errorf("command error: %w", err)
+}
+
+// searchExitNotice returns the shared exit-code-1 explanation for a failed
+// standalone grep/rg that produced no output. It reads the raw exit error
+// recorded before formatting, so the decision never depends on the
+// model-facing error text.
+func (j *job) searchExitNotice() string {
+	j.mu.Lock()
+	kind, rawExitErr, status, finished := j.searchKind, j.rawExitErr, j.status, j.finished
+	j.mu.Unlock()
+	if !finished || status != jobStatusFailed {
+		return ""
+	}
+	// Check the cheap exit facts before reading the output window: an ordinary
+	// failed job must not copy a retained window of up to 10MB just to learn
+	// there is nothing to explain.
+	if _, ok := searchNoMatchCandidate(kind, rawExitErr); !ok {
+		return ""
+	}
+	return searchNoMatchNotice(kind, rawExitErr, j.rawOutput())
 }
 
 func (j *job) outputString() string {
@@ -1429,6 +1490,11 @@ func (j *job) completionMessage(status jobStatus, statusText string) string {
 	}
 	if snippet := j.relevantOutputForCompletion(); snippet != "" {
 		msg += "\n\nRelevant output:\n" + snippet
+	}
+	if status == jobStatusFailed {
+		if notice := j.searchExitNotice(); notice != "" {
+			msg += "\n\n" + notice
+		}
 	}
 	// A successful completion is informational: the model wakes with the result
 	// already in hand, so pointing it at another tool only invites a redundant

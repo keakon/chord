@@ -6,7 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/keakon/chord/internal/shellanalysis"
 )
 
 func TestShellReadOnlyViaToolArgs(t *testing.T) {
@@ -101,4 +105,126 @@ func TestShellReadOnlyFailureIsRealErrorWithoutSiblingAbort(t *testing.T) {
 	if _, err := tool.Execute(context.Background(), args); err == nil {
 		t.Fatalf("%q must exit nonzero (no match), got nil error", command)
 	}
+}
+
+// A standalone grep with no match is a normal empty result: the failure keeps
+// exit code 1 but explains that no lines were selected.
+func TestShellStandaloneSearchNoMatchExplainsEmptyResult(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+	command := "grep -r chord-will-not-match-anything " + writeSearchHaystack(t)
+	if kind := shellanalysis.ClassifyStandaloneSearch(command, "bash"); kind != shellanalysis.SearchGrep {
+		t.Fatalf("ClassifyStandaloneSearch(%q) = %v, want SearchGrep", command, kind)
+	}
+	_, err := NewShellTool("bash").Execute(context.Background(), mustMarshal(t, map[string]any{"command": command}))
+	if err == nil {
+		t.Fatalf("%q must exit nonzero (no match), got nil error", command)
+	}
+	for _, want := range []string{"exit code 1", "may mean no lines were selected"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
+// The hint is about a strictly empty merged output: grep -c still exits 1 when
+// nothing matched but prints "0", so that failure must stay plain.
+func TestShellSearchNoMatchHintRequiresEmptyMergedOutput(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+	command := "grep -c chord-will-not-match-anything " + writeSearchHaystack(t)
+	if kind := shellanalysis.ClassifyStandaloneSearch(command, "bash"); kind != shellanalysis.SearchGrep {
+		t.Fatalf("ClassifyStandaloneSearch(%q) = %v, want SearchGrep", command, kind)
+	}
+	_, err := NewShellTool("bash").Execute(context.Background(), mustMarshal(t, map[string]any{"command": command}))
+	if err == nil {
+		t.Fatalf("%q must exit nonzero (no match), got nil error", command)
+	}
+	if strings.Contains(err.Error(), "may mean no lines were selected") {
+		t.Fatalf("count output must suppress the hint: %v", err)
+	}
+}
+
+// An explicitly detached search is not a foreground failure to explain: the
+// kind comes from the original run_in_background argument, not from the job's
+// later state.
+func TestShellSearchHintSkipsExplicitBackground(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+	command := "grep -r chord-will-not-match-anything " + writeSearchHaystack(t)
+	out, err := NewShellTool("bash").Execute(context.Background(), mustMarshal(t, map[string]any{
+		"command":           command,
+		"run_in_background": true,
+	}))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	id := parseBackgroundJobID(t, out)
+	j, ok := globalJobRegistry.get("", id)
+	if !ok {
+		t.Fatalf("job %s not registered", id)
+	}
+	select {
+	case <-j.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the background search")
+	}
+	if j.searchKind != shellanalysis.SearchNone {
+		t.Fatalf("background job searchKind = %v, want SearchNone", j.searchKind)
+	}
+	j.mu.Lock()
+	jobErr := j.exitErr
+	j.mu.Unlock()
+	if jobErr == nil {
+		t.Fatal("background search must fail with exit code 1")
+	}
+	if strings.Contains(jobErr.Error(), "may mean no lines were selected") {
+		t.Fatalf("background search error = %q, must stay plain", jobErr)
+	}
+}
+
+// A non-search command that exits 1 with no output says nothing about line
+// selection.
+func TestShellExitOneOutsideStandaloneSearchKeepsPlainError(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+	_, err := (ShellTool{}).Execute(context.Background(), mustMarshal(t, map[string]any{"command": "sh -c 'exit 1'"}))
+	if err == nil {
+		t.Fatal("expected exit code 1 error")
+	}
+	if strings.Contains(err.Error(), "may mean no lines were selected") {
+		t.Fatalf("non-search exit 1 error = %q, must stay plain", err)
+	}
+}
+
+// The job records the raw cmd.Wait error before formatting, so a promoted
+// search failure can be explained from job state alone.
+func TestJobRecordsRawExitForStandaloneSearch(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+	command := "grep -r chord-will-not-match-anything " + writeSearchHaystack(t)
+	j, err := globalJobRegistry.start(context.Background(), jobStartRequest{
+		Command:    command,
+		SearchKind: shellanalysis.SearchGrep,
+	})
+	if err != nil {
+		t.Fatalf("start job: %v", err)
+	}
+	select {
+	case <-j.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the search job")
+	}
+	if notice := j.searchExitNotice(); !strings.Contains(notice, "may mean no lines were selected") {
+		t.Fatalf("job searchExitNotice() = %q, want the no-match explanation", notice)
+	}
+}
+
+func writeSearchHaystack(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "haystack.txt")
+	if err := os.WriteFile(path, []byte("hay\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return path
 }

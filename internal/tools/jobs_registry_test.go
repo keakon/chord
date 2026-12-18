@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/keakon/chord/internal/shellanalysis"
 )
 
 func TestMaybePruneJobLogsRateLimitsSweep(t *testing.T) {
@@ -507,6 +509,129 @@ func TestCompletionMessagePointsAtOutputAfterFailure(t *testing.T) {
 	}
 	if !strings.Contains(msg, "job_output(job-8)") {
 		t.Fatalf("failed completion must point at job_output:\n%s", msg)
+	}
+}
+
+// searchFailureJob builds a job for the shared exit-code-1 notice tests with
+// the given search kind, raw cmd.Wait exit code, merged raw output, and state.
+func searchFailureJob(t *testing.T, kind shellanalysis.SearchKind, code int, output string, status jobStatus) *job {
+	t.Helper()
+	j := &job{
+		ID:         "job-search",
+		Command:    "grep -r needle .",
+		searchKind: kind,
+		status:     status,
+		detail:     "exit code 1",
+		finished:   status != jobStatusRunning,
+		output:     newTailWriter(maxOutputBytes),
+		rawExitErr: exitErrorWithCode(t, code),
+	}
+	if output != "" {
+		if _, err := j.output.Write([]byte(output)); err != nil {
+			t.Fatalf("write output: %v", err)
+		}
+	}
+	return j
+}
+
+// A promoted standalone search fails after the tool call already returned a
+// job handle, so the completion notification is the only place the model can
+// learn that exit code 1 may just mean no lines were selected.
+func TestCompletionMessageExplainsEmptyStandaloneSearchFailure(t *testing.T) {
+	const notice = "may mean no lines were selected"
+	j := searchFailureJob(t, shellanalysis.SearchGrep, 1, "", jobStatusFailed)
+	msg := j.completionMessage(jobStatusFailed, "failed (exit code 1)")
+	if !strings.Contains(msg, notice) {
+		t.Fatalf("completion message missing the no-match explanation:\n%s", msg)
+	}
+	if !strings.Contains(msg, "Status: failed (exit code 1)") {
+		t.Fatalf("completion message lost its status line:\n%s", msg)
+	}
+	if !strings.Contains(msg, "job_output(job-search)") {
+		t.Fatalf("failed completion must still point at job_output:\n%s", msg)
+	}
+	for _, tc := range []struct {
+		name string
+		job  *job
+	}{
+		{name: "non-empty output", job: searchFailureJob(t, shellanalysis.SearchGrep, 1, "0\n", jobStatusFailed)},
+		{name: "other exit code", job: searchFailureJob(t, shellanalysis.SearchGrep, 2, "", jobStatusFailed)},
+		{name: "not a search", job: searchFailureJob(t, shellanalysis.SearchNone, 1, "", jobStatusFailed)},
+		{name: "not terminal", job: searchFailureJob(t, shellanalysis.SearchGrep, 1, "", jobStatusRunning)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.job.completionMessage(jobStatusFailed, "failed"); strings.Contains(got, notice) {
+				t.Fatalf("completion message must stay plain:\n%s", got)
+			}
+		})
+	}
+}
+
+// job_output ends a failed search with the same explanation and still keeps the
+// command output untouched and the status line last.
+func TestRenderJobOutputExplainsEmptyStandaloneSearchFailure(t *testing.T) {
+	const notice = "may mean no lines were selected"
+	j := searchFailureJob(t, shellanalysis.SearchRipgrep, 1, "", jobStatusFailed)
+	statusText, noticeText := j.statusLineWithSearchNotice()
+	got := renderJobOutput("", "", 0, "", statusText, noticeText)
+	if !strings.Contains(got, notice) {
+		t.Fatalf("terminal job_output missing the no-match explanation: %q", got)
+	}
+	if !strings.HasSuffix(got, "[status: failed (exit code 1)]") {
+		t.Fatalf("terminal job_output must keep the status line last: %q", got)
+	}
+	for _, tc := range []struct {
+		name string
+		job  *job
+	}{
+		{name: "non-empty output", job: searchFailureJob(t, shellanalysis.SearchRipgrep, 1, "0\n", jobStatusFailed)},
+		{name: "other exit code", job: searchFailureJob(t, shellanalysis.SearchRipgrep, 2, "", jobStatusFailed)},
+		{name: "not terminal", job: searchFailureJob(t, shellanalysis.SearchRipgrep, 1, "", jobStatusRunning)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statusText, noticeText := tc.job.statusLineWithSearchNotice()
+			if got := renderJobOutput("", "", 0, "", statusText, noticeText); strings.Contains(got, notice) {
+				t.Fatalf("terminal job_output must stay plain: %q", got)
+			}
+		})
+	}
+}
+
+// The status line and the notice come from one snapshot, so a job that
+// finishes while job_output is rendering can never print a failed status
+// without the explanation that belongs to it.
+func TestRenderJobOutputKeepsStatusAndSearchNoticeConsistent(t *testing.T) {
+	const notice = "may mean no lines were selected"
+	j := searchFailureJob(t, shellanalysis.SearchGrep, 1, "", jobStatusRunning)
+	if statusText, got := j.statusLineWithSearchNotice(); statusText != "running" || got != "" {
+		t.Fatalf("running snapshot = (%q, %q), want (running, no notice)", statusText, got)
+	}
+	statusText, noticeText := j.statusLineWithSearchNotice()
+	if got := renderJobOutput("", "", 0, "", statusText, noticeText); strings.Contains(got, notice) || !strings.HasSuffix(got, "[status: running]") {
+		t.Fatalf("running job_output = %q, want a plain running status", got)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			statusText, noticeText := j.statusLineWithSearchNotice()
+			got := renderJobOutput("", "", 0, "", statusText, noticeText)
+			if strings.Contains(got, "[status: failed") && !strings.Contains(got, notice) {
+				t.Errorf("failed status rendered without the notice: %q", got)
+			}
+			if strings.Contains(got, notice) && !strings.Contains(got, "[status: failed") {
+				t.Errorf("notice rendered without a failed status: %q", got)
+			}
+		}
+	}()
+	j.mu.Lock()
+	j.finished = true
+	j.status = jobStatusFailed
+	j.mu.Unlock()
+	<-done
+	statusText, noticeText = j.statusLineWithSearchNotice()
+	if statusText != "failed (exit code 1)" || !strings.Contains(noticeText, notice) {
+		t.Fatalf("finished snapshot = (%q, %q), want the failed status with the notice", statusText, noticeText)
 	}
 }
 

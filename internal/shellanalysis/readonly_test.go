@@ -351,3 +351,92 @@ func TestShellReadOnlyFindNameConsumesDangerousWordAsPattern(t *testing.T) {
 	// is safe on both BSD and GNU find.
 	readonlyTrue(t, "find . -name -delete")
 }
+
+func TestClassifyStandaloneSearch(t *testing.T) {
+	tests := []struct {
+		name      string
+		command   string
+		shellType string
+		want      SearchKind
+	}{
+		{name: "grep pattern and file", command: "grep pattern file.txt", want: SearchGrep},
+		{name: "grep clustered flags", command: "grep -rn pattern .", want: SearchGrep},
+		{name: "grep flags after pattern", command: "grep pattern -n file.txt", want: SearchGrep},
+		{name: "grep pattern after dashdash", command: "grep -i -- -pattern file.txt", want: SearchGrep},
+		{name: "grep quoted pattern", command: `grep "a*b" file.txt`, want: SearchGrep},
+		{name: "grep empty quoted pattern", command: `grep "" file.txt`, want: SearchGrep},
+		{name: "grep from stdin", command: "grep pattern", want: SearchGrep},
+		{name: "rg with no-config", command: "rg --no-config -n pattern .", want: SearchRipgrep},
+		{name: "rg no-config only", command: "rg --no-config pattern", want: SearchRipgrep},
+		{name: "rg max-count separate value", command: "rg --no-config -m 1 pattern", want: SearchRipgrep},
+		{name: "rg max-count attached value", command: "rg --no-config -m1 pattern", want: SearchRipgrep},
+		{name: "rg max-count cluster value", command: "rg --no-config -nm 1 pattern", want: SearchRipgrep},
+		{name: "rg glob separate value", command: "rg --no-config -g '*.go' pattern .", want: SearchRipgrep},
+		{name: "rg glob attached quoted value", command: "rg --no-config -g'*.go' pattern", want: SearchRipgrep},
+		{name: "rg long glob separate value", command: "rg --no-config --glob '*.go' pattern", want: SearchRipgrep},
+		{name: "rg long glob inline value", command: "rg --no-config --glob='*.go' pattern", want: SearchRipgrep},
+		{name: "rg long iglob separate value", command: "rg --no-config --iglob '*.go' pattern", want: SearchRipgrep},
+		{name: "rg long max-count separate value", command: "rg --no-config --max-count 1 pattern", want: SearchRipgrep},
+		{name: "rg long max-count inline value", command: "rg --no-config --max-count=1 pattern", want: SearchRipgrep},
+		{name: "posix grep", command: "grep -n pattern file.txt", shellType: "posix", want: SearchGrep},
+
+		{name: "empty command", command: "", want: SearchNone},
+		{name: "not a search", command: "ls -la", want: SearchNone},
+		{name: "powershell", command: "grep pattern file.txt", shellType: "powershell", want: SearchNone},
+		{name: "rg without no-config", command: "rg -n pattern .", want: SearchNone},
+		{name: "grep missing pattern", command: "grep -n", want: SearchNone},
+		{name: "rg missing pattern", command: "rg --no-config -n", want: SearchNone},
+		{name: "grep regexp option", command: "grep -e pattern file.txt", want: SearchNone},
+		{name: "grep pattern file option", command: "grep -f patterns.txt file.txt", want: SearchNone},
+		{name: "rg regexp option", command: "rg --no-config -e pattern .", want: SearchNone},
+		{name: "rg regexp long option", command: "rg --no-config --regexp=pattern .", want: SearchNone},
+		{name: "grep valued option", command: "grep -m 1 pattern file.txt", want: SearchNone},
+		{name: "grep version option", command: "grep -V", want: SearchNone},
+		{name: "grep version in cluster", command: "grep -nV pattern file.txt", want: SearchNone},
+		{name: "grep version before pattern", command: "grep -Vn pattern", want: SearchNone},
+		{name: "grep version long option", command: "grep --version", want: SearchNone},
+		{name: "rg long option dynamic value", command: "rg --no-config --glob=*.go pattern .", want: SearchNone},
+		{name: "rg missing short value", command: "rg --no-config -m", want: SearchNone},
+		{name: "rg missing long value", command: "rg --no-config --glob", want: SearchNone},
+		{name: "rg short value consumed leaving no pattern", command: "rg --no-config -m 1", want: SearchNone},
+		{name: "rg long value consumed leaving no pattern", command: "rg --no-config --glob '*.go'", want: SearchNone},
+		{name: "rg dynamic short value", command: "rg --no-config -m $MAX pattern", want: SearchNone},
+		{name: "rg dynamic long value", command: "rg --no-config --glob $GLOB pattern", want: SearchNone},
+		{name: "rg unquoted glob value", command: "rg --no-config -g *.go pattern", want: SearchNone},
+		{name: "rg dynamic inline value", command: "rg --no-config --max-count=$MAX pattern", want: SearchNone},
+		{name: "rg quiet option", command: "rg --no-config -q pattern", want: SearchNone},
+		{name: "grep unknown long option", command: "grep --files-without-match pattern file.txt", want: SearchNone},
+		{name: "rg pre option", command: "rg --no-config --pre 'rm -rf' pattern .", want: SearchNone},
+		{name: "pipe", command: "grep pattern file.txt | head", want: SearchNone},
+		{name: "connector", command: "grep pattern file.txt && echo done", want: SearchNone},
+		{name: "sequence", command: "grep pattern file.txt; echo done", want: SearchNone},
+		{name: "output redirect", command: "grep pattern file.txt > out.txt", want: SearchNone},
+		{name: "stderr redirect", command: "grep pattern file.txt 2>/dev/null", want: SearchNone},
+		{name: "input redirect", command: "grep pattern <<< x", want: SearchNone},
+		{name: "background", command: "grep pattern file.txt &", want: SearchNone},
+		{name: "negation", command: "! grep pattern file.txt", want: SearchNone},
+		{name: "prefix assignment", command: "PATTERN=x grep pattern file.txt", want: SearchNone},
+		{name: "assignment only", command: "PATTERN=x", want: SearchNone},
+		{name: "command wrapper", command: "command grep pattern file.txt", want: SearchNone},
+		{name: "nice wrapper", command: "nice grep pattern file.txt", want: SearchNone},
+		{name: "path qualified", command: "/usr/bin/grep pattern file.txt", want: SearchNone},
+		{name: "relative path", command: "./rg --no-config pattern", want: SearchNone},
+		{name: "subshell", command: "(grep pattern file.txt)", want: SearchNone},
+		{name: "brace group", command: "{ grep pattern file.txt; }", want: SearchNone},
+		{name: "nested shell", command: "sh -c 'grep pattern file.txt'", want: SearchNone},
+		{name: "parameter expansion", command: "grep $PATTERN file.txt", want: SearchNone},
+		{name: "command substitution", command: "grep $(printf pattern) file.txt", want: SearchNone},
+		{name: "unquoted glob", command: "grep pat* file.txt", want: SearchNone},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			shellType := tc.shellType
+			if shellType == "" {
+				shellType = "bash"
+			}
+			if got := ClassifyStandaloneSearch(tc.command, shellType); got != tc.want {
+				t.Fatalf("ClassifyStandaloneSearch(%q, %q) = %v, want %v", tc.command, shellType, got, tc.want)
+			}
+		})
+	}
+}

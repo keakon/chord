@@ -162,8 +162,9 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 	streak := j.noteReadOutcome(reader, noNewBytes)
 	// The notice and status line must agree even if the job finishes mid-read.
 	j.mu.Lock()
-	state, status := j.stateLocked(), j.statusTextLocked()
+	state := j.stateLocked()
 	j.mu.Unlock()
+	status, notice := j.statusLineWithSearchNotice()
 	active := state.Active()
 	if streak >= jobOutputPollRefuseStreak {
 		// Returning this as a tool error (not a successful result) makes the
@@ -194,7 +195,7 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 	} else if active {
 		note = jobOutputPendingNotice(state, reader, waitOutcome, exitTimeouts, time.Since(waitStartedAt))
 	}
-	return renderJobOutput(j.LogFile, chunk, dropped, note, status), nil
+	return renderJobOutput(j.LogFile, chunk, dropped, note, status, notice), nil
 }
 
 type jobWaitOutcome uint8
@@ -335,7 +336,7 @@ func jobOutputPollNotice(streak int, active bool) string {
 
 // renderJobOutput formats one model-facing read: the cleaned chunk, the
 // dropped-bytes notice, an optional anti-polling note, then the status line.
-func renderJobOutput(logFile, chunk string, dropped int64, note, status string) string {
+func renderJobOutput(logFile, chunk string, dropped int64, note, status, notice string) string {
 	chunk = cleanJobOutputText(chunk)
 	var sb strings.Builder
 	if chunk != "" {
@@ -353,6 +354,10 @@ func renderJobOutput(logFile, chunk string, dropped int64, note, status string) 
 	}
 	if note != "" {
 		sb.WriteString(note)
+		sb.WriteString("\n")
+	}
+	if notice != "" {
+		sb.WriteString(notice)
 		sb.WriteString("\n")
 	}
 	fmt.Fprintf(&sb, "[status: %s]", status)
