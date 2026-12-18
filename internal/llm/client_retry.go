@@ -332,21 +332,6 @@ func (c *Client) completeStreamWithRetry(
 	// deliberately keeps the partial (the turn persists it as the interrupted
 	// assistant message).
 	var pendingRollback string
-	// Every request body cached during this walk is released on the way out.
-	// The cache only has to spare the key-attempt loop inside one target a
-	// rebuild, so it must outlive a round (a later round retries the same
-	// target) but not the call: providers are shared by every client using
-	// that provider name, and keeping the entry would pin the last request's
-	// full body, its compressed copy and the whole messages backing array for
-	// as long as the provider lives.
-	var bodyCachePins []bodyCachePin
-	defer func() {
-		for _, pin := range bodyCachePins {
-			if releaser, ok := pin.impl.(BodyCacheReleaser); ok {
-				releaser.ReleaseBodyCache(pin.msgs, pin.msgsLen)
-			}
-		}
-	}()
 	defer func() {
 		if pendingRollback == "" || cb == nil || err == nil || resp != nil {
 			return
@@ -632,9 +617,6 @@ func (c *Client) completeStreamWithRetry(
 				roundKeys:        roundKeys,
 				replayState:      replayState,
 			})
-			// Collect the target's cache entries before branching: a failed
-			// target may have cached a body on the way to its error.
-			bodyCachePins = append(bodyCachePins, targetResult.bodyCachePins...)
 			if targetErr == nil && targetResult.requestDispatched && targetResult.lastErr != nil && t.provider.KeyCount() == 0 {
 				keylessRoundAttempts[replayTarget] = struct{}{}
 			}

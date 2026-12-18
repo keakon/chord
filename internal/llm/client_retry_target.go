@@ -35,10 +35,6 @@ type streamTargetAttemptResult struct {
 	// rendered and its rollback is deferred until the retry regenerates
 	// content or the attempt chain ends; the value is the rollback reason.
 	pendingRollbackReason string
-	// bodyCachePins are the provider body-cache entries this target's attempts
-	// created. The caller releases them once the whole retry walk ends: doing
-	// it here would drop the body the key-attempt loop is still reusing.
-	bodyCachePins []bodyCachePin
 	// requestRetryPending marks a target failure whose recovery is a request
 	// shape change already applied for the next credential or retry round
 	// (echo continuation, unchanged ambiguity retry, replay probe). The round
@@ -166,12 +162,19 @@ func (c *Client) completeStreamTarget(a streamTargetAttempt) (result streamTarge
 	// rollback clears the card); every exit reports it back so the caller can
 	// arm the next attempt or discard the preserved text on terminal failure.
 	pendingRollback := pendingRollbackIn
-	// Both are reported through the named result so every early return carries
-	// them; a failed attempt may still have cached a body.
+	// bodyCachePins are the entries this target's attempt loop created. They
+	// are released when the target settles: the key-attempt loop reuses the
+	// body, but a later target attempt normalizes fresh messages and cannot
+	// reuse it, so retaining the entry would pin those messages behind the
+	// retry walk.
 	var bodyCachePins []bodyCachePin
 	defer func() {
 		result.pendingRollbackReason = pendingRollback
-		result.bodyCachePins = bodyCachePins
+		for _, pin := range bodyCachePins {
+			if releaser, ok := pin.impl.(BodyCacheReleaser); ok {
+				releaser.ReleaseBodyCache(pin.msgs, pin.msgsLen)
+			}
+		}
 	}()
 	if t.isFallback {
 		log.Infof("trying fallback model in retry rotation provider=%v model=%v attempt=%v", t.provider.Name(), t.modelID, round+1)

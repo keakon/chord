@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/message"
@@ -112,7 +113,7 @@ func TestOpenAIProviderReleaseClearsForwardedResponsesCache(t *testing.T) {
 
 // cachingProvider seeds a real body cache on every attempt and counts the
 // releases the retry layer performs, so a test can prove the pin is dropped
-// only when the whole retry walk ends.
+// when each target settles.
 type cachingProvider struct {
 	*recordingProvider
 	bodyReuse requestBodyReuse
@@ -248,5 +249,45 @@ func TestCompleteStreamWithRetryReleasesEveryTargetBodyCache(t *testing.T) {
 	}
 	if got := BodyCacheRetainedBytes(); got != retainedBefore {
 		t.Fatalf("retained bytes = %d after the walk, want %d: a target left its body pinned", got, retainedBefore)
+	}
+}
+
+// A retry walk calls the same target repeatedly. Each call normalizes fresh
+// messages, so a cache entry from an earlier attempt can never be reused and
+// must be released as soon as that attempt returns instead of accumulating
+// one pinned message slice per retry round.
+func TestCompleteStreamWithRetryReleasesBodyCacheOnEveryTargetAttempt(t *testing.T) {
+	cfg := testProviderConfigWithKeys("sample", "test-model", []string{"key-a"})
+	disableRetryDelayForTest(cfg)
+	impl := &cachingProvider{recordingProvider: &recordingProvider{}}
+	const failures = 3
+	for range failures {
+		impl.calls = append(impl.calls, scriptedCall{err: &APIError{StatusCode: 503, Message: "temporarily unavailable"}})
+	}
+	impl.calls = append(impl.calls, scriptedCall{resp: &message.Response{Content: "recovered"}})
+	retainedBefore := BodyCacheRetainedBytes()
+
+	c := NewClient(cfg, impl, "test-model", 4096, "sys")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.CompleteStream(ctx, []message.Message{{Role: message.RoleUser, Content: "hi"}}, nil, nil)
+	if err != nil || resp == nil || resp.Content != "recovered" {
+		t.Fatalf("CompleteStream = (%#v, %v), want recovered", resp, err)
+	}
+	const attempts = failures + 1
+	if got := impl.CallCount(); got != attempts {
+		t.Fatalf("provider calls = %d, want %d", got, attempts)
+	}
+	if impl.bodyReuse.valid {
+		t.Fatal("body cache survived the final target attempt")
+	}
+	if got := impl.releaseCount(); got != attempts {
+		t.Fatalf("release count = %d, want %d (one per target attempt)", got, attempts)
+	}
+	if got := impl.pinnedReleaseCount(); got != attempts {
+		t.Fatalf("released %d pinned entries, want %d: earlier attempts' caches stayed pinned", got, attempts)
+	}
+	if got := BodyCacheRetainedBytes(); got != retainedBefore {
+		t.Fatalf("retained bytes = %d after the walk, want %d", got, retainedBefore)
 	}
 }

@@ -195,10 +195,11 @@ func (r *requestBodyReuse) release(msgs *message.Message, msgsLen int) {
 }
 
 // BodyCacheReleaser is the optional capability the retry layer uses to drop a
-// provider's cached request body once a whole retry walk is over. It stays out
-// of Provider on purpose: only the providers that marshal a body cache one,
-// and the retry layer must keep working with providers that do not (test
-// doubles, and any future implementation that builds bodies per attempt).
+// provider's cached request body once a target's attempt loop is over. It
+// stays out of Provider on purpose: only the providers that marshal a body
+// cache one, and the retry layer must keep working with providers that do not
+// (test doubles, and any future implementation that builds bodies per
+// attempt).
 //
 // Wrappers that delegate Provider calls must forward this method too; an
 // embedded Provider interface does not promote a capability it does not
@@ -208,8 +209,8 @@ type BodyCacheReleaser interface {
 }
 
 // bodyCachePin names one cache entry a target created, so the retry layer can
-// release it when the walk ends. impl is the provider instance that built it;
-// msgs/msgsLen identify the entry (see requestBodyReuse.release).
+// release it when the target settles. impl is the provider instance that built
+// it; msgs/msgsLen identify the entry (see requestBodyReuse.release).
 type bodyCachePin struct {
 	impl    Provider
 	msgs    *message.Message
