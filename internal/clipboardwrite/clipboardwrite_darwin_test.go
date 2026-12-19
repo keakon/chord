@@ -17,6 +17,13 @@ import (
 
 func stubWriterCommand(t *testing.T, body string) {
 	t.Helper()
+	// The stub exercises the stream and error paths, not the product budget;
+	// TestWritePNGTimesOutHungWriter covers the timeout with an injected short
+	// budget. Keep the stub budget generous so a loaded machine does not turn
+	// a slow fork/exec into a spurious timeout.
+	origTimeout, origWaitDelay := writeTimeout, waitDelay
+	writeTimeout, waitDelay = 30*time.Second, time.Second
+	t.Cleanup(func() { writeTimeout, waitDelay = origTimeout, origWaitDelay })
 	path := filepath.Join(t.TempDir(), "writer.sh")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatalf("write writer stub: %v", err)

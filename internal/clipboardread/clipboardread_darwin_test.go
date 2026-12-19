@@ -22,6 +22,13 @@ import (
 // touching the real pasteboard.
 func stubReaderCommand(t *testing.T, body string) {
 	t.Helper()
+	// The stub exercises the decode and error paths, not the product budget;
+	// TestReadTimesOutHungReader covers the timeout with an injected short
+	// budget. Keep the stub budget generous so a loaded machine does not turn
+	// a slow fork/exec into a spurious timeout.
+	origTimeout, origWaitDelay := readTimeout, waitDelay
+	readTimeout, waitDelay = 30*time.Second, time.Second
+	t.Cleanup(func() { readTimeout, waitDelay = origTimeout, origWaitDelay })
 	path := filepath.Join(t.TempDir(), "reader.sh")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatalf("write reader stub: %v", err)
