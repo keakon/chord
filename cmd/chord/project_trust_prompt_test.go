@@ -30,7 +30,7 @@ func trustPromptFixtures(root string) *projectTrustDiscovery {
 func assertProjectTrustChoiceNumbers(t *testing.T, text string, want []string) {
 	t.Helper()
 	var got []string
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 || !strings.HasSuffix(fields[0], ")") {
 			continue

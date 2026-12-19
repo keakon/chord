@@ -668,12 +668,7 @@ func restoredWaitingJobReceiptDurable(receipts []tools.JobResultOutboxKey, sessi
 		Attempt:    attempt,
 		JobID:      strings.TrimSpace(jobID),
 	}
-	for _, receipt := range receipts {
-		if receipt == wanted {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(receipts, wanted)
 }
 
 // settleLostWaitingJobResult commits the durable failed settlement for a

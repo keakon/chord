@@ -124,21 +124,21 @@ func TestClickInfoPanelMCPTitleAndSummaryOpenSelector(t *testing.T) {
 		{
 			name: "title",
 			x: func(header string, hit infoPanelSectionHitBox) int {
-				titleColumn := strings.Index(header, "MCP")
-				if titleColumn < 0 {
+				before, _, ok := strings.Cut(header, "MCP")
+				if !ok {
 					return -1
 				}
-				return infoPanelContentHorizontalPadding + lipgloss.Width(header[:titleColumn])
+				return infoPanelContentHorizontalPadding + lipgloss.Width(before)
 			},
 		},
 		{
 			name: "summary",
 			x: func(header string, hit infoPanelSectionHitBox) int {
-				summaryColumn := strings.Index(header, "·")
-				if summaryColumn < 0 {
+				before, _, ok := strings.Cut(header, "·")
+				if !ok {
 					return -1
 				}
-				return infoPanelContentHorizontalPadding + lipgloss.Width(header[:summaryColumn]) + lipgloss.Width("· ")
+				return infoPanelContentHorizontalPadding + lipgloss.Width(before) + lipgloss.Width("· ")
 			},
 		},
 	} {

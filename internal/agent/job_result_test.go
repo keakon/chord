@@ -1529,13 +1529,7 @@ func TestOwnedMailboxDrainMarkerMovesWithOwnerIdentity(t *testing.T) {
 	defer ticker.Stop()
 	for {
 		_, spooled := ownedMailboxQueueSnapshot(a, oldOwnerID)
-		markerFound := false
-		for _, messageID := range spooled {
-			if ownedMailboxDrainMarker(messageID) {
-				markerFound = true
-				break
-			}
-		}
+		markerFound := slices.ContainsFunc(spooled, ownedMailboxDrainMarker)
 		if markerFound {
 			break
 		}

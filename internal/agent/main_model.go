@@ -861,11 +861,10 @@ func (a *MainAgent) setAgentModelPool(agentName, pool string) error {
 			return fmt.Errorf("/models: switch model: %w", err)
 		}
 		a.notifyMainRoutingChanged("agent_model_pool_changed")
-	} else if cfg.IsSubAgent() {
-		// Named SubAgent pools are defaults for future tasks. Existing tasks
-		// use their durable TaskID-scoped selection and switch at their own
-		// request boundary.
 	}
+	// A named SubAgent pool is only the default for future tasks: existing
+	// tasks keep their durable task-scoped selection and switch at their own
+	// request boundary, so the override needs no routing change here.
 	a.saveModelPoolState()
 
 	return nil

@@ -268,8 +268,10 @@ func (r *retryDiagnosticsRecorder) startTarget(round, index int, target streamRe
 			Skipped: diagnostic.Skipped, KeyState: keyState,
 		})
 	})
+	// The first attempt of a target is the normal path of every request and
+	// only reaches the debug log; a failed round is reported by logRound.
 	if firstAttempt {
-		log.Infof("llm retry target started request_id=%d context_request_seq=%d round=%d target=%d",
+		log.Debugf("llm retry target started request_id=%d context_request_seq=%d round=%d target=%d",
 			r.requestID, r.contextRequestSequence(), round+1, index)
 	}
 }

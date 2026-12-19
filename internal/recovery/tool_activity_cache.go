@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 )
 
@@ -229,8 +230,6 @@ func cloneToolActivityStarted(src map[ToolActivityKey]struct{}) map[ToolActivity
 
 func cloneToolActivityVersions(src map[string]uint64) map[string]uint64 {
 	dst := make(map[string]uint64, len(src))
-	for agentID, revision := range src {
-		dst[agentID] = revision
-	}
+	maps.Copy(dst, src)
 	return dst
 }

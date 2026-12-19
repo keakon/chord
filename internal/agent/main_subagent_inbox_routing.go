@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -635,11 +636,9 @@ func (a *MainAgent) drainOwnedSubAgentMailboxes(ownerAgentID string) bool {
 		return false
 	}
 	a.subAgentMailboxIDsMu.Lock()
-	for _, messageID := range a.ownedMailboxSpool[ownerAgentID] {
-		if ownedMailboxDrainMarker(messageID) {
-			a.subAgentMailboxIDsMu.Unlock()
-			return false
-		}
+	if slices.ContainsFunc(a.ownedMailboxSpool[ownerAgentID], ownedMailboxDrainMarker) {
+		a.subAgentMailboxIDsMu.Unlock()
+		return false
 	}
 	queue := append([]SubAgentMailboxMessage(nil), a.ownedSubAgentMailboxes[ownerAgentID]...)
 	spooled := append([]string(nil), a.ownedMailboxSpool[ownerAgentID]...)
@@ -727,11 +726,8 @@ func (a *MainAgent) drainOwnedSubAgentMailboxes(ownerAgentID string) bool {
 	a.subAgentMailboxIDsMu.Lock()
 	drainOwnerID := ownerAgentID
 	for candidateOwnerID, candidateQueue := range a.ownedMailboxSpool {
-		for _, messageID := range candidateQueue {
-			if messageID == drainMarker {
-				drainOwnerID = candidateOwnerID
-				break
-			}
+		if slices.Contains(candidateQueue, drainMarker) {
+			drainOwnerID = candidateOwnerID
 		}
 		if drainOwnerID != ownerAgentID {
 			break

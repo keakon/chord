@@ -83,6 +83,11 @@ func TestDeliveryImageEscapeReturnsToConversationOrFileList(t *testing.T) {
 func TestDeliveryImageCarriesPathIntoViewer(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sample.png")
+	resolvedPath, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedPath = filepath.Join(resolvedPath, "sample.png")
 	if err := os.WriteFile(path, []byte("png bytes"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -97,11 +102,6 @@ func TestDeliveryImageCarriesPathIntoViewer(t *testing.T) {
 	file.ID = "sample"
 	// The locator carries the path with symbolic links resolved, and the
 	// viewer must receive that exact path.
-	resolvedPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	m := NewModelWithSize(nil, 80, 30)
 	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
 	m.openDeliveryFiles([]message.DeliveredFile{file})

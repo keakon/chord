@@ -361,7 +361,7 @@ func TestDeepSeekRequestTuningIsIdempotent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		once := deepSeekRequestTuning(tc)
-		if twice := deepSeekRequestTuning(once); !reflect.DeepEqual(twice, once) {
+		if twice := deepSeekRequestTuning(once); !sameRequestTuning(twice, once) {
 			t.Fatalf("deepSeekRequestTuning is not idempotent for %+v: once %+v, twice %+v", tc, once, twice)
 		}
 	}

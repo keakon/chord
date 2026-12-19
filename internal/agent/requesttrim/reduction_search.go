@@ -472,10 +472,7 @@ func renderSearchSummaryGroup(group searchSummaryGroup, maxBytes, omittedFiles i
 	if len(matches) > 1 {
 		fixedBytes += (len(matches) - 1) * len("; ")
 	}
-	pathAndSnippetsBudget := maxBytes - fixedBytes
-	if pathAndSnippetsBudget < 0 {
-		pathAndSnippetsBudget = 0
-	}
+	pathAndSnippetsBudget := max(maxBytes-fixedBytes, 0)
 	pathBudget := min(len(group.Path), max(32, pathAndSnippetsBudget/2))
 	pathBudget = min(pathBudget, pathAndSnippetsBudget)
 	path := compactSearchSummaryPath(group.Path, pathBudget)
@@ -554,7 +551,7 @@ func summarizeSearchResultLines(content string, limit int) []string {
 		if len(out) > 0 {
 			remaining--
 		}
-		for i := 0; i < count; i++ {
+		for i := range count {
 			lineBudget := (remaining - (count - i - 1)) / (count - i)
 			line := boundedSearchSummaryText(fallback[i], lineBudget)
 			if line == "" {
@@ -574,7 +571,7 @@ func summarizeSearchResultLines(content string, limit int) []string {
 		budgetForGroups--
 	}
 	groupLineBudget := (budgetForGroups - (count - 1)) / count
-	for i := 0; i < count; i++ {
+	for i := range count {
 		omitted := 0
 		if i == count-1 {
 			omitted = len(groups) - count

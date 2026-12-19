@@ -135,19 +135,33 @@ var archivedTaskRecordLookups struct {
 	records map[string]archivedTaskRecordsEntry
 }
 
+// archivedTaskArchiveSize returns the size of the session's task archive, or
+// -1 while the archive file does not exist. The archive only grows by append,
+// so an unchanged size means the same records.
+func archivedTaskArchiveSize(sessionDir string) (int64, error) {
+	archivePath := durableTaskArchivePath(sessionDir)
+	if archivePath == "" {
+		return -1, nil
+	}
+	info, err := os.Stat(archivePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return -1, nil
+		}
+		return 0, fmt.Errorf("stat task archive: %w", err)
+	}
+	return info.Size(), nil
+}
+
 func loadArchivedTaskRecords(sessionDir string) ([]*DurableTaskRecord, error) {
 	archivePath := durableTaskArchivePath(sessionDir)
 	if archivePath == "" {
 		return nil, nil
 	}
-	info, err := os.Stat(archivePath)
+	archiveSize, err := archivedTaskArchiveSize(sessionDir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("stat task archive: %w", err)
+		return nil, err
 	}
-	archiveSize := info.Size()
 
 	archivedTaskRecordLookups.Lock()
 	entry, ok := archivedTaskRecordLookups.records[sessionDir]

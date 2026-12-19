@@ -136,7 +136,7 @@ func TestGroupGrepOutputForRequestPreservesAmbiguousContextAssociation(t *testin
 
 	wantMatches := []string{"9", "10", "12", "13"}
 	matchIndex := 0
-	for _, line := range strings.Split(raw, "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		if strings.HasPrefix(line, GrepContextLinePrefix) {
 			if line == ambiguousContext {
 				continue

@@ -613,7 +613,7 @@ func TestRenderJobOutputKeepsStatusAndSearchNoticeConsistent(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			statusText, noticeText := j.statusLineWithSearchNotice()
 			got := renderJobOutput("", "", 0, "", statusText, noticeText)
 			if strings.Contains(got, "[status: failed") && !strings.Contains(got, notice) {

@@ -42,6 +42,26 @@ type scriptedProvider struct {
 	count int
 }
 
+// sameRequestTuning reports whether two request tunings are equal. A steer
+// session holds an error, which reflect.DeepEqual does not compare reliably,
+// so that field is compared by identity and the other fields deeply.
+func sameRequestTuning(got, want RequestTuning) bool {
+	gotSteer, wantSteer := got.ResponsesSteer, want.ResponsesSteer
+	got.ResponsesSteer, want.ResponsesSteer = nil, nil
+	gotValue, wantValue := reflect.ValueOf(got), reflect.ValueOf(want)
+	for i := range gotValue.NumField() {
+		gotField, wantField := gotValue.Field(i), wantValue.Field(i)
+		if gotField.CanInterface() {
+			if !reflect.DeepEqual(gotField.Interface(), wantField.Interface()) {
+				return false
+			}
+		} else if !gotField.Equal(wantField) {
+			return false
+		}
+	}
+	return gotSteer == wantSteer
+}
+
 func (p *scriptedProvider) CompleteStream(
 	ctx context.Context,
 	_ string,
@@ -68,7 +88,7 @@ func (p *scriptedProvider) CompleteStream(
 	next := p.calls[0]
 	p.calls = p.calls[1:]
 	if next.expectTuning != nil {
-		if !reflect.DeepEqual(tuning, *next.expectTuning) {
+		if !sameRequestTuning(tuning, *next.expectTuning) {
 			return nil, markNonRetriable(fmt.Errorf("unexpected request tuning: got %#v want %#v", tuning, *next.expectTuning))
 		}
 	}
@@ -146,13 +166,13 @@ func (p *serviceTierToggleRetryProvider) CompleteStream(
 	switch p.calls {
 	case 1:
 		want := RequestTuning{Anthropic: AnthropicTuning{PromptCacheMode: "explicit"}, SupportedServiceTiers: map[config.ServiceTier]bool{config.ServiceTierFast: true}}
-		if !reflect.DeepEqual(tuning, want) {
+		if !sameRequestTuning(tuning, want) {
 			return nil, fmt.Errorf("first retry-round tuning = %#v, want %#v", tuning, want)
 		}
 		p.client.SetServiceTier(config.ServiceTierFast)
 		return nil, &APIError{StatusCode: 500, Message: "retry with fast service tier"}
 	case 2:
-		if !reflect.DeepEqual(tuning, p.expectFast) {
+		if !sameRequestTuning(tuning, p.expectFast) {
 			return nil, fmt.Errorf("second retry-round tuning = %#v, want %#v", tuning, p.expectFast)
 		}
 		return &message.Response{Content: "ok"}, nil

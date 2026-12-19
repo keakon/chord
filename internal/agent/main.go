@@ -962,6 +962,10 @@ type MainAgent struct {
 	// surfaceDirty asks the next request to compare the current runtime
 	// permission/MCP surface with the frozen request surface before rebuilding it.
 	surfaceDirty atomic.Bool
+	// capabilityCaches memoizes what the session capability tools derive from
+	// the task archive and the transcript; a render asks for the visible tools
+	// on every frame.
+	capabilityCaches mainSessionCapabilityCaches
 
 	// rateLimitMu protects per-provider rate-limit snapshots for cross-goroutine access.
 	rateLimitMu    sync.RWMutex

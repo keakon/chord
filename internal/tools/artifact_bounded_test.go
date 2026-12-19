@@ -23,6 +23,15 @@ func artifactTestContext(ctx context.Context, sessionDir string) context.Context
 	return WithProjectSessionsDir(WithSessionDir(ctx, sessionDir), filepath.Dir(sessionDir))
 }
 
+func testResolvedTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestReadArtifactBytePagesLargeSingleLine(t *testing.T) {
 	dir := t.TempDir()
 	payload := strings.Repeat("x", 120*1024)
@@ -333,7 +342,7 @@ func TestReadArtifactResultRefByIDValidatesArgumentsAndContent(t *testing.T) {
 }
 
 func TestReadArtifactEditablePathVisibilityAndScope(t *testing.T) {
-	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
+	projectSessionsDir := filepath.Join(testResolvedTempDir(t), "sessions")
 	dir := filepath.Join(projectSessionsDir, "session-1")
 	rel := filepath.ToSlash(filepath.Join("artifacts", "reports", `report "one".md`))
 	abs := filepath.Join(dir, filepath.FromSlash(rel))
@@ -478,7 +487,7 @@ func TestReadArtifactResultRefNeverExposesEditablePath(t *testing.T) {
 }
 
 func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *testing.T) {
-	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
+	projectSessionsDir := filepath.Join(testResolvedTempDir(t), "sessions")
 	sessionDir := filepath.Join(projectSessionsDir, "session-1")
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -558,7 +567,7 @@ func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *tes
 // locator decision: an ordinary alias still gets a base-relative path, and an
 // alias that links to an immutable result file stays uneditable.
 func TestReadArtifactSymlinkedDirectoriesKeepEditLocatorDecisions(t *testing.T) {
-	linkedParent := filepath.Join(t.TempDir(), "linked")
+	linkedParent := filepath.Join(testResolvedTempDir(t), "linked")
 	if err := os.Symlink(t.TempDir(), linkedParent); err != nil {
 		if artifactSymlinkCreationSkippable(err) {
 			t.Skipf("symlink creation unavailable: %v", err)
