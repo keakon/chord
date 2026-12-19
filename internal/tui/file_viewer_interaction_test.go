@@ -95,6 +95,12 @@ func TestDeliveryImageCarriesPathIntoViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.ID = "sample"
+	// The locator carries the path with symbolic links resolved, and the
+	// viewer must receive that exact path.
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	m := NewModelWithSize(nil, 80, 30)
 	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsFullscreen: true}
@@ -104,8 +110,8 @@ func TestDeliveryImageCarriesPathIntoViewer(t *testing.T) {
 	if !m.imageViewer.Open {
 		t.Fatal("delivered image did not reach its viewer")
 	}
-	if got := m.imageViewer.currentPart().ImagePath; got != path {
-		t.Fatalf("viewer path = %q, want %q", got, path)
+	if got := m.imageViewer.currentPart().ImagePath; got != resolvedPath {
+		t.Fatalf("viewer path = %q, want %q", got, resolvedPath)
 	}
 }
 

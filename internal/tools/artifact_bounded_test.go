@@ -553,6 +553,140 @@ func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *tes
 	}
 }
 
+// A session directory reached through a symbolic link in one of its parent
+// components (a symlinked home or temp directory) must not change either edit
+// locator decision: an ordinary alias still gets a base-relative path, and an
+// alias that links to an immutable result file stays uneditable.
+func TestReadArtifactSymlinkedDirectoriesKeepEditLocatorDecisions(t *testing.T) {
+	linkedParent := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(t.TempDir(), linkedParent); err != nil {
+		if artifactSymlinkCreationSkippable(err) {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	projectSessionsDir := filepath.Join(linkedParent, "sessions")
+	sessionDir := filepath.Join(projectSessionsDir, "session-1")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resultRef, _, err := SaveImmutableResult(sessionDir, "sample/result", json.RawMessage(`{"value":"immutable"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportsDir := filepath.Join(sessionDir, "artifacts", "reports")
+	if err := os.MkdirAll(reportsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reportRel := filepath.ToSlash(filepath.Join("artifacts", "reports", "report.md"))
+	if err := os.WriteFile(filepath.Join(sessionDir, filepath.FromSlash(reportRel)), []byte("body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resultLinkRel := filepath.ToSlash(filepath.Join("artifacts", "reports", "result-link.json"))
+	resultLinkPath := filepath.Join(sessionDir, filepath.FromSlash(resultLinkRel))
+	resultPath := filepath.Join(sessionDir, filepath.FromSlash(resultRef.RelPath))
+	if err := os.Symlink(resultPath, resultLinkPath); err != nil {
+		if artifactSymlinkCreationSkippable(err) {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		ref        ArtifactRef
+		wantPath   string
+		wantLocked bool
+	}{
+		{
+			name:     "ordinary alias",
+			ref:      ArtifactRef{ID: "report", Type: "research_report", RelPath: reportRel, Path: reportRel},
+			wantPath: reportRel,
+		},
+		{
+			name: "immutable result alias",
+			ref: ArtifactRef{
+				ID:        "result-link",
+				Type:      "sample/result",
+				RelPath:   resultLinkRel,
+				Path:      resultLinkRel,
+				SHA256:    resultRef.SHA256,
+				SizeBytes: resultRef.SizeBytes,
+			},
+			wantLocked: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alias, binding, err := ArtifactRefAlias(projectSessionsDir, sessionDir, tc.ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithProjectSessionsDir(WithSessionDir(context.Background(), sessionDir), projectSessionsDir)
+			ctx = WithArtifactRefAliases(ctx, ArtifactRefAliasMap{alias: binding})
+			ctx = WithVisibleToolNames(ctx, map[string]struct{}{NameReadArtifact: {}, NameEdit: {}})
+			ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
+				return ArtifactEditAccess{EditVisible: true, Edit: permission.ActionAllow}
+			})
+			ctx = WithToolBaseDir(ctx, sessionDir)
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": alias}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, _, _ := strings.Cut(out, "\n")
+			got, found, err := artifactHeaderPath(header, "editable_path")
+			if err != nil {
+				t.Fatalf("parse editable_path: %v", err)
+			}
+			if tc.wantLocked {
+				if found || strings.Contains(header, "confirmation_required_path=") {
+					t.Fatalf("immutable result symlink exposed edit locator: %q", header)
+				}
+				if !strings.Contains(out, `"value":"immutable"`) {
+					t.Fatalf("read result content = %q, want immutable result", out)
+				}
+				return
+			}
+			if !found || got != tc.wantPath {
+				t.Fatalf("editable_path = %q (found %t), want %q", got, found, tc.wantPath)
+			}
+		})
+	}
+}
+
+// The immutable check fails closed: a session directory or artifact that
+// cannot be resolved locks the artifact, while resolved paths still tell an
+// ordinary artifact from a result file.
+func TestIsImmutableResultArtifactPathFailsClosed(t *testing.T) {
+	sessionDir := t.TempDir()
+	report := filepath.Join(sessionDir, "artifacts", "reports", "report.md")
+	result := filepath.Join(sessionDir, "artifacts", "results", "sha256-sample.json")
+	for _, path := range []string{report, result} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("sample\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if isImmutableResultArtifactPath(sessionDir, report) {
+		t.Fatal("ordinary artifact under the session directory reported as immutable")
+	}
+	if !isImmutableResultArtifactPath(sessionDir, result) {
+		t.Fatal("result file under the session directory reported as editable")
+	}
+	for _, locked := range []struct {
+		name       string
+		sessionDir string
+		artifact   string
+	}{
+		{name: "unresolved session directory", sessionDir: filepath.Join(t.TempDir(), "missing"), artifact: report},
+		{name: "unresolved artifact", sessionDir: sessionDir, artifact: filepath.Join(sessionDir, "artifacts", "reports", "missing.md")},
+	} {
+		if !isImmutableResultArtifactPath(locked.sessionDir, locked.artifact) {
+			t.Fatalf("%s reported the artifact as editable", locked.name)
+		}
+	}
+}
+
 // A pathless read_artifact call must point the model at the mailbox or
 // handoff that referenced the artifact instead of leaving it to guess a
 // session path. The check runs after the session-dir requirement and the

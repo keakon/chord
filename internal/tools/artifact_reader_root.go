@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -32,8 +33,8 @@ func (f *openedArtifactFile) Close() error {
 	if f.file != nil {
 		err = f.file.Close()
 	}
-	for i := len(f.roots) - 1; i >= 0; i-- {
-		if closeErr := f.roots[i].Close(); err == nil {
+	for _, v := range slices.Backward(f.roots) {
+		if closeErr := v.Close(); err == nil {
 			err = closeErr
 		}
 	}
@@ -272,7 +273,7 @@ func artifactRootName(relPath string) (string, error) {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("artifact path escapes session directory")
 	}
-	rootName := strings.Split(clean, string(filepath.Separator))[0]
+	rootName, _, _ := strings.Cut(clean, string(filepath.Separator))
 	if rootName != "artifacts" && rootName != "images" {
 		return "", fmt.Errorf("artifact path must be under artifacts/ or images/")
 	}

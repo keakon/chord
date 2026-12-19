@@ -746,15 +746,40 @@ func artifactEditPath(baseDir, artifactPath string) string {
 	if err != nil {
 		return artifactAbs
 	}
-	rel, err := filepath.Rel(baseAbs, artifactAbs)
+	rel, err := filepath.Rel(resolveArtifactSymlinks(baseAbs), resolveArtifactSymlinks(artifactAbs))
 	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 		return rel
 	}
 	return artifactAbs
 }
 
+// resolveArtifactSymlinks returns path with symbolic links resolved, or the
+// cleaned path when it cannot be resolved. An artifact path is always
+// compared against a resolved directory: the reader resolves the artifact
+// itself, so a session or tool base directory reached through a symbolic
+// link (a symlinked home or temp directory) would otherwise never match it.
+func resolveArtifactSymlinks(path string) string {
+	if resolved, err := filepath.EvalSymlinks(filepath.Clean(path)); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
+}
+
+// isImmutableResultArtifactPath reports whether artifactPath is a typed
+// ResultRef under artifacts/results, by the file it really names: an ordinary
+// alias that is a symbolic link to a result file is immutable as well. It
+// fails closed: a session directory or artifact that cannot be resolved locks
+// the artifact.
 func isImmutableResultArtifactPath(sessionDir, artifactPath string) bool {
-	rel, err := filepath.Rel(filepath.Clean(sessionDir), filepath.Clean(artifactPath))
+	sessionDir, err := filepath.EvalSymlinks(filepath.Clean(sessionDir))
+	if err != nil {
+		return true
+	}
+	artifactPath, err = filepath.EvalSymlinks(filepath.Clean(artifactPath))
+	if err != nil {
+		return true
+	}
+	rel, err := filepath.Rel(sessionDir, artifactPath)
 	if err != nil {
 		return true
 	}

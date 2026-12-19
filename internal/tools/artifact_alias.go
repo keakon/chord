@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -79,9 +80,7 @@ func CloneArtifactRefAliasMap(aliases ArtifactRefAliasMap) ArtifactRefAliasMap {
 		return nil
 	}
 	clone := make(ArtifactRefAliasMap, len(aliases))
-	for alias, binding := range aliases {
-		clone[alias] = binding
-	}
+	maps.Copy(clone, aliases)
 	return clone
 }
 
