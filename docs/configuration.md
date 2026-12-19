@@ -2153,10 +2153,11 @@ lsp:
     options:
       gopls:
         directoryFilters: ["-**/node_modules", "-vendor", "-**/testdata"]  # skip trees without Go code
-        memoryLimit: 2500000000  # soft cap; start above the in-flight live heap
 ```
 
 All of these are gopls features documented upstream; Chord only forwards them. `-remote=auto` runs gopls as a daemon so later sessions can reuse a warm process; it does not shrink the first workspace load. `directoryFilters` does, by keeping directories out of the analysis (vendor is exempted by gopls itself, so excluding it is safe). A daemon is shared only when its binary build ID, socket directory, and user name match. Chord gives gopls a stable socket directory by default (`<state_dir>/run`, created on demand; override it with `lsp.gopls.env.XDG_RUNTIME_DIR`) — see [LSP configuration](customization.md#lsp) for how to choose `memoryLimit`, why `GOGC` pulls down the cold-start peak, and how the socket directory is resolved.
+
+On a desktop system, leave `memoryLimit` unset by default. Add it only when measurements show sustained memory pressure and a clear process-level resource budget justifies the extra GC work; it is a soft target for one gopls process, not a hard cap or an aggregate limit.
 
 To check how many daemons exist and how much memory they hold, count `gopls serve` processes rather than the small `-remote=auto` forwarders:
 

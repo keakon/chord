@@ -1729,10 +1729,11 @@ lsp:
     options:
       gopls:
         directoryFilters: ["-**/node_modules", "-vendor", "-**/testdata"]  # 跳过不含 Go 代码的目录
-        memoryLimit: 2500000000  # 软上限；取分析期瞬时存活之上
 ```
 
 这些都是 gopls 的上游功能，Chord 只负责透传。`-remote=auto` 让 gopls 以 daemon 方式常驻，后续会话可复用热进程；它不会缩短首次 workspace 加载。`directoryFilters` 才能缩短它——把目录排除出分析范围（vendor 由 gopls 自己豁免，排除它是安全的）。daemon 只有在二进制 build ID、socket 目录和用户名都相同时才共享。Chord 默认给 gopls 一个固定的 socket 目录（`<state_dir>/run`，按需创建；可用 `lsp.gopls.env.XDG_RUNTIME_DIR` 覆盖）——如何选 `memoryLimit`、为什么 `GOGC` 能压低冷启动峰值、socket 目录的解析规则，见 [LSP 配置](customization_CN.md#lsp)。
+
+桌面环境默认不配置 `memoryLimit`。只有测量显示存在持续内存压力，且明确的进程级资源预算足以支持额外 GC 开销时才添加它；它只是单个 gopls 进程的软目标，不是硬上限，也不是所有进程的总量限制。
 
 要查看 daemon 数量及内存占用，应数 `gopls serve` 进程，而不是那些轻量的 `-remote=auto` 转发进程：
 
