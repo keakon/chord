@@ -1,8 +1,8 @@
 {
-  "version": "2026-12-14.2",
+  "version": "2026-12-19.1",
   "source": {
     "repository": "https://github.com/keakon/chord-models",
-    "revision": "v2026-12-14.2"
+    "revision": "v2026-12-19.1"
   },
   "endpoints": [
     {
@@ -1677,6 +1677,89 @@
           {
             "url": "https://aistudio.google.com/docs/thinking",
             "checked": "2026-11-19"
+          }
+        ]
+      }
+    },
+    {
+      "id": "google/gemini-helium",
+      "released": "2026-12-18",
+      "coding_sources": [
+        {
+          "url": "https://deepmind.google/models/model-cards/gemini-helium/",
+          "checked": "2026-12-19"
+        },
+        {
+          "url": "https://aistudio.google.com/docs/whats-new-gemini-helium",
+          "checked": "2026-12-19"
+        }
+      ],
+      "connection": {
+        "request_url": "https://generativelanguage.googleapis.com/v1beta/",
+        "wire_model_id": "gemini-helium",
+        "env_var": "GEMINI_API_KEY",
+        "sources": [
+          {
+            "url": "https://ai.google.dev/gemini-api/docs/models/gemini-helium",
+            "checked": "2026-12-19"
+          },
+          {
+            "url": "https://aistudio.google.com/docs/whats-new-gemini-helium",
+            "checked": "2026-12-19"
+          }
+        ]
+      },
+      "context": 1048576,
+      "output": 1048576,
+      "input_modalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "reasoning_options": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "cost": {
+        "input_per_million": 1.5,
+        "output_per_million": 7.5,
+        "currency": "USD",
+        "checked": "2026-12-19",
+        "source": {
+          "url": "https://ai.google.dev/gemini-api/docs/models/gemini-helium",
+          "checked": "2026-12-19"
+        },
+        "notes": "Standard paid-tier USD API rates, flat across the entire 1,048,576-token context window with no long-context surcharge or promotional tier. Output includes thinking tokens. Implicit cache hits are $0.075/MTok; explicit caching is unsupported and the page lists no separate cache-write or storage fee. A rate-limited Free tier is available, and Batch, Flex and Priority rates differ."
+      },
+      "sources": [
+        {
+          "url": "https://ai.google.dev/gemini-api/docs/models/gemini-helium",
+          "checked": "2026-12-19"
+        },
+        {
+          "url": "https://aistudio.google.com/docs/whats-new-gemini-helium",
+          "checked": "2026-12-19"
+        },
+        {
+          "url": "https://deepmind.google/models/model-cards/gemini-helium/",
+          "checked": "2026-12-19"
+        }
+      ],
+      "config_profile": {
+        "model": {
+          "thinking": {
+            "level": "high"
+          }
+        },
+        "sources": [
+          {
+            "url": "https://aistudio.google.com/docs/whats-new-gemini-helium",
+            "checked": "2026-12-19"
           }
         ]
       }
@@ -4370,6 +4453,26 @@
           {
             "url": "https://ai.google.dev/gemini-api/docs/models/gemini-4-neon",
             "checked": "2026-11-19"
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "gemini",
+      "wire_model_id": "gemini-helium",
+      "model_id": "google/gemini-helium",
+      "limit": {
+        "output": 65536
+      },
+      "config_profile": {
+        "sources": [
+          {
+            "url": "https://aistudio.google.com/docs/whats-new-gemini-helium",
+            "checked": "2026-12-19"
+          },
+          {
+            "url": "https://ai.google.dev/gemini-api/docs/models/gemini-helium",
+            "checked": "2026-12-19"
           }
         ]
       }
