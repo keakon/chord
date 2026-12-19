@@ -92,6 +92,7 @@ type loadedSessionState struct {
 type loadedSubAgentState struct {
 	skillSnapshot           *parkedSkillSnapshot
 	InstanceID              string
+	InstanceHistory         []string
 	TaskID                  string
 	AgentDefName            string
 	TaskDesc                string
@@ -270,6 +271,9 @@ func (b *restoredSubAgentBuilder) overlayTaskRecord(rec *DurableTaskRecord) {
 	b.state.JoinToOwner = rec.JoinToOwner
 	if b.state.Persistence.State == "" || normalizePersistenceHealthState(rec.Persistence.State) != PersistenceHealthy {
 		b.state.Persistence = rec.Persistence
+	}
+	if len(rec.InstanceHistory) > 0 {
+		b.state.InstanceHistory = slices.Clone(rec.InstanceHistory)
 	}
 }
 
@@ -645,7 +649,18 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 		loaded.JobResultOutbox = outbox
 	}
 	if taskRecords, taskErr := loadDurableTaskRecords(sessionPath); taskErr != nil {
-		log.Warnf("failed to load durable task registry session=%v error=%v", sessionPath, taskErr)
+		if isDurableTaskRegistryCorruption(taskErr) {
+			quarantinePath, quarantineErr := quarantineCorruptTaskRegistry(sessionPath)
+			if quarantineErr != nil {
+				log.Warnf("failed to quarantine corrupt durable task registry session=%v error=%v", sessionPath, quarantineErr)
+			} else if quarantinePath != "" {
+				log.Warnf("quarantined corrupt durable task registry session=%v path=%v error=%v", sessionPath, quarantinePath, taskErr)
+			} else {
+				log.Warnf("failed to load durable task registry session=%v error=%v", sessionPath, taskErr)
+			}
+		} else {
+			log.Warnf("failed to load durable task registry session=%v error=%v", sessionPath, taskErr)
+		}
 	} else {
 		loaded.TaskRecords = taskRecords
 	}
@@ -786,23 +801,54 @@ func (a *MainAgent) loadRestoredSubAgentStates(sessionPath string, rm *recovery.
 	if rm == nil || snap == nil || a.llmFactory == nil {
 		return nil
 	}
-	subIDs := make([]string, 0, len(snap.ActiveAgents))
+	snapMeta := make(map[string]recovery.AgentSnapshot, len(snap.ActiveAgents))
+	snapIDs := make([]string, 0, len(snap.ActiveAgents))
 	for _, as := range snap.ActiveAgents {
-		if id := strings.TrimSpace(as.InstanceID); id != "" {
-			subIDs = append(subIDs, id)
+		id := strings.TrimSpace(as.InstanceID)
+		if id == "" {
+			continue
 		}
+		snapMeta[id] = as
+		snapIDs = append(snapIDs, id)
 	}
-	if len(subIDs) == 0 {
-		subIDs = listSubAgentMetaIDs(sessionPath)
+	metaCache := make(map[string]*subAgentMeta)
+	loadMeta := func(id string) *subAgentMeta {
+		if meta, ok := metaCache[id]; ok {
+			return meta
+		}
+		meta, err := loadSubAgentMeta(sessionPath, id)
+		if err != nil {
+			log.Warnf("loadRestoredSubAgentStates: failed to load subagent meta id=%v error=%v", id, err)
+		}
+		metaCache[id] = meta
+		return meta
+	}
+	subIDs := snapIDs
+	if len(taskRecords) == 0 || len(subIDs) == 0 {
+		metaIDs := listSubAgentMetaIDs(sessionPath)
+		if len(taskRecords) == 0 {
+			// A missing or unreadable registry must not downgrade tasks to
+			// their latest instance transcript: rebuild each task's instance
+			// history from the per-instance metadata and restore it through
+			// the same checkpoint-bounded path as a registry-backed restore.
+			taskRecords = restoredTaskRecordsFromMeta(snapMeta, metaIDs, loadMeta)
+			subIDs = slices.Concat(snapIDs, metaIDs)
+		} else {
+			subIDs = metaIDs
+		}
 	}
 	subIDs = canonicalRestoredSubAgentIDs(subIDs, taskRecords)
 	if len(subIDs) == 0 {
 		return nil
 	}
-
-	snapMeta := make(map[string]recovery.AgentSnapshot, len(snap.ActiveAgents))
-	for _, as := range snap.ActiveAgents {
-		snapMeta[as.InstanceID] = as
+	recordsByLatest := make(map[string]*DurableTaskRecord, len(taskRecords))
+	for _, rec := range taskRecords {
+		if rec == nil {
+			continue
+		}
+		if latest := strings.TrimSpace(rec.LatestInstanceID); latest != "" {
+			recordsByLatest[latest] = rec
+		}
 	}
 	mailboxByAgent := latestMailboxByAgentFromMessages(mailboxMsgs)
 
@@ -812,13 +858,16 @@ func (a *MainAgent) loadRestoredSubAgentStates(sessionPath string, rm *recovery.
 		if snapState, ok := snapMeta[id]; ok {
 			builder.seedFromSnapshot(snapState)
 		}
-		meta, metaErr := loadSubAgentMeta(sessionPath, id)
-		if metaErr != nil {
-			log.Warnf("loadRestoredSubAgentStates: failed to load subagent meta id=%v error=%v", id, metaErr)
-		}
+		meta := loadMeta(id)
 		builder.overlayMeta(meta)
-		taskID := builder.state.TaskID
+		taskID := strings.TrimSpace(builder.state.TaskID)
 		rec := cloneDurableTaskRecord(taskRecords[taskID])
+		if rec == nil && taskID == "" {
+			if latest := recordsByLatest[id]; latest != nil {
+				rec = cloneDurableTaskRecord(latest)
+				builder.state.TaskID = strings.TrimSpace(rec.TaskID)
+			}
+		}
 		var (
 			msgs []message.Message
 			err  error
@@ -845,6 +894,92 @@ func (a *MainAgent) loadRestoredSubAgentStates(sessionPath string, rm *recovery.
 		states = append(states, builder.build())
 	}
 	return states
+}
+
+type restoredInstanceMeta struct {
+	id     string
+	meta   *subAgentMeta
+	seq    uint64
+	active bool
+}
+
+// restoredTaskRecordsFromMeta rebuilds durable task records from per-instance
+// metadata when the registry is unavailable. Grouping by task ID and ordering
+// by instance allocation sequence keeps every recorded instance in the task's
+// merged history.
+func restoredTaskRecordsFromMeta(snapMeta map[string]recovery.AgentSnapshot, metaIDs []string, loadMeta func(string) *subAgentMeta) map[string]*DurableTaskRecord {
+	ids := make([]string, 0, len(snapMeta)+len(metaIDs))
+	seen := make(map[string]struct{}, len(snapMeta)+len(metaIDs))
+	for id := range snapMeta {
+		if id == "" {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, id := range metaIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	groups := make(map[string][]restoredInstanceMeta)
+	for _, id := range ids {
+		meta := loadMeta(id)
+		taskID := ""
+		if snap, ok := snapMeta[id]; ok {
+			taskID = strings.TrimSpace(snap.TaskID)
+		}
+		if taskID == "" && meta != nil {
+			taskID = strings.TrimSpace(meta.TaskID)
+		}
+		if taskID == "" {
+			taskID = id
+		}
+		_, active := snapMeta[id]
+		groups[taskID] = append(groups[taskID], restoredInstanceMeta{
+			id:     id,
+			meta:   meta,
+			seq:    instanceSequence(id),
+			active: active,
+		})
+	}
+
+	records := make(map[string]*DurableTaskRecord, len(groups))
+	for taskID, instances := range groups {
+		sort.Slice(instances, func(i, j int) bool {
+			left, right := instances[i], instances[j]
+			if left.seq != right.seq {
+				return left.seq < right.seq
+			}
+			if left.active != right.active {
+				return !left.active
+			}
+			return left.id < right.id
+		})
+		history := make([]string, 0, len(instances))
+		for _, instance := range instances {
+			history = append(history, instance.id)
+		}
+		latest := instances[len(instances)-1]
+		builder := newRestoredSubAgentBuilder(latest.id)
+		if snap, ok := snapMeta[latest.id]; ok {
+			builder.seedFromSnapshot(snap)
+		}
+		builder.overlayMeta(latest.meta)
+		if strings.TrimSpace(builder.state.TaskID) == "" {
+			builder.state.TaskID = taskID
+		}
+		builder.state.InstanceHistory = history
+		records[taskID] = taskRecordFromLoadedState(builder.build())
+	}
+	return records
 }
 
 func canonicalRestoredSubAgentIDs(ids []string, taskRecords map[string]*DurableTaskRecord) []string {

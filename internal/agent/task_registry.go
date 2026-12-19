@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -322,6 +323,18 @@ func cloneDurableTaskRecordMap(in map[string]*DurableTaskRecord) map[string]*Dur
 	return out
 }
 
+type durableTaskRegistryCorruptionError struct {
+	err error
+}
+
+func (e *durableTaskRegistryCorruptionError) Error() string { return e.err.Error() }
+func (e *durableTaskRegistryCorruptionError) Unwrap() error { return e.err }
+
+func isDurableTaskRegistryCorruption(err error) bool {
+	_, ok := errors.AsType[*durableTaskRegistryCorruptionError](err)
+	return ok
+}
+
 func loadDurableTaskRecords(sessionDir string) (map[string]*DurableTaskRecord, error) {
 	path := durableTaskRegistryPath(sessionDir)
 	if path == "" {
@@ -336,7 +349,7 @@ func loadDurableTaskRecords(sessionDir string) (map[string]*DurableTaskRecord, e
 	}
 	var records []*DurableTaskRecord
 	if err := json.Unmarshal(data, &records); err != nil {
-		return nil, err
+		return nil, &durableTaskRegistryCorruptionError{err: fmt.Errorf("parse durable task registry: %w", err)}
 	}
 	out := make(map[string]*DurableTaskRecord, len(records))
 	for _, rec := range records {
@@ -350,6 +363,21 @@ func loadDurableTaskRecords(sessionDir string) (map[string]*DurableTaskRecord, e
 		return nil, nil
 	}
 	return out, nil
+}
+
+func quarantineCorruptTaskRegistry(sessionDir string) (string, error) {
+	path := durableTaskRegistryPath(sessionDir)
+	if path == "" {
+		return "", nil
+	}
+	quarantinePath := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
+	if err := os.Rename(path, quarantinePath); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("quarantine corrupt task registry: %w", err)
+	}
+	return quarantinePath, nil
 }
 
 func persistDurableTaskRecords(sessionDir string, records map[string]*DurableTaskRecord) error {
@@ -842,7 +870,7 @@ func taskRecordFromLoadedState(state loadedSubAgentState) *DurableTaskRecord {
 		State:                string(state.State),
 		ResumePolicy:         durableTaskResumePolicy(state.State),
 		LatestInstanceID:     strings.TrimSpace(state.InstanceID),
-		InstanceHistory:      dedupeTaskInstanceHistory([]string{state.InstanceID}),
+		InstanceHistory:      dedupeTaskInstanceHistory(append(slices.Clone(state.InstanceHistory), state.InstanceID)),
 		LastSummary:          strings.TrimSpace(state.LastSummary),
 		Persistence:          state.Persistence,
 		SelectedModelRef:     strings.TrimSpace(state.SelectedModelRef),
