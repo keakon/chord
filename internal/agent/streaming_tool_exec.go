@@ -362,6 +362,7 @@ func (e *StreamingToolExecutor) toolResultPayload(entry *streamingToolEntry, cal
 		Payload:             entry.result.Payload,
 		Notes:               append([]string(nil), entry.result.Notes...),
 		Images:              entry.result.Images,
+		ResultRefs:          entry.result.ResultRefs,
 		Error:               entry.err,
 		TurnID:              e.turnID,
 		Duration:            toolExecDuration(call.Name, entry.result, entry.completedAt),

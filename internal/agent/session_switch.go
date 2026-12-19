@@ -33,6 +33,7 @@ func (a *MainAgent) cloneMessageForForkSeed(msg message.Message, dstDir string) 
 	if err != nil {
 		return msg, fmt.Errorf("relocate generated images: %w", err)
 	}
+	cloned = recovery.RelocateCheckpointPaths(cloned, a.SessionDir(), dstDir)
 	cloned.JobOutputReceipt = nil
 	msg = cloned
 	if len(msg.Parts) == 0 {
@@ -748,44 +749,78 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 		a.setIdleAndDrainPending()
 		return
 	}
-	if err := filedelivery.CopyArtifacts(a.parentCtx, message.CollectDeliveredFiles(prefix), sourceSessionDir, newSessionDir); err != nil {
-		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: copy delivered artifacts: %w", err)})
+	if err := recovery.CopyCompactionArchives(sourceSessionDir, newSessionDir, 0); err != nil {
+		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: copy compaction archives: %w", err)})
 		a.setIdleAndDrainPending()
 		return
 	}
-	seeded, err := recovery.SeedForkTranscript(newSessionDir, len(prefix), func(i int) (message.Message, error) {
-		return a.cloneMessageForForkSeed(prefix[i], newSessionDir)
-	})
-	if err != nil {
-		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("fork session: seed prefix: %w", err)})
-		a.setIdleAndDrainPending()
-		return
-	}
-	prefix = seeded
 	ensureJobIDCounter := tools.EnsureJobIDCounterAtLeast
 	if a.ensureForkJobIDCounter != nil {
 		ensureJobIDCounter = a.ensureForkJobIDCounter
 	}
-	seededMessages := len(prefix)
+	ensureArtifactIDCounter := tools.EnsureArtifactIDCounterAtLeast
+	if a.ensureForkArtifactIDCounter != nil {
+		ensureArtifactIDCounter = a.ensureForkArtifactIDCounter
+	}
 
-	var forkJobCounterErr error
+	var seededMessages int
+	var forkJobCounterErr, forkArtifactCounterErr, forkArtifactCopyErr, forkTranscriptErr error
 	oldRecovery, _, err := a.prepareSessionSwitchAfterJobSettlement(func() error {
-		sourceFloor, err := tools.JobIDCounterHighWater(a.parentCtx, sourceSessionDir)
-		if err != nil {
-			forkJobCounterErr = fmt.Errorf("fork session: read source job id sequence: %w", err)
-			return forkJobCounterErr
+		seeded, seedErr := recovery.SeedForkTranscript(newSessionDir, len(prefix), func(i int) (message.Message, error) {
+			return a.cloneMessageForForkSeed(prefix[i], newSessionDir)
+		}, func(preparedPrefix []message.Message) error {
+			var artifactCopies tools.ForkArtifactCopier
+			for _, msg := range preparedPrefix {
+				artifactCopies.AddMessage(msg)
+			}
+			if err := filedelivery.CopyArtifacts(a.parentCtx, artifactCopies.Files(), sourceSessionDir, newSessionDir); err != nil {
+				forkArtifactCopyErr = fmt.Errorf("fork session: copy referenced artifacts: %w", err)
+				return forkArtifactCopyErr
+			}
+			sourceFloor, err := tools.JobIDCounterHighWater(a.parentCtx, sourceSessionDir)
+			if err != nil {
+				forkJobCounterErr = fmt.Errorf("fork session: read source job id sequence: %w", err)
+				return forkJobCounterErr
+			}
+			floor := max(sourceFloor, structuredJobIDSequenceFloor(preparedPrefix))
+			if err := ensureJobIDCounter(a.parentCtx, newSessionDir, floor); err != nil {
+				forkJobCounterErr = fmt.Errorf("fork session: seed job id sequence: %w", err)
+				return forkJobCounterErr
+			}
+			// The copied prefix cites artifact ids from the source session; seed
+			// the fork's counter above both the source high water and every id the
+			// prefix records so none of them is issued again for a different file.
+			sourceArtifactFloor, err := tools.ArtifactIDCounterHighWater(a.parentCtx, sourceSessionDir)
+			if err != nil {
+				forkArtifactCounterErr = fmt.Errorf("fork session: read source artifact id sequence: %w", err)
+				return forkArtifactCounterErr
+			}
+			artifactFloor := max(sourceArtifactFloor, tools.ArtifactIDSequenceFloor(preparedPrefix))
+			if err := ensureArtifactIDCounter(a.parentCtx, newSessionDir, artifactFloor); err != nil {
+				forkArtifactCounterErr = fmt.Errorf("fork session: seed artifact id sequence: %w", err)
+				return forkArtifactCounterErr
+			}
+			return nil
+		})
+		if seedErr != nil {
+			forkTranscriptErr = fmt.Errorf("fork session: seed prefix: %w", seedErr)
+			return forkTranscriptErr
 		}
-		floor := max(sourceFloor, structuredJobIDSequenceFloor(prefix))
-		if err := ensureJobIDCounter(a.parentCtx, newSessionDir, floor); err != nil {
-			forkJobCounterErr = fmt.Errorf("fork session: seed job id sequence: %w", err)
-			return forkJobCounterErr
-		}
+		prefix = seeded
+		seededMessages = len(seeded)
 		return nil
 	})
 	if err != nil {
-		if forkJobCounterErr != nil {
+		switch {
+		case forkJobCounterErr != nil:
 			a.emitToTUI(ErrorEvent{Err: forkJobCounterErr})
-		} else {
+		case forkArtifactCounterErr != nil:
+			a.emitToTUI(ErrorEvent{Err: forkArtifactCounterErr})
+		case forkArtifactCopyErr != nil:
+			a.emitToTUI(ErrorEvent{Err: forkArtifactCopyErr})
+		case forkTranscriptErr != nil:
+			a.emitToTUI(ErrorEvent{Err: forkTranscriptErr})
+		default:
 			a.emitToTUI(ErrorEvent{Err: fmt.Errorf("session switch: %w", err)})
 		}
 		a.setIdleAndDrainPending()

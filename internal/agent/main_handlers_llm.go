@@ -747,6 +747,7 @@ func (a *MainAgent) promoteStreamingToolBatch(turn *Turn, batch toolExecutionBat
 				Payload:             execResult.Payload,
 				Notes:               append([]string(nil), execResult.Notes...),
 				Images:              execResult.Images,
+				ResultRefs:          execResult.ResultRefs,
 				DeliveredFiles:      message.CloneDeliveredFiles(execResult.DeliveredFiles),
 				Error:               err,
 				TurnID:              turnID,

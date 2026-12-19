@@ -15,7 +15,7 @@ import (
 func TestJobIDLockWaitRespectsStartCancellation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, jobIDCounterFileName)
-	unlock, err := acquireJobIDCounter(t.Context(), dir)
+	unlock, err := acquireSessionCounter(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,36 +34,36 @@ const (
 )
 
 type toolExecutionPipeline struct {
-	syncHookGate              func() bool
-	directoryRuntime          *directoryInstructionRuntime
-	directoryRequest          *directoryInstructionRequest
-	skillView                 skillActivationView
-	skillSessionEpoch         uint64
-	executionGate             *executiongate.Gate
-	agentID                   string
-	journalAgentID            string
-	eventAgentID              string
-	taskID                    string
-	taskAttempt               uint64
-	sessionDir                string
-	projectSessionsDir        string
-	sessionEpoch              uint64
-	requestVisibleToolNames   map[string]struct{}
-	requestArtifactRefAliases tools.ArtifactRefAliasMap
-	requestRuleset            permission.Ruleset
-	requestPathScope          permission.PathScope
-	hasRequestBinding         bool
-	registry                  *tools.Registry
-	governor                  *resourceGovernor
-	fileTrack                 *filelock.FileTracker
-	fileBackups               *fileBackupManager
-	runtimeStartedAt          time.Time // runtime start; drift warnings omit mtimes predating it
-	eventSender               tools.EventSender
-	emit                      func(AgentEvent)
-	jobAccess                 tools.JobAccess
-	guidance                  string
-	logPrefix                 string
-	toolBaseDir               string
+	syncHookGate            func() bool
+	directoryRuntime        *directoryInstructionRuntime
+	directoryRequest        *directoryInstructionRequest
+	skillView               skillActivationView
+	skillSessionEpoch       uint64
+	executionGate           *executiongate.Gate
+	agentID                 string
+	journalAgentID          string
+	eventAgentID            string
+	taskID                  string
+	taskAttempt             uint64
+	sessionDir              string
+	projectSessionsDir      string
+	sessionEpoch            uint64
+	requestVisibleToolNames map[string]struct{}
+	requestArtifactIDs      tools.ArtifactIDMap
+	requestRuleset          permission.Ruleset
+	requestPathScope        permission.PathScope
+	hasRequestBinding       bool
+	registry                *tools.Registry
+	governor                *resourceGovernor
+	fileTrack               *filelock.FileTracker
+	fileBackups             *fileBackupManager
+	runtimeStartedAt        time.Time // runtime start; drift warnings omit mtimes predating it
+	eventSender             tools.EventSender
+	emit                    func(AgentEvent)
+	jobAccess               tools.JobAccess
+	guidance                string
+	logPrefix               string
+	toolBaseDir             string
 	// machineStateRoot is the repository content root (the main worktree).
 	// Empty leaves every call on toolBaseDir.
 	machineStateRoot string
@@ -600,7 +600,7 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 		execResult.walltimeTarget = p.captureWalltimeTarget()
 	}
 
-	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactRefAliases, p.eventSender, p.jobAccess, p.emit)
+	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactIDs, p.eventSender, p.jobAccess, p.emit)
 	agentCtx = tools.WithArtifactEditAccessEvaluator(agentCtx, p.artifactEditAccessEvaluator())
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
@@ -616,6 +616,8 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 	agentCtx = tools.WithApprovedDeliveryTargets(agentCtx, approvedDeliveries)
 	imageSink := &tools.ImageCollector{}
 	agentCtx = tools.WithImageSink(agentCtx, imageSink)
+	resultRefSink := &tools.ResultRefCollector{}
+	agentCtx = tools.WithResultRefSink(agentCtx, resultRefSink)
 	readObservationSink := &tools.ReadObservationCollector{}
 	agentCtx = tools.WithReadObservationSink(agentCtx, readObservationSink)
 	deleteAuditSink := &tools.DeleteAuditCollector{}
@@ -701,9 +703,10 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 	result, err := p.executeToolForCall(agentCtx, tc, &execResult)
 	if tools.NormalizeName(tc.Name) == tools.NameSaveArtifact && err == nil {
 		execResult.Payload = result
-		result = projectSaveArtifactResult(result, p.projectSessionsDir, p.sessionDir, visibleArtifactReader(p.requestVisibleToolNames), p.requestArtifactRefAliases)
+		result = projectSaveArtifactResult(result, visibleArtifactReader(p.requestVisibleToolNames))
 	}
 	execResult.Images = p.normalizeToolResultImages(imageSink.Drain())
+	execResult.ResultRefs = resultRefSink.Drain()
 	if err == nil {
 		execResult.DeliveredFiles = deliverySink.Drain()
 	}
@@ -876,7 +879,7 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 		return execResult, err
 	}
 
-	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactRefAliases, p.eventSender, p.jobAccess, p.emit)
+	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactIDs, p.eventSender, p.jobAccess, p.emit)
 	agentCtx = tools.WithArtifactEditAccessEvaluator(agentCtx, p.artifactEditAccessEvaluator())
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
@@ -892,6 +895,8 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	}
 	imageSink := &tools.ImageCollector{}
 	agentCtx = tools.WithImageSink(agentCtx, imageSink)
+	resultRefSink := &tools.ResultRefCollector{}
+	agentCtx = tools.WithResultRefSink(agentCtx, resultRefSink)
 	readObservationSink := &tools.ReadObservationCollector{}
 	agentCtx = tools.WithReadObservationSink(agentCtx, readObservationSink)
 	var patchDiffCollector *tools.ApplyPatchDiffCollector
@@ -927,6 +932,7 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	agentCtx = executiongate.WithLease(agentCtx, executionLease)
 	result, err := p.executeToolForCall(agentCtx, tc, &execResult)
 	execResult.Images = p.normalizeToolResultImages(imageSink.Drain())
+	execResult.ResultRefs = resultRefSink.Drain()
 	if err != nil && staleWrite && (tc.Name == tools.NameEdit || tc.Name == tools.NameApplyPatch) {
 		err = wrapStaleEditError(err)
 	}

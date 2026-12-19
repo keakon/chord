@@ -281,27 +281,19 @@ func (s *SubAgent) prepareCompletionRejection(callID, submission string, origina
 		baseID = fmt.Sprintf("complete-rejection-call-%d", attempt)
 	}
 	body := buildCompletionRejectionSnapshot(s.taskID, s.instanceID, attempt, callID, reason, submission, originalAvailable)
-	artifactID, relPath, size, digest, err := persistSubAgentArtifactExact(s.sessionDir, s.instanceID, baseID, completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
+	ref, err := persistSubAgentArtifactExact(s.parentCtx, s.sessionDir, s.instanceID, baseID, completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
 	if err != nil {
 		return nil, false, fmt.Errorf("store rejected Complete snapshot: %w", err)
 	}
-	if strings.TrimSpace(relPath) == "" {
-		// persistSubAgentArtifact returns an empty path only for missing inputs;
-		// a rejected submission must never be reported as safely captured.
+	if ref.RelPath == "" {
+		// The store returns an empty reference only for missing inputs; a
+		// rejected submission must never be reported as safely captured.
 		return nil, false, fmt.Errorf("store rejected Complete snapshot: empty artifact path")
 	}
-	ref := tools.ArtifactRef{
-		ID:             artifactID,
-		Type:           completionRejectionArtifactType,
-		RelPath:        relPath,
-		Path:           relPath,
-		Description:    "Complete rejected (accepted=false): " + texttruncate.Runes(strings.TrimSpace(reason), 300, "..."),
-		MimeType:       "text/markdown",
-		SizeBytes:      size,
-		CreatedByTask:  s.taskID,
-		CreatedByAgent: s.instanceID,
-		SHA256:         digest,
-	}
+	ref.Description = "Complete rejected (accepted=false): " + texttruncate.Runes(strings.TrimSpace(reason), 300, "...")
+	ref.MimeType = "text/markdown"
+	ref.CreatedByTask = s.taskID
+	ref.CreatedByAgent = s.instanceID
 	ctx := &completionRejectionContext{Ref: tools.NormalizeArtifactRef(ref), Reason: reason, CallID: callID}
 
 	s.completionRecoveryMu.Lock()

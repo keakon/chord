@@ -12,7 +12,12 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-const hostedOutputArtifactPrefix = "Full hosted output ResultRef "
+const (
+	hostedToolOutputResultType = "hosted_tool_output"
+	// hostedOutputArtifactPrefix opens the notice that the full hosted output
+	// was stored as a session artifact.
+	hostedOutputArtifactPrefix = "Full hosted output stored as a session artifact "
+)
 
 // renderResult sends configured image outputs to the existing attachment sink
 // and preserves oversized native output as an immutable session artifact.
@@ -65,13 +70,19 @@ func (t HostedTool) renderResult(ctx context.Context, obs *message.HostedObserva
 			if err != nil {
 				return "", fmt.Errorf("marshal hosted output: %w", err)
 			}
-			ref, _, err := SaveImmutableResult(dir, "hosted_tool_output", raw)
+			ref, _, err := SaveImmutableResult(dir, hostedToolOutputResultType, raw)
 			if err != nil {
 				return "", fmt.Errorf("preserve hosted output: %w", err)
 			}
-			notice := hostedOutputArtifactPrefix + fmt.Sprintf("artifact_id=%s result_type=%s", ref.ID, ref.ResultType)
+			if ref.ArtifactID, err = AllocateArtifactID(ctx, dir); err != nil {
+				return "", fmt.Errorf("preserve hosted output: %w", err)
+			}
+			if sink, ok := ResultRefSinkFromContext(ctx); ok {
+				sink.AddResultRef(ref)
+			}
+			notice := hostedOutputArtifactPrefix + "result_type=" + ref.ResultType
 			if _, ok := VisibleToolNamesFromContext(ctx)[NameReadArtifact]; ok {
-				notice += fmt.Sprintf("; %s artifact_id=%s result_type=%s", NameReadArtifact, ref.ID, ref.ResultType)
+				notice += fmt.Sprintf("; %s artifact_id=%s", NameReadArtifact, ref.ArtifactID)
 			}
 			notices = append(notices, notice)
 		} else {

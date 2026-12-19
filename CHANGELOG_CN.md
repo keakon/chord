@@ -31,7 +31,7 @@
 
 ### 新功能
 
-- `read_artifact` 新增 `artifact_id` 参数：传入 SubAgent 邮箱消息或完成结果里引用产物时不透明的引用 ID，或连同 `result_type` 一起传入的 `sha256-` ResultRef ID。主代理可以直接按拿到的引用读取产物，不必再写会话路径；`read_artifact`、`save_artifact`、`notify` 和 `cancel` 只在会话中存在它们可作用的任务或产物时才提供给主代理。
+- `read_artifact` 使用简短的数字 `artifact_id` 读取所有产物引用，包括邮箱消息、handoff、任务结果、`save_artifact` 输出和超长的 hosted 工具输出。同一个编号也标识 typed ResultRef，因此 `read_artifact` 不再接受 `result_type` 参数；编号按会话分配，跨重启继续递增。主代理可以直接按拿到的引用读取产物，不必再写会话路径；`read_artifact`、`save_artifact`、`notify` 和 `cancel` 只在会话中存在它们可作用的任务或产物时才提供给主代理。`read_artifact` 工具卡标题会显示 artifact id 和分页参数。
 - 信息面板的若干行可以直接点击：`MODEL` 区的 `Pool` 行打开模型池选择器，`MCP`、`SKILLS` 标题分别打开 MCP 列表和技能选择器，`USAGE` 区的 `TOKENS` 行打开 `/stats`，点击技能行会打开技能选择器并选中该技能。
 - 技能也会从 `~/.agents/skills/` 发现，该目录与遵循同一约定的其他编码代理共用。同名冲突时靠前的目录优先：项目技能优先于用户级技能，Chord 自己的配置目录优先于这个共用目录。
 - 聚焦普通 SubAgent 任务时，`/models` 只为该持久任务切换模型池。该任务的下次请求使用新池及其完整 fallback 链；在途请求和其他任务不变，停放与恢复后仍保留选择。`/models --agent <name> <pool>` 为该角色后续新任务设置默认池，不改动已有任务。MainAgent 的切换语义保持不变；工作流固定池、外部后端任务和已结算任务仍不可切换。

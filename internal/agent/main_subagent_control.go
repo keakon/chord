@@ -571,9 +571,9 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 		prep.replySummary = truncateMailboxReplySummary(message)
 		if len(strings.TrimSpace(message)) > replyArtifactPayloadThreshold {
 			artifactType := "execution_spec"
-			artifactID, artifactRelPath, sizeBytes, digest, err := persistSubAgentArtifact(a.sessionDir, sub.instanceID, prep.replyMessageID, artifactType, "MainAgent follow-up", message)
-			if err == nil && artifactRelPath != "" {
-				prep.replyArtifact = tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Path: artifactRelPath, Type: artifactType, SizeBytes: sizeBytes, SHA256: digest}
+			replyArtifact, err := persistSubAgentArtifact(a.parentCtx, a.sessionDir, sub.instanceID, prep.replyMessageID, artifactType, "MainAgent follow-up", message)
+			if err == nil && replyArtifact.RelPath != "" {
+				prep.replyArtifact = replyArtifact
 				if !manual {
 					payload = fmt.Sprintf("[%s] Summary: %s\nDetailed instruction %s", prep.replyKind, truncateMailboxReplySummary(message), formatSubAgentArtifactRefCitation(sub, prep.replyArtifact))
 				}

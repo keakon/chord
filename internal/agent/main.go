@@ -678,6 +678,7 @@ type MainAgent struct {
 	terminalCommitGuardHook      func()       // test-only barrier between settlement journal append and runtime CAS
 	stopJobsForSessionSwitch     func(string) (int, error)
 	ensureForkJobIDCounter       func(context.Context, string, uint64) error
+	ensureForkArtifactIDCounter  func(context.Context, string, uint64) error
 	sem                          chan struct{}            // compatibility view of governor normal runtime slots
 	fileTrack                    *filelock.FileTracker    // file write conflict detection
 	fileBackups                  *fileBackupManager       // session-scoped risky write backups

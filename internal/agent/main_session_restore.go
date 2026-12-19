@@ -580,6 +580,7 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 	if err != nil {
 		return nil, fmt.Errorf("reconcile Responses steer journal: %w", err)
 	}
+	transcriptMailboxSeq := seedMailboxSeqFromTranscript(msgs)
 
 	summaryStarted := time.Now()
 	summary := buildSessionSummaryForDir(sessionPath, false)
@@ -623,10 +624,10 @@ func (a *MainAgent) loadSessionState(sessionPath string) (*loadedSessionState, e
 		// its message ids: the watermark must start above it, or a later append
 		// would reuse a prefix id and be deduped away once the corrupt row is
 		// repaired. The log is deliberately left untouched.
-		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
+		loaded.MailboxSeqMax = max(maxSubAgentMailboxSeq(sessionPath, mailboxMsgs), transcriptMailboxSeq)
 	} else {
 		migrationErr := tools.EnsureJobIDCounterAtLeast(a.parentCtx, sessionPath, structuredJobIDSequenceFloor(msgs))
-		loaded.MailboxSeqMax = maxSubAgentMailboxSeq(sessionPath, mailboxMsgs)
+		loaded.MailboxSeqMax = max(maxSubAgentMailboxSeq(sessionPath, mailboxMsgs), transcriptMailboxSeq)
 		if migrationErr != nil {
 			log.Warnf("failed to migrate session job id sequence after mailbox repair session=%v error=%v", sessionPath, migrationErr)
 		} else {
@@ -1844,6 +1845,36 @@ func maxSubAgentMailboxSeq(sessionPath string, msgs []SubAgentMailboxMessage) ui
 				maxSeq = seq
 			}
 		}
+	}
+	return maxSeq
+}
+
+// seedMailboxSeqFromTranscript returns the highest mailbox message sequence
+// named by durable messages in a transcript and advances the process-wide
+// agent instance sequence past the agent ids those message ids encode. A fork
+// does not copy the source's mailbox log, so without this a resumed fork would
+// restart both sequences at 1 and could reuse a message id its copied prefix
+// already holds; appendMailboxMessageToContext would then drop the new message
+// as a duplicate.
+func seedMailboxSeqFromTranscript(msgs []message.Message) uint64 {
+	var maxSeq uint64
+	for _, msg := range msgs {
+		if msg.Mailbox == nil {
+			continue
+		}
+		id := strings.TrimSpace(msg.Mailbox.MessageID)
+		if id == "" {
+			continue
+		}
+		if seq := parseSubAgentMailboxMessageSeq(id); seq > maxSeq {
+			maxSeq = seq
+		}
+		idx := strings.LastIndex(id, "-")
+		if idx <= 0 {
+			continue
+		}
+		agentID := strings.TrimSuffix(id[:idx], "-reply")
+		AdvancePastID(agentID)
 	}
 	return maxSeq
 }

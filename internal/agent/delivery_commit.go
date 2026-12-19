@@ -124,7 +124,7 @@ func (s *SubAgent) beginDeliveryCommit(p *toolResult) bool {
 	if note := p.composed.ToolNote; note != "" {
 		notes = appendToolNote(p.Notes, note)
 	}
-	msg := message.Message{Role: message.RoleTool, ToolCallID: p.CallID, Content: p.composed.Context, ToolPayload: p.Payload, ToolNotes: append([]string(nil), notes...), ToolDurationMs: p.Duration.Milliseconds(), ToolStatus: message.ToolStatusSuccess, Audit: p.Audit.Clone(), Provenance: toolProvenanceFromContext(s.ctxMgr, p.CallID), DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles)}
+	msg := message.Message{Role: message.RoleTool, ToolCallID: p.CallID, Content: p.composed.Context, ToolPayload: p.Payload, ResultRefs: storedResultRefs(p.ResultRefs, false), ToolNotes: append([]string(nil), notes...), ToolDurationMs: p.Duration.Milliseconds(), ToolStatus: message.ToolStatusSuccess, Audit: p.Audit.Clone(), Provenance: toolProvenanceFromContext(s.ctxMgr, p.CallID), DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles)}
 	turn := s.turn
 	turn.deliveryPending.Store(true)
 	turn.pendingToolMu.Lock()

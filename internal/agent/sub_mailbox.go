@@ -438,10 +438,9 @@ func (a *MainAgent) prepareSubAgentMailboxReply(agentID, messageID string, turnI
 	artifact := tools.ArtifactRef{}
 	if len(strings.TrimSpace(replyBody)) > replyArtifactPayloadThreshold {
 		artifactType := "execution_spec"
-		artifactID, artifactRelPath, sizeBytes, digest, _ := persistSubAgentArtifact(a.sessionDir, agentID, replyMessageID, artifactType, "MainAgent follow-up", replyBody)
-		if artifactRelPath != "" {
-			artifact = tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Path: artifactRelPath, Type: artifactType, SizeBytes: sizeBytes, SHA256: digest}
-		}
+		// A failed store leaves the reply without its long-form artifact; the
+		// caller then sends the full message inline.
+		artifact, _ = persistSubAgentArtifact(a.parentCtx, a.sessionDir, agentID, replyMessageID, artifactType, "MainAgent follow-up", replyBody)
 	}
 	return SubAgentMailboxAckRecord{
 		MessageID:        messageID,
@@ -452,7 +451,7 @@ func (a *MainAgent) prepareSubAgentMailboxReply(agentID, messageID string, turnI
 		ReplyToMailboxID: messageID,
 		ReplySummary:     replySummary,
 		ReplyKind:        replyKind,
-		ArtifactID:       artifact.ID,
+		ArtifactID:       artifact.ArtifactID,
 		ArtifactRelPath:  artifact.RelPath,
 		ArtifactType:     artifact.Type,
 		AckedAt:          time.Now(),

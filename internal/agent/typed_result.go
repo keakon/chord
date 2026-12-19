@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -26,7 +27,11 @@ const typedResultShapeHint = " — they are all top-level Complete arguments, no
 	`Either supply the group, for example {"summary": "…", "result_type": "review_report", "result": {…}}, ` +
 	"or omit result_type, result and result_ref entirely."
 
-func validateCompleteTypedResult(sessionDir, resultType string, result json.RawMessage, suppliedRef *tools.ResultRef) (string, json.RawMessage, *tools.ResultRef, error) {
+// validateCompleteTypedResult checks complete's typed-result group and returns
+// it in runtime-owned form. A result reference enters the completion with the
+// artifact id readers use: the one this request already holds for that stored
+// result, or a new one.
+func validateCompleteTypedResult(ctx context.Context, sessionDir string, known tools.ArtifactIDMap, resultType string, result json.RawMessage, suppliedRef *tools.ResultRef) (string, json.RawMessage, *tools.ResultRef, error) {
 	resultType = strings.TrimSpace(resultType)
 	result = bytes.TrimSpace(result)
 	if resultType == "" && len(result) == 0 && suppliedRef == nil {
@@ -62,5 +67,9 @@ func validateCompleteTypedResult(sessionDir, resultType string, result json.RawM
 		return "", nil, nil, typedResultPairingError{fmt.Errorf(
 			"result_type, result, and result_ref must be provided together: result_type requires result or result_ref%s", typedResultShapeHint)}
 	}
-	return resultType, append(json.RawMessage(nil), result...), ref, nil
+	registered, err := tools.RegisterResultRef(ctx, sessionDir, known, *ref)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return resultType, append(json.RawMessage(nil), result...), &registered, nil
 }

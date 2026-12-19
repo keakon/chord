@@ -30,6 +30,11 @@ var ErrResultStoreIO = errors.New("result store I/O failure")
 // ArtifactRef is a typed reference to a runtime-managed artifact.
 // Paths are session-relative and must stay within the active session directory.
 type ArtifactRef struct {
+	// ArtifactID is the session-unique number read_artifact accepts for this
+	// artifact. The runtime allocates it when the artifact is stored. It is a
+	// handle, not a locator or a grant: it resolves only through the structured
+	// references a request carries.
+	ArtifactID     string `json:"artifact_id,omitempty"`
 	ID             string `json:"id,omitempty"`
 	Type           string `json:"type,omitempty"`
 	RelPath        string `json:"rel_path,omitempty"`
@@ -42,7 +47,11 @@ type ArtifactRef struct {
 	SHA256         string `json:"sha256,omitempty"`
 }
 
+// ResultRef is a reference to an immutable, content-addressed result. ID binds
+// the result type to the content digest and names the stored object; ArtifactID
+// is the handle readers use.
 type ResultRef struct {
+	ArtifactID string `json:"artifact_id,omitempty"`
 	ID         string `json:"id"`
 	ResultType string `json:"result_type"`
 	RelPath    string `json:"rel_path"`
@@ -51,6 +60,7 @@ type ResultRef struct {
 }
 
 func NormalizeArtifactRef(ref ArtifactRef) ArtifactRef {
+	ref.ArtifactID = strings.TrimSpace(ref.ArtifactID)
 	ref.ID = strings.TrimSpace(ref.ID)
 	ref.Type = strings.TrimSpace(ref.Type)
 	ref.RelPath = strings.TrimSpace(ref.RelPath)
@@ -208,13 +218,33 @@ func SaveImmutableResult(sessionDir, resultType string, raw json.RawMessage) (Re
 	return ref, inline, nil
 }
 
+// ValidResultRef reports whether ref is internally consistent: its id is the
+// content address of its result type and digest, and it names the object at
+// the path that address maps to. The store is not consulted.
+func ValidResultRef(ref ResultRef) bool {
+	ref.ID = strings.TrimSpace(ref.ID)
+	ref.ResultType = strings.TrimSpace(ref.ResultType)
+	ref.RelPath = filepath.ToSlash(strings.TrimSpace(ref.RelPath))
+	ref.SHA256 = strings.ToLower(strings.TrimSpace(ref.SHA256))
+	if ref.ID == "" || ref.ResultType == "" || ref.RelPath == "" || len(ref.SHA256) != sha256.Size*2 || ref.SizeBytes <= 0 {
+		return false
+	}
+	if _, err := hex.DecodeString(ref.SHA256); err != nil {
+		return false
+	}
+	if ref.ID != resultRefID(ref.ResultType, ref.SHA256) {
+		return false
+	}
+	return ref.RelPath == filepath.ToSlash(filepath.Join("artifacts", "results", ref.ID+".json"))
+}
+
 func ValidateResultRef(sessionDir string, ref ResultRef, expectedType string) (ResultRef, error) {
 	ref.ID = strings.TrimSpace(ref.ID)
 	ref.ResultType = strings.TrimSpace(ref.ResultType)
 	ref.RelPath = filepath.ToSlash(strings.TrimSpace(ref.RelPath))
 	ref.SHA256 = strings.ToLower(strings.TrimSpace(ref.SHA256))
-	if ref.ID == "" || ref.ResultType == "" || ref.RelPath == "" || ref.SHA256 == "" || ref.SizeBytes <= 0 {
-		return ResultRef{}, fmt.Errorf("result_ref requires id, result_type, rel_path, sha256, and positive size_bytes")
+	if ref.ID == "" || ref.ResultType == "" || ref.SHA256 == "" || ref.SizeBytes <= 0 {
+		return ResultRef{}, fmt.Errorf("result_ref requires id, result_type, sha256, and positive size_bytes")
 	}
 	if expectedType = strings.TrimSpace(expectedType); expectedType != "" && ref.ResultType != expectedType {
 		return ResultRef{}, fmt.Errorf("result_ref result_type %q does not match %q", ref.ResultType, expectedType)
@@ -229,7 +259,9 @@ func ValidateResultRef(sessionDir string, ref ResultRef, expectedType string) (R
 		return ResultRef{}, fmt.Errorf("result_ref id does not match result_type and sha256")
 	}
 	expectedRelPath := filepath.ToSlash(filepath.Join("artifacts", "results", ref.ID+".json"))
-	if ref.RelPath != expectedRelPath {
+	if ref.RelPath == "" {
+		ref.RelPath = expectedRelPath
+	} else if ref.RelPath != expectedRelPath {
 		return ResultRef{}, fmt.Errorf("result_ref rel_path does not match id")
 	}
 	validated, err := validateResultRefFile(sessionDir, ref)
@@ -274,6 +306,85 @@ func validateResultRefFile(sessionDir string, ref ResultRef) (ResultRef, error) 
 		return ResultRef{}, fmt.Errorf("result_ref size_bytes mismatch for %s: expected %d, got %d; resubmit the size_bytes returned by save_artifact", ref.ID, ref.SizeBytes, info.Size())
 	}
 	return ref, nil
+}
+
+// RegisterArtifactRefs turns caller-supplied artifact references into the
+// runtime-owned form. Each reference is validated against the session store,
+// carries the digest and size of the file as stored, and is issued the
+// artifact id readers use. An id the caller supplies itself is never trusted.
+func RegisterArtifactRefs(ctx context.Context, sessionDir string, known ArtifactIDMap, refs []ArtifactRef) ([]ArtifactRef, error) {
+	refs, err := ValidateArtifactRefs(sessionDir, refs)
+	if err != nil {
+		return nil, err
+	}
+	issued := issuedIDsFor(known)
+	for i := range refs {
+		ref := NormalizeArtifactRef(refs[i])
+		if ref.SHA256 == "" || ref.SizeBytes <= 0 {
+			abs, err := ResolveSessionArtifactPath(sessionDir, ref.RelPath)
+			if err != nil {
+				return nil, fmt.Errorf("artifact %d: %w", i+1, err)
+			}
+			if ref.SHA256 == "" {
+				if ref.SHA256, err = fileSHA256(abs); err != nil {
+					return nil, fmt.Errorf("%w: artifact %d hash: %w", ErrResultStoreIO, i+1, err)
+				}
+			}
+			info, err := os.Stat(abs)
+			if err != nil {
+				return nil, fmt.Errorf("%w: artifact %d: %w", ErrResultStoreIO, i+1, err)
+			}
+			ref.SizeBytes = info.Size()
+		}
+		if isReadableArtifactRefPath(ref.RelPath) {
+			if ref.ArtifactID, err = issued.issue(ctx, sessionDir, ref); err != nil {
+				return nil, fmt.Errorf("artifact %d: %w", i+1, err)
+			}
+		} else {
+			// Images and other non-artifact locators keep their own reference
+			// form; read_artifact resolves only artifacts/ by artifact_id.
+			ref.ArtifactID = ""
+		}
+		refs[i] = ref
+	}
+	return refs, nil
+}
+
+// RegisterResultRef gives a typed result reference the artifact id readers
+// use, so the completion carrying it can be read by artifact_id.
+func RegisterResultRef(ctx context.Context, sessionDir string, known ArtifactIDMap, ref ResultRef) (ResultRef, error) {
+	id, err := issuedIDsFor(known).issue(ctx, sessionDir, ArtifactRefFromResult(ref))
+	if err != nil {
+		return ResultRef{}, err
+	}
+	ref.ArtifactID = id
+	return ref, nil
+}
+
+// issuedArtifactIDs maps the artifacts a request already carries to their
+// ids. Issuing through it keeps one stored artifact under one id: a worker
+// handing back what it was given does not mint a second number for it.
+type issuedArtifactIDs map[string]string
+
+func issuedIDsFor(known ArtifactIDMap) issuedArtifactIDs {
+	issued := make(issuedArtifactIDs, len(known))
+	for id, ref := range known {
+		issued[artifactRefIdentity(ref)] = id
+	}
+	return issued
+}
+
+func (issued issuedArtifactIDs) issue(ctx context.Context, sessionDir string, ref ArtifactRef) (string, error) {
+	identity := artifactRefIdentity(ref)
+	if id := issued[identity]; id != "" {
+		return id, nil
+	}
+	id, err := AllocateArtifactID(ctx, sessionDir)
+	if err != nil {
+		return "", err
+	}
+	issued[identity] = id
+	return id, nil
 }
 
 // LoadResultContent reads back the immutable result a validated ref points at.
@@ -387,6 +498,9 @@ func (SaveArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 		if err != nil {
 			return "", err
 		}
+		if ref.ArtifactID, err = AllocateArtifactID(ctx, sessionDir); err != nil {
+			return "", err
+		}
 		out, err := jsonx.Marshal(ref)
 		if err != nil {
 			return "", err
@@ -402,6 +516,10 @@ func (SaveArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	}
 	if filename == "" {
 		return "", fmt.Errorf("filename is required")
+	}
+	artifactID, err := AllocateArtifactID(ctx, sessionDir)
+	if err != nil {
+		return "", err
 	}
 	agentID := sanitizeArtifactPathComponent(AgentIDFromContext(ctx))
 	if agentID == "" {
@@ -477,6 +595,7 @@ func (SaveArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 		mimeType = "text/markdown"
 	}
 	ref := ArtifactRef{
+		ArtifactID:     artifactID,
 		ID:             strings.TrimSuffix(filename, filepath.Ext(filename)),
 		Type:           artifactType,
 		RelPath:        filepath.ToSlash(rel),
@@ -546,7 +665,6 @@ type readArtifactArgs struct {
 	ArtifactID     string `json:"artifact_id,omitempty"`
 	Path           string `json:"path,omitempty"`
 	RelPath        string `json:"rel_path,omitempty"`
-	ResultType     string `json:"result_type,omitempty"`
 	Offset         *int   `json:"offset,omitzero"`
 	Limit          *int   `json:"limit,omitzero"`
 	ByteOffset     *int   `json:"byte_offset,omitzero"`
@@ -557,7 +675,7 @@ type readArtifactArgs struct {
 func (ReadArtifactTool) Name() string { return NameReadArtifact }
 
 func (ReadArtifactTool) Description() string {
-	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id accepts an opaque session ArtifactRef alias or a typed ResultRef ID; provide result_type with a sha256- ResultRef ID. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
+	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id is the number a mailbox message, handoff, task result, save_artifact output, or stored hosted-tool result carries for the artifact; copy it exactly. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
 }
 
 func (ReadArtifactTool) Parameters() map[string]any {
@@ -566,7 +684,7 @@ func (ReadArtifactTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"artifact_id": map[string]any{
 				"type":        "string",
-				"description": "Opaque ArtifactRef alias or typed ResultRef ID. Provide instead of path or rel_path.",
+				"description": "The artifact id carried by an artifact reference in this session. Provide instead of path or rel_path.",
 			},
 			"path": map[string]any{
 				"type":        "string",
@@ -575,10 +693,6 @@ func (ReadArtifactTool) Parameters() map[string]any {
 			"rel_path": map[string]any{
 				"type":        "string",
 				"description": "Alias for path.",
-			},
-			"result_type": map[string]any{
-				"type":        "string",
-				"description": "The result_type from a typed ResultRef; required with a sha256- ResultRef artifact_id.",
 			},
 			"offset":          map[string]any{"type": "integer", "minimum": 0, "description": "1-based line number to start reading from (1 = the first line); 0 or omitted means the first line. Defaults to 1."},
 			"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": tooloutput.MaxOutputLines, "description": "Maximum lines to return. Defaults to 2000."},
@@ -631,44 +745,27 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 		rel = strings.TrimSpace(args.RelPath)
 	}
 	artifactID := strings.TrimSpace(args.ArtifactID)
-	resultType := strings.TrimSpace(args.ResultType)
-	expectedSHA256 := strings.ToLower(strings.TrimSpace(args.ExpectedSHA256))
-	artifactRefSHA256 := ""
-	resultID := ""
-	ordinaryArtifactRef := false
+	expected := strings.ToLower(strings.TrimSpace(args.ExpectedSHA256))
+	var boundRef *ArtifactRef
 	if artifactID != "" {
 		if rel != "" {
 			return "", fmt.Errorf("artifact_id cannot be combined with path or rel_path")
 		}
-		if strings.HasPrefix(artifactID, "sha256-") {
-			if resultType == "" {
-				return "", fmt.Errorf("result_type is required with a ResultRef artifact_id")
-			}
-			resultID = artifactID
-			var err error
-			rel, err = resultIDPath(resultID)
-			if err != nil {
-				return "", err
-			}
-		} else {
-			if resultType != "" {
-				return "", fmt.Errorf("result_type is only valid with a ResultRef artifact_id")
-			}
-			ref, err := ResolveArtifactRefAlias(ProjectSessionsDirFromContext(ctx), sessionDir, artifactID, ArtifactRefAliasesFromContext(ctx))
-			if err != nil {
-				return "", err
-			}
-			rel = ref.RelPath
-			artifactRefSHA256 = strings.ToLower(strings.TrimSpace(ref.SHA256))
-			ordinaryArtifactRef = !strings.HasPrefix(rel, "artifacts/results/")
+		if !ValidArtifactID(artifactID) {
+			return "", fmt.Errorf("artifact_id must be the number carried by an artifact reference")
 		}
-	} else {
-		if resultType != "" {
-			return "", fmt.Errorf("result_type requires artifact_id")
+		ref, err := ResolveArtifactID(ArtifactIDsFromContext(ctx), artifactID)
+		if err != nil {
+			return "", err
 		}
-		if rel == "" {
-			return "", fmt.Errorf("artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path")
+		if expected != "" && expected != ref.SHA256 {
+			return "", fmt.Errorf("expected_sha256 does not match the bound artifact ref")
 		}
+		expected = ref.SHA256
+		rel = ref.RelPath
+		boundRef = &ref
+	} else if rel == "" {
+		return "", fmt.Errorf("artifact path is required. Pass the artifact_id of a referenced artifact, or copy the exact, complete session-relative path into path or rel_path. Do not guess the path")
 	}
 	opened, err := openArtifactFile(ProjectSessionsDirFromContext(ctx), sessionDir, rel)
 	if err != nil {
@@ -682,13 +779,6 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	if err := opened.verifyStable(); err != nil {
 		return "", err
 	}
-	expected := expectedSHA256
-	if artifactRefSHA256 != "" {
-		if expected != "" && expected != artifactRefSHA256 {
-			return "", fmt.Errorf("expected_sha256 does not match the bound artifact ref")
-		}
-		expected = artifactRefSHA256
-	}
 	if expected != "" {
 		if len(expected) != sha256.Size*2 {
 			return "", fmt.Errorf("expected_sha256 must be a 64-character hexadecimal SHA-256 digest")
@@ -700,12 +790,14 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 			return "", fmt.Errorf("artifact digest mismatch: expected %s, got %s", expected, result.SHA256)
 		}
 	}
-	if resultID != "" {
-		if resultRefID(resultType, result.SHA256) != resultID {
-			return "", fmt.Errorf("artifact_id does not match result_type and artifact content SHA-256")
+	// An id issued for an ordinary ArtifactRef may name an editable file; a
+	// typed ResultRef is immutable and never returns an edit path.
+	ordinaryArtifactRef := boundRef != nil && !strings.HasPrefix(rel, "artifacts/results/")
+	if boundRef != nil {
+		result.ArtifactID = artifactID
+		if !ordinaryArtifactRef {
+			result.ResultType = boundRef.Type
 		}
-		result.ArtifactID = resultID
-		result.ResultType = resultType
 	}
 	if ordinaryArtifactRef && !isImmutableResultArtifactPath(opened.sessionPath, opened.resolvedPath) {
 		if evaluate := ArtifactEditAccessEvaluatorFromContext(ctx); evaluate != nil {
@@ -720,17 +812,6 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 		}
 	}
 	return result.render(), nil
-}
-
-func resultIDPath(id string) (string, error) {
-	const prefix = "sha256-"
-	if len(id) != len(prefix)+sha256.Size*2 || !strings.HasPrefix(id, prefix) {
-		return "", fmt.Errorf("artifact_id must be a SHA-256 ResultRef ID or a request-bound ArtifactRef alias")
-	}
-	if _, err := hex.DecodeString(id[len(prefix):]); err != nil || id != prefix+strings.ToLower(id[len(prefix):]) {
-		return "", fmt.Errorf("artifact_id must be a lowercase SHA-256 ResultRef ID")
-	}
-	return filepath.ToSlash(filepath.Join("artifacts", "results", id+".json")), nil
 }
 
 func artifactEditPath(baseDir, artifactPath string) string {
@@ -946,7 +1027,11 @@ func (r artifactReadResult) render() string {
 
 func artifactResultHeader(header string, result artifactReadResult) string {
 	if result.ArtifactID != "" {
-		header = strings.Replace(header, "ARTIFACT_RESULT ", fmt.Sprintf("ARTIFACT_RESULT artifact_id=%s result_type=%s ", result.ArtifactID, result.ResultType), 1)
+		identity := fmt.Sprintf("artifact_id=%s ", result.ArtifactID)
+		if result.ResultType != "" {
+			identity += "result_type=" + result.ResultType + " "
+		}
+		header = strings.Replace(header, "ARTIFACT_RESULT ", "ARTIFACT_RESULT "+identity, 1)
 	}
 	if result.EditablePath != "" {
 		header += fmt.Sprintf(" editable_path=%q", result.EditablePath)

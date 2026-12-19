@@ -11,6 +11,7 @@ func (s *SubAgent) buildToolResultMessage(result *toolResult, contextResult stri
 		ToolCallID:                result.CallID,
 		Content:                   contextResult,
 		ToolPayload:               result.Payload,
+		ResultRefs:                storedResultRefs(result.ResultRefs, isError),
 		ToolNotes:                 append([]string(nil), result.Notes...),
 		Parts:                     parts,
 		ToolDiff:                  result.Diff,

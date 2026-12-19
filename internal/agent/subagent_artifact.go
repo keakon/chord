@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/keakon/chord/internal/privatefs"
+	"github.com/keakon/chord/internal/tools"
 )
 
 const (
@@ -62,41 +64,38 @@ func sessionRelativePath(sessionDir, absPath string) string {
 	return filepath.ToSlash(rel)
 }
 
-// persistSubAgentArtifact writes one subagent artifact and returns its stable
-// identity plus the size and SHA-256 of the bytes actually written. The digest
-// is computed from the in-memory body before the write, so callers that need a
-// content-addressed ArtifactRef never have to stat and re-read the file they
-// just wrote.
-func persistSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body string) (artifactID, artifactRelPath string, sizeBytes int64, sha256Hex string, err error) {
+// persistSubAgentArtifact writes one runtime-authored text artifact and
+// returns its reference, including the artifact id readers use. The digest and
+// size come from the bytes written, so callers never stat the file again.
+func persistSubAgentArtifact(ctx context.Context, sessionDir, agentID, baseID, artifactType, title, body string) (tools.ArtifactRef, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
-		return "", "", 0, "", nil
+		return tools.ArtifactRef{}, nil
 	}
-	return writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body+"\n")
+	return writeSubAgentArtifact(ctx, sessionDir, agentID, baseID, artifactType, title, body+"\n")
 }
 
 // persistSubAgentArtifactExact writes the body byte-for-byte (after the title
 // header) instead of trimming it. Rejection snapshots use it so trailing
 // whitespace in the model's submitted arguments survives alongside the
 // manifest that hashes those exact bytes.
-func persistSubAgentArtifactExact(sessionDir, agentID, baseID, artifactType, title, body string) (artifactID, artifactRelPath string, sizeBytes int64, sha256Hex string, err error) {
+func persistSubAgentArtifactExact(ctx context.Context, sessionDir, agentID, baseID, artifactType, title, body string) (tools.ArtifactRef, error) {
 	if body == "" {
-		return "", "", 0, "", nil
+		return tools.ArtifactRef{}, nil
 	}
-	return writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body)
+	return writeSubAgentArtifact(ctx, sessionDir, agentID, baseID, artifactType, title, body)
 }
 
-func writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, body string) (artifactID, artifactRelPath string, sizeBytes int64, sha256Hex string, err error) {
+func writeSubAgentArtifact(ctx context.Context, sessionDir, agentID, baseID, artifactType, title, body string) (tools.ArtifactRef, error) {
 	sessionDir = strings.TrimSpace(sessionDir)
 	agentID = strings.TrimSpace(agentID)
 	baseID = strings.TrimSpace(baseID)
 	artifactType = sanitizeArtifactType(artifactType)
 	if sessionDir == "" || agentID == "" || baseID == "" || body == "" {
-		return "", "", 0, "", nil
+		return tools.ArtifactRef{}, nil
 	}
-	dir := filepath.Join(sessionDir, "artifacts", "subagents", agentID)
-	artifactID = fmt.Sprintf("%s-%s", baseID, artifactType)
-	path := filepath.Join(dir, artifactID+".md")
+	name := fmt.Sprintf("%s-%s", baseID, artifactType)
+	path := filepath.Join(sessionDir, "artifacts", "subagents", agentID, name+".md")
 	var b strings.Builder
 	if strings.TrimSpace(title) != "" {
 		b.WriteString("# ")
@@ -106,8 +105,21 @@ func writeSubAgentArtifact(sessionDir, agentID, baseID, artifactType, title, bod
 	b.WriteString(body)
 	data := []byte(b.String())
 	sum := sha256.Sum256(data)
-	if err := privatefs.WriteFile(sessionDir, path, data); err != nil {
-		return "", "", 0, "", err
+	artifactID, err := tools.AllocateArtifactID(ctx, sessionDir)
+	if err != nil {
+		return tools.ArtifactRef{}, err
 	}
-	return artifactID, sessionRelativePath(sessionDir, path), int64(len(data)), hex.EncodeToString(sum[:]), nil
+	if err := privatefs.WriteFile(sessionDir, path, data); err != nil {
+		return tools.ArtifactRef{}, err
+	}
+	relPath := sessionRelativePath(sessionDir, path)
+	return tools.ArtifactRef{
+		ArtifactID: artifactID,
+		ID:         name,
+		Type:       artifactType,
+		RelPath:    relPath,
+		Path:       relPath,
+		SizeBytes:  int64(len(data)),
+		SHA256:     hex.EncodeToString(sum[:]),
+	}, nil
 }

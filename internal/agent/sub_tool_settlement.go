@@ -16,7 +16,7 @@ func subToolResultFromPayload(p *ToolResultPayload) *toolResult {
 		candidate := *p.JobOutputReceipt
 		receipt = &candidate
 	}
-	return &toolResult{CallID: p.CallID, Name: p.Name, ArgsJSON: p.ArgsJSON, Audit: p.Audit, Result: p.Result, Payload: p.Payload, Notes: append([]string(nil), p.Notes...), Images: p.Images, DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles), Error: p.Error, TurnID: p.TurnID, Duration: p.Duration, Diff: p.Diff, DiffAdded: p.DiffAdded, DiffRemoved: p.DiffRemoved, FileCreated: p.FileCreated, LSPReviews: append([]message.LSPReview(nil), p.LSPReviews...), FileState: p.FileState.Clone(), walltimeTarget: p.walltimeTarget, speculativeHooks: p.speculativeHooks, RecoveryState: p.RecoveryState, SkillActivation: p.SkillActivation, DirectoryDiscovery: p.DirectoryDiscovery, JobOutputReceipt: receipt}
+	return &toolResult{CallID: p.CallID, Name: p.Name, ArgsJSON: p.ArgsJSON, Audit: p.Audit, Result: p.Result, Payload: p.Payload, Notes: append([]string(nil), p.Notes...), Images: p.Images, ResultRefs: p.ResultRefs, DeliveredFiles: message.CloneDeliveredFiles(p.DeliveredFiles), Error: p.Error, TurnID: p.TurnID, Duration: p.Duration, Diff: p.Diff, DiffAdded: p.DiffAdded, DiffRemoved: p.DiffRemoved, FileCreated: p.FileCreated, LSPReviews: append([]message.LSPReview(nil), p.LSPReviews...), FileState: p.FileState.Clone(), walltimeTarget: p.walltimeTarget, speculativeHooks: p.speculativeHooks, RecoveryState: p.RecoveryState, SkillActivation: p.SkillActivation, DirectoryDiscovery: p.DirectoryDiscovery, JobOutputReceipt: receipt}
 }
 
 // collectToolSettlement closes admissions and snapshots every result that

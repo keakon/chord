@@ -13,9 +13,10 @@ import (
 
 // SeedForkTranscript publishes a complete fork after every attachment and
 // message has been prepared. The caller holds the destination session lock and
-// saves its metadata first. Failed or interrupted preparation never exposes a
-// partial main.jsonl to session discovery.
-func SeedForkTranscript(sessionDir string, count int, prepare func(int) (message.Message, error)) ([]message.Message, error) {
+// saves its metadata first. beforePublish runs after staging and before the
+// transcript becomes visible, so required session state can be made durable
+// before session discovery can find the fork.
+func SeedForkTranscript(sessionDir string, count int, prepare func(int) (message.Message, error), beforePublish func([]message.Message) error) ([]message.Message, error) {
 	path := filepath.Join(sessionDir, identity.MainSessionLogFilename)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		if err == nil {
@@ -52,6 +53,11 @@ func SeedForkTranscript(sessionDir string, count int, prepare func(int) (message
 	}
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("close fork transcript: %w", err)
+	}
+	if beforePublish != nil {
+		if err := beforePublish(messages); err != nil {
+			return nil, fmt.Errorf("prepare fork publication: %w", err)
+		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return nil, fmt.Errorf("publish fork transcript: %w", err)

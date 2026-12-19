@@ -43,7 +43,7 @@ func buildToolExecContext(
 	projectSessionsDir string,
 	toolBaseDir string,
 	visibleToolNames map[string]struct{},
-	artifactRefAliases tools.ArtifactRefAliasMap,
+	artifactIDs tools.ArtifactIDMap,
 	eventSender tools.EventSender,
 	jobAccess tools.JobAccess,
 	emit emitToolProgressFn,
@@ -56,7 +56,7 @@ func buildToolExecContext(
 	agentCtx = tools.WithProjectSessionsDir(agentCtx, projectSessionsDir)
 	agentCtx = tools.WithToolBaseDir(agentCtx, toolBaseDir)
 	agentCtx = tools.WithVisibleToolNames(agentCtx, visibleToolNames)
-	agentCtx = tools.WithArtifactRefAliases(agentCtx, artifactRefAliases)
+	agentCtx = tools.WithArtifactIDs(agentCtx, artifactIDs)
 	agentCtx = tools.WithJobAccess(agentCtx, jobAccess)
 	agentCtx = tools.WithToolProgressReporter(agentCtx, toolProgressReporter{
 		callID:  tc.ID,

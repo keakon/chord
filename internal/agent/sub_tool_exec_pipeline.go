@@ -27,7 +27,7 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 	sessionEpoch := s.sessionEpoch
 	projectSessionsDir := s.artifactProjectSessionsDir()
 	visibleToolNames := s.visibleToolNames()
-	var artifactRefAliases tools.ArtifactRefAliasMap
+	var artifactIDs tools.ArtifactIDMap
 	var requestRuleset permission.Ruleset
 	var requestPathScope permission.PathScope
 	hasRequestBinding := false
@@ -47,36 +47,36 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 		contentRoot = binding.contentRoot
 		sessionEpoch = binding.sessionEpoch
 		visibleToolNames = binding.visibleToolNames
-		artifactRefAliases = binding.artifactRefAliases
+		artifactIDs = binding.artifactIDs
 		requestRuleset = binding.ruleset
 		requestPathScope = binding.pathScope
 		hasRequestBinding = true
 	}
 	return toolExecutionPipeline{
-		directoryRuntime:          s.directoryInstructions.Load(),
-		skillView:                 s.skillActivationView(),
-		skillSessionEpoch:         s.sessionEpoch,
-		executionGate:             s.sessionExecutionGate(),
-		agentID:                   s.instanceID,
-		journalAgentID:            s.instanceID,
-		eventAgentID:              s.instanceID,
-		taskID:                    s.taskID,
-		taskAttempt:               s.Attempt(),
-		sessionDir:                sessionDir,
-		sessionEpoch:              sessionEpoch,
-		projectSessionsDir:        projectSessionsDir,
-		requestVisibleToolNames:   visibleToolNames,
-		requestArtifactRefAliases: artifactRefAliases,
-		requestRuleset:            requestRuleset,
-		requestPathScope:          requestPathScope,
-		hasRequestBinding:         hasRequestBinding,
-		registry:                  s.tools,
-		governor:                  s.parent.governor,
-		fileTrack:                 fileTrack,
-		fileBackups:               fileBackups,
-		runtimeStartedAt:          runtimeStartedAt,
-		eventSender:               eventSender,
-		emit:                      emit,
+		directoryRuntime:        s.directoryInstructions.Load(),
+		skillView:               s.skillActivationView(),
+		skillSessionEpoch:       s.sessionEpoch,
+		executionGate:           s.sessionExecutionGate(),
+		agentID:                 s.instanceID,
+		journalAgentID:          s.instanceID,
+		eventAgentID:            s.instanceID,
+		taskID:                  s.taskID,
+		taskAttempt:             s.Attempt(),
+		sessionDir:              sessionDir,
+		sessionEpoch:            sessionEpoch,
+		projectSessionsDir:      projectSessionsDir,
+		requestVisibleToolNames: visibleToolNames,
+		requestArtifactIDs:      artifactIDs,
+		requestRuleset:          requestRuleset,
+		requestPathScope:        requestPathScope,
+		hasRequestBinding:       hasRequestBinding,
+		registry:                s.tools,
+		governor:                s.parent.governor,
+		fileTrack:               fileTrack,
+		fileBackups:             fileBackups,
+		runtimeStartedAt:        runtimeStartedAt,
+		eventSender:             eventSender,
+		emit:                    emit,
 		// A SubAgent may reach its own jobs, the main agent's jobs, and jobs
 		// started by its direct owner (the worker-reads-owner's-job case).
 		jobAccess:             tools.JobAccess{OwnerAgentID: s.OwnerAgentID(), MainAgentID: mainAgentID},

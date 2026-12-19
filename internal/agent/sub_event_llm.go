@@ -399,13 +399,13 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 				taskCompleteCallID = tc.ID
 				break
 			}
-			artifacts, err := tools.ValidateArtifactRefs(s.sessionDir, args.Artifacts)
+			artifacts, err := tools.RegisterArtifactRefs(s.turn.Ctx, s.sessionDir, s.turn.requestArtifactIDs(), args.Artifacts)
 			if err != nil {
 				completeRejection = fmt.Errorf("invalid %s args: %w", toolPromptName(tools.NameComplete), err)
 				taskCompleteCallID = tc.ID
 				break
 			}
-			resultType, result, resultRef, err := validateCompleteTypedResult(s.sessionDir, args.ResultType, args.Result, args.ResultRef)
+			resultType, result, resultRef, err := validateCompleteTypedResult(s.turn.Ctx, s.sessionDir, s.turn.requestArtifactIDs(), args.ResultType, args.Result, args.ResultRef)
 			if err != nil {
 				completeRejection = fmt.Errorf("invalid %s args: %w", toolPromptName(tools.NameComplete), err)
 				taskCompleteCallID = tc.ID

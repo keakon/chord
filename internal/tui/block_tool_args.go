@@ -522,9 +522,40 @@ func formatToolHeaderPartsWithParsed(toolName string, keys []string, vals map[st
 			return name, "(" + path + ")"
 		}
 		return name, ""
+	case tools.NameReadArtifact:
+		subject, opts := readArtifactHeaderParts(vals)
+		if subject == "" {
+			return "", ""
+		}
+		if len(opts) == 0 {
+			return subject, ""
+		}
+		return subject, "(" + strings.Join(opts, ", ") + ")"
 	default:
 		return "", ""
 	}
+}
+
+// readArtifactHeaderParts returns the artifact a read_artifact call targets
+// and its paging options. The artifact id or path is the subject and loses its
+// key, the way a job card shows only the job id; every other argument joins
+// the option group.
+func readArtifactHeaderParts(vals map[string]string) (subject string, opts []string) {
+	subject = strings.TrimSpace(vals["artifact_id"])
+	if subject == "" {
+		subject = strings.TrimSpace(vals["path"])
+	}
+	if subject == "" {
+		subject = strings.TrimSpace(vals["rel_path"])
+	}
+	for _, key := range []string{"offset", "limit", "byte_offset", "byte_limit", "expected_sha256"} {
+		value := vals[key]
+		if value == "" || (key == "offset" && (value == "0" || value == "1")) {
+			continue
+		}
+		opts = append(opts, key+"="+value)
+	}
+	return subject, opts
 }
 
 func (b *Block) formatToolHeaderPartsWithParsed(keys []string, vals map[string]string) (mainPart, grayPart string) {
@@ -928,6 +959,15 @@ func formatToolHeaderParamsWithParsed(toolName string, keys []string, vals map[s
 			return ""
 		}
 		return name
+	case tools.NameReadArtifact:
+		subject, opts := readArtifactHeaderParts(vals)
+		if subject == "" {
+			return ""
+		}
+		if len(opts) == 0 {
+			return subject
+		}
+		return subject + " (" + strings.Join(opts, ", ") + ")"
 	default:
 		// Tools without an entry here - including MCP tools, whose names the
 		// TUI never sees ahead of time - are shaped by genericToolHeaderParts

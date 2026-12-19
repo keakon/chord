@@ -44,13 +44,14 @@ func TestHostedImageOutputAndArtifact(t *testing.T) {
 	result, _ := json.Marshal(map[string]any{"output": map[string]string{"image": base64.StdEncoding.EncodeToString(encoded.Bytes())}, "text": strings.Repeat("a", 3000)})
 	obs := &message.HostedObservation{Calls: []message.HostedCall{{Result: result}}, Items: []json.RawMessage{json.RawMessage(`{"type":"message","file_id":"file-1","filename":"sample.csv"}`)}}
 	dir := t.TempDir()
-	sink := &ImageCollector{}
-	ctx := WithImageSink(artifactTestContext(context.Background(), dir), sink)
+	imageSink := &ImageCollector{}
+	refSink := &ResultRefCollector{}
+	ctx := WithResultRefSink(WithImageSink(artifactTestContext(context.Background(), dir), imageSink), refSink)
 	output, err := (HostedTool{spec: HostedToolSpec{ImagePaths: []string{"output.image"}}}).renderResult(ctx, obs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parts := sink.Drain(); len(parts) != 1 || parts[0].MimeType != "image/png" {
+	if parts := imageSink.Drain(); len(parts) != 1 || parts[0].MimeType != "image/png" {
 		t.Fatalf("parts = %+v", parts)
 	}
 	marker := hostedOutputArtifactPrefix
@@ -59,39 +60,30 @@ func TestHostedImageOutputAndArtifact(t *testing.T) {
 		t.Fatalf("missing artifact: %s", output)
 	}
 	notice := strings.TrimSpace(output[start+len(marker):])
-	if strings.Contains(notice, "{") || strings.Contains(output, "size_bytes") {
+	if strings.Contains(notice, "{") || strings.Contains(output, "size_bytes") || strings.Contains(notice, "artifact_id") {
 		t.Fatal("artifact metadata leaked into the result")
 	}
-	fields := strings.Fields(notice)
-	var artifactID, resultType string
-	for _, field := range fields {
-		key, value, ok := strings.Cut(field, "=")
-		if !ok {
-			continue
-		}
-		switch key {
-		case "artifact_id":
-			artifactID = value
-		case "result_type":
-			resultType = value
-		}
+	if !strings.Contains(notice, "result_type="+hostedToolOutputResultType) {
+		t.Fatalf("hosted notice = %q, want result type", notice)
 	}
-	if artifactID == "" || resultType != "hosted_tool_output" {
-		t.Fatalf("hosted notice = %q, want ResultRef ID and type", notice)
+	refs := refSink.Drain()
+	if len(refs) != 1 {
+		t.Fatalf("collected refs = %#v, want one hosted output ResultRef", refs)
 	}
-	relPath, err := resultIDPath(artifactID)
+	ref := refs[0]
+	if !ValidArtifactID(ref.ArtifactID) || ref.ResultType != hostedToolOutputResultType {
+		t.Fatalf("hosted ResultRef = %#v, want issued artifact_id and hosted output type", ref)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(ref.RelPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, relPath))
+	readCtx := WithArtifactIDs(ctx, BuildArtifactIDMap([]ArtifactRef{ArtifactRefFromResult(ref)}))
+	args, err := json.Marshal(map[string]string{"artifact_id": ref.ArtifactID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := json.Marshal(map[string]string{"artifact_id": artifactID, "result_type": resultType})
-	if err != nil {
-		t.Fatal(err)
-	}
-	readback, err := (ReadArtifactTool{}).Execute(ctx, args)
+	readback, err := (ReadArtifactTool{}).Execute(readCtx, args)
 	if err != nil || !strings.Contains(readback, "sample.csv") {
 		t.Fatalf("artifact reference cannot be read: %v, %s", err, readback)
 	}

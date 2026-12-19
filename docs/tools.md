@@ -92,9 +92,9 @@ With [native search in the main request](./configuration.md#native-search-in-the
 | `question` | Ask the user a structured question and wait for the answer. Each blocking model wait lasts up to five minutes and may return `wait_timed_out` with the still-pending question IDs; the question itself stays open, and the model can reassess or wait again with those IDs. External permission prompts and workflow inputs keep waiting for their required answers. `ask` is normalized to `allow` for this tool. |
 | `skill` | Load a discovered skill's content on demand. |
 | `save_artifact` | Save or update a session artifact (report, task graph, log) or store an immutable machine-readable result, under the session's artifacts directory. |
-| `read_artifact` | Read a session artifact by an opaque `artifact_id` (an ArtifactRef alias from a mailbox, handoff or task result, or a `sha256-` ResultRef ID together with its `result_type`) or by session-relative path. |
+| `read_artifact` | Read a session artifact by its numeric `artifact_id` (carried by a mailbox message, handoff, task result, `save_artifact` output, or a stored hosted-tool result) or by session-relative path. |
 
-`save_artifact` takes two mutually exclusive parameter shapes. `filename` with `content` (plus `mode: create` / `append` / `overwrite` when needed) writes or updates a session artifact; alternatively, the `result_type` + `result` pair (`result` must be a JSON object) stores the payload as an immutable, content-addressed result under `artifacts/results/` and returns a ResultRef (`id`, `result_type`, `rel_path`, `sha256`, `size_bytes`), which `complete` accepts directly as its `result_ref`.
+`save_artifact` takes two mutually exclusive parameter shapes. `filename` with `content` (plus `mode: create` / `append` / `overwrite` when needed) writes or updates a session artifact; alternatively, the `result_type` + `result` pair (`result` must be a JSON object) stores the payload as an immutable, content-addressed result under `artifacts/results/`. Both forms return an `artifact_id`; the result form also returns the ResultRef fields `id`, `result_type`, `sha256`, and `size_bytes`, which `complete` accepts directly as its `result_ref` (`rel_path` is derived from `id` when omitted).
 
 ## Orchestration and control
 

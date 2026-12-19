@@ -97,15 +97,11 @@ func TestCompletionRepairBudgetRehydratesAndResetsOnNewAttempt(t *testing.T) {
 	newRecord := func(t *testing.T, a *MainAgent, state SubAgentState) (*DurableTaskRecord, tools.ArtifactRef) {
 		t.Helper()
 		body := buildCompletionRejectionSnapshot("task-rehydrate", "worker-old", 1, "call-1", "summary is required", `{"summary":""}`, true)
-		id, relPath, size, digest, err := persistSubAgentArtifact(a.sessionDir, "worker-old", "rejection-rehydrate", completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
+		ref, err := persistSubAgentArtifact(t.Context(), a.sessionDir, "worker-old", "rejection-rehydrate", completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
 		if err != nil {
 			t.Fatalf("persistSubAgentArtifact: %v", err)
 		}
-		ref := tools.ArtifactRef{
-			ID: id, Type: completionRejectionArtifactType, RelPath: relPath, Path: relPath,
-			Description: "Complete rejected (accepted=false): summary is required",
-			SizeBytes:   size, SHA256: digest,
-		}
+		ref.Description = "Complete rejected (accepted=false): summary is required"
 		return &DurableTaskRecord{
 			TaskID:                  "task-rehydrate",
 			AgentDefName:            "worker",
@@ -431,15 +427,12 @@ func TestLoadCompletionRejectionContextValidatesSnapshotIdentityAndSubmission(t 
 	const submission = `{"summary":"   "}`
 	persist := func(t *testing.T, body, artifactID string) tools.ArtifactRef {
 		t.Helper()
-		id, relPath, size, digest, err := persistSubAgentArtifact(a.sessionDir, "worker-1", artifactID, completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
+		ref, err := persistSubAgentArtifact(t.Context(), a.sessionDir, "worker-1", artifactID, completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
 		if err != nil {
 			t.Fatalf("persistSubAgentArtifact: %v", err)
 		}
-		return tools.ArtifactRef{
-			ID: id, Type: completionRejectionArtifactType, RelPath: relPath, Path: relPath,
-			Description: "Complete rejected (accepted=false): " + reason,
-			SizeBytes:   size, SHA256: digest,
-		}
+		ref.Description = "Complete rejected (accepted=false): " + reason
+		return ref
 	}
 	body := buildCompletionRejectionSnapshot("task-load", "worker-1", 1, "call-1", reason, submission, true)
 	valid := persist(t, body, "load-valid")
@@ -668,12 +661,16 @@ func TestCompletionRejectionSnapshotReachesLiveFailureAlert(t *testing.T) {
 	if !found {
 		t.Fatalf("mailbox artifact refs = %#v, want the rejection snapshot", mailbox.ArtifactRefs)
 	}
-	hiddenMailboxText := formatSubAgentMailboxInjectionTextForReader(mailbox, false)
+	hiddenMailboxText := formatSubAgentMailboxText(mailbox, false)
 	if strings.Contains(hiddenMailboxText, "read_artifact") {
 		t.Fatalf("mailbox text with a hidden reader includes guidance:\n%s", hiddenMailboxText)
 	}
-	visibleMailboxText := formatSubAgentMailboxInjectionTextForReader(mailbox, true)
-	if !strings.Contains(visibleMailboxText, "read_artifact path="+snapshot.Ref.RelPath+" expected_sha256="+snapshot.Ref.SHA256) {
+	if !tools.ValidArtifactID(snapshot.Ref.ArtifactID) {
+		t.Fatalf("rejection snapshot artifact_id = %q, want issued numeric id", snapshot.Ref.ArtifactID)
+	}
+	visibleMailboxText := formatSubAgentMailboxText(mailbox, true)
+	if !strings.Contains(visibleMailboxText, "read_artifact artifact_id="+snapshot.Ref.ArtifactID) || strings.Contains(visibleMailboxText, "expected_sha256") ||
+		strings.Contains(visibleMailboxText, snapshot.Ref.RelPath) {
 		t.Fatalf("mailbox text with a visible reader omitted rejection citation:\n%s", visibleMailboxText)
 	}
 	record := a.taskRecordByTaskID(sub.taskID)
@@ -735,15 +732,11 @@ func TestRestoredTerminalAlertCarriesRejectionSnapshot(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	body := buildCompletionRejectionSnapshot("task-restore", "worker-old", 1, "call-1", "summary is required", `{"summary":""}`, true)
-	id, relPath, size, digest, err := persistSubAgentArtifact(a.sessionDir, "worker-old", "restore-rejection", completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
+	ref, err := persistSubAgentArtifact(t.Context(), a.sessionDir, "worker-old", "restore-rejection", completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
 	if err != nil {
 		t.Fatalf("persistSubAgentArtifact: %v", err)
 	}
-	ref := tools.ArtifactRef{
-		ID: id, Type: completionRejectionArtifactType, RelPath: relPath, Path: relPath,
-		Description: "Complete rejected (accepted=false): summary is required",
-		SizeBytes:   size, SHA256: digest,
-	}
+	ref.Description = "Complete rejected (accepted=false): summary is required"
 	rec := &DurableTaskRecord{
 		TaskID:           "task-restore",
 		Attempt:          1,
@@ -782,15 +775,12 @@ func TestRestoredTerminalAlertWithholdsUnverifiedRejectionSnapshot(t *testing.T)
 	a := newTestMainAgent(t, t.TempDir())
 	const originalReason = "good reason text"
 	body := buildCompletionRejectionSnapshot("task-restore", "worker-old", 1, "call-1", originalReason, `{"summary":""}`, true)
-	id, relPath, size, digest, err := persistSubAgentArtifact(a.sessionDir, "worker-old", "restore-rejection-tampered", completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
+	ref, err := persistSubAgentArtifact(t.Context(), a.sessionDir, "worker-old", "restore-rejection-tampered", completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
 	if err != nil {
 		t.Fatalf("persistSubAgentArtifact: %v", err)
 	}
-	ref := tools.ArtifactRef{
-		ID: id, Type: completionRejectionArtifactType, RelPath: relPath, Path: relPath,
-		Description: "Complete rejected (accepted=false): summary is required",
-		SizeBytes:   size, SHA256: digest,
-	}
+	ref.Description = "Complete rejected (accepted=false): summary is required"
+	relPath := ref.RelPath
 	rec := &DurableTaskRecord{
 		TaskID:           "task-restore",
 		Attempt:          1,
@@ -1078,15 +1068,11 @@ func pendingRejectionFixture(t *testing.T, a *MainAgent, callID string) *Durable
 	t.Helper()
 	const taskID = "task-pending-restore"
 	body := buildCompletionRejectionSnapshot(taskID, "worker-1", 1, callID, "summary is required", `{"summary":"   "}`, true)
-	id, relPath, size, digest, err := persistSubAgentArtifact(a.sessionDir, "worker-1", "pending-"+callID, completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
+	ref, err := persistSubAgentArtifact(t.Context(), a.sessionDir, "worker-1", "pending-"+callID, completionRejectionArtifactType, "Rejected Complete submission (not accepted)", body)
 	if err != nil {
 		t.Fatalf("persistSubAgentArtifact: %v", err)
 	}
-	ref := tools.ArtifactRef{
-		ID: id, Type: completionRejectionArtifactType, RelPath: relPath, Path: relPath,
-		Description: "Complete rejected (accepted=false): summary is required",
-		SizeBytes:   size, SHA256: digest,
-	}
+	ref.Description = "Complete rejected (accepted=false): summary is required"
 	return &DurableTaskRecord{
 		TaskID:                  taskID,
 		Attempt:                 1,
@@ -1352,14 +1338,14 @@ func persistContextHistoryArchive(t *testing.T, a *MainAgent, instanceID, baseID
 	if err != nil {
 		t.Fatalf("marshal context history: %v", err)
 	}
-	_, relPath, _, _, err := persistSubAgentArtifact(a.sessionDir, instanceID, baseID, "context_history", "SubAgent context recovery history", "```json\n"+string(data)+"\n```")
+	ref, err := persistSubAgentArtifact(t.Context(), a.sessionDir, instanceID, baseID, "context_history", "SubAgent context recovery history", "```json\n"+string(data)+"\n```")
 	if err != nil {
 		t.Fatalf("persist context history: %v", err)
 	}
-	if relPath == "" {
+	if ref.RelPath == "" {
 		t.Fatal("context history archive has no path")
 	}
-	return filepath.ToSlash(relPath)
+	return filepath.ToSlash(ref.RelPath)
 }
 
 func newPendingCompletionSubAgent(t *testing.T, taskID, callID, reason string) (*MainAgent, *SubAgent) {

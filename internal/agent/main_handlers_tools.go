@@ -301,6 +301,7 @@ func (a *MainAgent) buildToolResultMessage(payload *ToolResultPayload, contextRe
 		// are also stored apart so a restored transcript can show the tool's own
 		// output without splitting the notes back out.
 		ToolPayload:       payload.Payload,
+		ResultRefs:        storedResultRefs(payload.ResultRefs, isError),
 		ToolNotes:         append([]string(nil), payload.Notes...),
 		ToolDiff:          payload.Diff,
 		ToolDiffAdded:     payload.DiffAdded,

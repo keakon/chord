@@ -894,7 +894,7 @@ func TestCompletedMailboxTextExpressesContentOnce(t *testing.T) {
 		Kind: SubAgentMailboxKindCompleted, Summary: summary, Payload: summary,
 		Completion: &CompletionEnvelope{
 			Summary: summary, ReportedFilesChanged: []string{"internal/a.go"},
-			ResultType: "type/report", ResultRef: &tools.ResultRef{ID: "sha-1", RelPath: "artifacts/results/result.json"},
+			ResultType: "type/report", ResultRef: &tools.ResultRef{ArtifactID: "6", ID: "sha-1", RelPath: "artifacts/results/result.json"},
 		},
 	}
 	text := formatSubAgentMailboxInjectionText(msg)
@@ -904,13 +904,15 @@ func TestCompletedMailboxTextExpressesContentOnce(t *testing.T) {
 	if strings.Contains(text, "\n- payload: ") {
 		t.Fatalf("payload line duplicates an identical summary:\n%s", text)
 	}
-	for _, want := range []string{"result_type: type/report", "result_ref: id=sha-1 result_type=type/report sha256= size_bytes=0 (typed ResultRef)"} {
+	for _, want := range []string{"result_type: type/report", "result_ref: result_type=type/report size_bytes=0 (typed ResultRef)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("mailbox text missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "artifacts/results/result.json") || strings.Contains(text, "read_artifact") {
-		t.Fatalf("typed ResultRef metadata exposed a path or reader unavailable to this formatter:\n%s", text)
+	for _, unwanted := range []string{"id=sha-1", "sha256=", "artifacts/results/result.json", "read_artifact"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("typed ResultRef metadata exposed %q to a hidden reader:\n%s", unwanted, text)
+		}
 	}
 }
 
@@ -921,7 +923,7 @@ func TestMailboxTextRendersEachArtifactRefOnce(t *testing.T) {
 	t.Parallel()
 	refA := tools.ArtifactRef{ID: "artifact-a", RelPath: "artifacts/a.md", Type: "report"}
 	refB := tools.ArtifactRef{ID: "artifact-b", RelPath: "artifacts/b.md", Type: "report"}
-	refIDOnly := tools.ArtifactRef{ID: "artifact-id-only"}
+	refIDOnly := tools.ArtifactRef{ArtifactID: "10", ID: "artifact-id-only", RelPath: "artifacts/id-only.md"}
 
 	tests := []struct {
 		name            string
@@ -945,10 +947,10 @@ func TestMailboxTextRendersEachArtifactRefOnce(t *testing.T) {
 			wantRefSections: 2,
 		},
 		{
-			name:            "id-only duplicate renders once",
+			name:            "artifact-id duplicate renders once",
 			refs:            []tools.ArtifactRef{refIDOnly},
 			completion:      []tools.ArtifactRef{refIDOnly},
-			wantOnce:        []string{"artifact-id-only"},
+			wantOnce:        []string{"artifacts/id-only.md"},
 			wantRefSections: 1,
 		},
 	}

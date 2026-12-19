@@ -14,7 +14,7 @@ type toolRequestBinding struct {
 	contentRoot        string
 	sessionEpoch       uint64
 	visibleToolNames   map[string]struct{}
-	artifactRefAliases tools.ArtifactRefAliasMap
+	artifactIDs        tools.ArtifactIDMap
 	ruleset            permission.Ruleset
 	pathScope          permission.PathScope
 }
@@ -44,9 +44,20 @@ func (t *Turn) toolRequestBindingSnapshot() (toolRequestBinding, bool) {
 	return binding, true
 }
 
+// requestArtifactIDs returns a copy of the artifact ids the request that
+// produced this turn's tool calls carried.
+func (t *Turn) requestArtifactIDs() tools.ArtifactIDMap {
+	if t == nil {
+		return nil
+	}
+	t.toolRequestBindingMu.RLock()
+	defer t.toolRequestBindingMu.RUnlock()
+	return tools.CloneArtifactIDMap(t.toolRequestBinding.artifactIDs)
+}
+
 func cloneToolRequestBinding(binding toolRequestBinding) toolRequestBinding {
 	binding.visibleToolNames = maps.Clone(binding.visibleToolNames)
-	binding.artifactRefAliases = tools.CloneArtifactRefAliasMap(binding.artifactRefAliases)
+	binding.artifactIDs = tools.CloneArtifactIDMap(binding.artifactIDs)
 	binding.ruleset = slices.Clone(binding.ruleset)
 	binding.pathScope.Roots = slices.Clone(binding.pathScope.Roots)
 	binding.pathScope.Containers = slices.Clone(binding.pathScope.Containers)

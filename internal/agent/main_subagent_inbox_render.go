@@ -92,13 +92,9 @@ func (a *MainAgent) refreshSubAgentInboxSummary() {
 	a.subAgentInboxSummaryMu.Unlock()
 }
 
-func formatSubAgentMailboxInjectionTextForReader(msg *SubAgentMailboxMessage, readerVisible bool) string {
-	return formatSubAgentMailboxInjectionTextWithCitation(msg, readerVisible, func(ref tools.ArtifactRef) string {
-		return formatArtifactRefCitation(ref, readerVisible)
-	})
-}
-
-func formatSubAgentMailboxInjectionTextWithCitation(msg *SubAgentMailboxMessage, readerVisible bool, formatCitation func(tools.ArtifactRef) string) string {
+// formatSubAgentMailboxText renders a mailbox message for the agent
+// receiving it. Artifact citations follow what that reader can call.
+func formatSubAgentMailboxText(msg *SubAgentMailboxMessage, readerVisible bool) string {
 	if msg == nil {
 		return ""
 	}
@@ -163,9 +159,15 @@ func formatSubAgentMailboxInjectionTextWithCitation(msg *SubAgentMailboxMessage,
 		b.WriteString(truncateMailboxPayloadText(string(msg.MessagePayload)))
 	}
 	if len(msg.ArtifactRefs) > 0 {
-		b.WriteString("\n- artifact_refs:")
+		citations := make([]string, 0, len(msg.ArtifactRefs))
 		for _, ref := range msg.ArtifactRefs {
-			if citation := formatCitation(ref); citation != "" {
+			if citation := formatArtifactRefCitation(ref, readerVisible); citation != "" {
+				citations = append(citations, citation)
+			}
+		}
+		if len(citations) > 0 {
+			b.WriteString("\n- artifact_refs:")
+			for _, citation := range citations {
 				b.WriteString("\n  - ")
 				b.WriteString(citation)
 			}
@@ -188,9 +190,9 @@ func formatSubAgentMailboxInjectionTextWithCitation(msg *SubAgentMailboxMessage,
 			b.WriteString(msg.Completion.BlockedReason)
 		}
 		if msg.Completion.ResultRef != nil {
-			if metadata := formatResultRefMetadata(msg.Completion.ResultRef, msg.Completion.ResultType, readerVisible); metadata != "" {
+			if citation := formatResultRefCitation(msg.Completion.ResultRef, msg.Completion.ResultType, readerVisible); citation != "" {
 				b.WriteString("\n- result_ref: ")
-				b.WriteString(metadata)
+				b.WriteString(citation)
 			}
 		}
 		if len(msg.Completion.ActualFilesChanged) > 0 {
@@ -239,7 +241,7 @@ func formatSubAgentMailboxInjectionTextWithCitation(msg *SubAgentMailboxMessage,
 					continue
 				}
 				listed[ref] = struct{}{}
-				if citation := formatCitation(ref); citation != "" {
+				if citation := formatArtifactRefCitation(ref, readerVisible); citation != "" {
 					refs = append(refs, citation)
 				}
 			}
@@ -311,6 +313,9 @@ func mailboxMetadata(msg *SubAgentMailboxMessage) *message.MailboxMetadata {
 	refs := mergeArtifactRefs(msg.ArtifactRefs)
 	if msg.Completion != nil {
 		refs = mergeArtifactRefs(refs, msg.Completion.Artifacts)
+		if msg.Completion.ResultRef != nil {
+			refs = mergeArtifactRefs(refs, []tools.ArtifactRef{tools.ArtifactRefFromResult(*msg.Completion.ResultRef)})
+		}
 	}
 	if len(refs) > 0 {
 		if raw, err := jsonx.Marshal(refs); err == nil {

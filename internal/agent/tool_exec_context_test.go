@@ -71,29 +71,26 @@ func TestToolProgressReporterFromContextReturnsNilWhenUnset(t *testing.T) {
 	}
 }
 
-func TestToolRequestBindingClonesArtifactAliasMap(t *testing.T) {
-	aliases := tools.ArtifactRefAliasMap{
-		"art-1": {
-			SessionIdentity: "project\x00session",
-			Ref:             tools.ArtifactRef{ID: "report", RelPath: "artifacts/report.md"},
-		},
+func TestToolRequestBindingClonesArtifactIDMap(t *testing.T) {
+	artifactIDs := tools.ArtifactIDMap{
+		"1": tools.ArtifactRef{ArtifactID: "1", ID: "report", RelPath: "artifacts/report.md"},
 	}
 	turn := &Turn{}
-	turn.setToolRequestBinding(toolRequestBinding{artifactRefAliases: aliases})
-	delete(aliases, "art-1")
+	turn.setToolRequestBinding(toolRequestBinding{artifactIDs: artifactIDs})
+	delete(artifactIDs, "1")
 	snapshot, ok := turn.toolRequestBindingSnapshot()
 	if !ok {
 		t.Fatal("request binding snapshot missing")
 	}
-	if _, exists := snapshot.artifactRefAliases["art-1"]; !exists {
-		t.Fatal("request binding did not clone the alias map on set")
+	if _, exists := snapshot.artifactIDs["1"]; !exists {
+		t.Fatal("request binding did not clone the artifact ID map on set")
 	}
-	delete(snapshot.artifactRefAliases, "art-1")
+	delete(snapshot.artifactIDs, "1")
 	second, ok := turn.toolRequestBindingSnapshot()
 	if !ok {
 		t.Fatal("second request binding snapshot missing")
 	}
-	if _, exists := second.artifactRefAliases["art-1"]; !exists {
-		t.Fatal("request binding snapshot exposed its alias map")
+	if _, exists := second.artifactIDs["1"]; !exists {
+		t.Fatal("request binding snapshot exposed its artifact ID map")
 	}
 }

@@ -32,6 +32,25 @@ func testResolvedTempDir(t *testing.T) string {
 	return dir
 }
 
+func allocateTestArtifactID(t *testing.T, sessionDir string) string {
+	t.Helper()
+	id, err := AllocateArtifactID(t.Context(), sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func saveIssuedResult(t *testing.T, sessionDir, resultType string, raw json.RawMessage) ResultRef {
+	t.Helper()
+	ref, _, err := SaveImmutableResult(sessionDir, resultType, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.ArtifactID = allocateTestArtifactID(t, sessionDir)
+	return ref
+}
+
 func TestReadArtifactBytePagesLargeSingleLine(t *testing.T) {
 	dir := t.TempDir()
 	payload := strings.Repeat("x", 120*1024)
@@ -257,22 +276,22 @@ func TestReadArtifactPagesAndReportsDigest(t *testing.T) {
 func TestReadArtifactResultRefByID(t *testing.T) {
 	dir := t.TempDir()
 	content := `{"value":"` + strings.Repeat("x", 512) + `"}`
-	ref, _, err := SaveImmutableResult(dir, "type/report", json.RawMessage(content))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := artifactTestContext(context.Background(), dir)
+	ref := saveIssuedResult(t, dir, "type/report", json.RawMessage(content))
+	ctx := WithArtifactIDs(
+		artifactTestContext(context.Background(), dir),
+		BuildArtifactIDMap([]ArtifactRef{ArtifactRefFromResult(ref)}),
+	)
 	args := mustMarshal(t, map[string]any{
-		"artifact_id": ref.ID, "result_type": ref.ResultType, "byte_offset": 0, "byte_limit": 128,
+		"artifact_id": ref.ArtifactID, "byte_offset": 0, "byte_limit": 128,
 	})
 	first, err := (ReadArtifactTool{}).Execute(ctx, args)
 	if err != nil {
-		t.Fatalf("read first page by ResultRef ID: %v", err)
+		t.Fatalf("read first page by artifact_id: %v", err)
 	}
 	header, _, ok := strings.Cut(first, "\n")
-	if !ok || !strings.HasPrefix(header, "ARTIFACT_RESULT artifact_id="+ref.ID+" result_type="+ref.ResultType+" ") ||
+	if !ok || !strings.HasPrefix(header, "ARTIFACT_RESULT artifact_id="+ref.ArtifactID+" result_type="+ref.ResultType+" ") ||
 		!strings.Contains(header, "bytes=0-") || !strings.Contains(header, "more=true next_byte_offset=") ||
-		strings.Contains(header, ref.RelPath) {
+		strings.Contains(header, ref.RelPath) || strings.Contains(header, ref.ID) {
 		t.Fatalf("first page header = %q", header)
 	}
 	_, offsetText, ok := strings.Cut(header, "next_byte_offset=")
@@ -284,35 +303,44 @@ func TestReadArtifactResultRefByID(t *testing.T) {
 		t.Fatalf("parse next offset from %q: %v", header, err)
 	}
 	second, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
-		"artifact_id": ref.ID, "result_type": ref.ResultType, "byte_offset": offset, "byte_limit": 128,
+		"artifact_id": ref.ArtifactID, "byte_offset": offset, "byte_limit": 128,
 	}))
 	if err != nil {
-		t.Fatalf("read second page by ResultRef ID: %v", err)
+		t.Fatalf("read second page by artifact_id: %v", err)
 	}
-	if !strings.HasPrefix(second, "ARTIFACT_RESULT artifact_id="+ref.ID+" result_type="+ref.ResultType+" ") {
+	if !strings.HasPrefix(second, "ARTIFACT_RESULT artifact_id="+ref.ArtifactID+" result_type="+ref.ResultType+" ") {
 		t.Fatalf("second page omitted ResultRef identity: %q", strings.SplitN(second, "\n", 2)[0])
 	}
 }
 
 func TestReadArtifactResultRefByIDValidatesArgumentsAndContent(t *testing.T) {
 	dir := t.TempDir()
-	ctx := artifactTestContext(context.Background(), dir)
-	ref, _, err := SaveImmutableResult(dir, "type/report", json.RawMessage(`{"value":"first"}`))
-	if err != nil {
-		t.Fatal(err)
+	ref := saveIssuedResult(t, dir, "type/report", json.RawMessage(`{"value":"first"}`))
+	ctx := WithArtifactIDs(
+		artifactTestContext(context.Background(), dir),
+		BuildArtifactIDMap([]ArtifactRef{ArtifactRefFromResult(ref)}),
+	)
+	params := (ReadArtifactTool{}).Parameters()
+	properties, _ := params["properties"].(map[string]any)
+	if _, exists := properties["result_type"]; exists {
+		t.Fatal("read_artifact schema still advertises result_type")
+	}
+	if params["additionalProperties"] != false {
+		t.Fatalf("read_artifact schema additionalProperties = %#v, want false", params["additionalProperties"])
 	}
 	for _, tt := range []struct {
 		name string
 		raw  string
 		want string
 	}{
-		{name: "result type without id", raw: `{"result_type":"type/report"}`, want: "result_type requires artifact_id"},
-		{name: "id without type", raw: `{"artifact_id":"` + ref.ID + `"}`, want: "result_type is required"},
-		{name: "blank result type", raw: `{"artifact_id":"` + ref.ID + `","result_type":" "}`, want: "result_type is required"},
-		{name: "id and path", raw: `{"artifact_id":"` + ref.ID + `","result_type":"type/report","path":"artifacts/report.md"}`, want: "cannot be combined"},
-		{name: "id and rel path", raw: `{"artifact_id":"` + ref.ID + `","result_type":"type/report","rel_path":"artifacts/report.md"}`, want: "cannot be combined"},
-		{name: "uppercase id", raw: `{"artifact_id":"sha256-` + strings.Repeat("A", 64) + `","result_type":"type/report"}`, want: "lowercase SHA-256"},
-		{name: "wrong result type", raw: `{"artifact_id":"` + ref.ID + `","result_type":"type/other"}`, want: "does not match result_type"},
+		{name: "unknown numeric id", raw: `{"artifact_id":"999"}`, want: "unknown artifact_id 999"},
+		{name: "non-numeric id", raw: `{"artifact_id":"art-1"}`, want: "artifact_id must be the number"},
+		{name: "zero id", raw: `{"artifact_id":"0"}`, want: "artifact_id must be the number"},
+		{name: "padded id", raw: `{"artifact_id":"01"}`, want: "artifact_id must be the number"},
+		{name: "sha256 id", raw: `{"artifact_id":"` + ref.ID + `"}`, want: "artifact_id must be the number"},
+		{name: "id and path", raw: `{"artifact_id":"` + ref.ArtifactID + `","path":"artifacts/report.md"}`, want: "cannot be combined"},
+		{name: "id and rel path", raw: `{"artifact_id":"` + ref.ArtifactID + `","rel_path":"artifacts/report.md"}`, want: "cannot be combined"},
+		{name: "wrong expected digest", raw: `{"artifact_id":"` + ref.ArtifactID + `","expected_sha256":"` + strings.Repeat("0", 64) + `"}`, want: "does not match the bound artifact ref"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			out, callErr := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(tt.raw))
@@ -334,10 +362,10 @@ func TestReadArtifactResultRefByIDValidatesArgumentsAndContent(t *testing.T) {
 		t.Fatal(writeErr)
 	}
 	out, readErr := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
-		"artifact_id": ref.ID, "result_type": ref.ResultType,
+		"artifact_id": ref.ArtifactID,
 	}))
-	if readErr == nil || !strings.Contains(readErr.Error(), "does not match result_type and artifact content SHA-256") {
-		t.Fatalf("tampered result = %q, %v; want content-bound ID rejection", out, readErr)
+	if readErr == nil || !strings.Contains(readErr.Error(), "artifact digest mismatch") {
+		t.Fatalf("tampered result = %q, %v; want bound digest rejection", out, readErr)
 	}
 }
 
@@ -353,11 +381,8 @@ func TestReadArtifactEditablePathVisibilityAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := ArtifactRef{ID: "report", Type: "research_report", RelPath: rel, Path: rel}
-	alias, binding, err := ArtifactRefAlias(projectSessionsDir, dir, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aliases := ArtifactRefAliasMap{alias: binding}
+	ref.ArtifactID = allocateTestArtifactID(t, dir)
+	artifactIDs := BuildArtifactIDMap([]ArtifactRef{ref})
 	for _, tt := range []struct {
 		name            string
 		visible         []string
@@ -385,7 +410,7 @@ func TestReadArtifactEditablePathVisibilityAndScope(t *testing.T) {
 			for _, name := range tt.visible {
 				names[name] = struct{}{}
 			}
-			ctx := WithArtifactRefAliases(artifactTestContext(context.Background(), dir), aliases)
+			ctx := WithArtifactIDs(artifactTestContext(context.Background(), dir), artifactIDs)
 			ctx = WithVisibleToolNames(ctx, names)
 			ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
 				return ArtifactEditAccess{
@@ -396,7 +421,7 @@ func TestReadArtifactEditablePathVisibilityAndScope(t *testing.T) {
 				}
 			})
 			ctx = WithToolBaseDir(ctx, dir)
-			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": alias}))
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": ref.ArtifactID}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -460,11 +485,11 @@ func TestReadArtifactResultRefNeverExposesEditablePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := json.RawMessage(`{"value":"immutable"}`)
-	ref, _, err := SaveImmutableResult(sessionDir, "sample/result", raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := artifactTestContext(context.Background(), sessionDir)
+	ref := saveIssuedResult(t, sessionDir, "sample/result", raw)
+	ctx := WithArtifactIDs(
+		artifactTestContext(context.Background(), sessionDir),
+		BuildArtifactIDMap([]ArtifactRef{ArtifactRefFromResult(ref)}),
+	)
 	ctx = WithToolBaseDir(ctx, sessionDir)
 	ctx = WithVisibleToolNames(ctx, map[string]struct{}{NameReadArtifact: {}, NameEdit: {}, NameApplyPatch: {}})
 	ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
@@ -474,7 +499,7 @@ func TestReadArtifactResultRefNeverExposesEditablePath(t *testing.T) {
 		}
 	})
 	out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{
-		"artifact_id": ref.ID, "result_type": ref.ResultType,
+		"artifact_id": ref.ArtifactID,
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -492,10 +517,7 @@ func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *tes
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	resultRef, _, err := SaveImmutableResult(sessionDir, "sample/result", json.RawMessage(`{"value":"immutable"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	resultRef := saveIssuedResult(t, sessionDir, "sample/result", json.RawMessage(`{"value":"immutable"}`))
 	aliasRel := filepath.ToSlash(filepath.Join("artifacts", "reports", "result-link.json"))
 	aliasPath := filepath.Join(sessionDir, filepath.FromSlash(aliasRel))
 	if err := os.MkdirAll(filepath.Dir(aliasPath), 0o700); err != nil {
@@ -509,17 +531,15 @@ func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *tes
 		t.Fatalf("symlink immutable result: %v", err)
 	}
 	ref := ArtifactRef{
-		ID:        "result-link",
-		Type:      "sample/result",
-		RelPath:   aliasRel,
-		Path:      aliasRel,
-		SHA256:    resultRef.SHA256,
-		SizeBytes: resultRef.SizeBytes,
+		ArtifactID: allocateTestArtifactID(t, sessionDir),
+		ID:         "result-link",
+		Type:       "sample/result",
+		RelPath:    aliasRel,
+		Path:       aliasRel,
+		SHA256:     resultRef.SHA256,
+		SizeBytes:  resultRef.SizeBytes,
 	}
-	alias, binding, err := ArtifactRefAlias(projectSessionsDir, sessionDir, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_ = projectSessionsDir
 	for _, tc := range []struct {
 		name   string
 		tool   string
@@ -533,7 +553,7 @@ func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			visible := map[string]struct{}{NameReadArtifact: {}, tc.tool: {}}
 			ctx := artifactTestContext(context.Background(), sessionDir)
-			ctx = WithArtifactRefAliases(ctx, ArtifactRefAliasMap{alias: binding})
+			ctx = WithArtifactIDs(ctx, BuildArtifactIDMap([]ArtifactRef{ref}))
 			ctx = WithVisibleToolNames(ctx, visible)
 			ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
 				access := ArtifactEditAccess{}
@@ -547,7 +567,7 @@ func TestReadArtifactAliasSymlinkToImmutableResultNeverExposesEditLocator(t *tes
 				}
 				return access
 			})
-			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": alias}))
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": ref.ArtifactID}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -579,10 +599,7 @@ func TestReadArtifactSymlinkedDirectoriesKeepEditLocatorDecisions(t *testing.T) 
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	resultRef, _, err := SaveImmutableResult(sessionDir, "sample/result", json.RawMessage(`{"value":"immutable"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	resultRef := saveIssuedResult(t, sessionDir, "sample/result", json.RawMessage(`{"value":"immutable"}`))
 	reportsDir := filepath.Join(sessionDir, "artifacts", "reports")
 	if err := os.MkdirAll(reportsDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -607,7 +624,7 @@ func TestReadArtifactSymlinkedDirectoriesKeepEditLocatorDecisions(t *testing.T) 
 		wantLocked bool
 	}{
 		{
-			name:     "ordinary alias",
+			name:     "ordinary artifact",
 			ref:      ArtifactRef{ID: "report", Type: "research_report", RelPath: reportRel, Path: reportRel},
 			wantPath: reportRel,
 		},
@@ -625,18 +642,15 @@ func TestReadArtifactSymlinkedDirectoriesKeepEditLocatorDecisions(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			alias, binding, err := ArtifactRefAlias(projectSessionsDir, sessionDir, tc.ref)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tc.ref.ArtifactID = allocateTestArtifactID(t, sessionDir)
 			ctx := WithProjectSessionsDir(WithSessionDir(context.Background(), sessionDir), projectSessionsDir)
-			ctx = WithArtifactRefAliases(ctx, ArtifactRefAliasMap{alias: binding})
+			ctx = WithArtifactIDs(ctx, BuildArtifactIDMap([]ArtifactRef{tc.ref}))
 			ctx = WithVisibleToolNames(ctx, map[string]struct{}{NameReadArtifact: {}, NameEdit: {}})
 			ctx = WithArtifactEditAccessEvaluator(ctx, func(string) ArtifactEditAccess {
 				return ArtifactEditAccess{EditVisible: true, Edit: permission.ActionAllow}
 			})
 			ctx = WithToolBaseDir(ctx, sessionDir)
-			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": alias}))
+			out, err := (ReadArtifactTool{}).Execute(ctx, mustMarshal(t, map[string]any{"artifact_id": tc.ref.ArtifactID}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -708,7 +722,7 @@ func TestReadArtifactMissingPathGuidance(t *testing.T) {
 	} else if out != "" {
 		t.Fatalf("no-session output = %q, want empty", out)
 	}
-	const want = "artifact path is required. Copy the exact, complete session-relative path from the mailbox or handoff into path or rel_path. Do not guess the path"
+	const want = "artifact path is required. Pass the artifact_id of a referenced artifact, or copy the exact, complete session-relative path into path or rel_path. Do not guess the path"
 	dir := t.TempDir()
 	ctx := artifactTestContext(context.Background(), dir)
 	for name, raw := range map[string]string{
@@ -996,7 +1010,7 @@ func TestSaveArtifactResultModeStoresImmutableResultRef(t *testing.T) {
 	if err := json.Unmarshal([]byte(firstOut), &ref); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(ref.ID, "sha256-") || ref.SHA256 == "" || ref.ResultType != "application/vnd.test+json" || !strings.HasPrefix(ref.RelPath, "artifacts/results/") || ref.SizeBytes == 0 {
+	if !strings.HasPrefix(ref.ID, "sha256-") || !ValidArtifactID(ref.ArtifactID) || ref.SHA256 == "" || ref.ResultType != "application/vnd.test+json" || !strings.HasPrefix(ref.RelPath, "artifacts/results/") || ref.SizeBytes == 0 {
 		t.Fatalf("ref = %#v", ref)
 	}
 	if ref.ID != resultRefID(ref.ResultType, ref.SHA256) {
@@ -1009,13 +1023,20 @@ func TestSaveArtifactResultModeStoresImmutableResultRef(t *testing.T) {
 	if string(data) != "{\"a\":1,\"b\":2}\n" {
 		t.Fatalf("canonical result = %q", data)
 	}
-	// Same result_type and content reuse the same immutable object.
+	// Same result_type and content reuse the same immutable object, but each call allocates a fresh artifact_id.
 	secondOut, err := (SaveArtifactTool{}).Execute(ctx, args)
 	if err != nil {
 		t.Fatalf("Execute second: %v", err)
 	}
-	if secondOut != firstOut {
-		t.Fatalf("idempotent refs differ: %s != %s", firstOut, secondOut)
+	var second ResultRef
+	if err := json.Unmarshal([]byte(secondOut), &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != ref.ID || second.RelPath != ref.RelPath || second.SHA256 != ref.SHA256 || second.ResultType != ref.ResultType || second.SizeBytes != ref.SizeBytes {
+		t.Fatalf("immutable result identity changed: %#v vs %#v", ref, second)
+	}
+	if !ValidArtifactID(second.ArtifactID) || second.ArtifactID == ref.ArtifactID {
+		t.Fatalf("artifact_id = %q then %q, want distinct sequential IDs", ref.ArtifactID, second.ArtifactID)
 	}
 }
 

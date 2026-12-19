@@ -2,13 +2,13 @@ package agent
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
@@ -109,86 +109,84 @@ func toolRequestBindingForSnapshot(
 	activeSessionEpoch uint64,
 ) toolRequestBinding {
 	binding = cloneToolRequestBinding(binding)
-	binding.artifactRefAliases = nil
+	binding.artifactIDs = nil
 	if binding.sessionDir != activeSessionDir || binding.sessionEpoch != activeSessionEpoch {
 		return binding
 	}
-	binding.artifactRefAliases = artifactRefAliasesForRequest(
-		messages,
-		binding.projectSessionsDir,
-		binding.sessionDir,
-		binding.visibleToolNames,
-		nil,
-	)
+	binding.artifactIDs = artifactIDsForRequest(messages, binding.visibleToolNames, nil)
 	return binding
 }
 
-func artifactRefAliasesForRequest(
+// artifactIDsForRequest indexes the artifact references a request carries:
+// the ones this session's structured holders hand the model, plus any refs the
+// request adds on top. Model-visible text is never read to recover a reference.
+func artifactIDsForRequest(
 	messages []message.Message,
-	projectSessionsDir, sessionDir string,
 	visibleToolNames map[string]struct{},
 	extraRefs []tools.ArtifactRef,
-) tools.ArtifactRefAliasMap {
+) tools.ArtifactIDMap {
 	if _, ok := visibleToolNames[tools.NameReadArtifact]; !ok {
 		return nil
 	}
 	refs := append([]tools.ArtifactRef(nil), extraRefs...)
-	refs = append(refs, artifactRefsFromRequestOverlays(messages)...)
-	refs = append(refs, artifactRefsFromMailboxMessages(messages)...)
-	refs = append(refs, artifactRefsFromSaveArtifactResults(messages)...)
-	aliases, err := tools.BuildArtifactRefAliasMap(projectSessionsDir, sessionDir, refs)
+	for _, msg := range messages {
+		refs = append(refs, artifactRefsStoredOn(msg)...)
+	}
+	for _, payload := range saveArtifactResultPayloads(messages) {
+		if ref, ok := saveArtifactResultRef(payload); ok {
+			refs = append(refs, ref)
+		}
+	}
+	return tools.BuildArtifactIDMap(refs)
+}
+
+// artifactRefsStoredOn returns the references a message holds as structured
+// metadata: the refs of a request overlay or a mailbox message, and the
+// immutable results a tool stored while producing it.
+func artifactRefsStoredOn(msg message.Message) []tools.ArtifactRef {
+	var refs []tools.ArtifactRef
+	if len(msg.RequestArtifactRefs) > 0 {
+		_ = json.Unmarshal(msg.RequestArtifactRefs, &refs)
+	}
+	if msg.Mailbox != nil && len(msg.Mailbox.ArtifactRefs) > 0 {
+		_ = json.Unmarshal(msg.Mailbox.ArtifactRefs, &refs)
+	}
+	if len(msg.ResultRefs) > 0 {
+		var results []tools.ResultRef
+		if err := json.Unmarshal(msg.ResultRefs, &results); err == nil {
+			for _, result := range results {
+				if validStoredResultRef(result) {
+					refs = append(refs, tools.ArtifactRefFromResult(result))
+				}
+			}
+		}
+	}
+	return refs
+}
+
+// storedResultRefs encodes the immutable results a successful tool result
+// stored, for the message field later requests read them back from.
+func storedResultRefs(refs []tools.ResultRef, failed bool) json.RawMessage {
+	if failed || len(refs) == 0 {
+		return nil
+	}
+	raw, err := jsonx.Marshal(refs)
 	if err != nil {
 		return nil
 	}
-	return aliases
+	return raw
 }
 
-func artifactRefsFromRequestOverlays(messages []message.Message) []tools.ArtifactRef {
-	var refs []tools.ArtifactRef
-	for _, msg := range messages {
-		if len(msg.RequestArtifactRefs) == 0 {
-			continue
-		}
-		var stored []tools.ArtifactRef
-		if err := json.Unmarshal(msg.RequestArtifactRefs, &stored); err == nil {
-			refs = append(refs, stored...)
-		}
+// saveArtifactResultRef decodes the reference a successful save_artifact
+// result stored, or reports false when the payload is not one.
+func saveArtifactResultRef(payload string) (tools.ArtifactRef, bool) {
+	if ref, ok := decodeSaveArtifactRefPayload(payload); ok {
+		return ref, true
 	}
-	return refs
-}
-
-func artifactRefsFromMailboxMessages(messages []message.Message) []tools.ArtifactRef {
-	var refs []tools.ArtifactRef
-	for _, msg := range messages {
-		if msg.Mailbox == nil || len(msg.Mailbox.ArtifactRefs) == 0 {
-			continue
-		}
-		var stored []tools.ArtifactRef
-		if err := json.Unmarshal(msg.Mailbox.ArtifactRefs, &stored); err == nil {
-			refs = append(refs, stored...)
-		}
+	if ref, ok := decodeSaveArtifactResultRefPayload(payload); ok {
+		return tools.ArtifactRefFromResult(ref), true
 	}
-	return refs
-}
-
-func artifactRefsFromSaveArtifactResults(messages []message.Message) []tools.ArtifactRef {
-	var refs []tools.ArtifactRef
-	for _, raw := range saveArtifactResultPayloads(messages) {
-		if ref, ok := decodeSaveArtifactRefPayload(raw); ok {
-			refs = append(refs, ref)
-		}
-	}
-	return refs
-}
-
-func resultRefsFromSaveArtifactResults(messages []message.Message) []tools.ResultRef {
-	var refs []tools.ResultRef
-	for _, raw := range saveArtifactResultPayloads(messages) {
-		if ref, ok := decodeSaveArtifactResultRefPayload(raw); ok {
-			refs = append(refs, ref)
-		}
-	}
-	return refs
+	return tools.ArtifactRef{}, false
 }
 
 func saveArtifactResultPayloads(messages []message.Message) []string {
@@ -224,6 +222,20 @@ func saveArtifactResultPayloads(messages []message.Message) []string {
 	return payloads
 }
 
+// artifactRefPayloadKeys and resultRefPayloadKeys are the only members a
+// stored reference payload may carry.
+var (
+	artifactRefPayloadKeys = map[string]struct{}{
+		"artifact_id": {}, "id": {}, "type": {}, "rel_path": {}, "path": {}, "description": {},
+		"mime_type": {}, "size_bytes": {}, "created_by_task": {}, "created_by_agent": {}, "sha256": {},
+	}
+	resultRefPayloadKeys = map[string]struct{}{
+		"artifact_id": {}, "id": {}, "result_type": {}, "rel_path": {}, "sha256": {}, "size_bytes": {},
+	}
+)
+
+// decodeSaveArtifactRefPayload strictly decodes the file-mode reference a
+// save_artifact result stored.
 func decodeSaveArtifactRefPayload(raw string) (tools.ArtifactRef, bool) {
 	var ref tools.ArtifactRef
 	decoder := json.NewDecoder(strings.NewReader(raw))
@@ -235,23 +247,22 @@ func decodeSaveArtifactRefPayload(raw string) (tools.ArtifactRef, bool) {
 		return tools.ArtifactRef{}, false
 	}
 	ref = tools.NormalizeArtifactRef(ref)
-	if ref.ID == "" || ref.Type == "" || ref.RelPath == "" || ref.Path != ref.RelPath ||
-		ref.SHA256 == "" || ref.SizeBytes <= 0 || !tools.IsCanonicalArtifactPath(ref.RelPath) ||
-		!strings.HasPrefix(ref.RelPath, "artifacts/") || len(ref.SHA256) != 64 {
+	if !tools.ValidArtifactID(ref.ArtifactID) || ref.ID == "" || ref.Type == "" || ref.RelPath == "" || ref.Path != ref.RelPath ||
+		ref.SHA256 == "" || len(ref.SHA256) != 64 || ref.SizeBytes <= 0 || !tools.IsCanonicalArtifactPath(ref.RelPath) ||
+		!strings.HasPrefix(ref.RelPath, "artifacts/") {
 		return tools.ArtifactRef{}, false
 	}
 	if _, err := hex.DecodeString(ref.SHA256); err != nil {
 		return tools.ArtifactRef{}, false
 	}
-	if !uniqueJSONKeys(raw, map[string]struct{}{
-		"id": {}, "type": {}, "rel_path": {}, "path": {}, "description": {},
-		"mime_type": {}, "size_bytes": {}, "created_by_task": {}, "created_by_agent": {}, "sha256": {},
-	}) {
+	if !uniqueJSONKeys(raw, artifactRefPayloadKeys) {
 		return tools.ArtifactRef{}, false
 	}
 	return ref, true
 }
 
+// decodeSaveArtifactResultRefPayload strictly decodes the result-mode
+// reference a save_artifact result stored.
 func decodeSaveArtifactResultRefPayload(raw string) (tools.ResultRef, bool) {
 	var ref tools.ResultRef
 	decoder := json.NewDecoder(strings.NewReader(raw))
@@ -262,25 +273,16 @@ func decodeSaveArtifactResultRefPayload(raw string) (tools.ResultRef, bool) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return tools.ResultRef{}, false
 	}
-	if !uniqueJSONKeys(raw, map[string]struct{}{
-		"id": {}, "result_type": {}, "rel_path": {}, "sha256": {}, "size_bytes": {},
-	}) {
-		return tools.ResultRef{}, false
-	}
-	if ref.ResultType == "" || ref.RelPath == "" ||
-		!tools.IsCanonicalArtifactPath(ref.RelPath) || ref.SHA256 == "" || len(ref.SHA256) != 64 || ref.SizeBytes <= 0 {
-		return tools.ResultRef{}, false
-	}
-	digestBytes, err := hex.DecodeString(ref.SHA256)
-	if err != nil || ref.SHA256 != strings.ToLower(ref.SHA256) {
-		return tools.ResultRef{}, false
-	}
-	typeSum := sha256.Sum256([]byte(ref.ResultType + "\x00" + hex.EncodeToString(digestBytes)))
-	expectedID := "sha256-" + hex.EncodeToString(typeSum[:])
-	if ref.ID != expectedID || ref.RelPath != "artifacts/results/"+expectedID+".json" {
+	if !uniqueJSONKeys(raw, resultRefPayloadKeys) || !validStoredResultRef(ref) {
 		return tools.ResultRef{}, false
 	}
 	return ref, true
+}
+
+// validStoredResultRef reports whether ref is a complete typed result
+// reference carrying the artifact id readers use.
+func validStoredResultRef(ref tools.ResultRef) bool {
+	return tools.ValidArtifactID(ref.ArtifactID) && tools.ValidResultRef(ref)
 }
 
 func uniqueJSONKeys(raw string, known map[string]struct{}) bool {

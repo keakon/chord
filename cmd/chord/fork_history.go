@@ -15,6 +15,7 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/filedelivery"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
@@ -26,7 +27,7 @@ import (
 
 // forkHistoryFlagHelp is the shared --fork-history help text used by both the
 // `chord resume` subcommand and the root `chord --resume` form.
-const forkHistoryFlagHelp = "Fork the session at an applied compaction boundary and resume the fork instead: pass the boundary number (e.g. =2 for history-2) or omit it for the latest applied boundary. The fork's main.jsonl is created from that boundary's pre-compaction main.pre-compress-N.jsonl record for record — the checkpoint summary card included — with message content preserved unchanged except that image/PDF attachments are relocated into the fork and the checkpoint's archived-history paths are repointed at the fork's own copies of the history-*.md archives. Usage and runtime state start fresh, and sub-agent/task state is not carried over. It works while the source session is open in another process."
+const forkHistoryFlagHelp = "Fork the session at an applied compaction boundary and resume the fork instead: pass the boundary number (e.g. =2 for history-2) or omit it for the latest applied boundary. The fork's main.jsonl is created from that boundary's pre-compaction main.pre-compress-N.jsonl record for record — the checkpoint summary card included — with message content preserved unchanged except that image/PDF attachments are relocated into the fork, the checkpoint's archived-history paths are repointed at the fork's own copies of the history-*.md archives, and referenced session artifacts still matching their recorded digest are copied. Usage and runtime state start fresh, and sub-agent/task state is not carried over. It works while the source session is open in another process."
 
 // forkHistoryBoundary describes one applied compaction generation of a
 // session: boundary N corresponds to main.pre-compress-N.jsonl — the session's
@@ -126,47 +127,6 @@ func readJSONLLines(path string) ([]string, error) {
 	return lines, nil
 }
 
-// copyForkArchives copies the source session's history-*.md compaction
-// archives with index < boundary into newDir. The generation being forked
-// leads with the previous checkpoint's summary card, whose history map points
-// at those archives (e.g. fork 2 = pre-compress-2.jsonl whose summary card
-// references history-1.md); copying them and repointing the map's paths at the
-// fork (relocForkCheckpointPaths) keeps the map resolvable inside the fork so
-// the model can read the older content on demand. The boundary's own archive
-// (history-N.md) is deliberately not copied: pre-compress-N.jsonl still
-// carries the messages that archive would contain — compaction N never applied
-// to this generation — so copying it would duplicate content that is already
-// inline in the fork's transcript. Only the .md archives are copied — their
-// .status.json provenance stays with the source session, whose generation ids
-// it references.
-func copyForkArchives(srcDir, newDir string, boundary int) error {
-	entries, err := os.ReadDir(srcDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, "history-") || !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "history-"), ".md"))
-		if err != nil || n < 1 || n >= boundary {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(srcDir, name))
-		if err != nil {
-			return fmt.Errorf("read archive %s: %w", name, err)
-		}
-		if err := privatefs.WriteFile(newDir, filepath.Join(newDir, name), data); err != nil {
-			return fmt.Errorf("copy archive %s: %w", name, err)
-		}
-	}
-	return nil
-}
-
 // forkSessionAtHistory creates a new session under projectSessionsDir that is
 // a record-for-record copy of the source session at srcDir as of an applied
 // compaction boundary boundaryIndex (<= 0 selects the latest applied
@@ -245,11 +205,28 @@ func forkSessionAtHistory(srcDir, projectSessionsDir, stateDir string, boundaryI
 	if err := saveSessionMetaClaimingCheckout(newDir, meta, stateDir); err != nil {
 		return fail(fmt.Errorf("save fork session meta: %w", err))
 	}
-	if err := copyForkArchives(srcDir, newDir, chosen); err != nil {
+	if err := recovery.CopyCompactionArchives(srcDir, newDir, chosen); err != nil {
 		return fail(fmt.Errorf("copy compaction archives into fork: %w", err))
 	}
-	if seeded, err = writeForkTranscript(newDir, srcDir, lines); err != nil {
+	var prefixArtifactFloor uint64
+	var artifactCopies []message.DeliveredFile
+	if seeded, prefixArtifactFloor, artifactCopies, err = writeForkTranscript(newDir, srcDir, lines); err != nil {
 		return fail(err)
+	}
+	if err := filedelivery.CopyArtifacts(context.Background(), artifactCopies, srcDir, newDir); err != nil {
+		return fail(fmt.Errorf("copy referenced artifacts into fork: %w", err))
+	}
+	// The copied prefix cites artifact ids from the source session; seed the
+	// fork's counter above both the source high water and every id the prefix
+	// records so none of them is issued again for a different file.
+	sourceArtifactFloor, err := tools.ArtifactIDCounterHighWater(context.Background(), srcDir)
+	if err != nil {
+		return fail(fmt.Errorf("read source artifact id sequence: %w", err))
+	}
+	if artifactFloor := max(sourceArtifactFloor, prefixArtifactFloor); artifactFloor > 0 {
+		if err := tools.EnsureArtifactIDCounterAtLeast(context.Background(), newDir, artifactFloor); err != nil {
+			return fail(fmt.Errorf("seed fork artifact id sequence: %w", err))
+		}
 	}
 	mainTmp := filepath.Join(newDir, identity.MainSessionLogFilename+".tmp")
 	mainPath := filepath.Join(newDir, identity.MainSessionLogFilename)
@@ -354,7 +331,7 @@ func relocForkAttachmentParts(msg message.Message, srcDir, newDir string) (messa
 // checkpoint's archived-history map references the source session's directory
 // by its abbreviated path — that prefix must be repointed at the fork's own
 // copy so the fork is self-contained. The archives are copied alongside by
-// copyForkArchives, but the map's paths still point at the source session
+// recovery.CopyCompactionArchives, but the map's paths still point at the source session
 // until rewritten here.
 func forkMessageNeedsRewrite(msg message.Message, srcDir string) bool {
 	if forkMessageNeedsRelocation(msg) {
@@ -363,132 +340,40 @@ func forkMessageNeedsRewrite(msg message.Message, srcDir string) bool {
 	if !msg.IsCompactionSummary {
 		return false
 	}
-	return checkpointHistoryMapHasSourcePath(msg.Content, pathutil.AbbreviateHome(srcDir))
-}
-
-func checkpointHistoryMapHasSourcePath(content, srcPrefix string) bool {
-	if srcPrefix == "" {
-		return false
-	}
-	lines := strings.Split(content, "\n")
-	inHistoryMap := false
-	for _, line := range lines {
-		if strings.HasPrefix(line, message.CompactionArchiveMapHeading) {
-			inHistoryMap = true
-			continue
-		}
-		if !inHistoryMap {
-			continue
-		}
-		if after, ok := strings.CutPrefix(line, "- "); ok {
-			ref := strings.TrimSpace(after)
-			if checkpointHistoryMapSourcePath(ref, srcPrefix) {
-				return true
-			}
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(line), message.CompactionArchiveMapEnd) {
-			break
-		}
-	}
-	return false
-}
-
-func checkpointHistoryMapSourcePath(ref, srcPrefix string) bool {
-	if separator := strings.Index(ref, ": "); separator >= 0 {
-		ref = ref[:separator]
-	}
-	if !strings.HasPrefix(ref, srcPrefix+"/history-") {
-		return false
-	}
-	rest := strings.TrimPrefix(ref, srcPrefix+"/history-")
-	if len(rest) < len(".md") || !strings.HasSuffix(rest, ".md") {
-		return false
-	}
-	index := strings.TrimSuffix(rest, ".md")
-	if index == "" {
-		return false
-	}
-	for _, r := range index {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// relocForkCheckpointPaths repoints a compaction checkpoint's archived-history
-// references from the source session's directory to the fork's own copy. The
-// compaction pipeline writes the map as AbbreviateHome(srcDir/history-N.md), so
-// the session directory itself surfaces as AbbreviateHome(srcDir); rewriting
-// those exact history-map path lines to the fork prefix makes the fork
-// self-contained — reading the map's paths lands in the fork's session
-// directory whether or not the source survives. This mirrors
-// relocForkAttachmentParts: both relocate references the fork must own instead
-// of depending on the source session. Text outside the history map is left
-// unchanged.
-func relocForkCheckpointPaths(msg message.Message, srcDir, newDir string) message.Message {
-	if !msg.IsCompactionSummary {
-		return msg
-	}
-	srcPrefix := pathutil.AbbreviateHome(srcDir)
-	dstPrefix := pathutil.AbbreviateHome(newDir)
-	if srcPrefix == "" || srcPrefix == dstPrefix {
-		return msg
-	}
-	lines := strings.Split(msg.Content, "\n")
-	inHistoryMap := false
-	for i, line := range lines {
-		if strings.HasPrefix(line, message.CompactionArchiveMapHeading) {
-			inHistoryMap = true
-			continue
-		}
-		if !inHistoryMap {
-			continue
-		}
-		if strings.HasPrefix(line, "- ") {
-			prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-			ref := strings.TrimSpace(strings.TrimPrefix(line, "- "))
-			if checkpointHistoryMapSourcePath(ref, srcPrefix) {
-				lines[i] = prefix + "- " + dstPrefix + strings.TrimPrefix(ref, srcPrefix)
-			}
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(line), message.CompactionArchiveMapEnd) {
-			break
-		}
-	}
-	msg.Content = strings.Join(lines, "\n")
-	return msg
+	return recovery.CheckpointHistoryMapHasSourcePath(msg.Content, pathutil.AbbreviateHome(srcDir))
 }
 
 // writeForkTranscript streams the archived records of the chosen boundary into
 // a temporary main.jsonl inside newDir. Records without binary parts and
 // without source-session path references are copied byte-for-byte; records
 // that need relocation are re-encoded by relocForkAttachmentParts (binary
-// attachments) and relocForkCheckpointPaths (a checkpoint's history map). The
-// per-record differences are relocated attachment paths and
-// repointed history-map paths. The caller renames the temp file into
-// place once the whole transcript — and the rest of the fork — is staged, so
-// main.jsonl appears complete or not at all.
-func writeForkTranscript(newDir, srcDir string, lines []string) (int, error) {
+// attachments) and recovery.RelocateCheckpointPaths (a checkpoint's history
+// map). It also collects the artifact versions the records reference so the
+// caller can copy the ones the source still holds verbatim. The caller renames
+// the temp file into place once the whole transcript — and the rest of the
+// fork — is staged, so main.jsonl appears complete or not at all.
+func writeForkTranscript(newDir, srcDir string, lines []string) (int, uint64, []message.DeliveredFile, error) {
 	tmpPath := filepath.Join(newDir, identity.MainSessionLogFilename+".tmp")
 	f, err := privatefs.OpenFile(newDir, tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
 	if err != nil {
-		return 0, fmt.Errorf("create fork transcript: %w", err)
+		return 0, 0, nil, fmt.Errorf("create fork transcript: %w", err)
 	}
-	fail := func(writeErr error) (int, error) {
+	fail := func(writeErr error) (int, uint64, []message.DeliveredFile, error) {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
-		return 0, writeErr
+		return 0, 0, nil, writeErr
 	}
 	w := bufio.NewWriter(f)
 	seeded := 0
+	var artifactFloor uint64
+	var artifactCopies tools.ForkArtifactCopier
 	for _, line := range lines {
 		var msg message.Message
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			return fail(fmt.Errorf("decode archived message: %w", err))
 		}
+		tools.ObserveMessageArtifactIDFloor(&artifactFloor, msg)
+		artifactCopies.AddMessage(msg)
 		var record []byte
 		if !forkMessageNeedsRewrite(msg, srcDir) {
 			record = make([]byte, 0, len(line)+1)
@@ -503,7 +388,7 @@ func writeForkTranscript(newDir, srcDir string, lines []string) (int, error) {
 					return fail(relocErr)
 				}
 			}
-			relocated = relocForkCheckpointPaths(relocated, srcDir, newDir)
+			relocated = recovery.RelocateCheckpointPaths(relocated, srcDir, newDir)
 			record, err = jsonx.Marshal(relocated)
 			if err != nil {
 				return fail(fmt.Errorf("encode fork message: %w", err))
@@ -523,9 +408,9 @@ func writeForkTranscript(newDir, srcDir string, lines []string) (int, error) {
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return 0, fmt.Errorf("close fork transcript: %w", err)
+		return 0, 0, nil, fmt.Errorf("close fork transcript: %w", err)
 	}
-	return seeded, nil
+	return seeded, artifactFloor, artifactCopies.Files(), nil
 }
 
 // forkSessionMeta builds the session metadata of a fork. The fork records the

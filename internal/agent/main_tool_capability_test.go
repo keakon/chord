@@ -70,7 +70,7 @@ func TestMainSessionCapabilityDefinitionsRefreshWithoutReplacingFrozenSnapshot(t
 		State:            string(SubAgentStateIdle),
 		ResumePolicy:     taskResumePolicyNotify,
 		RuntimeParked:    true,
-		LastArtifactRefs: []tools.ArtifactRef{{ID: "artifact-1", RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", ID: "artifact-1", RelPath: "artifacts/report.md"}},
 	}
 	a.subs.mu.Lock()
 	if a.subs.taskRecords == nil {
@@ -134,7 +134,7 @@ func TestMainSessionCapabilityGateRejectsStaleRequestsForBothExecutionPaths(t *t
 		TaskID:           "task-ref",
 		State:            string(SubAgentStateCompleted),
 		ResumePolicy:     taskResumePolicyNotify,
-		LastArtifactRefs: []tools.ArtifactRef{{ID: "artifact-1", RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", ID: "artifact-1", RelPath: "artifacts/report.md"}},
 	}
 	a.subs.mu.Unlock()
 
@@ -195,7 +195,7 @@ func TestMainSessionCapabilityReadArtifactFromHostedTool(t *testing.T) {
 	}
 }
 
-func TestMainSessionCapabilityReadArtifactRequiresReadableRefPath(t *testing.T) {
+func TestMainSessionCapabilityReadArtifactRequiresArtifactID(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	registerMainSessionCapabilityCandidates(a)
 	record := &DurableTaskRecord{
@@ -206,25 +206,62 @@ func TestMainSessionCapabilityReadArtifactRequiresReadableRefPath(t *testing.T) 
 	setMainCapabilityTaskRecord(a, record)
 
 	if defs := a.mainLLMToolDefinitions(); hasToolDefinition(defs, tools.NameReadArtifact) {
-		t.Fatalf("ID-only reference exposed read_artifact: %v", toolDefinitionNamesList(defs))
+		t.Fatalf("reference without artifact_id exposed read_artifact: %v", toolDefinitionNamesList(defs))
 	}
 
 	a.subs.mu.Lock()
 	a.subs.taskRecords[record.TaskID].LastArtifactRefs = []tools.ArtifactRef{{Path: "artifacts/report.md"}}
 	a.subs.mu.Unlock()
+	if defs := a.mainLLMToolDefinitions(); hasToolDefinition(defs, tools.NameReadArtifact) {
+		t.Fatalf("path-only reference without artifact_id exposed read_artifact: %v", toolDefinitionNamesList(defs))
+	}
+
+	a.subs.mu.Lock()
+	a.subs.taskRecords[record.TaskID].LastArtifactRefs = []tools.ArtifactRef{{ArtifactID: "7"}}
+	a.subs.mu.Unlock()
+	if defs := a.mainLLMToolDefinitions(); hasToolDefinition(defs, tools.NameReadArtifact) {
+		t.Fatalf("pathless reference exposed read_artifact: %v", toolDefinitionNamesList(defs))
+	}
+
+	a.subs.mu.Lock()
+	a.subs.taskRecords[record.TaskID].LastArtifactRefs = []tools.ArtifactRef{{ArtifactID: "artifact-1", RelPath: "artifacts/report.md"}}
+	a.subs.mu.Unlock()
+	if defs := a.mainLLMToolDefinitions(); hasToolDefinition(defs, tools.NameReadArtifact) {
+		t.Fatalf("non-numeric artifact_id exposed read_artifact: %v", toolDefinitionNamesList(defs))
+	}
+
+	a.subs.mu.Lock()
+	a.subs.taskRecords[record.TaskID].LastArtifactRefs = []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}}
+	a.subs.mu.Unlock()
 	if defs := a.mainLLMToolDefinitions(); !hasToolDefinition(defs, tools.NameReadArtifact) {
-		t.Fatalf("path-only reference omitted read_artifact: %v", toolDefinitionNamesList(defs))
+		t.Fatalf("reference with artifact_id omitted read_artifact: %v", toolDefinitionNamesList(defs))
 	}
 }
 
 func TestMainSessionCapabilityReadArtifactFromDurableResultRef(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	registerMainSessionCapabilityCandidates(a)
+	resultRef, _, err := tools.SaveImmutableResult(a.SessionDir(), "type/report", json.RawMessage(`{"value":1}`))
+	if err != nil {
+		t.Fatalf("SaveImmutableResult: %v", err)
+	}
+	resultRef.ArtifactID = "8"
 	setMainCapabilityTaskRecord(a, &DurableTaskRecord{
 		TaskID: "task-result-ref",
 		State:  string(SubAgentStateCompleted),
 		LastCompletion: &CompletionEnvelope{
-			ResultRef: &tools.ResultRef{ID: "result-1", ResultType: "type/report"},
+			ResultRef: &tools.ResultRef{ArtifactID: "8", ID: "result-1", ResultType: "type/report"},
+		},
+	})
+	if defs := a.mainLLMToolDefinitions(); hasToolDefinition(defs, tools.NameReadArtifact) {
+		t.Fatalf("pathless durable ResultRef exposed read_artifact: %v", toolDefinitionNamesList(defs))
+	}
+
+	setMainCapabilityTaskRecord(a, &DurableTaskRecord{
+		TaskID: "task-result-ref",
+		State:  string(SubAgentStateCompleted),
+		LastCompletion: &CompletionEnvelope{
+			ResultRef: &resultRef,
 		},
 	})
 
@@ -279,7 +316,7 @@ func TestMainSessionCapabilityDefinitionsUpdateCachedHash(t *testing.T) {
 		State:            string(SubAgentStateIdle),
 		ResumePolicy:     taskResumePolicyNotify,
 		RuntimeParked:    true,
-		LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 	}
 	setMainCapabilityTaskRecord(a, record)
 	withTask := a.computeToolDefinitionHash()
@@ -312,7 +349,7 @@ func TestMainGetContextBytesIncludesDynamicCapabilityDefinitions(t *testing.T) {
 		State:            string(SubAgentStateIdle),
 		ResumePolicy:     taskResumePolicyNotify,
 		RuntimeParked:    true,
-		LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 	})
 	if got := a.GetContextBytes(); got <= withoutTask {
 		t.Fatalf("context bytes with dynamic definitions = %d, want greater than %d", got, withoutTask)
@@ -329,7 +366,7 @@ func TestMainSessionCapabilityRulesetDeniesEachDynamicCandidate(t *testing.T) {
 				State:            string(SubAgentStateIdle),
 				ResumePolicy:     taskResumePolicyNotify,
 				RuntimeParked:    true,
-				LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+				LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 			})
 			a.stateMu.Lock()
 			a.ruleset = permission.Ruleset{{Permission: name, Pattern: "*", Action: permission.ActionDeny}}
@@ -380,7 +417,7 @@ func TestMainSessionCapabilityIncludesRehydratableArchivedTask(t *testing.T) {
 		TaskID:           "archived-task",
 		State:            string(SubAgentStateCompleted),
 		ResumePolicy:     taskResumePolicyNotify,
-		LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 	}}); err != nil {
 		t.Fatalf("append archived task: %v", err)
 	}
@@ -404,7 +441,7 @@ func TestMainSessionCapabilityPrefersCurrentTaskRecordOverArchive(t *testing.T) 
 		TaskID:           taskID,
 		State:            string(SubAgentStateCompleted),
 		ResumePolicy:     taskResumePolicyNotify,
-		LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 	}}); err != nil {
 		t.Fatalf("append older archived task: %v", err)
 	}
@@ -440,7 +477,7 @@ func TestMainSessionCapabilityPrefersLatestArchivedTaskRecord(t *testing.T) {
 			TaskID:           taskID,
 			State:            string(SubAgentStateCompleted),
 			ResumePolicy:     taskResumePolicyNotify,
-			LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+			LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 		},
 		{
 			TaskID:       taskID,
@@ -643,7 +680,7 @@ func TestMainSessionCapabilityGateRejectsCandidateAbsentFromOriginatingRequest(t
 		TaskID:           "task-ref",
 		State:            string(SubAgentStateCompleted),
 		ResumePolicy:     taskResumePolicyNotify,
-		LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 	})
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	defer turnCancel()
@@ -674,7 +711,7 @@ func TestMainSessionLiveGateRejectsReadAfterSameSessionCapabilityDisappears(t *t
 		State:            string(SubAgentStateIdle),
 		ResumePolicy:     taskResumePolicyNotify,
 		RuntimeParked:    true,
-		LastArtifactRefs: []tools.ArtifactRef{{RelPath: "artifacts/report.md"}},
+		LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", RelPath: "artifacts/report.md"}},
 	}
 	setMainCapabilityTaskRecord(a, record)
 	turnCtx, turnCancel := context.WithCancel(context.Background())
@@ -717,7 +754,7 @@ func TestMainSessionLiveGateRejectsReadAfterSameSessionCapabilityDisappears(t *t
 }
 
 func TestArtifactRefsFromSaveArtifactResultsRequireSuccessfulExactPair(t *testing.T) {
-	const payload = `{"id":"report","type":"research_report","rel_path":"artifacts/subagents/worker/task/report.md","path":"artifacts/subagents/worker/task/report.md","size_bytes":17,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	const payload = `{"artifact_id":"3","id":"report","type":"research_report","rel_path":"artifacts/subagents/worker/task/report.md","path":"artifacts/subagents/worker/task/report.md","size_bytes":17,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
 	call := message.Message{
 		Role: message.RoleAssistant,
 		ToolCalls: []message.ToolCall{
@@ -746,8 +783,8 @@ func TestArtifactRefsFromSaveArtifactResultsRequireSuccessfulExactPair(t *testin
 		{name: "duplicate result ID", messages: []message.Message{call, success, success}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := len(artifactRefsFromSaveArtifactResults(tc.messages)); got != tc.want {
-				t.Fatalf("artifactRefsFromSaveArtifactResults() returned %d refs, want %d", got, tc.want)
+			if got := len(artifactIDsForRequest(tc.messages, map[string]struct{}{tools.NameReadArtifact: {}}, nil)); got != tc.want {
+				t.Fatalf("artifactIDsForRequest() returned %d refs, want %d", got, tc.want)
 			}
 		})
 	}
@@ -801,7 +838,7 @@ func TestMainSessionCapabilityReadArtifactFollowsTranscriptHistory(t *testing.T)
 	}
 	mailbox := message.Message{
 		Role:    message.RoleUser,
-		Mailbox: &message.MailboxMetadata{ArtifactRefs: json.RawMessage(`[{"rel_path":"artifacts/report.md"}]`)},
+		Mailbox: &message.MailboxMetadata{ArtifactRefs: json.RawMessage(`[{"artifact_id":"9","rel_path":"artifacts/report.md"}]`)},
 	}
 
 	assertReadArtifact(false)
@@ -829,7 +866,7 @@ func TestMainSessionToolCapabilitiesStayCheapOnRepeatedRenders(t *testing.T) {
 			State:            string(SubAgentStateIdle),
 			ResumePolicy:     taskResumePolicyNotify,
 			RuntimeParked:    true,
-			LastArtifactRefs: []tools.ArtifactRef{{ID: "artifact-1", RelPath: "artifacts/report.md"}},
+			LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", ID: "artifact-1", RelPath: "artifacts/report.md"}},
 		})
 	}
 	archived := make([]*DurableTaskRecord, 0, 64)
@@ -838,7 +875,7 @@ func TestMainSessionToolCapabilitiesStayCheapOnRepeatedRenders(t *testing.T) {
 			TaskID:           fmt.Sprintf("task-archived-%d", i),
 			State:            string(SubAgentStateCompleted),
 			ResumePolicy:     taskResumePolicyNotify,
-			LastArtifactRefs: []tools.ArtifactRef{{ID: "artifact-1", RelPath: "artifacts/report.md"}},
+			LastArtifactRefs: []tools.ArtifactRef{{ArtifactID: "7", ID: "artifact-1", RelPath: "artifacts/report.md"}},
 		})
 	}
 	if err := appendTaskArchive(a.SessionDir(), archived); err != nil {

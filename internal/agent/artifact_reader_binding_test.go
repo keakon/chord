@@ -14,7 +14,7 @@ import (
 	"github.com/keakon/chord/internal/tools"
 )
 
-func TestMailboxArtifactRefsRestoreRequestAlias(t *testing.T) {
+func TestMailboxArtifactRefsRestoreRequestArtifactID(t *testing.T) {
 	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
 	sessionDir := filepath.Join(projectSessionsDir, "session-1")
 	relPath := filepath.Join("artifacts", "subagents", "worker", "task", "handoff.md")
@@ -26,10 +26,15 @@ func TestMailboxArtifactRefsRestoreRequestAlias(t *testing.T) {
 	if err := os.WriteFile(artifactPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	artifactID, err := tools.AllocateArtifactID(t.Context(), sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ref := tools.ArtifactRef{
-		ID:      "handoff",
-		Type:    "execution_spec",
-		RelPath: filepath.ToSlash(relPath),
+		ArtifactID: artifactID,
+		ID:         "handoff",
+		Type:       "execution_spec",
+		RelPath:    filepath.ToSlash(relPath),
 	}
 	mailbox := &SubAgentMailboxMessage{
 		MessageID:    "mailbox-1",
@@ -47,38 +52,32 @@ func TestMailboxArtifactRefsRestoreRequestAlias(t *testing.T) {
 	if decodeErr := json.Unmarshal(stored, &restored); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
-	aliases := artifactRefAliasesForRequest(
+	artifactIDs := artifactIDsForRequest(
 		[]message.Message{restored},
-		projectSessionsDir,
-		sessionDir,
 		map[string]struct{}{tools.NameReadArtifact: {}},
 		nil,
 	)
-	alias, _, err := tools.ArtifactRefAlias(projectSessionsDir, sessionDir, ref)
-	if err != nil {
-		t.Fatal(err)
+	if _, ok := artifactIDs[artifactID]; !ok {
+		t.Fatalf("restored request artifact_id map omitted %q: %+v", artifactID, artifactIDs)
 	}
-	if _, ok := aliases[alias]; !ok {
-		t.Fatalf("restored request alias map omitted %q: %+v", alias, aliases)
-	}
-	ctx := tools.WithArtifactRefAliases(
+	ctx := tools.WithArtifactIDs(
 		tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), projectSessionsDir),
-		aliases,
+		artifactIDs,
 	)
-	output, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+alias+`"}`))
+	output, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+artifactID+`"}`))
 	if err != nil {
-		t.Fatalf("read alias restored from mailbox metadata: %v", err)
+		t.Fatalf("read artifact_id restored from mailbox metadata: %v", err)
 	}
 	if !strings.HasSuffix(output, content) || strings.Contains(output, ref.RelPath) {
-		t.Fatalf("restored alias output = %q, want content without the long path", output)
+		t.Fatalf("restored artifact_id output = %q, want content without the long path", output)
 	}
-	citation := formatArtifactRefCitationForSession(ref, true, projectSessionsDir, sessionDir)
-	if !strings.Contains(citation, "artifact_id="+alias) || strings.Contains(citation, ref.RelPath) {
-		t.Fatalf("model-facing citation = %q, want alias without path", citation)
+	citation := formatArtifactRefCitation(ref, true)
+	if !strings.Contains(citation, "artifact_id="+artifactID) || strings.Contains(citation, ref.RelPath) {
+		t.Fatalf("model-facing citation = %q, want artifact_id without path", citation)
 	}
 }
 
-func TestSaveArtifactResultPersistsRawRefAndProjectsAlias(t *testing.T) {
+func TestSaveArtifactResultPersistsRawRefAndProjectsArtifactID(t *testing.T) {
 	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
 	sessionDir := filepath.Join(projectSessionsDir, "session-1")
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
@@ -100,12 +99,16 @@ func TestSaveArtifactResultPersistsRawRefAndProjectsAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	modelContent := projectSaveArtifactResult(rawRef, projectSessionsDir, sessionDir, true, nil)
+	modelContent := projectSaveArtifactResult(rawRef, true)
 	if strings.Contains(modelContent, "rel_path") || strings.Contains(modelContent, "artifacts/subagents/") {
 		t.Fatalf("model-facing SaveArtifact output leaked the structured path: %s", modelContent)
 	}
-	if !strings.Contains(modelContent, "artifact_id=art-") {
-		t.Fatalf("model-facing SaveArtifact output omitted the alias: %s", modelContent)
+	var ref tools.ArtifactRef
+	if decodeErr := json.Unmarshal([]byte(rawRef), &ref); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if !tools.ValidArtifactID(ref.ArtifactID) || !strings.Contains(modelContent, "artifact_id="+ref.ArtifactID) {
+		t.Fatalf("model-facing SaveArtifact output omitted the artifact_id %q: %s", ref.ArtifactID, modelContent)
 	}
 	history := []message.Message{
 		{
@@ -120,29 +123,21 @@ func TestSaveArtifactResultPersistsRawRefAndProjectsAlias(t *testing.T) {
 			ToolPayload: rawRef,
 		},
 	}
-	aliases := artifactRefAliasesForRequest(history, projectSessionsDir, sessionDir, map[string]struct{}{
+	artifactIDs := artifactIDsForRequest(history, map[string]struct{}{
 		tools.NameReadArtifact: {},
 	}, nil)
-	if len(aliases) != 1 {
-		t.Fatalf("SaveArtifact result did not reconstruct exactly one request alias: %+v", aliases)
+	if len(artifactIDs) != 1 {
+		t.Fatalf("SaveArtifact result did not reconstruct exactly one request artifact_id: %+v", artifactIDs)
 	}
 	if history[1].ToolPayload != rawRef {
-		t.Fatal("model-facing alias projection changed the persisted raw ArtifactRef JSON")
+		t.Fatal("model-facing artifact_id projection changed the persisted raw ArtifactRef JSON")
 	}
-	var ref tools.ArtifactRef
-	if decodeErr := json.Unmarshal([]byte(rawRef), &ref); decodeErr != nil {
-		t.Fatal(decodeErr)
-	}
-	alias, _, err := tools.ArtifactRefAlias(projectSessionsDir, sessionDir, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := aliases[alias]; !ok {
-		t.Fatalf("restored SaveArtifact alias map omitted %q", alias)
+	if _, ok := artifactIDs[ref.ArtifactID]; !ok {
+		t.Fatalf("restored SaveArtifact artifact_id map omitted %q", ref.ArtifactID)
 	}
 }
 
-func TestSaveArtifactResultModeProjectsTypedIDAndRestoresExactPair(t *testing.T) {
+func TestSaveArtifactResultModeProjectsTypedArtifactIDAndRestoresExactPair(t *testing.T) {
 	projectSessionsDir := filepath.Join(t.TempDir(), "sessions")
 	sessionDir := filepath.Join(projectSessionsDir, "session-1")
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
@@ -159,14 +154,14 @@ func TestSaveArtifactResultModeProjectsTypedIDAndRestoresExactPair(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	modelContent := projectSaveArtifactResult(rawRef, projectSessionsDir, sessionDir, true, nil)
-	if strings.Contains(modelContent, "rel_path") || strings.Contains(modelContent, "artifacts/results/") ||
-		!strings.Contains(modelContent, "artifact_id=sha256-") || !strings.Contains(modelContent, "result_type=sample/report") {
-		t.Fatalf("model-facing ResultRef projection = %s", modelContent)
-	}
+	modelContent := projectSaveArtifactResult(rawRef, true)
 	var ref tools.ResultRef
 	if decodeErr := json.Unmarshal([]byte(rawRef), &ref); decodeErr != nil {
 		t.Fatal(decodeErr)
+	}
+	if !tools.ValidArtifactID(ref.ArtifactID) || strings.Contains(modelContent, "rel_path") || strings.Contains(modelContent, "artifacts/results/") ||
+		!strings.Contains(modelContent, "artifact_id="+ref.ArtifactID) || !strings.Contains(modelContent, "result_type=sample/report") {
+		t.Fatalf("model-facing ResultRef projection = %s (ref = %#v)", modelContent, ref)
 	}
 	call := message.Message{
 		Role:      message.RoleAssistant,
@@ -180,21 +175,26 @@ func TestSaveArtifactResultModeProjectsTypedIDAndRestoresExactPair(t *testing.T)
 		ToolPayload: rawRef,
 	}
 	history := []message.Message{call, success}
-	restored := resultRefsFromSaveArtifactResults(history)
-	if len(restored) != 1 || restored[0].ID != ref.ID || restored[0].ResultType != ref.ResultType {
-		t.Fatalf("restored ResultRefs = %+v, want exact typed result %#v", restored, ref)
+	if _, ok := decodeSaveArtifactRefPayload(rawRef); ok {
+		t.Fatal("typed ResultRef was misclassified as an ordinary ArtifactRef")
 	}
-	if refs := artifactRefsFromSaveArtifactResults(history); len(refs) != 0 {
-		t.Fatalf("typed ResultRef was misclassified as an ordinary ArtifactRef: %+v", refs)
+	if restored, ok := decodeSaveArtifactResultRefPayload(rawRef); !ok || restored != ref {
+		t.Fatalf("restored ResultRef = %+v, %t, want exact typed result %#v", restored, ok, ref)
+	}
+	visible := map[string]struct{}{tools.NameReadArtifact: {}}
+	artifactIDs := artifactIDsForRequest(history, visible, nil)
+	restoredRef, ok := artifactIDs[ref.ArtifactID]
+	if len(artifactIDs) != 1 || !ok || restoredRef.ID != ref.ID || restoredRef.Type != ref.ResultType || restoredRef.SHA256 != ref.SHA256 {
+		t.Fatalf("restored artifact IDs = %#v, want exact typed result %#v", artifactIDs, ref)
 	}
 	if success.ToolPayload != rawRef {
 		t.Fatal("model-facing ResultRef projection changed its raw structured ToolPayload")
 	}
-	ctx := tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), projectSessionsDir)
-	readArgs, err := jsonx.Marshal(map[string]any{
-		"artifact_id": ref.ID,
-		"result_type": ref.ResultType,
-	})
+	ctx := tools.WithArtifactIDs(
+		tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), projectSessionsDir),
+		artifactIDs,
+	)
+	readArgs, err := jsonx.Marshal(map[string]any{"artifact_id": ref.ArtifactID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +215,8 @@ func TestSaveArtifactResultModeProjectsTypedIDAndRestoresExactPair(t *testing.T)
 		{name: "similar JSON from another tool", messages: []message.Message{{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: call.ToolCalls[0].ID, Name: tools.NameQuestion}}}, success}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := len(resultRefsFromSaveArtifactResults(tc.messages)); got != tc.want {
-				t.Fatalf("resultRefsFromSaveArtifactResults() = %d, want %d", got, tc.want)
+			if got := len(artifactIDsForRequest(tc.messages, visible, nil)); got != tc.want {
+				t.Fatalf("artifactIDsForRequest() entries = %d, want %d", got, tc.want)
 			}
 		})
 	}
@@ -357,7 +357,11 @@ func TestRetrySnapshotRefreshesArtifactReaderBinding(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return tools.ArtifactRef{ID: name, Type: "execution_spec", RelPath: rel, Path: rel}
+		id, err := tools.AllocateArtifactID(t.Context(), sessionDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tools.ArtifactRef{ArtifactID: id, ID: name, Type: "execution_spec", RelPath: rel, Path: rel}
 	}
 	oldRef := makeRef("old.md", "old artifact\n")
 	newRef := makeRef("new.md", "new artifact\n")
@@ -389,12 +393,8 @@ func TestRetrySnapshotRefreshesArtifactReaderBinding(t *testing.T) {
 		Mailbox: &message.MailboxMetadata{ArtifactRefs: newRaw},
 	}}
 	base = toolRequestBindingForSnapshot(base, initialSnapshot, sessionDir, a.currentSessionEpoch())
-	oldAlias, _, err := tools.ArtifactRefAlias(projectSessionsDir, sessionDir, oldRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := base.artifactRefAliases[oldAlias]; !ok {
-		t.Fatalf("initial snapshot binding omitted overlay alias %q: %+v", oldAlias, base.artifactRefAliases)
+	if _, ok := base.artifactIDs[oldRef.ArtifactID]; !ok {
+		t.Fatalf("initial snapshot binding omitted overlay artifact_id %q: %+v", oldRef.ArtifactID, base.artifactIDs)
 	}
 	a.newTurn("")
 	turn := a.currentTurn()
@@ -407,28 +407,24 @@ func TestRetrySnapshotRefreshesArtifactReaderBinding(t *testing.T) {
 	if !ok {
 		t.Fatal("retry request binding was lost")
 	}
-	newAlias, _, err := tools.ArtifactRefAlias(projectSessionsDir, sessionDir, newRef)
-	if err != nil {
-		t.Fatal(err)
+	if _, ok := updated.artifactIDs[newRef.ArtifactID]; !ok {
+		t.Fatalf("retry snapshot binding omitted newly visible artifact_id %q: %+v", newRef.ArtifactID, updated.artifactIDs)
 	}
-	if _, ok := updated.artifactRefAliases[newAlias]; !ok {
-		t.Fatalf("retry snapshot binding omitted newly visible alias %q: %+v", newAlias, updated.artifactRefAliases)
-	}
-	if _, ok := updated.artifactRefAliases[oldAlias]; ok {
-		t.Fatalf("retry snapshot retained dropped alias %q: %+v", oldAlias, updated.artifactRefAliases)
+	if _, ok := updated.artifactIDs[oldRef.ArtifactID]; ok {
+		t.Fatalf("retry snapshot retained dropped artifact_id %q: %+v", oldRef.ArtifactID, updated.artifactIDs)
 	}
 	if _, ok := updated.visibleToolNames[tools.NameReadArtifact]; !ok || updated.sessionEpoch != base.sessionEpoch {
 		t.Fatalf("refresh changed fixed tool visibility/session epoch: %+v", updated)
 	}
-	ctx := tools.WithArtifactRefAliases(
+	ctx := tools.WithArtifactIDs(
 		tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sessionDir), projectSessionsDir),
-		updated.artifactRefAliases,
+		updated.artifactIDs,
 	)
-	out, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+newAlias+`"}`))
+	out, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+newRef.ArtifactID+`"}`))
 	if err != nil || !strings.HasSuffix(out, "new artifact\n") {
 		t.Fatalf("retry-visible ref read = %q, %v", out, err)
 	}
-	if out, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+oldAlias+`"}`)); err == nil || out != "" {
+	if out, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+oldRef.ArtifactID+`"}`)); err == nil || out != "" {
 		t.Fatalf("dropped ref read = %q, %v; want fail closed", out, err)
 	}
 
@@ -442,8 +438,8 @@ func TestRetrySnapshotRefreshesArtifactReaderBinding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failedClosed := toolRequestBindingForSnapshot(base, retrySnapshot, tc.activeSessionDir, tc.activeSessionEpoch)
-			if len(failedClosed.artifactRefAliases) != 0 {
-				t.Fatalf("session change retained artifact aliases: %+v", failedClosed.artifactRefAliases)
+			if len(failedClosed.artifactIDs) != 0 {
+				t.Fatalf("session change retained artifact aliases: %+v", failedClosed.artifactIDs)
 			}
 			if _, ok := failedClosed.visibleToolNames[tools.NameReadArtifact]; !ok ||
 				failedClosed.sessionEpoch != base.sessionEpoch || failedClosed.sessionDir != base.sessionDir {
@@ -460,11 +456,16 @@ func TestCoordinationSnapshotOverlayCarriesStructuredArtifactRefs(t *testing.T) 
 		t.Fatal(err)
 	}
 	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	artifactID, err := tools.AllocateArtifactID(t.Context(), sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ref := tools.ArtifactRef{
-		ID:      "worker-report",
-		Type:    "execution_spec",
-		RelPath: "artifacts/subagents/worker/task/report.md",
-		Path:    "artifacts/subagents/worker/task/report.md",
+		ArtifactID: artifactID,
+		ID:         "worker-report",
+		Type:       "execution_spec",
+		RelPath:    "artifacts/subagents/worker/task/report.md",
+		Path:       "artifacts/subagents/worker/task/report.md",
 	}
 	a.setTaskRecords(map[string]*DurableTaskRecord{
 		"task-1": {
@@ -492,18 +493,77 @@ func TestCoordinationSnapshotOverlayCarriesStructuredArtifactRefs(t *testing.T) 
 	if err := json.Unmarshal(requestOverlay.RequestArtifactRefs, &stored); err != nil || len(stored) != 1 || stored[0].RelPath != ref.RelPath {
 		t.Fatalf("request overlay refs = %+v, %v; want report ref", stored, err)
 	}
-	aliases := artifactRefAliasesForRequest(
+	artifactIDs := artifactIDsForRequest(
 		[]message.Message{*requestOverlay},
-		a.artifactProjectSessionsDir(),
-		a.SessionDir(),
 		map[string]struct{}{tools.NameReadArtifact: {}},
 		nil,
 	)
-	alias, _, err := tools.ArtifactRefAlias(a.artifactProjectSessionsDir(), a.SessionDir(), ref)
+	if _, ok := artifactIDs[ref.ArtifactID]; !ok {
+		t.Fatalf("request overlay binding omitted %q: %+v", ref.ArtifactID, artifactIDs)
+	}
+}
+
+func TestStoredResultRefsRoundTripAndRequestBinding(t *testing.T) {
+	sessionDir := t.TempDir()
+	ref, _, err := tools.SaveImmutableResult(sessionDir, "type/test", json.RawMessage(`{"value":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := aliases[alias]; !ok {
-		t.Fatalf("request overlay binding omitted %q: %+v", alias, aliases)
+	ref.ArtifactID, err = tools.AllocateArtifactID(t.Context(), sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw := storedResultRefs([]tools.ResultRef{ref}, true); raw != nil {
+		t.Fatalf("failed tool result stored refs: %s", raw)
+	}
+	if raw := storedResultRefs(nil, false); raw != nil {
+		t.Fatalf("empty result refs encoded: %s", raw)
+	}
+	raw := storedResultRefs([]tools.ResultRef{ref}, false)
+	if raw == nil {
+		t.Fatal("successful tool result omitted stored refs")
+	}
+	var decoded []tools.ResultRef
+	if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded) != 1 || decoded[0] != ref {
+		t.Fatalf("decoded stored refs = %#v, %v, want %#v", decoded, err, ref)
+	}
+
+	msg := message.Message{Role: message.RoleTool, ToolStatus: message.ToolStatusSuccess, Content: "hosted summary without an id", ResultRefs: raw}
+	visible := map[string]struct{}{tools.NameReadArtifact: {}}
+	artifactIDs := artifactIDsForRequest([]message.Message{msg}, visible, nil)
+	got, ok := artifactIDs[ref.ArtifactID]
+	if len(artifactIDs) != 1 || !ok || got.ID != ref.ID || got.Type != ref.ResultType || got.RelPath != ref.RelPath ||
+		got.SHA256 != ref.SHA256 || got.SizeBytes != ref.SizeBytes {
+		t.Fatalf("request artifact ids from stored result refs = %#v, want %#v", artifactIDs, ref)
+	}
+	if got := artifactIDsForRequest([]message.Message{msg}, map[string]struct{}{}, nil); len(got) != 0 {
+		t.Fatalf("invisible reader still received artifact ids: %#v", got)
+	}
+
+	textOnly := message.Message{Role: message.RoleTool, ToolStatus: message.ToolStatusSuccess, Content: "read_artifact artifact_id=" + ref.ArtifactID}
+	if got := artifactIDsForRequest([]message.Message{textOnly}, visible, nil); len(got) != 0 {
+		t.Fatalf("model-visible text supplied artifact ids: %#v", got)
+	}
+
+	missingID := ref
+	missingID.ArtifactID = ""
+	badRaw, err := jsonx.Marshal([]tools.ResultRef{missingID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := artifactIDsForRequest([]message.Message{{Role: message.RoleTool, ResultRefs: badRaw}}, visible, nil); len(got) != 0 {
+		t.Fatalf("stored result ref without artifact id was indexed: %#v", got)
+	}
+	badID := ref
+	badID.ID = "sha256-other"
+	badRaw, err = jsonx.Marshal([]tools.ResultRef{badID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := artifactIDsForRequest([]message.Message{{Role: message.RoleTool, ResultRefs: badRaw}}, visible, nil); len(got) != 0 {
+		t.Fatalf("inconsistent stored result ref was indexed: %#v", got)
+	}
+	if got := artifactIDsForRequest([]message.Message{{Role: message.RoleTool, ResultRefs: json.RawMessage(`{"bad":`)}}, visible, nil); len(got) != 0 {
+		t.Fatalf("malformed stored result refs were indexed: %#v", got)
 	}
 }

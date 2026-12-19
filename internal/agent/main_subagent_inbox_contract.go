@@ -48,9 +48,8 @@ func (a *MainAgent) normalizeSubAgentMailboxMessage(msg *SubAgentMailboxMessage)
 	if len(msg.MessagePayload) > mailboxArtifactPayloadThreshold {
 		artifactType := "agent_message_payload"
 		title := fmt.Sprintf("%s %s payload", msg.AgentID, msg.MessageType)
-		artifactID, artifactRelPath, sizeBytes, digest, err := persistSubAgentArtifact(a.sessionDir, msg.AgentID, msg.MessageID, artifactType, title, string(msg.MessagePayload))
-		if err == nil && artifactRelPath != "" {
-			ref := tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Type: artifactType, SizeBytes: sizeBytes, SHA256: digest}
+		ref, err := persistSubAgentArtifact(a.parentCtx, a.sessionDir, msg.AgentID, msg.MessageID, artifactType, title, string(msg.MessagePayload))
+		if err == nil && ref.RelPath != "" {
 			msg.ArtifactRefs = mergeArtifactRefs(msg.ArtifactRefs, []tools.ArtifactRef{ref})
 			msg.MessagePayload = nil
 		}
@@ -62,14 +61,13 @@ func (a *MainAgent) normalizeSubAgentMailboxMessage(msg *SubAgentMailboxMessage)
 		if body == "" {
 			body = strings.TrimSpace(msg.Summary)
 		}
-		artifactID, artifactRelPath, _, _, err := persistSubAgentArtifact(a.sessionDir, msg.AgentID, msg.MessageID, artifactType, title, body)
-		if err == nil && artifactRelPath != "" {
-			ref := tools.ArtifactRef{ID: artifactID, RelPath: artifactRelPath, Path: artifactRelPath, Type: artifactType}
+		ref, err := persistSubAgentArtifact(a.parentCtx, a.sessionDir, msg.AgentID, msg.MessageID, artifactType, title, body)
+		if err == nil && ref.RelPath != "" {
 			if msg.Completion == nil {
 				msg.Completion = &CompletionEnvelope{}
 			}
 			msg.Completion.Artifacts = mergeArtifactRefs(msg.Completion.Artifacts, []tools.ArtifactRef{ref})
-			msg.Payload = compactMailboxArtifactPayload(msg.Summary, artifactRelPath)
+			msg.Payload = compactMailboxArtifactPayload(msg.Summary, ref.RelPath)
 		}
 	}
 }

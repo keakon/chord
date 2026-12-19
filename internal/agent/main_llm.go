@@ -898,14 +898,14 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 		for _, def := range requestOptions.MCPDeclarations {
 			visibleToolNames[tools.NormalizeName(def.Name)] = struct{}{}
 		}
-		artifactRefAliases := artifactRefAliasesForRequest(messages, a.artifactProjectSessionsDir(), a.SessionDir(), visibleToolNames, overlayArtifactRefs)
+		artifactIDs := artifactIDsForRequest(messages, visibleToolNames, overlayArtifactRefs)
 		turn.setToolRequestBinding(toolRequestBinding{
 			sessionDir:         a.SessionDir(),
 			projectSessionsDir: a.artifactProjectSessionsDir(),
 			contentRoot:        a.ContentRoot(),
 			sessionEpoch:       requestSessionEpoch,
 			visibleToolNames:   visibleToolNames,
-			artifactRefAliases: artifactRefAliases,
+			artifactIDs:        artifactIDs,
 			ruleset:            a.executionRuleset(),
 			pathScope:          a.effectivePathScope(),
 		})

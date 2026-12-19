@@ -431,6 +431,10 @@ type Message struct {
 	// message (pressure|imminent|warning). It is TUI metadata for the card
 	// badge; the model only ever sees Content.
 	NoticeLevel string `json:"notice_level,omitempty"`
+	// ResultRefs holds the JSON array of immutable ResultRefs a tool stored
+	// while producing this result. It is runtime-written, so later requests can
+	// resolve the artifact ids without reading the model-visible content.
+	ResultRefs json.RawMessage `json:"result_refs,omitzero"`
 	// RequestArtifactRefs carries structured refs for a request-only overlay
 	// without requiring consumers to recover them from model-visible text.
 	RequestArtifactRefs json.RawMessage `json:"-"`

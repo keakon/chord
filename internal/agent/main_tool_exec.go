@@ -37,8 +37,12 @@ type ToolExecutionResult struct {
 	// Notes are the diagnostic lines appended after the payload for the model,
 	// in order. They describe the call, never its output, so they are recorded
 	// beside the payload rather than inside it.
-	Notes                     []string
-	Images                    []message.ContentPart // image/binary parts produced by the tool (ViewImage, MCP image results)
+	Notes  []string
+	Images []message.ContentPart // image/binary parts produced by the tool (ViewImage, MCP image results)
+	// ResultRefs are the immutable results the tool stored as session
+	// artifacts. They are persisted with the result message so later requests
+	// can resolve their artifact ids.
+	ResultRefs                []tools.ResultRef
 	EffectiveArgsJSON         string
 	originalArgsForValidation json.RawMessage
 	Audit                     *message.ToolArgsAudit
@@ -130,7 +134,7 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 	projectSessionsDir := a.artifactProjectSessionsDir()
 	sessionEpoch := a.currentSessionEpoch()
 	visibleToolNames := a.mainVisibleLLMToolNames()
-	var artifactRefAliases tools.ArtifactRefAliasMap
+	var artifactIDs tools.ArtifactIDMap
 	var requestRuleset permission.Ruleset
 	var requestPathScope permission.PathScope
 	hasRequestBinding := false
@@ -139,34 +143,34 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 		projectSessionsDir = binding.projectSessionsDir
 		sessionEpoch = binding.sessionEpoch
 		visibleToolNames = binding.visibleToolNames
-		artifactRefAliases = binding.artifactRefAliases
+		artifactIDs = binding.artifactIDs
 		requestRuleset = binding.ruleset
 		requestPathScope = binding.pathScope
 		hasRequestBinding = true
 	}
 	return toolExecutionPipeline{
-		directoryRuntime:          a.directoryInstructions.Load(),
-		skillView:                 a.skillActivationView(),
-		skillSessionEpoch:         a.sessionEpoch,
-		executionGate:             a.sessionExecutionGate(),
-		agentID:                   a.instanceID,
-		journalAgentID:            identity.MainAgentID,
-		eventAgentID:              "",
-		sessionDir:                sessionDir,
-		projectSessionsDir:        projectSessionsDir,
-		sessionEpoch:              sessionEpoch,
-		requestVisibleToolNames:   visibleToolNames,
-		requestArtifactRefAliases: artifactRefAliases,
-		requestRuleset:            requestRuleset,
-		requestPathScope:          requestPathScope,
-		hasRequestBinding:         hasRequestBinding,
-		registry:                  a.tools,
-		governor:                  a.governor,
-		fileTrack:                 a.fileTrack,
-		fileBackups:               a.fileBackups,
-		runtimeStartedAt:          a.runtimeStartedAt,
-		eventSender:               a,
-		emit:                      a.emitToTUI,
+		directoryRuntime:        a.directoryInstructions.Load(),
+		skillView:               a.skillActivationView(),
+		skillSessionEpoch:       a.sessionEpoch,
+		executionGate:           a.sessionExecutionGate(),
+		agentID:                 a.instanceID,
+		journalAgentID:          identity.MainAgentID,
+		eventAgentID:            "",
+		sessionDir:              sessionDir,
+		projectSessionsDir:      projectSessionsDir,
+		sessionEpoch:            sessionEpoch,
+		requestVisibleToolNames: visibleToolNames,
+		requestArtifactIDs:      artifactIDs,
+		requestRuleset:          requestRuleset,
+		requestPathScope:        requestPathScope,
+		hasRequestBinding:       hasRequestBinding,
+		registry:                a.tools,
+		governor:                a.governor,
+		fileTrack:               a.fileTrack,
+		fileBackups:             a.fileBackups,
+		runtimeStartedAt:        a.runtimeStartedAt,
+		eventSender:             a,
+		emit:                    a.emitToTUI,
 		// MainAgent owns every job; its own instance id both stamps its jobs and
 		// lets it reach jobs started by any SubAgent.
 		jobAccess:       tools.JobAccess{MainAgentID: a.instanceID},

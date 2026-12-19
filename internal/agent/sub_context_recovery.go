@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -315,7 +314,8 @@ func (s *SubAgent) archiveContextRecoveryHistory(messages []message.Message) (st
 		return "", fmt.Errorf("marshal context archive: %w", err)
 	}
 	baseID := fmt.Sprintf("context-recovery-%d-%d-%d", s.turn.ID, s.turn.SubAgentContextRecoveryCount+1, time.Now().UnixNano())
-	_, relPath, _, _, err := persistSubAgentArtifact(
+	ref, err := persistSubAgentArtifact(
+		s.parentCtx,
 		s.sessionDir,
 		s.instanceID,
 		baseID,
@@ -326,10 +326,10 @@ func (s *SubAgent) archiveContextRecoveryHistory(messages []message.Message) (st
 	if err != nil {
 		return "", err
 	}
-	if relPath == "" {
+	if ref.RelPath == "" {
 		return "unavailable", nil
 	}
-	return filepath.ToSlash(relPath), nil
+	return ref.RelPath, nil
 }
 
 // A pending checkpoint must retain its transcript identity until input

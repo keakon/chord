@@ -12,12 +12,15 @@ import (
 
 func TestValidateCompleteTypedResultPersistsArbitraryObject(t *testing.T) {
 	dir := t.TempDir()
-	resultType, inline, ref, err := validateCompleteTypedResult(dir, "application/vnd.example.analysis+json", json.RawMessage(`{"confidence":0.86,"candidates":[]}`), nil)
+	resultType, inline, ref, err := validateCompleteTypedResult(t.Context(), dir, nil, "application/vnd.example.analysis+json", json.RawMessage(`{"confidence":0.86,"candidates":[]}`), nil)
 	if err != nil {
 		t.Fatalf("validateCompleteTypedResult: %v", err)
 	}
 	if resultType != "application/vnd.example.analysis+json" || string(inline) != `{"candidates":[],"confidence":0.86}` || ref == nil || ref.ResultType != resultType {
 		t.Fatalf("typed result = (%q, %s, %#v)", resultType, inline, ref)
+	}
+	if !tools.ValidArtifactID(ref.ArtifactID) {
+		t.Fatalf("typed result artifact_id = %q, want issued numeric id", ref.ArtifactID)
 	}
 	if _, err := tools.ValidateResultRef(dir, *ref, resultType); err != nil {
 		t.Fatalf("ValidateResultRef: %v", err)
@@ -30,24 +33,32 @@ func TestValidateCompleteTypedResultAcceptsRefOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resultType, inline, got, err := validateCompleteTypedResult(dir, "type/test", nil, &ref)
+	resultType, inline, got, err := validateCompleteTypedResult(t.Context(), dir, nil, "type/test", nil, &ref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resultType != "type/test" || len(inline) != 0 || got == nil || got.ID != ref.ID {
+	if resultType != "type/test" || len(inline) != 0 || got == nil || got.ID != ref.ID || !tools.ValidArtifactID(got.ArtifactID) {
 		t.Fatalf("typed result = (%q, %s, %#v)", resultType, inline, got)
+	}
+	known := tools.BuildArtifactIDMap([]tools.ArtifactRef{tools.ArtifactRefFromResult(*got)})
+	_, _, reused, err := validateCompleteTypedResult(t.Context(), dir, known, "type/test", nil, &ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reused == nil || reused.ArtifactID != got.ArtifactID {
+		t.Fatalf("known result artifact_id = %#v, want reused %q", reused, got.ArtifactID)
 	}
 }
 
 func TestValidateCompleteTypedResultRejectsInvalidShapesAndSize(t *testing.T) {
 	dir := t.TempDir()
 	for _, raw := range []string{`[1]`, `"text"`, `null`} {
-		if _, _, _, err := validateCompleteTypedResult(dir, "type/test", json.RawMessage(raw), nil); err == nil || !strings.Contains(err.Error(), "JSON object") {
+		if _, _, _, err := validateCompleteTypedResult(t.Context(), dir, nil, "type/test", json.RawMessage(raw), nil); err == nil || !strings.Contains(err.Error(), "JSON object") {
 			t.Fatalf("input %s error = %v", raw, err)
 		}
 	}
 	large := json.RawMessage(`{"value":"` + strings.Repeat("x", tools.MaxInlineResultBytes) + `"}`)
-	if _, _, _, err := validateCompleteTypedResult(dir, "type/test", large, nil); err == nil || !strings.Contains(err.Error(), "use save_artifact") {
+	if _, _, _, err := validateCompleteTypedResult(t.Context(), dir, nil, "type/test", large, nil); err == nil || !strings.Contains(err.Error(), "use save_artifact") {
 		t.Fatalf("large result error = %v", err)
 	}
 }
@@ -63,12 +74,12 @@ func TestValidateCompleteTypedResultRejectsBothInlineAndRef(t *testing.T) {
 		"different": json.RawMessage(`{"value":2}`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, _, _, err := validateCompleteTypedResult(dir, "type/test", inline, &ref); err == nil || !strings.Contains(err.Error(), "exactly one") {
+			if _, _, _, err := validateCompleteTypedResult(t.Context(), dir, nil, "type/test", inline, &ref); err == nil || !strings.Contains(err.Error(), "exactly one") {
 				t.Fatalf("error = %v, want exactly-one rejection", err)
 			}
 		})
 	}
-	if _, _, _, err := validateCompleteTypedResult(dir, "type/other", nil, &ref); err == nil || !strings.Contains(err.Error(), "result_type") {
+	if _, _, _, err := validateCompleteTypedResult(t.Context(), dir, nil, "type/other", nil, &ref); err == nil || !strings.Contains(err.Error(), "result_type") {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -157,7 +168,7 @@ func TestTypedResultPairingRejectionNamesTopLevelShapeAndOptOut(t *testing.T) {
 			if err := json.Unmarshal(raw, &args); err != nil {
 				t.Fatalf("unmarshal args: %v", err)
 			}
-			_, _, _, err = validateCompleteTypedResult(t.TempDir(), args.ResultType, args.Result, args.ResultRef)
+			_, _, _, err = validateCompleteTypedResult(t.Context(), t.TempDir(), nil, args.ResultType, args.Result, args.ResultRef)
 			if err == nil {
 				t.Fatal("validateCompleteTypedResult() = nil, want a pairing rejection")
 			}
@@ -170,5 +181,57 @@ func TestTypedResultPairingRejectionNamesTopLevelShapeAndOptOut(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestValidateCompleteTypedResultAcceptsWorkerVisibleResultRefFields(t *testing.T) {
+	dir := t.TempDir()
+	ref, _, err := tools.SaveImmutableResult(dir, "type/test", json.RawMessage(`{"value":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.ArtifactID, err = tools.AllocateArtifactID(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := tools.BuildArtifactIDMap([]tools.ArtifactRef{tools.ArtifactRefFromResult(ref)})
+	visible := tools.ResultRef{ID: ref.ID, ResultType: ref.ResultType, SHA256: ref.SHA256, SizeBytes: ref.SizeBytes}
+	_, _, got, err := validateCompleteTypedResult(t.Context(), dir, known, "type/test", nil, &visible)
+	if err != nil {
+		t.Fatalf("complete rejected worker-visible result_ref fields: %v", err)
+	}
+	if got == nil || got.RelPath != ref.RelPath || got.ArtifactID != ref.ArtifactID {
+		t.Fatalf("validated result = %#v, want derived rel_path %q and reused artifact_id %q", got, ref.RelPath, ref.ArtifactID)
+	}
+}
+
+func TestCompleteParametersResultRefOmitsDerivableRelPath(t *testing.T) {
+	params := (tools.CompleteTool{}).Parameters()
+	properties, ok := params["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf(`Parameters()["properties"] = %#v`, params["properties"])
+	}
+	resultRef, ok := properties["result_ref"].(map[string]any)
+	if !ok {
+		t.Fatalf(`result_ref schema = %#v`, properties["result_ref"])
+	}
+	required, _ := resultRef["required"].([]string)
+	if slices.Contains(required, "rel_path") {
+		t.Fatalf("result_ref schema still requires derivable rel_path: %#v", required)
+	}
+	for _, field := range []string{"id", "result_type", "sha256", "size_bytes"} {
+		if !slices.Contains(required, field) {
+			t.Fatalf("result_ref schema required = %#v, missing %q", required, field)
+		}
+	}
+	refProperties, _ := resultRef["properties"].(map[string]any)
+	if refProperties["artifact_id"] == nil || refProperties["rel_path"] == nil {
+		t.Fatalf("result_ref schema properties = %#v, want optional artifact_id and rel_path", refProperties)
+	}
+	artifacts, _ := properties["artifacts"].(map[string]any)
+	items, _ := artifacts["items"].(map[string]any)
+	itemProperties, _ := items["properties"].(map[string]any)
+	if itemProperties["artifact_id"] == nil {
+		t.Fatalf("complete.artifacts item schema = %#v, want artifact_id property", itemProperties)
 	}
 }

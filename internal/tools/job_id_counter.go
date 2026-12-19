@@ -31,7 +31,7 @@ type jobIDCounterMigrationFailure struct {
 
 func allocateJobID(ctx context.Context, sessionDir string) (string, error) {
 	sessionDir = strings.TrimSpace(sessionDir)
-	unlock, err := acquireJobIDCounter(ctx, sessionDir)
+	unlock, err := acquireSessionCounter(ctx, sessionDir)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +75,7 @@ func ensureJobIDCounterAtLeast(ctx context.Context, sessionDir string, floor uin
 		recordJobIDCounterMigrationFailure(sessionDir, floor, err)
 		return 0, err
 	}
-	unlock, err := acquireJobIDCounter(ctx, sessionDir)
+	unlock, err := acquireSessionCounter(ctx, sessionDir)
 	if err != nil {
 		recordJobIDCounterMigrationFailure(sessionDir, floor, err)
 		return 0, err
@@ -100,7 +100,7 @@ func ensureJobIDCounterAtLeast(ctx context.Context, sessionDir string, floor uin
 
 func ensureJobIDCounterAtLeastLocked(ctx context.Context, sessionDir string, floor uint64, forceLegacyScan bool, syncDir func(string) error) (uint64, error) {
 	counterPath := filepath.Join(sessionDir, jobIDCounterFileName)
-	data, err := readJobIDCounterFile(sessionDir, counterPath)
+	data, err := readSessionCounterFile(sessionDir, counterPath)
 	counterMissing := errors.Is(err, os.ErrNotExist)
 	var current uint64
 	switch {
@@ -199,7 +199,7 @@ func nextPersistentJobIDLocked(ctx context.Context, sessionDir string) (id strin
 		return "", ctxErr
 	}
 	counterPath := filepath.Join(sessionDir, jobIDCounterFileName)
-	data, err := readJobIDCounterFile(sessionDir, counterPath)
+	data, err := readSessionCounterFile(sessionDir, counterPath)
 	var current uint64
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -231,7 +231,7 @@ func nextPersistentJobIDLocked(ctx context.Context, sessionDir string) (id strin
 	return id, nil
 }
 
-func acquireJobIDCounter(ctx context.Context, sessionDir string) (func(), error) {
+func acquireSessionCounter(ctx context.Context, sessionDir string) (func(), error) {
 	value, _ := jobIDCounterLocks.LoadOrStore(sessionDir, make(chan struct{}, 1))
 	lock := value.(chan struct{})
 	select {
@@ -366,7 +366,7 @@ func parseJobIDCounter(data []byte) (uint64, error) {
 	return value, nil
 }
 
-func readJobIDCounterFile(root, path string) ([]byte, error) {
+func readSessionCounterFile(root, path string) ([]byte, error) {
 	f, err := privatefs.OpenFile(root, path, os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, os.ErrNotExist

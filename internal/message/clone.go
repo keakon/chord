@@ -26,6 +26,7 @@ func (m Message) Clone() Message {
 		cloned.JobOutputReceipt = &receipt
 	}
 	cloned.Question = append(json.RawMessage(nil), m.Question...)
+	cloned.ResultRefs = bytes.Clone(m.ResultRefs)
 	cloned.RequestArtifactRefs = bytes.Clone(m.RequestArtifactRefs)
 	if len(m.Parts) > 0 {
 		cloned.Parts = make([]ContentPart, len(m.Parts))

@@ -157,11 +157,15 @@ func mainSessionTaskFactsFromRecord(record *DurableTaskRecord) mainSessionTaskFa
 	state := SubAgentState(strings.TrimSpace(record.State))
 	facts := mainSessionTaskFacts{
 		taskID:        strings.TrimSpace(record.TaskID),
-		readable:      hasReadableArtifactRefs(record.LastArtifactRefs) || record.LastCompletion != nil && record.LastCompletion.ResultRef != nil,
+		readable:      slices.ContainsFunc(record.LastArtifactRefs, hasReadableArtifactRefID),
 		runtimeParked: record.RuntimeParked,
 		waitingJob:    state == SubAgentStateWaitingJob,
 		terminal:      isTerminalSubAgentState(state),
 		rehydratable:  record.allowsRehydrate(taskResumeByTargetedNotify),
+	}
+	if record.LastCompletion != nil && record.LastCompletion.ResultRef != nil {
+		resultRef := *record.LastCompletion.ResultRef
+		facts.readable = facts.readable || (tools.ValidArtifactID(resultRef.ArtifactID) && tools.ValidResultRef(resultRef))
 	}
 	if session := record.ExternalSession; session != nil {
 		facts.external = true
@@ -305,10 +309,7 @@ func (m *historyFlagMemo) get(manager *ctxmgr.Manager, compute func(*ctxmgr.Mana
 }
 
 func transcriptHasReadableArtifacts(manager *ctxmgr.Manager) bool {
-	messages := manager.Snapshot()
-	return hasReadableArtifactRefs(artifactRefsFromMailboxMessages(messages)) ||
-		hasReadableArtifactRefs(artifactRefsFromSaveArtifactResults(messages)) ||
-		len(resultRefsFromSaveArtifactResults(messages)) > 0
+	return len(artifactIDsForRequest(manager.Snapshot(), map[string]struct{}{tools.NameReadArtifact: {}}, nil)) > 0
 }
 
 func archivedTaskIndex(archived []mainSessionTaskFacts, taskID string) (int, bool) {
@@ -317,13 +318,9 @@ func archivedTaskIndex(archived []mainSessionTaskFacts, taskID string) (int, boo
 	})
 }
 
-func validStructuredArtifactRef(ref tools.ArtifactRef) bool {
+func hasReadableArtifactRefID(ref tools.ArtifactRef) bool {
 	ref = tools.NormalizeArtifactRef(ref)
-	return ref.RelPath != ""
-}
-
-func hasReadableArtifactRefs(refs []tools.ArtifactRef) bool {
-	return slices.ContainsFunc(refs, validStructuredArtifactRef)
+	return tools.ValidArtifactID(ref.ArtifactID) && strings.HasPrefix(ref.RelPath, "artifacts/") && tools.IsCanonicalArtifactPath(ref.RelPath)
 }
 
 func (a *MainAgent) validateMainSessionCapability(tc message.ToolCall, sessionDir string, sessionEpoch uint64, requestVisibleToolNames map[string]struct{}) error {

@@ -335,7 +335,11 @@ func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return tools.ArtifactRef{ID: name, Type: "research_report", RelPath: relPath, Path: relPath}
+		artifactID, err := tools.AllocateArtifactID(t.Context(), sessionDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tools.ArtifactRef{ArtifactID: artifactID, ID: name, Type: "research_report", RelPath: relPath, Path: relPath}
 	}
 	pendingRef := makeArtifact("pending-report.md", "pending completion report\n")
 	incomingRef := makeArtifact("incoming-report.md", "incoming mailbox report\n")
@@ -400,10 +404,8 @@ func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 		if strings.Contains(text, "actual_files_changed:") {
 			t.Fatalf("pending intent invented final observations: %s", text)
 		}
-		aliases := artifactRefAliasesForRequest(
+		artifactIDs := artifactIDsForRequest(
 			[]message.Message{{Role: message.RoleUser, Content: text, Mailbox: msg.Mailbox, Kind: msg.Kind}},
-			a.artifactProjectSessionsDir(),
-			parent.sessionDir,
 			parent.visibleToolNames(),
 			nil,
 		)
@@ -411,23 +413,19 @@ func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 			pendingRef:  "pending completion report",
 			incomingRef: "incoming mailbox report",
 		} {
-			alias, _, err := tools.ArtifactRefAlias(a.artifactProjectSessionsDir(), parent.sessionDir, ref)
-			if err != nil {
-				t.Fatal(err)
+			if _, ok := artifactIDs[ref.ArtifactID]; !ok {
+				t.Fatalf("delivered SubAgent request omitted artifact_id %q: %+v", ref.ArtifactID, artifactIDs)
 			}
-			if _, ok := aliases[alias]; !ok {
-				t.Fatalf("delivered SubAgent request omitted artifact alias %q: %+v", alias, aliases)
+			if !strings.Contains(text, "artifact_id="+ref.ArtifactID) {
+				t.Fatalf("delivered message omitted its artifact citation %q: %q", ref.ArtifactID, text)
 			}
-			if !strings.Contains(text, "artifact_id="+alias) {
-				t.Fatalf("delivered message omitted its artifact citation %q: %q", alias, text)
-			}
-			ctx := tools.WithArtifactRefAliases(
+			ctx := tools.WithArtifactIDs(
 				tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), parent.sessionDir), a.artifactProjectSessionsDir()),
-				aliases,
+				artifactIDs,
 			)
-			readback, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+alias+`"}`))
+			readback, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+ref.ArtifactID+`"}`))
 			if err != nil || !strings.HasSuffix(readback, content+"\n") {
-				t.Fatalf("read delivered artifact alias %q: %v, %q", alias, err, readback)
+				t.Fatalf("read delivered artifact %q: %v, %q", ref.ArtifactID, err, readback)
 			}
 		}
 	default:

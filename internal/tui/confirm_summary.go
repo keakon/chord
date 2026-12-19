@@ -505,6 +505,8 @@ func confirmFieldLabel(key string) string {
 		return "Reason"
 	case "url":
 		return "URL"
+	case "artifact_id":
+		return "Artifact"
 	case "workdir":
 		return "Workdir"
 	case "raw":

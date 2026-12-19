@@ -113,6 +113,7 @@ type ToolResultPayload struct {
 	Payload     string
 	Notes       []string
 	Images      []message.ContentPart // image parts to inject into model context after the batch completes
+	ResultRefs  []tools.ResultRef     // immutable results the tool stored as session artifacts
 	Error       error
 	TurnID      uint64
 	Duration    time.Duration

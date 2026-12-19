@@ -216,7 +216,8 @@ const (
 	projectSessionsDirKey
 	toolBaseDirKey
 	visibleToolNamesKey
-	artifactRefAliasesKey
+	artifactIDsKey
+	resultRefSinkKey
 	artifactEditAccessEvaluatorKey
 	taskIDKey
 	taskAttemptKey
@@ -338,17 +339,17 @@ func VisibleToolNamesFromContext(ctx context.Context) map[string]struct{} {
 	return nil
 }
 
-// WithArtifactRefAliases returns a context carrying the request-bound
-// structured artifact references accepted by ReadArtifactTool.
-func WithArtifactRefAliases(ctx context.Context, aliases ArtifactRefAliasMap) context.Context {
-	return context.WithValue(ctx, artifactRefAliasesKey, CloneArtifactRefAliasMap(aliases))
+// WithArtifactIDs returns a context carrying the request-bound artifact ids
+// accepted by ReadArtifactTool.
+func WithArtifactIDs(ctx context.Context, ids ArtifactIDMap) context.Context {
+	return context.WithValue(ctx, artifactIDsKey, CloneArtifactIDMap(ids))
 }
 
-// ArtifactRefAliasesFromContext extracts a copy of the request-bound
-// structured artifact references accepted by ReadArtifactTool.
-func ArtifactRefAliasesFromContext(ctx context.Context) ArtifactRefAliasMap {
-	if v, ok := ctx.Value(artifactRefAliasesKey).(ArtifactRefAliasMap); ok {
-		return CloneArtifactRefAliasMap(v)
+// ArtifactIDsFromContext extracts a copy of the request-bound artifact ids
+// accepted by ReadArtifactTool.
+func ArtifactIDsFromContext(ctx context.Context) ArtifactIDMap {
+	if v, ok := ctx.Value(artifactIDsKey).(ArtifactIDMap); ok {
+		return CloneArtifactIDMap(v)
 	}
 	return nil
 }

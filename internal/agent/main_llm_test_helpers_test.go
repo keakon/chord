@@ -368,5 +368,5 @@ func (a *MainAgent) buildTurnOverlayMessages() []message.Message {
 // formatSubAgentMailboxInjectionText renders a mailbox message for a reader
 // that cannot open artifacts directly.
 func formatSubAgentMailboxInjectionText(msg *SubAgentMailboxMessage) string {
-	return formatSubAgentMailboxInjectionTextForReader(msg, false)
+	return formatSubAgentMailboxText(msg, false)
 }

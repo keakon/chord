@@ -78,6 +78,7 @@ func (CompleteTool) Parameters() map[string]any {
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
+						"artifact_id": map[string]any{"type": "string"},
 						"id":          map[string]any{"type": "string"},
 						"type":        map[string]any{"type": "string"},
 						"rel_path":    map[string]any{"type": "string"},
@@ -94,10 +95,11 @@ func (CompleteTool) Parameters() map[string]any {
 			"result_ref": map[string]any{
 				"type": "object", "description": "Existing immutable ResultRef for the machine-readable result. Only accepted when result_type is also provided (they must be supplied together).",
 				"properties": map[string]any{
-					"id": map[string]any{"type": "string"}, "result_type": map[string]any{"type": "string"},
-					"rel_path": map[string]any{"type": "string"}, "sha256": map[string]any{"type": "string"}, "size_bytes": map[string]any{"type": "integer"},
+					"artifact_id": map[string]any{"type": "string"},
+					"id":          map[string]any{"type": "string"}, "result_type": map[string]any{"type": "string"},
+					"rel_path": map[string]any{"type": "string", "description": "Optional; derived from id when omitted."}, "sha256": map[string]any{"type": "string"}, "size_bytes": map[string]any{"type": "integer"},
 				},
-				"required": []string{"id", "result_type", "rel_path", "sha256", "size_bytes"}, "additionalProperties": false,
+				"required": []string{"id", "result_type", "sha256", "size_bytes"}, "additionalProperties": false,
 			},
 		},
 		"required":             []string{"summary"},

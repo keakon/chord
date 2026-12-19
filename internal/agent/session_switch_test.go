@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1941,5 +1942,117 @@ func TestHandleRenameCommandPreservesMetadataAndUpdatesSessionSummary(t *testing
 	changed, ok = event.(SessionTitleChangedEvent)
 	if !ok || changed.Title != "" {
 		t.Fatalf("clear event = %#v, want empty SessionTitleChangedEvent", event)
+	}
+}
+
+func TestForkSeedsArtifactCounterAboveSourceAndPrefixIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sourceAllocs int
+		prefixID     string
+		wantFloor    uint64
+	}{
+		{name: "source high water", sourceAllocs: 2, prefixID: "1", wantFloor: 2},
+		{name: "prefix structured ref", sourceAllocs: 0, prefixID: "7", wantFloor: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			a.markAgentsMDReady()
+			a.MarkSkillsReady()
+			a.markMCPReady()
+			sourceSessionDir := a.SessionDir()
+			for range tc.sourceAllocs {
+				if _, err := tools.AllocateArtifactID(t.Context(), sourceSessionDir); err != nil {
+					t.Fatalf("allocate source artifact id: %v", err)
+				}
+			}
+			refs, err := json.Marshal([]tools.ArtifactRef{{
+				ArtifactID: tc.prefixID,
+				ID:         "report",
+				Type:       "report",
+				RelPath:    "artifacts/report.md",
+				SHA256:     strings.Repeat("a", 64),
+				SizeBytes:  4,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.ctxMgr.RestoreMessages([]message.Message{
+				{Role: message.RoleUser, Content: "original request", Mailbox: &message.MailboxMetadata{ArtifactRefs: refs}},
+				{Role: message.RoleUser, Content: "fork here"},
+				{Role: message.RoleAssistant, Content: "later response"},
+			})
+			seedCalled := false
+			a.ensureForkArtifactIDCounter = func(ctx context.Context, target string, floor uint64) error {
+				seedCalled = true
+				if _, err := os.Stat(filepath.Join(target, "main.jsonl")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("transcript visible while seeding artifact counter: %v", err)
+				}
+				return tools.EnsureArtifactIDCounterAtLeast(ctx, target, floor)
+			}
+
+			a.handleForkSessionCommand(1)
+
+			if !seedCalled {
+				t.Fatal("artifact counter seed was not attempted")
+			}
+			if a.SessionDir() == sourceSessionDir {
+				t.Fatal("handleForkSessionCommand did not create a fork")
+			}
+			high, err := tools.ArtifactIDCounterHighWater(t.Context(), a.SessionDir())
+			if err != nil || high != tc.wantFloor {
+				t.Fatalf("fork artifact counter = %d, %v, want %d", high, err, tc.wantFloor)
+			}
+			next, err := tools.AllocateArtifactID(t.Context(), a.SessionDir())
+			if err != nil {
+				t.Fatalf("allocate fork artifact id: %v", err)
+			}
+			if want := strconv.FormatUint(tc.wantFloor+1, 10); next != want {
+				t.Fatalf("fork allocation = %q, want %q", next, want)
+			}
+		})
+	}
+}
+
+func TestForkArtifactCounterFailureKeepsSourceSession(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.markAgentsMDReady()
+	a.MarkSkillsReady()
+	a.markMCPReady()
+	sourceSessionDir := a.SessionDir()
+	sourceLock := a.sessionLock
+	seedErr := errors.New("artifact counter seed failed")
+	targetSessionDir := ""
+	seedCalled := false
+	a.ensureForkArtifactIDCounter = func(_ context.Context, target string, _ uint64) error {
+		seedCalled = true
+		targetSessionDir = target
+		if _, err := os.Stat(filepath.Join(target, "main.jsonl")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("transcript visible while failing artifact counter seed: %v", err)
+		}
+		return seedErr
+	}
+	a.ctxMgr.RestoreMessages([]message.Message{
+		{Role: message.RoleUser, Content: "original request"},
+		{Role: message.RoleUser, Content: "fork here"},
+		{Role: message.RoleAssistant, Content: "later response"},
+	})
+
+	a.handleForkSessionCommand(1)
+
+	if a.SessionDir() != sourceSessionDir {
+		t.Fatalf("active session after failed fork = %q, want source %q", a.SessionDir(), sourceSessionDir)
+	}
+	if a.sessionLock != sourceLock {
+		t.Fatal("failed fork replaced the source session lock")
+	}
+	if a.admissionPaused.Load() {
+		t.Fatal("failed fork left agent admission paused")
+	}
+	if !seedCalled {
+		t.Fatal("artifact counter seed was not attempted")
+	}
+	if _, err := os.Stat(targetSessionDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed fork target still exists: stat error = %v", err)
 	}
 }

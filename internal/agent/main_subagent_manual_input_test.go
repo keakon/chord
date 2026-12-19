@@ -240,8 +240,8 @@ func TestFocusedLongManualInputIsNotReplacedByArtifact(t *testing.T) {
 					t.Fatalf("loadSubAgentMailboxAcks: %v", err)
 				}
 				ack, ok := acks["worker-1-1"]
-				if !ok || ack.ReplyKind != "reply" || ack.ArtifactRelPath == "" {
-					t.Fatalf("mailbox ack = %#v (present=%v), want reply metadata with artifact", ack, ok)
+				if !ok || ack.ReplyKind != "reply" || ack.ArtifactRelPath == "" || !tools.ValidArtifactID(ack.ArtifactID) {
+					t.Fatalf("mailbox ack = %#v (present=%v), want reply metadata with numeric artifact_id", ack, ok)
 				}
 			}
 		})
@@ -515,22 +515,22 @@ func TestNotifyLongMessageKeepsSummaryArtifactPayload(t *testing.T) {
 			Mailbox: input.Mailbox,
 			Kind:    input.Kind,
 		}}
-		aliases := artifactRefAliasesForRequest(requestMessages, a.artifactProjectSessionsDir(), sub.sessionDir, sub.visibleToolNames(), nil)
-		if len(aliases) != 1 {
-			t.Fatalf("SubAgent request aliases = %+v, want the generated follow-up artifact", aliases)
+		artifactIDs := artifactIDsForRequest(requestMessages, sub.visibleToolNames(), nil)
+		if len(artifactIDs) != 1 {
+			t.Fatalf("SubAgent request artifact IDs = %+v, want the generated follow-up artifact", artifactIDs)
 		}
-		alias := ""
-		for id := range aliases {
-			alias = id
+		artifactID := ""
+		for id := range artifactIDs {
+			artifactID = id
 		}
-		if !strings.Contains(got, "artifact_id="+alias) {
-			t.Fatalf("queued follow-up alias citation does not match its structured metadata: %q", got)
+		if !strings.Contains(got, "artifact_id="+artifactID) {
+			t.Fatalf("queued follow-up artifact citation does not match its structured metadata: %q", got)
 		}
-		ctx := tools.WithArtifactRefAliases(
+		ctx := tools.WithArtifactIDs(
 			tools.WithProjectSessionsDir(tools.WithSessionDir(context.Background(), sub.sessionDir), a.artifactProjectSessionsDir()),
-			aliases,
+			artifactIDs,
 		)
-		readback, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+alias+`"}`))
+		readback, err := (tools.ReadArtifactTool{}).Execute(ctx, []byte(`{"artifact_id":"`+artifactID+`"}`))
 		if err != nil || !strings.HasSuffix(readback, strings.TrimSpace(long)+"\n") {
 			t.Fatalf("read generated follow-up from resumed SubAgent request: %v, %q", err, readback)
 		}

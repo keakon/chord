@@ -155,8 +155,6 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequestWithArtifactRefs(i
 	var b strings.Builder
 	var artifactRefs []tools.ArtifactRef
 	readerVisible := a.MainToolVisible(tools.NameReadArtifact)
-	projectSessionsDir := a.artifactProjectSessionsDir()
-	sessionDir := a.SessionDir()
 	b.WriteString("SubAgent coordination snapshot (runtime task state and worker reports; use for orchestration, do not expose internal ids unless needed):")
 	for _, rec := range records {
 		b.WriteString("\n- task_id: ")
@@ -206,8 +204,11 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequestWithArtifactRefs(i
 				b.WriteString("\n  file_attribution_incomplete: true")
 			}
 			if rec.LastCompletion.ResultRef != nil {
-				b.WriteString("\n  result_ref: ")
-				b.WriteString(formatResultRefMetadata(rec.LastCompletion.ResultRef, rec.LastCompletion.ResultType, a.MainToolVisible(tools.NameReadArtifact)))
+				if citation := formatResultRefCitation(rec.LastCompletion.ResultRef, rec.LastCompletion.ResultType, readerVisible); citation != "" {
+					b.WriteString("\n  result_ref: ")
+					b.WriteString(citation)
+					artifactRefs = append(artifactRefs, tools.ArtifactRefFromResult(*rec.LastCompletion.ResultRef))
+				}
 			}
 			if len(rec.LastCompletion.ActualFilesChanged) > 0 {
 				b.WriteString("\n  actual_files_changed: ")
@@ -234,7 +235,7 @@ func (a *MainAgent) buildCoordinationSnapshotOverlayForRequestWithArtifactRefs(i
 		if len(refs) > 0 {
 			parts := make([]string, 0, len(refs))
 			for _, ref := range refs {
-				if citation := formatArtifactRefCitationForSession(ref, readerVisible, projectSessionsDir, sessionDir); citation != "" {
+				if citation := formatArtifactRefCitation(ref, readerVisible); citation != "" {
 					parts = append(parts, citation)
 					artifactRefs = append(artifactRefs, ref)
 				}

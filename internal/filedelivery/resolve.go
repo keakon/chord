@@ -113,14 +113,33 @@ func Open(locator message.FileLocator, sessionDir string) (*os.File, string, err
 			return nil, "", e
 		}
 		defer root.Close()
-		info, e = root.Stat(filepath.FromSlash(pieces[1]))
+		openedRoot, e := root.Stat(".")
+		if e != nil {
+			return nil, "", e
+		}
+		if !os.SameFile(info, openedRoot) {
+			return nil, "", errors.New("artifact root changed during open")
+		}
+		resolvedRoot, e := filepath.EvalSymlinks(rootPath)
+		if e != nil {
+			return nil, "", e
+		}
+		resolvedPath, e := filepath.EvalSymlinks(filepath.Join(sessionDir, filepath.FromSlash(locator.Artifact.RelPath)))
+		if e != nil {
+			return nil, "", e
+		}
+		targetRel, e := filepath.Rel(resolvedRoot, resolvedPath)
+		if e != nil || targetRel == "." || targetRel == ".." || strings.HasPrefix(targetRel, ".."+string(filepath.Separator)) || filepath.IsAbs(targetRel) {
+			return nil, "", errors.New("artifact path escapes artifact root")
+		}
+		info, e = root.Stat(targetRel)
 		if e != nil {
 			return nil, "", e
 		}
 		if !info.Mode().IsRegular() {
 			return nil, "", errors.New("artifact is not a regular file")
 		}
-		f, err = openRootCandidate(root, filepath.FromSlash(pieces[1]))
+		f, err = openRootCandidate(root, targetRel)
 		if err == nil {
 			opened, e := f.Stat()
 			if e != nil || !os.SameFile(info, opened) {

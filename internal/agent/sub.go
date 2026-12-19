@@ -59,6 +59,7 @@ type toolResult struct {
 	Payload            string
 	Notes              []string
 	Images             []message.ContentPart // image parts to inject into model context after the batch completes
+	ResultRefs         []tools.ResultRef     // immutable results the tool stored as session artifacts
 	Error              error
 	TurnID             uint64
 	Duration           time.Duration
@@ -1286,7 +1287,7 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 			contentRoot:        contentRoot,
 			sessionEpoch:       s.sessionEpoch,
 			visibleToolNames:   visibleToolNames,
-			artifactRefAliases: artifactRefAliasesForRequest(messages, s.artifactProjectSessionsDir(), s.sessionDir, visibleToolNames, nil),
+			artifactIDs:        artifactIDsForRequest(messages, visibleToolNames, nil),
 			ruleset:            s.currentRuleset(),
 			pathScope:          s.effectivePathScope(),
 		})

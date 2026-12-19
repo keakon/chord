@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+type taskJobQueryEventSender struct {
+	ch chan any
+}
+
+func (s *taskJobQueryEventSender) SendAgentEvent(_ string, _ string, payload any) {
+	s.ch <- payload
+}
+
 func TestTaskTreeCancelRetainsResultAndRejectsCancelledAttempt(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })
@@ -136,44 +144,59 @@ func TestTaskJobQueriesRequireExactSession(t *testing.T) {
 
 	sessionA := t.TempDir()
 	sessionB := t.TempDir()
-	sender := &recordingEventSender{ch: make(chan any, 2)}
+	sender := &taskJobQueryEventSender{ch: make(chan any, 8)}
 	base := WithAgentID(context.Background(), "worker-session-scope")
 	base = WithTaskID(base, "task-session-scope")
 	base = WithTaskAttempt(base, 1)
 	base = WithEventSender(base, sender)
 	ctxA := WithSessionDir(base, sessionA)
+	ctxB := WithSessionDir(base, sessionB)
 
-	runningID, err := ExecuteJobForTest(ctxA, "sleep 60", "session-scoped running job", nil)
+	runningA, err := ExecuteJobForTest(ctxA, "sleep 60", "session A running job", nil)
 	if err != nil {
 		t.Fatalf("ExecuteJobForTest running: %v", err)
 	}
-	finishedID, err := ExecuteJobForTest(ctxA, "printf done", "session-scoped finished job", nil)
+	finishedA, err := ExecuteJobForTest(ctxA, "printf done", "session A finished job", nil)
 	if err != nil {
-		t.Fatalf("ExecuteJobForTest finished: %v", err)
+		t.Fatalf("ExecuteJobForTest session A finished: %v", err)
+	}
+	runningB, err := ExecuteJobForTest(ctxB, "sleep 60", "session B running job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest session B running: %v", err)
+	}
+	finishedB, err := ExecuteJobForTest(ctxB, "printf done", "session B finished job", nil)
+	if err != nil {
+		t.Fatalf("ExecuteJobForTest session B finished: %v", err)
+	}
+
+	pending := func(sessionDir, jobID string) (bool, JobState) {
+		state, ok := JobStateByID(sessionDir, jobID)
+		return ok && !state.Active() && (state.NotificationPending || state.ResultPending), state
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		state, ok := JobStateByID(sessionA, finishedID)
-		if ok && !state.Active() && (state.NotificationPending || state.ResultPending) {
+		readyA, stateA := pending(sessionA, finishedA)
+		readyB, stateB := pending(sessionB, finishedB)
+		if readyA && readyB {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("finished job did not leave its result owed: %+v", state)
+			t.Fatalf("finished jobs did not leave their results owed: session A=%+v, session B=%+v", stateA, stateB)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{runningID}) {
-		t.Fatalf("ActiveJobIDsForTask(session A) = %v, want [%s]", got, runningID)
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{runningA}) {
+		t.Fatalf("ActiveJobIDsForTask(session A) = %v, want [%s]", got, runningA)
 	}
-	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionB); len(got) != 0 {
-		t.Fatalf("ActiveJobIDsForTask(session B) = %v, want the replaced session's active job excluded", got)
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionB); !slices.Equal(got, []string{runningB}) {
+		t.Fatalf("ActiveJobIDsForTask(session B) = %v, want [%s]", got, runningB)
 	}
-	if got := PendingResultJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{finishedID}) {
-		t.Fatalf("PendingResultJobIDsForTask(session A) = %v, want [%s]", got, finishedID)
+	if got := PendingResultJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{finishedA}) {
+		t.Fatalf("PendingResultJobIDsForTask(session A) = %v, want [%s]", got, finishedA)
 	}
-	if got := PendingResultJobIDsForTask("task-session-scope", 1, sessionB); len(got) != 0 {
-		t.Fatalf("PendingResultJobIDsForTask(session B) = %v, want the replaced session's owed result excluded", got)
+	if got := PendingResultJobIDsForTask("task-session-scope", 1, sessionB); !slices.Equal(got, []string{finishedB}) {
+		t.Fatalf("PendingResultJobIDsForTask(session B) = %v, want [%s]", got, finishedB)
 	}
 
 	// An empty requested session is its own identity: it matches only jobs
@@ -185,7 +208,10 @@ func TestTaskJobQueriesRequireExactSession(t *testing.T) {
 	if got := ActiveJobIDsForTask("task-session-scope", 1, ""); !slices.Equal(got, []string{sessionlessID}) {
 		t.Fatalf("ActiveJobIDsForTask(empty session) = %v, want only [%s]", got, sessionlessID)
 	}
-	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{runningID}) {
-		t.Fatalf("ActiveJobIDsForTask(session A) = %v, want the session-less job excluded", got)
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionA); !slices.Equal(got, []string{runningA}) {
+		t.Fatalf("ActiveJobIDsForTask(session A) = %v, want [%s] and the session-less job excluded", got, runningA)
+	}
+	if got := ActiveJobIDsForTask("task-session-scope", 1, sessionB); !slices.Equal(got, []string{runningB}) {
+		t.Fatalf("ActiveJobIDsForTask(session B) = %v, want [%s] and the session-less job excluded", got, runningB)
 	}
 }

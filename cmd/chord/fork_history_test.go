@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tools"
 )
 
 // forkFixtureMessage builds a message with plain content for fixtures.
@@ -681,5 +685,125 @@ func TestForkSessionRewritesCheckpointHistoryMap(t *testing.T) {
 	}
 	if string(got) != "# Index\n- 1: User: u1\n" {
 		t.Fatalf("fork's history-1.md = %q", got)
+	}
+}
+
+func TestForkHistorySeedsArtifactCounterAboveSourceAndPrefixIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sourceFloor string
+		prefixID    string
+		want        string
+	}{
+		{name: "source high water", sourceFloor: "6\n", prefixID: "2", want: "6"},
+		{name: "prefix structured ref", prefixID: "9", want: "9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "20260901000000001")
+			if err := os.MkdirAll(src, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			refs := json.RawMessage(`[{"artifact_id":"` + tc.prefixID + `","id":"report","type":"report","rel_path":"artifacts/report.md","path":"artifacts/report.md","sha256":"` + strings.Repeat("a", 64) + `","size_bytes":4}]`)
+			writeForkFixtureJSONL(t, src, "main.pre-compress-1.jsonl", []message.Message{
+				{Role: message.RoleUser, Content: "u1", Mailbox: &message.MailboxMetadata{ArtifactRefs: refs}},
+			})
+			writeForkHistoryStatus(t, src, 1, recovery.CompactionHistoryStatusApplied)
+			if err := os.WriteFile(filepath.Join(src, "main.jsonl"), []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.sourceFloor != "" {
+				if err := os.WriteFile(filepath.Join(src, "artifact-id-sequence"), []byte(tc.sourceFloor), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			newDir, _, _, err := forkSessionAtHistory(src, filepath.Dir(src), t.TempDir(), 0)
+			if err != nil {
+				t.Fatalf("fork: %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(newDir, "artifact-id-sequence"))
+			if err != nil || strings.TrimSpace(string(data)) != tc.want {
+				t.Fatalf("fork artifact counter = %q, %v, want %q", data, err, tc.want)
+			}
+			floor, err := strconv.ParseUint(tc.want, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := tools.AllocateArtifactID(t.Context(), newDir)
+			if err != nil {
+				t.Fatalf("allocate fork artifact id: %v", err)
+			}
+			if want := strconv.FormatUint(floor+1, 10); next != want {
+				t.Fatalf("fork allocation = %q, want %q", next, want)
+			}
+		})
+	}
+}
+
+func TestForkHistoryCopiesReferencedArtifactsStillMatchingDigest(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "20260901000000001")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rel := "artifacts/subagents/agent-1/task-1/report.md"
+	content := "report body\n"
+	abs := filepath.Join(src, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	payload, err := json.Marshal(tools.ArtifactRef{
+		ArtifactID: "1",
+		ID:         "report",
+		Type:       "handoff_note",
+		RelPath:    rel,
+		Path:       rel,
+		SHA256:     hex.EncodeToString(sum[:]),
+		SizeBytes:  int64(len(content)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleRel := "artifacts/subagents/agent-1/task-1/stale.md"
+	staleAbs := filepath.Join(src, filepath.FromSlash(staleRel))
+	if err := os.WriteFile(staleAbs, []byte("new body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stalePayload, err := json.Marshal(tools.ArtifactRef{
+		ArtifactID: "2",
+		ID:         "stale",
+		Type:       "handoff_note",
+		RelPath:    staleRel,
+		Path:       staleRel,
+		SHA256:     strings.Repeat("a", 64),
+		SizeBytes:  8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeForkFixtureJSONL(t, src, "main.pre-compress-1.jsonl", []message.Message{
+		{Role: message.RoleUser, Content: "u1"},
+		{Role: message.RoleTool, Content: "saved", ToolCallID: "call-1", ToolStatus: message.ToolStatusSuccess, ToolPayload: string(payload)},
+		{Role: message.RoleTool, Content: "saved", ToolCallID: "call-2", ToolStatus: message.ToolStatusSuccess, ToolPayload: string(stalePayload)},
+	})
+	writeForkHistoryStatus(t, src, 1, recovery.CompactionHistoryStatusApplied)
+	if err := os.WriteFile(filepath.Join(src, "main.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	newDir, _, _, err := forkSessionAtHistory(src, base, t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(newDir, filepath.FromSlash(rel)))
+	if err != nil || string(got) != content {
+		t.Fatalf("forked artifact = %q, %v; want %q", got, err, content)
+	}
+	if _, err := os.Stat(filepath.Join(newDir, filepath.FromSlash(staleRel))); !os.IsNotExist(err) {
+		t.Fatalf("overwritten artifact version was copied: err=%v", err)
 	}
 }

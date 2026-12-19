@@ -90,9 +90,9 @@ Shell 和后台输出超过 16 KiB 时，结果会显示简短预览及日志文
 | `question` | 向用户提出结构化问题并等待回答。每次模型阻塞等待最长五分钟，超时可能返回 `wait_timed_out` 和仍待回答的问题 ID；问题本身保持开放，模型可以重新评估，或用这些 ID 再次等待。外部权限确认和工作流输入仍会等待所需回答。该工具的 `ask` 会被归一化为 `allow`。 |
 | `skill` | 按需加载已发现 skill 的内容。 |
 | `save_artifact` | 在会话 artifacts 目录下保存或更新会话产物（报告、任务图、日志等），或保存不可变的机器可读结果。 |
-| `read_artifact` | 按不透明的 `artifact_id`（邮箱、handoff 或任务结果里给出的 ArtifactRef 别名，或连同 `result_type` 一起传入的 `sha256-` ResultRef ID）或会话相对路径读取会话产物。 |
+| `read_artifact` | 按数字 `artifact_id`（由邮箱消息、handoff、任务结果、`save_artifact` 输出或已保存的 hosted 工具结果携带）或会话相对路径读取会话产物。 |
 
-`save_artifact` 有两种互斥的参数形态：用 `filename` 加 `content`（必要时配 `mode: create / append / overwrite`）写入或更新会话产物；或者改用 `result_type` 加 `result` 参数对（`result` 必须是 JSON object）把载荷作为不可变、内容寻址的结果存入 `artifacts/results/`，返回的 ResultRef（`id`、`result_type`、`rel_path`、`sha256`、`size_bytes`）可以直接作为 `complete` 的 `result_ref` 传入。
+`save_artifact` 有两种互斥的参数形态：用 `filename` 加 `content`（必要时配 `mode: create / append / overwrite`）写入或更新会话产物；或者改用 `result_type` 加 `result` 参数对（`result` 必须是 JSON object）把载荷作为不可变、内容寻址的结果存入 `artifacts/results/`。两种形态都会返回 `artifact_id`；结果形态还会返回 ResultRef 的 `id`、`result_type`、`sha256`、`size_bytes` 字段，可以直接作为 `complete` 的 `result_ref` 传入（省略 `rel_path` 时由 `id` 推导）。
 
 ## 编排与控制
 
