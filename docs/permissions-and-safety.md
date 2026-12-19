@@ -140,13 +140,17 @@ web_fetch:
   "*.internal": deny         # internal domains
 ```
 
+The last matching rule decides. In the example above, `*:8000-9000` overrides
+what the preceding network rules say about those ports. IP and CIDR rules match
+only a literal IP written in the URL: a URL that names a host is not matched
+again against what the host resolves to, even when it resolves to an internal
+address.
+
 Matching happens **before the request is sent**, against the URL the model supplied,
 and again before following each HTTP redirect. Redirect targets must match an
 `allow` rule; an `ask` target stops the fetch unless YOLO relaxes that rule.
-IP/CIDR rules block redirect URLs that name a matching literal IP. The resolved
-connection IP is not checked, so a hostname that resolves to an internal address
-can still pass its hostname rule. Treat these rules as intent-level gating, not a
-network sandbox.
+IP/CIDR rules block redirect URLs that name a matching literal IP. Treat these
+rules as intent-level gating, not a network sandbox.
 
 When permission rules are active, Chord checks the initial URL against the
 role's rules. If the decision is still `ask` after

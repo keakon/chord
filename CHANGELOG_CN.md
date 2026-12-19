@@ -31,6 +31,9 @@
 
 ### 新功能
 
+- `read_artifact` 新增 `artifact_id` 参数：传入 SubAgent 邮箱消息或完成结果里引用产物时不透明的引用 ID，或连同 `result_type` 一起传入的 `sha256-` ResultRef ID。主代理可以直接按拿到的引用读取产物，不必再写会话路径；`read_artifact`、`save_artifact`、`notify` 和 `cancel` 只在会话中存在它们可作用的任务或产物时才提供给主代理。
+- 信息面板的若干行可以直接点击：`MODEL` 区的 `Pool` 行打开模型池选择器，`MCP`、`SKILLS` 标题分别打开 MCP 列表和技能选择器，`USAGE` 区的 `TOKENS` 行打开 `/stats`，点击技能行会打开技能选择器并选中该技能。
+- 技能也会从 `~/.agents/skills/` 发现，该目录与遵循同一约定的其他编码代理共用。同名冲突时靠前的目录优先：项目技能优先于用户级技能，Chord 自己的配置目录优先于这个共用目录。
 - 聚焦普通 SubAgent 任务时，`/models` 只为该持久任务切换模型池。该任务的下次请求使用新池及其完整 fallback 链；在途请求和其他任务不变，停放与恢复后仍保留选择。`/models --agent <name> <pool>` 为该角色后续新任务设置默认池，不改动已有任务。MainAgent 的切换语义保持不变；工作流固定池、外部后端任务和已结算任务仍不可切换。
 - 新增可选启用的 `ultrafast` service tier。在模型或 provider 的 `supported_service_tiers` 中声明后，`/tier ultrafast` 才会对该模型可选；Chord 会在 Responses 与 Chat Completions 请求中把它原样作为 OpenAI `service_tier` 发送，不兼容的端点会返回自身错误。Codex preset 不默认开启，`cost.service_tier_multipliers.ultrafast` 仅在显式配置时生效。
 - Provider 或模型可配置 `stream: false`，让普通 chat-completions、Messages、Responses 和 Gemini Generate Content 请求使用完整 JSON 响应。默认仍为流式；hosted tool 与原生工具请求保持现有行为。可按 provider 或模型设置 `non_stream_timeout`，限制每次非流式 HTTP 请求的耗时。
