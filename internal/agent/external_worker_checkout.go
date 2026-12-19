@@ -32,9 +32,13 @@ type externalCheckoutBaseline struct {
 }
 
 func captureExternalCheckoutBaseline(dir string) *externalCheckoutBaseline {
+	return captureExternalCheckoutBaselineWith(dir, externalGitOutput)
+}
+
+func captureExternalCheckoutBaselineWith(dir string, gitOutput func(string, ...string) (string, error)) *externalCheckoutBaseline {
 	// One rev-parse returns both identities; asking for the branch here also
 	// pins it to the attempt's startup state.
-	out, err := externalGitOutput(dir, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
+	out, err := gitOutput(dir, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return nil
 	}
@@ -50,7 +54,7 @@ func captureExternalCheckoutBaseline(dir string) *externalCheckoutBaseline {
 	baseline.BranchUnknown = baseline.Branch == ""
 	// git already tracks the working tree state; asking it whether anything is
 	// dirty costs one index scan and no file reads.
-	status, err := externalGitOutput(dir, "status", "--porcelain=v1", "--untracked-files=normal")
+	status, err := gitOutput(dir, "status", "--porcelain=v1", "--untracked-files=normal")
 	if err != nil {
 		baseline.StatusUnknown = true
 		return baseline

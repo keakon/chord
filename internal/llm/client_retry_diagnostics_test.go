@@ -1,13 +1,19 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/keakon/golog"
+
 	"github.com/keakon/chord/internal/contextdiag"
+	"github.com/keakon/chord/internal/logtest"
+	"github.com/keakon/chord/internal/message"
 )
 
 func TestRetryKeySummaryReportsCountsAndEarliestCooldown(t *testing.T) {
@@ -110,4 +116,117 @@ func TestRetryDiagnosticsRetainsBoundedPerTargetEvents(t *testing.T) {
 	if !foundActive {
 		t.Fatal("active request was evicted before completed snapshots")
 	}
+}
+
+func TestRetryDiagnosticsFirstAttemptSuccessIsSilent(t *testing.T) {
+	client := &Client{}
+	provider := &ProviderConfig{name: "sample"}
+	target := streamRetryTarget{provider: provider, modelID: "sample-model"}
+	recorder := client.beginRetryDiagnostics(context.Background(), []streamRetryTarget{target})
+	var logs bytes.Buffer
+
+	logtest.WithDefault(logtest.NewLogger(&logs, golog.InfoLevel), func() {
+		recorder.startTarget(0, 0, target)
+		recorder.finishTarget(0, 0, target, streamTargetAttemptResult{resp: &message.Response{}}, nil)
+		recorder.finish(&message.Response{}, nil, context.Background())
+	})
+
+	if got := logs.String(); got != "" {
+		t.Fatalf("first-attempt success logs = %q, want no Info output", got)
+	}
+}
+
+func TestRetryDiagnosticsTerminalSummaryWithinThrottleWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		response   *message.Response
+		err        error
+		wantState  string
+		wantReason string
+		wantStatus string
+	}{
+		{name: "completed", response: &message.Response{}, wantState: "completed"},
+		{
+			name:       "failed",
+			err:        &APIError{StatusCode: 400, Message: "sensitive-provider-message"},
+			wantState:  "failed",
+			wantReason: "http_400",
+			wantStatus: "http_status=400",
+		},
+		{
+			name:       "cancelled",
+			err:        fmt.Errorf("sensitive-user-content: %w", context.Canceled),
+			wantState:  "cancelled",
+			wantReason: "cancelled",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{}
+			provider := &ProviderConfig{name: "sample"}
+			target := streamRetryTarget{provider: provider, modelID: "sample-model"}
+			ctx := context.WithValue(context.Background(), diagnosticsContextKey{}, &RequestDiagnostics{
+				id: contextdiag.RequestID{Seq: 41},
+			})
+			recorder := client.beginRetryDiagnostics(ctx, []streamRetryTarget{target})
+			var logs bytes.Buffer
+
+			logtest.WithDefault(logtest.NewLogger(&logs, golog.InfoLevel), func() {
+				recorder.setRound(0)
+				recorder.startTarget(0, 0, target)
+				recorder.finishTarget(0, 0, target, streamTargetAttemptResult{
+					lastErr: &APIError{StatusCode: 503, Message: "sensitive-first-attempt-message"},
+				}, nil)
+				recorder.logRound(0)
+
+				recorder.lastLogged = time.Now().Add(time.Hour)
+				recorder.setRound(1)
+				recorder.startTarget(1, 0, target)
+				recorder.finishTarget(1, 0, target, streamTargetAttemptResult{resp: tc.response}, tc.err)
+				recorder.logRound(1)
+				recorder.finish(tc.response, tc.err, ctx)
+				recorder.finish(tc.response, tc.err, ctx)
+			})
+
+			output := logs.String()
+			if got := strings.Count(output, "llm retry routing "); got != 1 {
+				t.Fatalf("routing log count = %d, want 1; logs=%q", got, output)
+			}
+			if got := strings.Count(output, "llm retry terminal "); got != 1 {
+				t.Fatalf("terminal log count = %d, want 1; logs=%q", got, output)
+			}
+			terminal := output[strings.Index(output, "llm retry terminal "):]
+			for _, want := range []string{
+				fmt.Sprintf("request_id=%d", recorder.requestID),
+				"context_request_seq=41",
+				"rounds=2",
+				"state=" + tc.wantState,
+			} {
+				if !strings.Contains(terminal, want) {
+					t.Errorf("terminal summary %q missing %q", terminal, want)
+				}
+			}
+			if tc.wantReason != "" && !strings.Contains(terminal, "reason="+tc.wantReason) {
+				t.Errorf("terminal summary %q missing reason %q", terminal, tc.wantReason)
+			}
+			if tc.wantStatus != "" && !strings.Contains(terminal, tc.wantStatus) {
+				t.Errorf("terminal summary %q missing status %q", terminal, tc.wantStatus)
+			}
+			for _, secret := range []string{
+				"sensitive-provider-message",
+				"sensitive-first-attempt-message",
+				"sensitive-user-content",
+			} {
+				if strings.Contains(output, secret) {
+					t.Errorf("logs contain sensitive value %q: %q", secret, output)
+				}
+			}
+		})
+	}
+}
+
+func TestRetryDiagnosticsNilRecorderFinishIsSafe(t *testing.T) {
+	var recorder *retryDiagnosticsRecorder
+	recorder.setRound(0)
+	recorder.logRound(0)
+	recorder.finish(nil, errors.New("private error"), context.Background())
 }

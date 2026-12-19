@@ -1022,7 +1022,6 @@ func (a *MainAgent) closeExternalWorker(worker *externalWorker, finalState SubAg
 	}
 	a.subs.mu.Lock()
 	a.subs.taskRecords[worker.taskID] = record
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	if err := a.persistTaskRegistry(); err != nil {
 		worker.persistence.markDegraded(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -91,9 +92,15 @@ type retryDiagnosticsEntry struct {
 }
 
 type retryDiagnosticsRecorder struct {
-	client     *Client
-	requestID  uint64
-	lastLogged time.Time
+	mu                sync.Mutex
+	client            *Client
+	requestID         uint64
+	contextRequestSeq uint64
+	startedAt         time.Time
+	round             int
+	lastLogged        time.Time
+	loggedRouting     bool
+	terminalLogged    bool
 }
 
 func (p *ProviderConfig) RetryKeySummary() KeyRetrySummary {
@@ -157,9 +164,10 @@ func (c *Client) beginRetryDiagnostics(ctx context.Context, targets []streamRetr
 	}
 	now := time.Now()
 	id := retryDiagnosticRequestSequence.Add(1)
+	contextRequestSeq := retryDiagnosticContextSequence(ctx)
 	request := RetryRequestDiagnostic{
 		RequestID:         id,
-		ContextRequestSeq: retryDiagnosticContextSequence(ctx),
+		ContextRequestSeq: contextRequestSeq,
 		State:             "active",
 		StartedAt:         now,
 		UpdatedAt:         now,
@@ -196,7 +204,9 @@ func (c *Client) beginRetryDiagnostics(ctx context.Context, targets []streamRetr
 		c.retryDiagnostics = c.retryDiagnostics[:len(c.retryDiagnostics)-1]
 	}
 	c.retryDiagnosticsMu.Unlock()
-	return &retryDiagnosticsRecorder{client: c, requestID: id}
+	return &retryDiagnosticsRecorder{
+		client: c, requestID: id, contextRequestSeq: contextRequestSeq, startedAt: now,
+	}
 }
 
 func retryDiagnosticContextSequence(ctx context.Context) uint64 {
@@ -225,8 +235,15 @@ func (c *Client) RetryDiagnosticsSnapshot() RetryDiagnosticsSnapshot {
 }
 
 func (r *retryDiagnosticsRecorder) setRound(round int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	currentRound := round + 1
+	r.round = currentRound
+	r.mu.Unlock()
 	r.update(func(request *RetryRequestDiagnostic) {
-		request.Round = round + 1
+		request.Round = currentRound
 	})
 }
 
@@ -349,15 +366,21 @@ func retryDiagnosticError(err error) (reason string, status int, errType string)
 }
 
 func (r *retryDiagnosticsRecorder) logRound(round int) {
-	now := time.Now()
-	if round != 0 && now.Sub(r.lastLogged) < retryDiagnosticLogInterval {
+	if r == nil || r.client == nil {
 		return
 	}
+	now := time.Now()
 	request, ok := r.requestSnapshot()
 	if !ok {
 		return
 	}
+	r.mu.Lock()
+	if round != 0 && now.Sub(r.lastLogged) < retryDiagnosticLogInterval {
+		r.mu.Unlock()
+		return
+	}
 	r.lastLogged = now
+	r.mu.Unlock()
 	for _, target := range request.Targets {
 		retryAt := diagnosticTime(target.RetryAt)
 		nextKey := diagnosticTime(target.KeyState.NextAvailableAt)
@@ -366,10 +389,25 @@ func (r *retryDiagnosticsRecorder) logRound(round int) {
 			target.LastReason, target.Attempts, target.Dispatched, target.Skipped, target.LastHTTPStatus, retryAt,
 			target.KeyState.Keyless, target.KeyState.Available, target.KeyState.Slots, target.KeyState.Healthy, target.KeyState.Recovering,
 			target.KeyState.Cooling, target.KeyState.Invalid, target.KeyState.OtherUnavailable, nextKey)
+		r.mu.Lock()
+		r.loggedRouting = true
+		r.mu.Unlock()
 	}
 }
 
 func (r *retryDiagnosticsRecorder) finish(resp *message.Response, err error, ctx context.Context) {
+	if r == nil || r.client == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.terminalLogged {
+		r.mu.Unlock()
+		return
+	}
+	r.terminalLogged = true
+	loggedRouting := r.loggedRouting
+	rounds := r.round
+	r.mu.Unlock()
 	state := "failed"
 	switch {
 	case resp != nil && err == nil:
@@ -380,10 +418,24 @@ func (r *retryDiagnosticsRecorder) finish(resp *message.Response, err error, ctx
 		state = "cancelled"
 	}
 	now := time.Now()
+	requestID := r.requestID
+	contextRequestSeq := r.contextRequestSeq
+	duration := now.Sub(r.startedAt)
+	reason, httpStatus, _ := retryDiagnosticError(err)
+	if reason == "" {
+		reason = state
+	}
 	r.update(func(request *RetryRequestDiagnostic) {
 		request.State = state
 		request.FinishedAt = now
+		contextRequestSeq = request.ContextRequestSeq
+		rounds = request.Round
+		duration = now.Sub(request.StartedAt)
 	})
+	if loggedRouting {
+		log.Infof("llm retry terminal request_id=%d context_request_seq=%d rounds=%d state=%s reason=%s http_status=%d duration_ms=%d",
+			requestID, contextRequestSeq, rounds, state, reason, httpStatus, duration.Milliseconds())
+	}
 }
 
 func (r *retryDiagnosticsRecorder) updateTarget(round, index int, update func(*RetryRequestDiagnostic, *RetryTargetDiagnostic)) {

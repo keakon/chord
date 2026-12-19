@@ -588,23 +588,18 @@ func TestExternalCheckoutCompletionReportsOnlyCheckoutIdentity(t *testing.T) {
 
 func TestExternalCheckoutCompletionWithholdsDiffWhenGitStatusFails(t *testing.T) {
 	root := t.TempDir()
-	fakeGit := func(body string) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "git")
-		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-			t.Fatal(err)
+	gitOutput := func(_ string, args ...string) (string, error) {
+		switch args[0] {
+		case "rev-parse":
+			return "0123456789abcdef0123456789abcdef01234567\nmain\n", nil
+		case "status":
+			return "", errors.New("git status failed")
+		default:
+			t.Fatalf("unexpected git command: %v", args)
+			return "", nil
 		}
-		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
-	fakeGit(`
-cmd="$3"
-case "$cmd" in
-  rev-parse) printf '0123456789abcdef0123456789abcdef01234567\nmain\n'; exit 0 ;;
-  status) exit 1 ;;
-esac
-exit 1
-`)
-	baseline := captureExternalCheckoutBaseline(root)
+	baseline := captureExternalCheckoutBaselineWith(root, gitOutput)
 	if baseline == nil || !baseline.StatusUnknown || baseline.Dirty {
 		t.Fatalf("baseline = %+v, want head with unknown status", baseline)
 	}

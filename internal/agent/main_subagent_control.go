@@ -713,7 +713,6 @@ func (a *MainAgent) beginNextTaskAttemptForLiveSub(sub *SubAgent) error {
 			return fmt.Errorf("task %s attempt changed while starting a new one", taskID)
 		}
 		a.subs.taskRecords[taskID] = next
-		a.subs.notifyTaskChangeLocked()
 		a.subs.mu.Unlock()
 		bumped = true
 	}

@@ -117,8 +117,6 @@ type subAgentRegistry struct {
 	stateEnteredTurn map[string]uint64              // agentID → turn it entered a waiting/terminal state
 	settlements      map[taskAttemptKey]*TaskSettlement
 	agentRequests    map[string]*DurableAgentRequest
-	taskRevision     uint64
-	taskChanged      chan struct{}
 	sessionEpoch     uint64
 }
 
@@ -131,16 +129,7 @@ func newSubAgentRegistry() subAgentRegistry {
 		stateEnteredTurn: make(map[string]uint64),
 		settlements:      make(map[taskAttemptKey]*TaskSettlement),
 		agentRequests:    make(map[string]*DurableAgentRequest),
-		taskChanged:      make(chan struct{}),
 	}
-}
-
-func (r *subAgentRegistry) notifyTaskChangeLocked() {
-	r.taskRevision++
-	if r.taskChanged != nil {
-		close(r.taskChanged)
-	}
-	r.taskChanged = make(chan struct{})
 }
 
 func (r *subAgentRegistry) addAdmissionLocked(admission *subAgentAdmission) {

@@ -1410,7 +1410,6 @@ func (a *MainAgent) CreateSubAgent(ctx context.Context, req tools.SubAgentReques
 func (a *MainAgent) publishSubAgentLocked(rt subAgentRuntime, taskID string, record *DurableTaskRecord) {
 	a.subs.subAgents[rt.InstanceID()] = rt
 	a.subs.taskRecords[taskID] = cloneDurableTaskRecord(record)
-	a.subs.notifyTaskChangeLocked()
 }
 
 // persistSubAgentRecoverySnapshot best-effort persists a recovery snapshot

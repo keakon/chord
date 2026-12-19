@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/textdiff"
 	"github.com/keakon/chord/internal/textfile"
 )
@@ -335,21 +336,21 @@ func snapshotApplyPatchStates(targets []MutationTarget, baseDir string) (map[str
 					return nil, fmt.Errorf("apply_patch contains overlapping operations for %s and %s", existing.display, display)
 				}
 			}
-			data, err := os.ReadFile(path)
+			data, readInfo, err := readApplyPatchRegularFile(path, info)
 			if err != nil {
 				return nil, fmt.Errorf("read apply_patch path %s: %w. No files were modified", display, err)
 			}
 			state.initialExists = true
-			// ReadFile's buffer has no other referent: transfer ownership to
+			// The returned buffer has no other referent: transfer ownership to
 			// the immutable initial snapshot and copy only the working bytes.
 			state.initialBytes = data
-			state.initialMode = info.Mode()
+			state.initialMode = readInfo.Mode()
 			state.originPath = path
 			state.exists = true
 			state.bytes = append([]byte(nil), data...)
-			state.mode = info.Mode()
+			state.mode = readInfo.Mode()
 			states[path] = state
-			existingFiles = append(existingFiles, existingFile{display: display, info: info})
+			existingFiles = append(existingFiles, existingFile{display: display, info: readInfo})
 		}
 	}
 	return states, nil
@@ -731,27 +732,47 @@ func (m PlannedMutation) displaySource() string {
 	return m.SourcePath
 }
 
+func readApplyPatchRegularFile(path string, preInfo os.FileInfo) ([]byte, os.FileInfo, error) {
+	data, err := pathutil.ReadRegularFile(path, preInfo)
+	if err != nil {
+		return nil, nil, err
+	}
+	postInfo, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !postInfo.Mode().IsRegular() || !os.SameFile(preInfo, postInfo) {
+		return nil, nil, fmt.Errorf("file changed during read: %s", path)
+	}
+	return data, postInfo, nil
+}
+
+func applyPatchFileMatches(path string, mode os.FileMode, content []byte) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	current, currentInfo, err := readApplyPatchRegularFile(path, info)
+	return err == nil && currentInfo.Mode() == mode && bytes.Equal(current, content)
+}
+
 func revalidateMutation(m PlannedMutation) error {
-	current, err := os.ReadFile(m.SourcePath)
-	currentInfo, statErr := os.Stat(m.SourcePath)
 	switch m.Kind {
 	case MutationAdd:
-		if err == nil || !os.IsNotExist(err) {
+		if _, err := os.Lstat(m.SourcePath); !os.IsNotExist(err) {
 			return fmt.Errorf("apply_patch target changed after planning: %s. No files were modified", m.displaySource())
 		}
 	case MutationUpdate, MutationDelete, MutationMove:
-		if err != nil || statErr != nil || currentInfo.Mode() != m.BeforeMode || !bytes.Equal(current, m.BeforeBytes) {
+		if !applyPatchFileMatches(m.SourcePath, m.BeforeMode, m.BeforeBytes) {
 			return fmt.Errorf("apply_patch source changed after planning: %s. No files were modified", m.displaySource())
 		}
 	}
 	if m.Kind == MutationMove && m.TargetPath != m.SourcePath {
-		target, targetErr := os.ReadFile(m.TargetPath)
-		targetInfo, targetStatErr := os.Stat(m.TargetPath)
 		if m.TargetBeforeExists {
-			if targetErr != nil || targetStatErr != nil || targetInfo.Mode() != m.TargetBeforeMode || !bytes.Equal(target, m.TargetBeforeBytes) {
+			if !applyPatchFileMatches(m.TargetPath, m.TargetBeforeMode, m.TargetBeforeBytes) {
 				return fmt.Errorf("apply_patch move target changed after planning: %s. No files were modified", m.TargetPath)
 			}
-		} else if targetErr == nil || !os.IsNotExist(targetErr) {
+		} else if _, err := os.Lstat(m.TargetPath); !os.IsNotExist(err) {
 			return fmt.Errorf("apply_patch move target changed after planning: %s. No files were modified", m.TargetPath)
 		}
 	}
@@ -825,9 +846,7 @@ func rollbackMoveTarget(m PlannedMutation) error {
 		}
 		return nil
 	}
-	current, err := os.ReadFile(m.TargetPath)
-	currentInfo, statErr := os.Stat(m.TargetPath)
-	if err == nil && statErr == nil && currentInfo.Mode() == m.TargetBeforeMode && bytes.Equal(current, m.TargetBeforeBytes) {
+	if applyPatchFileMatches(m.TargetPath, m.TargetBeforeMode, m.TargetBeforeBytes) {
 		return nil
 	}
 	return writeFileNoFollowExactMode(m.TargetPath, m.TargetBeforeBytes, m.TargetBeforeMode)

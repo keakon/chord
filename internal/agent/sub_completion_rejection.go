@@ -1088,7 +1088,6 @@ func (a *MainAgent) saveCompletionRecoveryState(taskID string, count int, ref to
 		next = merged
 	}
 	a.subs.taskRecords[taskID] = next
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	return nil
 }
@@ -1144,7 +1143,6 @@ func (a *MainAgent) clearCompletionRejectionPending(taskID string, pending *comp
 	merged.PendingRejection = nil
 	merged.UpdatedAt = next.UpdatedAt
 	a.subs.taskRecords[taskID] = merged
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	return nil
 }

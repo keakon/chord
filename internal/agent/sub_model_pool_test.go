@@ -77,7 +77,6 @@ func addTaskModelPoolTestSub(t *testing.T, a *MainAgent, cfg *config.AgentConfig
 		UpdatedAt:         time.Now(),
 		Attempt:           1,
 	}
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	t.Cleanup(cancel)
 	return sub

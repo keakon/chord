@@ -197,7 +197,6 @@ func (a *MainAgent) reconcileWaitingJobWait(taskID string, attempt uint64) {
 		if current := a.subs.taskRecords[taskID]; current != nil && current.Attempt == attempt &&
 			SubAgentState(strings.TrimSpace(current.State)) == SubAgentStateWaitingJob {
 			current.PendingJobIDs = slices.Clone(remaining)
-			a.subs.notifyTaskChangeLocked()
 		}
 		a.subs.mu.Unlock()
 	}
@@ -400,7 +399,6 @@ func (a *MainAgent) claimWaitingJobFinished(payload *tools.JobFinishedPayload, j
 		current.PendingJobIDs = slices.Clone(rec.PendingJobIDs)
 		current.LifecycleRevision = rec.LifecycleRevision
 		current.UpdatedAt = rec.UpdatedAt
-		a.subs.notifyTaskChangeLocked()
 	}
 	a.subs.mu.Unlock()
 	if live := a.subs.subAgentByTaskID(taskID); live != nil && live.Attempt() == attempt && live.State() == SubAgentStateWaitingJob {
@@ -656,7 +654,6 @@ func (a *MainAgent) reconcileRestoredWaitingJobTasks(sessionDir string, mailboxM
 		rec.PendingJobIDs = nil
 		rec.LifecycleRevision++
 		rec.UpdatedAt = time.Now()
-		a.subs.notifyTaskChangeLocked()
 		a.subs.mu.Unlock()
 	}
 }

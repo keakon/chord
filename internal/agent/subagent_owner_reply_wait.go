@@ -182,7 +182,6 @@ func (a *MainAgent) noteOwnerReplyOnParkedTask(taskID string, ack SubAgentMailbo
 	}
 	rec.LastUpdatedTurn = a.explicitUserTurnCount.Load()
 	rec.UpdatedAt = time.Now()
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	if err := a.persistTaskRegistry(); err != nil {
 		log.Warnf("persist task registry after recorded owner message task_id=%v error=%v", taskID, err)

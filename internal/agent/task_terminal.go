@@ -249,7 +249,6 @@ func (a *MainAgent) commitTerminalTaskFromCommit(sub *SubAgent, from, state SubA
 	a.subs.taskRecords[taskID] = rec
 	a.subs.settlements[key] = cloneTaskSettlement(settlement)
 	change := a.workflowTaskChange(rec, a.subs.sessionEpoch)
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 
 	// The terminal state is committed now: the runtime transitioned, the
@@ -520,7 +519,6 @@ func (a *MainAgent) settleDetachedTerminalTaskCommit(taskID string, state SubAge
 	a.subs.settlements[key] = cloneTaskSettlement(settlement)
 	epoch := a.subs.sessionEpoch
 	change := a.workflowTaskChange(next, epoch)
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 
 	if journalAppended {
@@ -615,7 +613,6 @@ func (a *MainAgent) retryTaskSettlementDurabilityCommit(key taskAttemptKey) (*Du
 	a.subs.settlements[key] = cloneTaskSettlement(settlement)
 	epoch := a.subs.sessionEpoch
 	change := a.workflowTaskChange(current, epoch)
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	if offset >= 0 {
 		a.fireTaskCompleteHook(sessionDir, current, settlement)

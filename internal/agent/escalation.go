@@ -124,7 +124,6 @@ func (a *MainAgent) clearEscalationBudgetForRequest(taskID, requestMessageID str
 	}
 	rec.EscalationCount = 0
 	rec.EscalationMailboxID = ""
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	_ = a.persistTaskRegistry()
 }

@@ -362,7 +362,6 @@ func (a *MainAgent) SetSubAgentTaskModelPool(taskID, pool string) error {
 		if latestSub != nil {
 			latestSub.setSelectedModelPool(pool)
 		}
-		a.subs.notifyTaskChangeLocked()
 		a.subs.mu.Unlock()
 
 		if latestSub == nil {

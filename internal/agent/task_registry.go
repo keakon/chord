@@ -584,7 +584,6 @@ func (a *MainAgent) setTaskRecords(records map[string]*DurableTaskRecord) {
 	if a.subs.taskRecords == nil {
 		a.subs.taskRecords = make(map[string]*DurableTaskRecord)
 	}
-	a.subs.notifyTaskChangeLocked()
 }
 
 func (a *MainAgent) persistTaskRegistry() error {
@@ -708,7 +707,6 @@ func (a *MainAgent) updateTaskRecordFromSub(sub *SubAgent, closedReason string) 
 	rec := buildTaskRecordFromSub(sub, previous, closedReason, currentTurn, now)
 	rec.skillSnapshot = skillSnapshot
 	a.subs.taskRecords[taskID] = rec
-	a.subs.notifyTaskChangeLocked()
 	var change workflowTaskEvent
 	if previous != nil && previous.State != rec.State && rec.State == string(SubAgentStateRunning) {
 		change = a.workflowTaskChange(rec, a.subs.sessionEpoch)

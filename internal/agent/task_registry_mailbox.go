@@ -133,7 +133,6 @@ func (a *MainAgent) syncTaskRecordFromMailbox(msg SubAgentMailboxMessage) {
 		rec.RuntimeParked = true
 	}
 	a.subs.taskRecords[taskID] = rec
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 	a.persistTaskRegistry()
 }

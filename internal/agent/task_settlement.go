@@ -381,6 +381,5 @@ func (a *MainAgent) resetTaskCoordination(sessionEpoch uint64, settlements map[t
 		a.subs.settlements[key] = cloneTaskSettlement(settlement)
 	}
 	a.subs.sessionEpoch = sessionEpoch
-	a.subs.notifyTaskChangeLocked()
 	a.subs.mu.Unlock()
 }
