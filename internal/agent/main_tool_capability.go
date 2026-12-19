@@ -3,11 +3,13 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -42,6 +44,10 @@ func (a *MainAgent) filterMainSessionCapabilityTools(visible []tools.Tool) []too
 	return filtered
 }
 
+// mainSessionToolCapabilities decides which session capability tools the
+// MainAgent may use. A TUI render asks for the visible tools on every frame,
+// so the task registry is read in place and the task archive and the
+// transcript are consulted through memoized derivations.
 func (a *MainAgent) mainSessionToolCapabilities(visible []tools.Tool) mainSessionToolCapabilities {
 	capabilities := mainSessionToolCapabilities{}
 	for _, tool := range visible {
@@ -54,113 +60,261 @@ func (a *MainAgent) mainSessionToolCapabilities(visible []tools.Tool) mainSessio
 		}
 	}
 
-	for _, record := range a.currentMainSessionTaskRecords() {
-		if !mainAgentOwnsTaskRecord(record) {
-			continue
-		}
-		if hasReadableArtifactRefs(record.LastArtifactRefs) {
-			capabilities.readAvailable = true
-		}
-		if record.LastCompletion != nil && record.LastCompletion.ResultRef != nil {
-			capabilities.readAvailable = true
-		}
-		canNotify := a.mainTaskAllowsNotify(record)
-		canCancel := a.mainTaskAllowsCancel(record)
-		capabilities.notifyAvailable = capabilities.notifyAvailable || canNotify
-		capabilities.cancelAvailable = capabilities.cancelAvailable || canCancel
-		actionable := canNotify || a.mainTaskIsRunning(record)
-		if actionable {
-			capabilities.saveAvailable = true
-		}
-	}
-	if a.ctxMgr != nil {
-		messages := a.ctxMgr.Snapshot()
-		if hasReadableArtifactRefs(artifactRefsFromMailboxMessages(messages)) ||
-			hasReadableArtifactRefs(artifactRefsFromSaveArtifactResults(messages)) ||
-			len(resultRefsFromSaveArtifactResults(messages)) > 0 {
-			capabilities.readAvailable = true
-		}
+	a.applyMainSessionTaskCapabilities(&capabilities)
+	if a.ctxMgr != nil && a.capabilityCaches.transcript.get(a.ctxMgr, transcriptHasReadableArtifacts) {
+		capabilities.readAvailable = true
 	}
 	capabilities.saveAvailable = capabilities.saveAvailable || capabilities.delegateAvailable
 	return capabilities
 }
 
-func (a *MainAgent) currentMainSessionTaskRecords() []*DurableTaskRecord {
-	if a == nil {
-		return nil
-	}
+// applyMainSessionTaskCapabilities folds the tasks the MainAgent owns into
+// capabilities. A live record supersedes the archived snapshots of its task,
+// and the latest archived snapshot supersedes earlier ones. A task without a
+// live runtime is decided from its record alone; a task with one is decided by
+// the runtime-aware predicates.
+func (a *MainAgent) applyMainSessionTaskCapabilities(capabilities *mainSessionToolCapabilities) {
+	archived := a.capabilityCaches.archived.load(a.SessionDir())
+	var runtimeTaskIDs []string
+	var superseded []int
+	var runtimeFacts []mainSessionTaskFacts
 	a.subs.mu.RLock()
-	recordsByTaskID := make(map[string]*DurableTaskRecord, len(a.subs.taskRecords))
-	liveTaskIDs := make(map[string]struct{}, len(a.subs.taskRecords))
-	for _, record := range a.subs.taskRecords {
-		if cloned := cloneDurableTaskRecord(record); cloned != nil && cloned.TaskID != "" {
-			recordsByTaskID[cloned.TaskID] = cloned
-			liveTaskIDs[cloned.TaskID] = struct{}{}
+	for _, runtime := range a.subs.subAgents {
+		if runtime != nil {
+			runtimeTaskIDs = append(runtimeTaskIDs, strings.TrimSpace(runtime.TaskID()))
 		}
+	}
+	slices.Sort(runtimeTaskIDs)
+	for _, record := range a.subs.taskRecords {
+		if record == nil {
+			continue
+		}
+		// The task registry is keyed by TaskID. Use that identity here, just
+		// as targeted calls and the previous cloned snapshot did.
+		taskID := strings.TrimSpace(record.TaskID)
+		if taskID == "" {
+			continue
+		}
+		if index, ok := archivedTaskIndex(archived, taskID); ok {
+			superseded = append(superseded, index)
+		}
+		if !mainAgentOwnsTaskRecord(record) {
+			continue
+		}
+		facts := mainSessionTaskFactsFromRecord(record)
+		if _, running := slices.BinarySearch(runtimeTaskIDs, taskID); running {
+			runtimeFacts = append(runtimeFacts, facts)
+			continue
+		}
+		capabilities.fold(facts.notifyWithoutRuntime(), facts.runningWithoutRuntime(), facts.readable)
 	}
 	a.subs.mu.RUnlock()
-	archived, err := loadArchivedTaskRecords(a.SessionDir())
-	if err != nil {
-		log.Warnf("failed to load archived task records for MainAgent tool visibility error=%v", err)
-	} else {
-		for _, record := range archived {
-			if record == nil || record.TaskID == "" {
-				continue
-			}
-			if _, ok := liveTaskIDs[record.TaskID]; !ok {
-				recordsByTaskID[record.TaskID] = record
-			}
+
+	slices.Sort(superseded)
+	skipped := 0
+	for index := range archived {
+		for skipped < len(superseded) && superseded[skipped] < index {
+			skipped++
 		}
+		if skipped < len(superseded) && superseded[skipped] == index {
+			continue
+		}
+		facts := archived[index]
+		if _, running := slices.BinarySearch(runtimeTaskIDs, facts.taskID); running {
+			runtimeFacts = append(runtimeFacts, facts)
+			continue
+		}
+		capabilities.fold(facts.notifyWithoutRuntime(), facts.runningWithoutRuntime(), facts.readable)
 	}
-	taskIDs := make([]string, 0, len(recordsByTaskID))
-	for taskID := range recordsByTaskID {
-		taskIDs = append(taskIDs, taskID)
+	for _, facts := range runtimeFacts {
+		capabilities.fold(a.mainTaskFactsAllowNotify(facts), a.mainTaskFactsRunning(facts), facts.readable)
 	}
-	sort.Strings(taskIDs)
-	records := make([]*DurableTaskRecord, 0, len(taskIDs))
-	for _, taskID := range taskIDs {
-		records = append(records, recordsByTaskID[taskID])
-	}
-	return records
 }
 
-func (a *MainAgent) mainTaskAllowsNotify(record *DurableTaskRecord) bool {
-	if record.ExternalSession != nil {
-		if worker, ok := a.subs.runtimeByTaskID(record.TaskID).(*externalWorker); ok {
+func (c *mainSessionToolCapabilities) fold(notify, running, readable bool) {
+	c.readAvailable = c.readAvailable || readable
+	c.notifyAvailable = c.notifyAvailable || notify
+	c.cancelAvailable = c.cancelAvailable || running
+	if notify || running {
+		c.saveAvailable = true
+	}
+}
+
+// mainSessionTaskFacts is what the session capability decision reads from one
+// MainAgent-owned task record, captured without copying the record.
+type mainSessionTaskFacts struct {
+	taskID        string
+	readable      bool // the task produced a readable artifact or a ResultRef
+	runtimeParked bool
+	waitingJob    bool
+	terminal      bool
+	rehydratable  bool // a targeted notify may resume the task
+	external      bool // the task runs in an external session
+	followup      bool // the external session accepts a follow-up input
+}
+
+func mainSessionTaskFactsFromRecord(record *DurableTaskRecord) mainSessionTaskFacts {
+	state := SubAgentState(strings.TrimSpace(record.State))
+	facts := mainSessionTaskFacts{
+		taskID:        strings.TrimSpace(record.TaskID),
+		readable:      hasReadableArtifactRefs(record.LastArtifactRefs) || record.LastCompletion != nil && record.LastCompletion.ResultRef != nil,
+		runtimeParked: record.RuntimeParked,
+		waitingJob:    state == SubAgentStateWaitingJob,
+		terminal:      isTerminalSubAgentState(state),
+		rehydratable:  record.allowsRehydrate(taskResumeByTargetedNotify),
+	}
+	if session := record.ExternalSession; session != nil {
+		facts.external = true
+		facts.followup = externalSessionSupportsFollowup(session.Backend, session.SessionEstablished, session.ResumeSupported)
+	}
+	return facts
+}
+
+// notifyWithoutRuntime decides notify for a task that has no live runtime.
+func (f mainSessionTaskFacts) notifyWithoutRuntime() bool {
+	if f.external {
+		return f.rehydratable && f.followup
+	}
+	return !f.waitingJob && f.rehydratable
+}
+
+// runningWithoutRuntime decides cancel for a task that has no live runtime.
+func (f mainSessionTaskFacts) runningWithoutRuntime() bool {
+	return f.runtimeParked && !f.terminal
+}
+
+func (a *MainAgent) mainTaskFactsAllowNotify(facts mainSessionTaskFacts) bool {
+	if facts.external {
+		if worker, ok := a.subs.runtimeByTaskID(facts.taskID).(*externalWorker); ok {
 			return worker.State() != SubAgentStateCancelled && worker.canAcceptInput()
 		}
-		return record.allowsRehydrate(taskResumeByTargetedNotify) &&
-			externalSessionSupportsFollowup(
-				record.ExternalSession.Backend,
-				record.ExternalSession.SessionEstablished,
-				record.ExternalSession.ResumeSupported,
-			)
+		return facts.notifyWithoutRuntime()
 	}
-	state := SubAgentState(strings.TrimSpace(record.State))
-	if state == SubAgentStateWaitingJob {
+	if facts.waitingJob {
 		return false
 	}
-	sub := a.subAgentByTaskID(record.TaskID)
-	if sub == nil || taskAlreadySettled(record, sub) {
-		return record.allowsRehydrate(taskResumeByTargetedNotify)
+	sub := a.subAgentByTaskID(facts.taskID)
+	if sub == nil || facts.terminal || isTerminalSubAgentState(sub.State()) {
+		return facts.rehydratable
 	}
 	return true
 }
 
-func (a *MainAgent) mainTaskAllowsCancel(record *DurableTaskRecord) bool {
-	return a.mainTaskIsRunning(record)
-}
-
-func (a *MainAgent) mainTaskIsRunning(record *DurableTaskRecord) bool {
-	if record.ExternalSession != nil {
-		if worker, ok := a.subs.runtimeByTaskID(record.TaskID).(*externalWorker); ok {
+func (a *MainAgent) mainTaskFactsRunning(facts mainSessionTaskFacts) bool {
+	if facts.external {
+		if worker, ok := a.subs.runtimeByTaskID(facts.taskID).(*externalWorker); ok {
 			return !isTerminalSubAgentState(worker.State())
 		}
 	}
-	if sub := a.subAgentByTaskID(record.TaskID); sub != nil {
+	if sub := a.subAgentByTaskID(facts.taskID); sub != nil {
 		return !isTerminalSubAgentState(sub.State())
 	}
-	return record.RuntimeParked && !isTerminalSubAgentState(SubAgentState(strings.TrimSpace(record.State)))
+	return facts.runningWithoutRuntime()
+}
+
+// mainSessionCapabilityCaches memoizes what the session capability decision
+// derives from the task archive and the transcript. A render asks for the
+// visible tools on every frame; both derivations change only with their
+// source.
+type mainSessionCapabilityCaches struct {
+	archived   archivedTaskFactsMemo
+	transcript historyFlagMemo
+}
+
+// archivedTaskFactsMemo holds the facts of the archived task records that the
+// MainAgent owns: the latest snapshot of each task, in task ID order.
+type archivedTaskFactsMemo struct {
+	mu          sync.Mutex
+	sessionDir  string
+	archiveSize int64
+	facts       []mainSessionTaskFacts
+}
+
+// load returns the memoized facts of sessionDir's task archive. The archive
+// only grows by append, so its size identifies its content; nil is returned
+// while it cannot be read.
+func (m *archivedTaskFactsMemo) load(sessionDir string) []mainSessionTaskFacts {
+	size, err := archivedTaskArchiveSize(sessionDir)
+	if err == nil {
+		m.mu.Lock()
+		if m.sessionDir == sessionDir && m.archiveSize == size {
+			facts := m.facts
+			m.mu.Unlock()
+			return facts
+		}
+		var records []*DurableTaskRecord
+		records, err = loadArchivedTaskRecords(sessionDir)
+		if err == nil {
+			m.facts = archivedTaskFacts(records)
+			m.sessionDir, m.archiveSize = sessionDir, size
+			facts := m.facts
+			m.mu.Unlock()
+			return facts
+		}
+		m.mu.Unlock()
+	}
+	log.Warnf("failed to load archived task records for MainAgent tool visibility error=%v", err)
+	return nil
+}
+
+func archivedTaskFacts(records []*DurableTaskRecord) []mainSessionTaskFacts {
+	latest := make(map[string]*DurableTaskRecord, len(records))
+	for _, record := range records {
+		if record != nil && record.TaskID != "" {
+			latest[record.TaskID] = record
+		}
+	}
+	facts := make([]mainSessionTaskFacts, 0, len(latest))
+	for _, record := range latest {
+		if mainAgentOwnsTaskRecord(record) {
+			facts = append(facts, mainSessionTaskFactsFromRecord(record))
+		}
+	}
+	slices.SortFunc(facts, func(left, right mainSessionTaskFacts) int {
+		return strings.Compare(left.taskID, right.taskID)
+	})
+	return facts
+}
+
+// historyFlagMemo memoizes a boolean derived from a transcript. It is
+// recomputed only when the manager or its history version changes.
+type historyFlagMemo struct {
+	mu         sync.Mutex
+	manager    *ctxmgr.Manager
+	generation uint64
+	length     int
+	valid      bool
+	value      bool
+}
+
+// get returns the flag for manager's current history.
+func (m *historyFlagMemo) get(manager *ctxmgr.Manager, compute func(*ctxmgr.Manager) bool) bool {
+	// The version is read before the history: a concurrent change then
+	// stores the newer value under the older version, which only costs one
+	// recomputation.
+	generation, length := manager.HistoryVersion()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.valid && m.manager == manager && m.generation == generation && m.length == length {
+		return m.value
+	}
+	m.manager, m.generation, m.length = manager, generation, length
+	m.value = compute(manager)
+	m.valid = true
+	return m.value
+}
+
+func transcriptHasReadableArtifacts(manager *ctxmgr.Manager) bool {
+	messages := manager.Snapshot()
+	return hasReadableArtifactRefs(artifactRefsFromMailboxMessages(messages)) ||
+		hasReadableArtifactRefs(artifactRefsFromSaveArtifactResults(messages)) ||
+		len(resultRefsFromSaveArtifactResults(messages)) > 0
+}
+
+func archivedTaskIndex(archived []mainSessionTaskFacts, taskID string) (int, bool) {
+	return slices.BinarySearchFunc(archived, taskID, func(facts mainSessionTaskFacts, id string) int {
+		return strings.Compare(facts.taskID, id)
+	})
 }
 
 func validStructuredArtifactRef(ref tools.ArtifactRef) bool {
@@ -169,12 +323,7 @@ func validStructuredArtifactRef(ref tools.ArtifactRef) bool {
 }
 
 func hasReadableArtifactRefs(refs []tools.ArtifactRef) bool {
-	for _, ref := range refs {
-		if validStructuredArtifactRef(ref) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(refs, validStructuredArtifactRef)
 }
 
 func (a *MainAgent) validateMainSessionCapability(tc message.ToolCall, sessionDir string, sessionEpoch uint64, requestVisibleToolNames map[string]struct{}) error {
@@ -193,42 +342,49 @@ func (a *MainAgent) validateMainSessionCapability(tc message.ToolCall, sessionDi
 	}
 	switch name {
 	case tools.NameNotify:
-		if !a.mainTaskCapabilityForCall(tc.Args, a.mainTaskAllowsNotify) {
+		if !a.mainTaskCapabilityForCall(tc.Args, a.mainTaskFactsAllowNotify) {
 			return fmt.Errorf("tool %q is unavailable for the target task in the active session", name)
 		}
 	case tools.NameCancel:
-		if !a.mainTaskCapabilityForCall(tc.Args, a.mainTaskAllowsCancel) {
+		if !a.mainTaskCapabilityForCall(tc.Args, a.mainTaskFactsRunning) {
 			return fmt.Errorf("tool %q is unavailable for the target task in the active session", name)
 		}
 	}
 	return nil
 }
 
-func (a *MainAgent) mainTaskCapabilityForCall(args json.RawMessage, allows func(*DurableTaskRecord) bool) bool {
+func (a *MainAgent) mainTaskCapabilityForCall(args json.RawMessage, allows func(mainSessionTaskFacts) bool) bool {
 	var parsed struct {
 		TaskID string `json:"target_task_id"`
 	}
-	if json.Unmarshal(args, &parsed) != nil || strings.TrimSpace(parsed.TaskID) == "" {
+	if json.Unmarshal(args, &parsed) != nil {
 		return false
 	}
-	record := a.currentMainSessionTaskRecord(parsed.TaskID)
-	if record == nil {
-		return false
-	}
-	return mainAgentOwnsTaskRecord(record) && allows(record)
+	facts, ok := a.currentMainSessionTaskFacts(parsed.TaskID)
+	return ok && allows(facts)
 }
 
-func (a *MainAgent) currentMainSessionTaskRecord(taskID string) *DurableTaskRecord {
+func (a *MainAgent) currentMainSessionTaskFacts(taskID string) (mainSessionTaskFacts, bool) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || a == nil {
-		return nil
+		return mainSessionTaskFacts{}, false
 	}
-	for _, record := range a.currentMainSessionTaskRecords() {
-		if record.TaskID == taskID {
-			return record
+	a.subs.mu.RLock()
+	if record := a.subs.taskRecords[taskID]; record != nil {
+		defer a.subs.mu.RUnlock()
+		// Even a record owned by another agent supersedes the archived one.
+		if !mainAgentOwnsTaskRecord(record) {
+			return mainSessionTaskFacts{}, false
 		}
+		return mainSessionTaskFactsFromRecord(record), true
 	}
-	return nil
+	a.subs.mu.RUnlock()
+	archived := a.capabilityCaches.archived.load(a.SessionDir())
+	index, ok := archivedTaskIndex(archived, taskID)
+	if !ok {
+		return mainSessionTaskFacts{}, false
+	}
+	return archived[index], true
 }
 
 func mainAgentOwnsTaskRecord(record *DurableTaskRecord) bool {

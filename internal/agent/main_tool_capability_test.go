@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/keakon/chord/internal/agent/requestshape"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
@@ -406,6 +408,17 @@ func TestMainSessionCapabilityPrefersCurrentTaskRecordOverArchive(t *testing.T) 
 	}}); err != nil {
 		t.Fatalf("append older archived task: %v", err)
 	}
+	args := json.RawMessage(`{"target_task_id":"duplicate-task"}`)
+	if !a.mainTaskCapabilityForCall(args, a.mainTaskFactsAllowNotify) {
+		t.Fatal("archived task should accept a follow-up")
+	}
+	setMainCapabilityTaskRecord(a, &DurableTaskRecord{
+		TaskID:       taskID,
+		OwnerTaskID:  "parent",
+		State:        string(SubAgentStateIdle),
+		ResumePolicy: taskResumePolicyNotify,
+	})
+	assertMainTaskNotifyAndSaveUnavailable(t, a, taskID)
 	setMainCapabilityTaskRecord(a, &DurableTaskRecord{
 		TaskID:       taskID,
 		State:        string(SubAgentStateCancelled),
@@ -413,8 +426,8 @@ func TestMainSessionCapabilityPrefersCurrentTaskRecordOverArchive(t *testing.T) 
 	})
 
 	assertMainTaskNotifyAndSaveUnavailable(t, a, taskID)
-	if record := a.currentMainSessionTaskRecord(taskID); record == nil || record.State != string(SubAgentStateCancelled) {
-		t.Fatalf("canonical task record = %+v, want current cancelled record", record)
+	if facts, ok := a.currentMainSessionTaskFacts(taskID); !ok || !facts.terminal || facts.rehydratable || facts.readable {
+		t.Fatalf("task facts = %+v, found = %t, want current cancelled task", facts, ok)
 	}
 }
 
@@ -438,12 +451,46 @@ func TestMainSessionCapabilityPrefersLatestArchivedTaskRecord(t *testing.T) {
 		if err := appendTaskArchive(a.SessionDir(), []*DurableTaskRecord{record}); err != nil {
 			t.Fatalf("append archived task snapshot: %v", err)
 		}
+		args := json.RawMessage(`{"target_task_id":"archived-duplicate-task"}`)
+		if got := a.mainTaskCapabilityForCall(args, a.mainTaskFactsAllowNotify); got != (record.State == string(SubAgentStateCompleted)) {
+			t.Fatalf("notify availability after archiving %s = %t", record.State, got)
+		}
 	}
 
 	assertMainTaskNotifyAndSaveUnavailable(t, a, taskID)
-	if record := a.currentMainSessionTaskRecord(taskID); record == nil || record.State != string(SubAgentStateCancelled) {
-		t.Fatalf("canonical task record = %+v, want latest cancelled archive snapshot", record)
+	if facts, ok := a.currentMainSessionTaskFacts(taskID); !ok || !facts.terminal || facts.rehydratable || facts.readable {
+		t.Fatalf("task facts = %+v, found = %t, want latest cancelled archive snapshot", facts, ok)
 	}
+}
+
+func TestMainSessionCapabilityArchivedTaskFollowsLiveRuntime(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	registerMainSessionCapabilityCandidates(a)
+	worker := &externalWorker{instanceID: "external-1", taskID: "archived-task"}
+	worker.setState(SubAgentStateRunning, "running")
+	if err := appendTaskArchive(a.SessionDir(), []*DurableTaskRecord{{
+		TaskID:          worker.taskID,
+		State:           string(SubAgentStateCompleted),
+		ExternalSession: &ExternalTaskSession{Backend: "sample", ProcessEnded: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"target_task_id":"archived-task"}`)
+	check := func(want bool) {
+		t.Helper()
+		defs := a.mainLLMToolDefinitions()
+		if hasToolDefinition(defs, tools.NameCancel) != want || a.mainTaskCapabilityForCall(args, a.mainTaskFactsRunning) != want {
+			t.Fatalf("cancel visibility and execution should both be %t", want)
+		}
+		if hasToolDefinition(defs, tools.NameNotify) != want || a.mainTaskCapabilityForCall(args, a.mainTaskFactsAllowNotify) != want {
+			t.Fatalf("notify visibility and execution should both be %t", want)
+		}
+	}
+	check(false)
+	a.subs.add(worker)
+	check(true)
+	worker.setState(SubAgentStateCancelled, "cancelled")
+	check(false)
 }
 
 func TestMainSessionCapabilityExternalACPNotifyFollowsResumeSupport(t *testing.T) {
@@ -524,7 +571,7 @@ func TestMainSessionCapabilityExternalACPNotifyFollowsResumeSupport(t *testing.T
 				if !hasToolDefinition(defs, tools.NameNotify) || !hasToolDefinition(defs, tools.NameSaveArtifact) {
 					t.Fatalf("resumable archived ACP task omitted notify/save_artifact: %v", toolDefinitionNamesList(defs))
 				}
-				if !a.mainTaskCapabilityForCall(json.RawMessage(`{"target_task_id":"archived-acp-task"}`), a.mainTaskAllowsNotify) {
+				if !a.mainTaskCapabilityForCall(json.RawMessage(`{"target_task_id":"archived-acp-task"}`), a.mainTaskFactsAllowNotify) {
 					t.Fatal("resumable archived ACP task failed execution target lookup")
 				}
 			} else {
@@ -542,7 +589,7 @@ func assertMainTaskNotifyAndSaveUnavailable(t *testing.T, a *MainAgent, taskID s
 			t.Errorf("non-actionable task exposed %q: %v", name, toolDefinitionNamesList(defs))
 		}
 	}
-	if a.mainTaskCapabilityForCall(json.RawMessage(`{"target_task_id":"`+taskID+`"}`), a.mainTaskAllowsNotify) {
+	if a.mainTaskCapabilityForCall(json.RawMessage(`{"target_task_id":"`+taskID+`"}`), a.mainTaskFactsAllowNotify) {
 		t.Errorf("non-actionable task %q passed execution target lookup", taskID)
 	}
 }
@@ -703,6 +750,117 @@ func TestArtifactRefsFromSaveArtifactResultsRequireSuccessfulExactPair(t *testin
 				t.Fatalf("artifactRefsFromSaveArtifactResults() returned %d refs, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// A render asks for the session capabilities on every frame. The transcript
+// scan must run once per history version: after an append, after a rewrite
+// that keeps the message count, and for another manager.
+func TestHistoryFlagMemoRecomputesOnlyWhenHistoryChanges(t *testing.T) {
+	manager := ctxmgr.NewManager(8192, 0)
+	var memo historyFlagMemo
+	scans := 0
+	derive := func(*ctxmgr.Manager) bool {
+		scans++
+		return scans%2 == 1
+	}
+	if !memo.get(manager, derive) || scans != 1 {
+		t.Fatalf("first read: scans=%d, want one scan and the derived value", scans)
+	}
+	if !memo.get(manager, derive) || scans != 1 {
+		t.Fatalf("unchanged history: scans=%d, want the memoized value", scans)
+	}
+	manager.Append(message.Message{Role: message.RoleUser, Content: "sample"})
+	if memo.get(manager, derive) || scans != 2 {
+		t.Fatalf("append: scans=%d, want a rescan", scans)
+	}
+	manager.DropLastMessages(1)
+	manager.Append(message.Message{Role: message.RoleUser, Content: "other"})
+	if !memo.get(manager, derive) || scans != 3 {
+		t.Fatalf("rewrite that keeps the message count: scans=%d, want a rescan", scans)
+	}
+	manager.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: "restored"}})
+	if memo.get(manager, derive) || scans != 4 {
+		t.Fatalf("restore: scans=%d, want a rescan", scans)
+	}
+	other := ctxmgr.NewManager(8192, 0)
+	other.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: "restored"}})
+	if !memo.get(other, derive) || scans != 5 {
+		t.Fatalf("other manager with the same version: scans=%d, want a rescan", scans)
+	}
+}
+
+func TestMainSessionCapabilityReadArtifactFollowsTranscriptHistory(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	registerMainSessionCapabilityCandidates(a)
+	assertReadArtifact := func(want bool) {
+		t.Helper()
+		if got := hasToolDefinition(a.mainLLMToolDefinitions(), tools.NameReadArtifact); got != want {
+			t.Fatalf("read_artifact visible = %t, want %t", got, want)
+		}
+	}
+	mailbox := message.Message{
+		Role:    message.RoleUser,
+		Mailbox: &message.MailboxMetadata{ArtifactRefs: json.RawMessage(`[{"rel_path":"artifacts/report.md"}]`)},
+	}
+
+	assertReadArtifact(false)
+	a.ctxMgr.Append(mailbox)
+	assertReadArtifact(true)
+	a.ctxMgr.DropLastMessages(1)
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "sample"})
+	assertReadArtifact(false)
+	a.ctxMgr.RestoreMessages([]message.Message{mailbox})
+	assertReadArtifact(true)
+}
+
+// Repeated renders must not copy the transcript or the task records: with a
+// long transcript, many tasks and an archive, one decision allocates a
+// constant amount.
+func TestMainSessionToolCapabilitiesStayCheapOnRepeatedRenders(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	registerMainSessionCapabilityCandidates(a)
+	for range 500 {
+		a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "sample message body"})
+	}
+	for i := range 8 {
+		setMainCapabilityTaskRecord(a, &DurableTaskRecord{
+			TaskID:           fmt.Sprintf("task-live-%d", i),
+			State:            string(SubAgentStateIdle),
+			ResumePolicy:     taskResumePolicyNotify,
+			RuntimeParked:    true,
+			LastArtifactRefs: []tools.ArtifactRef{{ID: "artifact-1", RelPath: "artifacts/report.md"}},
+		})
+	}
+	archived := make([]*DurableTaskRecord, 0, 64)
+	for i := range 64 {
+		archived = append(archived, &DurableTaskRecord{
+			TaskID:           fmt.Sprintf("task-archived-%d", i),
+			State:            string(SubAgentStateCompleted),
+			ResumePolicy:     taskResumePolicyNotify,
+			LastArtifactRefs: []tools.ArtifactRef{{ID: "artifact-1", RelPath: "artifacts/report.md"}},
+		})
+	}
+	if err := appendTaskArchive(a.SessionDir(), archived); err != nil {
+		t.Fatalf("append archived tasks: %v", err)
+	}
+	visible := a.mainVisibleCatalogTools()
+	a.mainSessionToolCapabilities(visible)
+
+	allocs := testing.AllocsPerRun(20, func() { a.mainSessionToolCapabilities(visible) })
+	if allocs > 8 {
+		t.Fatalf("one decision allocates %.0f times, want at most 8", allocs)
+	}
+	for _, taskID := range []string{"task-live-0", "task-archived-63"} {
+		args := json.RawMessage(`{"target_task_id":"` + taskID + `"}`)
+		allocs := testing.AllocsPerRun(20, func() {
+			if !a.mainTaskCapabilityForCall(args, a.mainTaskFactsAllowNotify) {
+				t.Fatalf("notify rejected for %s", taskID)
+			}
+		})
+		if allocs > 20 {
+			t.Errorf("target check for %s allocates %.0f times, want at most 20", taskID, allocs)
+		}
 	}
 }
 
