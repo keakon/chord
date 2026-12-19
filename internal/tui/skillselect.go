@@ -35,7 +35,7 @@ type skillSelectState struct {
 
 func skillSelectIdleHint() string {
 	return hintLine(
-		hint("j/k", "move"), hint("g/G", "jump"), hint("Enter", "fill command"),
+		hint("j/k", "move"), hint("g/G", "jump"), hint("Enter", "prefill"),
 		hint("/", "filter"), hint("Esc", "close"),
 	)
 }
@@ -438,7 +438,7 @@ func (m *Model) renderSkillSelectDialog() string {
 		Title: "Skills",
 		Hint:  hints,
 
-		CompactHint: hintLine(hint("Enter", "fill command"), hint("Esc", "close")),
+		CompactHint: hintLine(hint("Enter", "prefill"), hint("Esc", "close")),
 		MaxWidth:    70,
 	}
 	if m.skillSelect.filterFocused {

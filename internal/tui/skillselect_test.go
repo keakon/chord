@@ -6,12 +6,14 @@ import (
 
 	tea "github.com/keakon/bubbletea/v2"
 	"github.com/keakon/lipgloss/v2"
+	"github.com/keakon/x/ansi"
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tui/overlaylist"
 	"github.com/keakon/chord/internal/tui/terminaltext"
+	uitheme "github.com/keakon/chord/internal/tui/theme"
 )
 
 func newSkillSelectTestModel(t *testing.T) (Model, *infoPanelAgent) {
@@ -23,6 +25,19 @@ func newSkillSelectTestModel(t *testing.T) (Model, *infoPanelAgent) {
 		{Name: "manual-only", Description: "Manual workflow", Discovered: true, DisableModelInvocation: true},
 	}
 	return NewModelWithSize(backend, 100, 30), backend
+}
+
+func TestSkillSelectIdleHintFitsOneLine(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	hint := skillSelectIdleHint()
+	width := dialogContentWidth(70)
+	if got := ansi.StringWidth(hint); got > width {
+		t.Fatalf("idle hint width = %d > dialog content width %d: %q", got, width, ansi.Strip(hint))
+	}
+	lines := wrapHintLines(hint, width)
+	if len(lines) != 1 {
+		t.Fatalf("idle hint wrapped into %d lines at width %d: %q", len(lines), width, ansi.Strip(strings.Join(lines, "\n")))
+	}
 }
 
 func skillSelectRowIDs(list *overlaylist.List) []string {
