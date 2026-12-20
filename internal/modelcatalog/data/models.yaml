@@ -1039,9 +1039,9 @@ models:
         reasoning:
           summary: auto
       compaction:
-        threshold: 0.25
-        reminder: 0.20
-        notes: Chord starting heuristic to stay below the 272K input pricing tier; not a provider limit or a measured optimum. Tune for task quality, latency and cache reuse.
+        threshold: 0.28
+        reminder: 0.24
+        notes: Inherits the GPT-6.x ~258K trigger line on the unchanged 922K compaction budget (the 272K whole-request 2x tier still applies); unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse.
       sources:
         - url: https://developers.openai.com/api/docs/models/gpt-6.1-sol
           checked: "2026-10-05"
@@ -1089,9 +1089,9 @@ models:
         reasoning:
           summary: auto
       compaction:
-        threshold: 0.25
-        reminder: 0.20
-        notes: Chord starting heuristic to stay below the 272K input pricing tier; not a provider limit or a measured optimum. Tune for task quality, latency and cache reuse.
+        threshold: 0.28
+        reminder: 0.24
+        notes: Inherits the GPT-6.x ~258K trigger line on the unchanged 922K compaction budget (the 272K whole-request 2x tier still applies); unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse.
       sources:
         - url: https://developers.openai.com/api/docs/models/gpt-6.1-terra
           checked: "2026-10-27"
@@ -1135,9 +1135,9 @@ models:
   - id: openai/gpt-6.2-astra
     config_profile:
       compaction:
-        threshold: 0.25
-        reminder: 0.20
-        notes: Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse.
+        threshold: 0.28
+        reminder: 0.24
+        notes: Inherits the GPT-6.x ~258K trigger line; the official 922,000 max input cap keeps the 922K compaction baseline unchanged. 272K whole-request 2x tier still applies. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse.
       sources:
         - url: https://developers.openai.com/api/docs/models/gpt-6.2-astra
           checked: "2026-11-18"
@@ -1189,9 +1189,9 @@ models:
   - id: openai/gpt-6.2-sol
     config_profile:
       compaction:
-        threshold: 0.25
-        reminder: 0.20
-        notes: Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse.
+        threshold: 0.28
+        reminder: 0.24
+        notes: Inherits the GPT-6.x ~258K trigger line; the official 922,000 max input cap keeps the 922K compaction baseline unchanged. 272K whole-request 2x tier still applies. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse.
       sources:
         - url: https://developers.openai.com/api/docs/models/gpt-6.2-sol
           checked: "2026-11-18"
@@ -1243,9 +1243,9 @@ models:
   - id: openai/gpt-6.3-astra
     config_profile:
       compaction:
-        threshold: 0.25
-        reminder: 0.20
-        notes: Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse.
+        threshold: 0.28
+        reminder: 0.24
+        notes: Inherits the GPT-6.x ~258K trigger line; the official 922,000 max input cap keeps the 922K compaction baseline unchanged. 272K whole-request 2x tier still applies. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse.
       sources:
         - url: https://developers.openai.com/api/docs/models/gpt-6.3-astra
           checked: "2026-12-12"

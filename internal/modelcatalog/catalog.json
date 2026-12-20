@@ -1,8 +1,8 @@
 {
-  "version": "2026-12-19.1",
+  "version": "2026-12-20.1",
   "source": {
     "repository": "https://github.com/keakon/chord-models",
-    "revision": "v2026-12-19.1"
+    "revision": "v2026-12-20.1"
   },
   "endpoints": [
     {
@@ -3135,9 +3135,9 @@
           }
         },
         "compaction": {
-          "threshold": 0.25,
-          "reminder": 0.2,
-          "notes": "Chord starting heuristic to stay below the 272K input pricing tier; not a provider limit or a measured optimum. Tune for task quality, latency and cache reuse."
+          "threshold": 0.28,
+          "reminder": 0.24,
+          "notes": "Inherits the GPT-6.x ~258K trigger line on the unchanged 922K compaction budget (the 272K whole-request 2x tier still applies); unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
         },
         "sources": [
           {
@@ -3215,9 +3215,9 @@
           }
         },
         "compaction": {
-          "threshold": 0.25,
-          "reminder": 0.2,
-          "notes": "Chord starting heuristic to stay below the 272K input pricing tier; not a provider limit or a measured optimum. Tune for task quality, latency and cache reuse."
+          "threshold": 0.28,
+          "reminder": 0.24,
+          "notes": "Inherits the GPT-6.x ~258K trigger line on the unchanged 922K compaction budget (the 272K whole-request 2x tier still applies); unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
         },
         "sources": [
           {
@@ -3298,9 +3298,9 @@
       ],
       "config_profile": {
         "compaction": {
-          "threshold": 0.25,
-          "reminder": 0.2,
-          "notes": "Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse."
+          "threshold": 0.28,
+          "reminder": 0.24,
+          "notes": "Inherits the GPT-6.x ~258K trigger line; the official 922,000 max input cap keeps the 922K compaction baseline unchanged. 272K whole-request 2x tier still applies. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
         },
         "sources": [
           {
@@ -3381,9 +3381,9 @@
       ],
       "config_profile": {
         "compaction": {
-          "threshold": 0.25,
-          "reminder": 0.2,
-          "notes": "Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse."
+          "threshold": 0.28,
+          "reminder": 0.24,
+          "notes": "Inherits the GPT-6.x ~258K trigger line; the official 922,000 max input cap keeps the 922K compaction baseline unchanged. 272K whole-request 2x tier still applies. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
         },
         "sources": [
           {
@@ -3477,9 +3477,9 @@
       ],
       "config_profile": {
         "compaction": {
-          "threshold": 0.25,
-          "reminder": 0.2,
-          "notes": "Chord starting heuristic to stay below the 272K whole-request 2x pricing tier; the official 922,000 max input cap is the fixed baseline. Tune for task quality, latency and cache reuse."
+          "threshold": 0.28,
+          "reminder": 0.24,
+          "notes": "Inherits the GPT-6.x ~258K trigger line; the official 922,000 max input cap keeps the 922K compaction baseline unchanged. 272K whole-request 2x tier still applies. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
         },
         "sources": [
           {

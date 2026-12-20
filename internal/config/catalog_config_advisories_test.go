@@ -42,7 +42,7 @@ model_pools:
 	}
 	if advisories[1].Path != "providers.openai.models.gpt-6.1-sol.compaction.threshold" ||
 		advisories[1].Current != 0.8 ||
-		advisories[1].Recommended != 0.25 {
+		advisories[1].Recommended != 0.28 {
 		t.Fatalf("second advisory = %+v", advisories[1])
 	}
 	logLines := CatalogConfigAdvisoryLogMessages(CatalogConfigAdvisories(rc))
@@ -219,7 +219,7 @@ model_pools:
 		t.Fatalf("messages = %+v", msgs)
 	}
 	if !strings.Contains(msgs[0], "inherited through YAML from "+advisories[0].OriginRef()) ||
-		!strings.Contains(msgs[0], "set 0.25 there to change every binding that inherits it") ||
+		!strings.Contains(msgs[0], "set 0.28 there to change every binding that inherits it") ||
 		!strings.Contains(msgs[0], "expand the inherited entry to add an explicit override") {
 		t.Fatalf("message must name the declaring source and both adopt paths: %s", msgs[0])
 	}
@@ -230,7 +230,7 @@ model_pools:
 	if len(logLines) != 1 {
 		t.Fatalf("log lines = %+v, want one compact line", logLines)
 	}
-	wantLine := advisories[0].Path + ` differs from verified catalog profile "openai/gpt-6.1-sol" (current 0.8, recommended 0.25); inherited through YAML from ` + advisories[0].OriginRef()
+	wantLine := advisories[0].Path + ` differs from verified catalog profile "openai/gpt-6.1-sol" (current 0.8, recommended 0.28); inherited through YAML from ` + advisories[0].OriginRef()
 	if logLines[0] != wantLine {
 		t.Fatalf("log line = %q, want %q", logLines[0], wantLine)
 	}
@@ -320,7 +320,7 @@ model_pools:
 	if len(msgs) != 1 {
 		t.Fatalf("messages = %+v, want one grouped message", msgs)
 	}
-	for _, want := range []string{"declared once at " + advisories[0].OriginRef(), "shared by 2 bindings", "edit that line to 0.25 to change every binding that inherits it", "keep all 2"} {
+	for _, want := range []string{"declared once at " + advisories[0].OriginRef(), "shared by 2 bindings", "edit that line to 0.28 to change every binding that inherits it", "keep all 2"} {
 		if !strings.Contains(msgs[0], want) {
 			t.Fatalf("message = %q, want %q", msgs[0], want)
 		}
@@ -332,7 +332,7 @@ model_pools:
 	if len(logLines) != 1 {
 		t.Fatalf("log lines = %+v, want one per declaration", logLines)
 	}
-	wantLine := advisories[0].Path + ` differs from verified catalog profile "openai/gpt-6.1-sol" (current 0.8, recommended 0.25); declared once at ` + advisories[0].OriginRef() + ", shared by 2 bindings"
+	wantLine := advisories[0].Path + ` differs from verified catalog profile "openai/gpt-6.1-sol" (current 0.8, recommended 0.28); declared once at ` + advisories[0].OriginRef() + ", shared by 2 bindings"
 	if logLines[0] != wantLine {
 		t.Fatalf("log line = %q, want %q", logLines[0], wantLine)
 	}

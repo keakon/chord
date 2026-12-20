@@ -270,7 +270,7 @@ model_pools:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := string(got); !strings.Contains(text, "threshold: 0.25") || strings.Contains(text, "threshold: 0.8") {
+	if text := string(got); !strings.Contains(text, "threshold: 0.28") || strings.Contains(text, "threshold: 0.8") {
 		t.Fatalf("config = %s", got)
 	}
 }
@@ -308,7 +308,7 @@ func TestRunConfigAdvisePinsInheritedValueOnModelTemplate(t *testing.T) {
   "gpt-base": &gpt-base
     compaction:
       threshold: 0.8
-      reminder: 0.24
+      reminder: 0.22
   "gpt-models": &gpt-models
     gpt-6.1-sol: &gpt-sol
       <<: *gpt-base
@@ -341,7 +341,7 @@ model_pools:
 	if strings.Contains(text, "!!merge") {
 		t.Fatalf("merge keys must keep their canonical form: %s", text)
 	}
-	if !strings.Contains(text, "threshold: 0.25") || !strings.Contains(text, "reminder: 0.24") {
+	if !strings.Contains(text, "threshold: 0.28") || !strings.Contains(text, "reminder: 0.22") {
 		t.Fatalf("override must keep the sibling leaf: %s", text)
 	}
 	if !strings.Contains(text, "threshold: 0.8") {
@@ -396,7 +396,7 @@ model_pools:
 		t.Fatal(err)
 	}
 	text := string(got)
-	for _, want := range []string{"<<: *gpt-models", "<<: *gpt-base", "threshold: 0.25", "threshold: 0.8"} {
+	for _, want := range []string{"<<: *gpt-models", "<<: *gpt-base", "threshold: 0.28", "threshold: 0.8"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("config = %s, want %q", text, want)
 		}
@@ -443,7 +443,7 @@ model_pools:
 	if err == nil {
 		t.Fatal("expected no safe automatic write location")
 	}
-	for _, want := range []string{"cannot pin", "automatically", "set 0.25 by expanding the inherited entry to add an explicit override", "config.yaml:"} {
+	for _, want := range []string{"cannot pin", "automatically", "set 0.28 by expanding the inherited entry to add an explicit override", "config.yaml:"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %v, want %q", err, want)
 		}
@@ -460,7 +460,7 @@ const batchAdvisoryConfig = `model_templates:
   "gpt-base": &gpt-base
     compaction:
       threshold: 0.8
-      reminder: 0.24
+      reminder: 0.22
   "gpt-models": &gpt-models
     gpt-6.1-sol:
       <<: *gpt-base
@@ -494,10 +494,10 @@ func TestRunConfigAdvisePinsAllRecommendations(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(got)
-	if !strings.Contains(text, "threshold: 0.25") || !strings.Contains(text, "reminder: 0.2") {
+	if !strings.Contains(text, "threshold: 0.28") || !strings.Contains(text, "reminder: 0.24") {
 		t.Fatalf("config = %s", text)
 	}
-	if strings.Contains(text, "threshold: 0.8") || strings.Contains(text, "reminder: 0.24") {
+	if strings.Contains(text, "threshold: 0.8") || strings.Contains(text, "reminder: 0.22") {
 		t.Fatalf("stale values remain: %s", text)
 	}
 	out.Reset()
@@ -660,8 +660,8 @@ model_pools:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := threshold(t, after, "gpt-6.1-sol"); got != 0.25 {
-		t.Fatalf("selected model threshold = %v, want 0.25", got)
+	if got := threshold(t, after, "gpt-6.1-sol"); got != 0.28 {
+		t.Fatalf("selected model threshold = %v, want 0.28", got)
 	}
 	if got, want := threshold(t, after, "custom-model"), threshold(t, before, "custom-model"); got != want {
 		t.Fatalf("consumer without a recommendation changed: %v -> %v", want, got)
@@ -765,8 +765,8 @@ model_pools:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := threshold(after, "openai", "gpt-6.1-sol"); got != 0.25 {
-		t.Fatalf("selected binding threshold = %v, want 0.25", got)
+	if got := threshold(after, "openai", "gpt-6.1-sol"); got != 0.28 {
+		t.Fatalf("selected binding threshold = %v, want 0.28", got)
 	}
 	if got, want := threshold(after, "sample", "gpt-6.1-sol"), threshold(before, "sample", "gpt-6.1-sol"); got != want {
 		t.Fatalf("unrecommended shared binding changed: %v -> %v", want, got)

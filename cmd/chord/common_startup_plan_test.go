@@ -94,7 +94,7 @@ model_pools:
 	for _, want := range []string{
 		"providers.openai.models.gpt-6.1-sol.compaction.threshold",
 		"differs from verified catalog profile",
-		"(current 0.8, recommended 0.25)",
+		"(current 0.8, recommended 0.28)",
 		"declared at " + plan.PathLocator.ConfigHome,
 	} {
 		if !strings.Contains(detail, want) {
