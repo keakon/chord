@@ -108,7 +108,3 @@ func CompactionAnchorLine(text string, maxChars int) string {
 	}
 	return text
 }
-
-func IsCompactionEvidenceArtifactText(content string) bool {
-	return strings.HasPrefix(strings.TrimSpace(content), CompactionEvidenceTag)
-}

@@ -29,20 +29,19 @@ const checkpointNoUserConstraints = "- No preserved user constraints."
 // history into a fresh slice just to concatenate head and tail would duplicate
 // the entire conversation for no gain.
 func (a *MainAgent) buildModelDrivenCheckpointSummary(bundle modelDrivenBarrierSnapshot, snapshot []message.Message, headSplit int, req *modelDrivenCheckpointRequest) string {
-	// The prior checkpoint's machine-carryable state (decisions, open issues,
-	// evidence references, stage, claims) is merged into this submission and
-	// rendered below; the whole prior body is never carried as natural-language
+	// The prior checkpoint's machine-carryable state (completed work,
+	// decisions, open issues) is merged into this submission and rendered
+	// below; the whole prior body is never carried as natural-language
 	// Markdown. stateCarryOmitted reports carried list items dropped by the
-	// merge's list bounds and claimsCarryOmitted the carried-only claims the
-	// claim-set cap evicted, so the renderer discloses both omissions;
-	// typedCarryUnreadable reports a prior typed block that could not be
-	// parsed. mergePriorTypedCheckpointState parses the body chosen by
+	// merge's list bounds, openIssuesCarryOmitted is the open-issue share
+	// disclosed under ## Open Problems, and typedCarryUnreadable reports a
+	// prior typed block that could not be parsed. mergePriorTypedCheckpointState
+	// parses the body chosen by
 	// latestPriorTypedCheckpointBody — the nearest checkpoint that actually
 	// carries a parseable typed block — because a body truncated to the
 	// display carry cap (latestPriorCheckpointBody) would drop the typed JSON
 	// line before the parse.
 	var stateCarryOmitted int
-	var claimsCarryOmitted int
 	var openIssuesCarryOmitted int
 	var typedCarryUnreadable bool
 	// The prior typed state comes from the nearest checkpoint that actually
@@ -55,9 +54,8 @@ func (a *MainAgent) buildModelDrivenCheckpointSummary(bundle modelDrivenBarrierS
 	if typedCarryBroken {
 		typedCarryUnreadable = true
 	} else if priorTypedBody != "" {
-		req, stateCarryOmitted, claimsCarryOmitted, openIssuesCarryOmitted, _ = mergePriorTypedCheckpointState(req, priorTypedBody)
+		req, stateCarryOmitted, openIssuesCarryOmitted, _ = mergePriorTypedCheckpointState(req, priorTypedBody)
 	}
-	markTypedClaimsInvalidated(req, bundle.evidenceItems)
 	headSnapshot := snapshot[:headSplit]
 	anchor := resolveLatestUserRequestAnchor(snapshot)
 	constraints := renderEvidenceKindForFallback(&compactionInput{
@@ -74,24 +72,12 @@ func (a *MainAgent) buildModelDrivenCheckpointSummary(bundle modelDrivenBarrierS
 	// actually receives, which is the archival-filtered pack
 	// (newModelDrivenCheckpointBuilder filters the same way), not the raw
 	// evidence the barrier snapshot held: an invalidated item the pack dropped
-	// must not inflate the count of IDs that remain reachable, nor count as a
-	// reference resolved. markTypedClaimsInvalidated and the constraints
-	// section above read the raw set on purpose — they need to know which
-	// claims and corrections were touched, including the invalidated ones.
+	// must not inflate the count of items that remain reachable. The
+	// constraints section above reads the raw set on purpose — it needs to
+	// know which corrections were touched, including the invalidated ones.
 	archivedEvidence := filterCompactionEvidenceForArchival(bundle.evidenceItems)
-	stateFiles := renderStateFilesSection(req.Args.StateFiles, archivedEvidence, req.Args.EvidenceRefs)
-	plannedStateFiles := renderPlannedStateFilesSection(req.Args.PlannedStateFiles)
-	evidenceRefs := renderEvidenceRefsSection(req.Args.EvidenceRefs)
-	claims := renderCheckpointClaims(req)
-	stage := renderModelDrivenStageSection(req.Args.StageID, req.Args.StageStatus, req.Args.CheckpointKind)
+	stateFiles := renderStateFilesSection(req.Args.StateFiles, archivedEvidence)
 	typedState := renderTypedCheckpointState(req)
-	if claimsCarryOmitted > 0 {
-		// The dropped claims exist only in the archived history files. The
-		// note sits right below the typed JSON line — the authoritative claim
-		// block — and the typed parser reads only the first line of the
-		// section, so the disclosure never breaks the machine block.
-		typedState += "\n" + typedStateClaimsOmittedNote
-	}
 	if stateCarryOmitted-openIssuesCarryOmitted > 0 {
 		// The dropped entries exist only in the archived history files. The
 		// note must say so: a bounded carry that silently looked complete
@@ -121,10 +107,6 @@ func (a *MainAgent) buildModelDrivenCheckpointSummary(bundle modelDrivenBarrierS
 		// section only points at the wrapper's archived history list.
 		{"## Files and Evidence", checkpointArchivePointer},
 		{"## Externalized State", stateFiles},
-		{"## Planned Externalized State", plannedStateFiles},
-		{"## Evidence References", evidenceRefs},
-		{"## Claims", claims},
-		{"## Checkpoint Stage", stage},
 		{message.CompactionTypedStateHeading, typedState},
 		{"## Todo State", formatTodosAsRelevanceBullets(bundle.todos, anchor)},
 		{"## SubAgent State", formatSubAgentsAsBullets(bundle.subAgents)},
@@ -163,8 +145,8 @@ func (a *MainAgent) buildModelDrivenCheckpointSummary(bundle modelDrivenBarrierS
 	// The previous checkpoint's machine-carryable state was merged into the
 	// typed state block above; its natural-language body is deliberately NOT
 	// carried forward. The model re-states its current objective on every
-	// submission, and carried completed work/decisions/open issues/evidence
-	// references/stage travel structurally through the typed block — so two
+	// submission, and carried completed work/decisions/open issues travel
+	// structurally through the typed block — so two
 	// consecutive model-driven resets cannot erase prior verified decisions,
 	// and everything else the model did not restate exists in the archived
 	// history files rather than as a growing verbatim appendix.
@@ -191,73 +173,15 @@ func removeCheckpointItems(items, excluded []string) []string {
 	return kept
 }
 
-// effectiveCheckpointClaims returns the authoritative claim set of a request:
-// the merged carry when one exists (see modelDrivenCheckpointRequest.Claims),
-// otherwise the claims derivable from the fresh submission args.
-func effectiveCheckpointClaims(req *modelDrivenCheckpointRequest) map[string]checkpointClaim {
-	if req == nil {
-		return nil
-	}
-	if len(req.Claims) > 0 {
-		return req.Claims
-	}
-	return typedClaimsFromArgs(req.Args)
-}
-
-// markTypedClaimsInvalidated downgrades claims whose evidence can no longer
-// back them. A claim is invalidated when one of its evidence refs is
-// invalidated in the runtime evidence (a tracked file revision changed or the
-// underlying tool result was corrected). A ref that resolves to no item at all
-// means the evidence left the runtime evidence of this generation — its source
-// messages were archived by an earlier apply — and a claim the fresh
-// submission re-asserted against it (status active or unset) must not keep
-// rendering as an observed assertion: without this downgrade a carried claim
-// could keep an active/observed posture across generations while its evidence
-// was long gone. Already-demoted postures (stale carried claims, invalidated
-// claims) are left alone.
-func markTypedClaimsInvalidated(req *modelDrivenCheckpointRequest, evidenceItems []evidenceItem) {
-	claims := effectiveCheckpointClaims(req)
-	if len(claims) == 0 {
-		return
-	}
-	byID := evidenceItemsByID(evidenceItems)
-	for claim, item := range claims {
-		demote := false
-		for _, ref := range item.EvidenceRefs {
-			evidence, ok := byID[ref]
-			if ok {
-				if evidence.Validity == evidenceValidityInvalidated {
-					demote = true
-					break
-				}
-				continue
-			}
-			status := strings.TrimSpace(item.Status)
-			if status == "" || status == typedClaimStatusActive {
-				demote = true
-				break
-			}
-		}
-		if demote {
-			if req.ClaimStatuses == nil {
-				req.ClaimStatuses = map[string]string{}
-			}
-			req.ClaimStatuses[claim] = typedClaimStatusInvalidated
-		}
-	}
-}
-
 // mergePriorTypedCheckpointState merges the typed state carried by the most
 // recent prior checkpoint (inside the archived head) into the fresh model
 // submission, then writes the merged state back into the request arguments so
 // the rendered sections and the typed state block both reflect the carry. The
-// fresh submission wins (its items come first; its stage metadata overrides
-// the carried one and a carried completed/committed stage is never inherited
-// on an empty restate — see mergeCheckpointTypedStates); carried items fill
-// the remaining capacity. omitted reports how many carried list items were
-// dropped to bound the lists, claimsOmitted how many carried-only claims the
-// claim-set cap evicted, and openIssuesOmitted how many carried open issues
-// the shared open-issue budget dropped, so the renderer can disclose each.
+// fresh submission wins (its items come first); carried items fill the
+// remaining capacity. omitted reports how many carried list items were
+// dropped to bound the lists, and openIssuesOmitted how many carried open
+// issues the shared open-issue budget dropped, so the renderer can disclose
+// each.
 // malformed reports that the prior body carried a typed block that could not
 // be parsed, which the renderer must disclose as an unreadable carry rather
 // than silently treating it as absent. A nil request, an empty prior body, or
@@ -271,19 +195,19 @@ func markTypedClaimsInvalidated(req *modelDrivenCheckpointRequest, evidenceItems
 // typed block (see latestPriorTypedCheckpointBody): the caller scans the head
 // for the nearest such checkpoint instead of passing a body truncated to the
 // display carry cap, which would drop the typed JSON line before the parse.
-func mergePriorTypedCheckpointState(req *modelDrivenCheckpointRequest, prior string) (mergedReq *modelDrivenCheckpointRequest, omitted int, claimsOmitted int, openIssuesOmitted int, malformed bool) {
+func mergePriorTypedCheckpointState(req *modelDrivenCheckpointRequest, prior string) (mergedReq *modelDrivenCheckpointRequest, omitted int, openIssuesOmitted int, malformed bool) {
 	if req == nil {
-		return req, 0, 0, 0, false
+		return req, 0, 0, false
 	}
 	priorState, found, broken := typedStateFromBody(prior)
 	if !found {
-		return req, 0, 0, 0, false
+		return req, 0, 0, false
 	}
 	if broken {
-		return req, 0, 0, 0, true
+		return req, 0, 0, true
 	}
 	priorState = retireCheckpointItems(priorState, req.Args.RetiredItems)
-	merged, omitted, claimsOmitted, openIssuesOmitted := mergeCheckpointTypedStates(priorState, typedStateFromArgs(req.Args))
+	merged, omitted, openIssuesOmitted := mergeCheckpointTypedStates(priorState, typedStateFromArgs(req.Args))
 	copyReq := *req
 	copyReq.Args.Completed = merged.Completed
 	// Args.OpenIssues holds only the current generation's confirmed issues;
@@ -295,22 +219,7 @@ func mergePriorTypedCheckpointState(req *modelDrivenCheckpointRequest, prior str
 	// decisions this submission stated.
 	copyReq.Args.Decisions = merged.Decisions
 	copyReq.CarriedDecisions = merged.CarriedDecisions
-	copyReq.Args.EvidenceRefs = merged.EvidenceRefs
-	copyReq.Args.StageID = merged.StageID
-	copyReq.Args.StageStatus = merged.StageStatus
-	copyReq.Args.CheckpointKind = merged.Kind
-	// The whole merged claim set travels on the request (see
-	// effectiveCheckpointClaims): the fresh submission's own claims plus the
-	// carried ones it did not restate, each keeping its classification,
-	// evidence association and status (a carried claim the fresh submission
-	// does not restate is demoted from active to stale instead of keeping the
-	// trusted current-generation posture).
-	// Rebuilding the claims from the fresh Args alone — as the code did before
-	// carrying them here — dropped every claim the submission did not restate,
-	// and a claim invalidated by evidence that has since left the window would
-	// come back active.
-	copyReq.Claims = merged.Claims
-	return &copyReq, omitted, claimsOmitted, openIssuesOmitted, false
+	return &copyReq, omitted, openIssuesOmitted, false
 }
 
 func renderTypedCheckpointState(req *modelDrivenCheckpointRequest) string {
@@ -318,17 +227,6 @@ func renderTypedCheckpointState(req *modelDrivenCheckpointRequest) string {
 		return "- (none)"
 	}
 	state := typedStateFromArgs(req.Args)
-	// The merged claim set (fresh plus carried) replaces the Args-derived
-	// claims when present, so claims the fresh submission did not restate stay
-	// in the typed block with their classification, evidence and status.
-	if len(req.Claims) > 0 {
-		state.Claims = req.Claims
-	}
-	for claim, status := range req.ClaimStatuses {
-		item := state.Claims[claim]
-		item.Status = status
-		state.Claims[claim] = item
-	}
 	// Args only ever holds the current generation's confirmed open issues, so
 	// the historical set and the carry ordinal travel on the request: the
 	// typed block is the only channel that hands the historical bucket to the
@@ -542,38 +440,23 @@ func stripLeadingHeadingMarkers(line string) string {
 // session already read or wrote, and only while the read permission rule still
 // allows it (see compactionContinuationFiles). Anything else — including a
 // missing file — surfaces when the model reads it with the read tool.
-func renderStateFilesSection(paths []string, archivedEvidence []evidenceItem, evidenceRefs []string) string {
+func renderStateFilesSection(paths []string, archivedEvidence []evidenceItem) string {
 	if len(paths) == 0 {
 		// An empty list is legitimate (pure analysis, final delivery, a role
 		// without write tools), so it is never a rejection. The continuation
 		// still gets an actionable line: use the checkpoint and archive now,
 		// and register notes when reusable details accumulate and writing is
-		// permitted.
-		//
-		// The archived-evidence counts are stated as facts rather than left as
-		// a generic reminder, because this message repeats on every later
-		// request: the counts tell the continuation whether the record it
-		// needs is still reachable by ID from the archive it received (or from
-		// a later checkpoint's carry), and the ID route is what the evidence
-		// pack's rows and the /restore recovery path both expect.
-		cited := evidenceItemsByID(archivedEvidence)
-		referenced := 0
-		for _, ref := range evidenceRefs {
-			if _, ok := cited[strings.TrimSpace(ref)]; ok {
-				referenced++
-			}
-		}
+		// permitted. The archived-evidence count is stated as a fact because
+		// it tells the continuation whether the archive it received holds
+		// verbatim excerpts to recover from.
 		prefix := "- (none reported by the model)\n" +
 			"- Model-declared references only; existence is not verified.\n"
 		if len(archivedEvidence) == 0 {
-			// With nothing archived there is no ID to cite, so offering the ID
-			// route would ask for an action the continuation cannot take. Future
-			// reusable details can be saved in notes when writing is permitted.
 			return prefix +
-				"- No durable state file was registered and no archived evidence exists to cite: when reusable working details accumulate and file writing is permitted, save them in task notes and register the file at the next checkpoint."
+				"- No durable state file was registered and no archived evidence exists: when reusable working details accumulate and file writing is permitted, save them in task notes and register the file at the next checkpoint."
 		}
 		return prefix +
-			fmt.Sprintf("- No durable state file was registered: %d archived evidence item(s) exist, and this state references %d of them. Cite an archived ID to make its detail survive later checkpoints. When reusable working details accumulate and file writing is permitted, save them in task notes and register the file at the next checkpoint.", len(archivedEvidence), referenced)
+			fmt.Sprintf("- No durable state file was registered; %d archived evidence item(s) remain in the archive. When reusable working details accumulate and file writing is permitted, save them in task notes and register the file at the next checkpoint.", len(archivedEvidence))
 	}
 	var sb strings.Builder
 	sb.WriteString("- Model-declared references only; existence is not verified. Use these task notes for working details; read their current handoff first unless already injected, and other sections only when the next action needs them:\n")
@@ -585,52 +468,4 @@ func renderStateFilesSection(paths []string, archivedEvidence []evidenceItem, ev
 		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
-}
-
-// checkpointInlineValue flattens a model-authored value for embedding inside a
-// single "- " bullet. Every line's column-zero ATX heading markers are
-// stripped (reusing stripLeadingHeadingMarkers, the same escape the prose
-// sections apply) and embedded newlines become spaces, so a multiline "## "
-// value can neither open a fake top-level checkpoint section nor leak a raw
-// continuation line at column zero. Structured reference fields (claims, stage
-// metadata, planned file paths) are single-line by nature, so flattening loses
-// nothing readable while closing the injection.
-func checkpointInlineValue(value string) string {
-	if !strings.Contains(value, "\n") {
-		return stripLeadingHeadingMarkers(value)
-	}
-	lines := strings.Split(value, "\n")
-	out := make([]string, len(lines))
-	for i, line := range lines {
-		out[i] = stripLeadingHeadingMarkers(line)
-	}
-	return strings.Join(out, " ")
-}
-
-func renderPlannedStateFilesSection(paths []string) string {
-	if len(paths) == 0 {
-		return "- (none reported by the model)"
-	}
-	var sb strings.Builder
-	sb.WriteString("- Planned references only; they are not completion evidence and are not verified:\n")
-	for _, path := range paths {
-		sb.WriteString("- ")
-		sb.WriteString(checkpointInlineValue(path))
-		sb.WriteByte('\n')
-	}
-	return strings.TrimRight(sb.String(), "\n")
-}
-
-func renderEvidenceRefsSection(refs []string) string {
-	if len(refs) == 0 {
-		return "- (none reported by the model)"
-	}
-	return "- Model-declared evidence references; runtime verified that these IDs exist:\n- " + strings.Join(refs, "\n- ")
-}
-
-func renderModelDrivenStageSection(id, status, kind string) string {
-	if id == "" && status == "" && kind == "" {
-		return "- No stage metadata reported by the model."
-	}
-	return fmt.Sprintf("- Stage ID: %s\n- Stage status: %s\n- Checkpoint kind: %s\n- Stage metadata is model-declared; runtime facts and acceptance evidence remain authoritative.", checkpointInlineValue(id), checkpointInlineValue(status), checkpointInlineValue(kind))
 }

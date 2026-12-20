@@ -1012,12 +1012,12 @@ func (a *MainAgent) queueCompactionWarning() {
 
 // contextStateFileTargetHint gives both thresholds the same file target and
 // naming guidance whenever checkpoint preparation calls for a file write.
-const contextStateFileTargetHint = "a task-notes file under .chord/notes/ or a plan document under .chord/plans/, named with a YYYYMMDD date prefix such as 20260915-auth-token-refresh.md"
+const contextStateFileTargetHint = "a task-notes file under .chord/notes/ or a plan document under .chord/plans/ of the project root (not of a temporary worktree or another checkout: state_files outside the project root are rejected), named with a YYYYMMDD date prefix such as 20260915-auth-token-refresh.md"
 
 // contextCheckpointPreparation is the shared handoff contract for both
 // pressure stages: where recovery state goes, how it is registered, and how
 // the checkpoint is requested. The urgency above it differs by stage.
-const contextCheckpointPreparation = "Update the reusable working details in " + contextStateFileTargetHint + " when permitted; register the saved file in state_files and keep structured arguments a concise handoff with the next action and relevant notes section. If the recovery state is small or file writing is unavailable, preserve it in structured arguments. Request a provisional checkpoint with compact_context alone when its preparation requirements are met; do not claim unfinished work is complete."
+const contextCheckpointPreparation = "Update the reusable working details in " + contextStateFileTargetHint + " when permitted; register the saved file in state_files and keep structured arguments a concise handoff with the next action and relevant notes section. If the recovery state is small or file writing is unavailable, preserve it in structured arguments. Request the checkpoint with compact_context alone when its preparation requirements are met; do not claim unfinished work is complete."
 
 const contextPressureIndependentWorkProtection = "A checkpoint is not a cancellation request and does not itself cancel, stop, or reassign independent delegated tasks or background jobs; preserve their task IDs, current status, and completed results. Cancel them only when the latest user goal or the task state itself requires it. "
 
@@ -1037,6 +1037,9 @@ type contextPressureAudience struct {
 	handoffReminder string
 	// handoffUrgent is the reached-threshold action core.
 	handoffUrgent string
+	// fieldGuidance names the checkpoint fields this audience can leave out
+	// because the runtime already carries their content.
+	fieldGuidance string
 }
 
 var contextPressureAudienceMain = contextPressureAudience{
@@ -1045,6 +1048,7 @@ var contextPressureAudienceMain = contextPressureAudience{
 	inputWait:       "If user input is required, use the normal question or waiting mechanism. ",
 	handoffReminder: "prepare the checkpoint as soon as possible; do not continue the current task or begin unrelated work. ",
 	handoffUrgent:   "prepare the checkpoint immediately; do not continue the current task or begin unrelated work. ",
+	fieldGuidance:   " The original request, answered questions and active anchors carry automatically; fill constraints only to quote a new standing instruction the user typed.",
 }
 
 var contextPressureAudienceWorker = contextPressureAudience{
@@ -1060,11 +1064,11 @@ func contextPressureFinalResponseExceptionFor(audience contextPressureAudience) 
 }
 
 func contextPressureReminderActionFor(audience contextPressureAudience) string {
-	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffReminder + contextPressureIndependentWorkProtection + contextCheckpointPreparation
+	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffReminder + contextPressureIndependentWorkProtection + contextCheckpointPreparation + audience.fieldGuidance
 }
 
 func compactionThresholdNoticeActionFor(audience contextPressureAudience) string {
-	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffUrgent + contextPressureIndependentWorkProtection + contextCheckpointPreparation
+	return contextPressureFinalResponseExceptionFor(audience) + "Otherwise " + audience.handoffUrgent + contextPressureIndependentWorkProtection + contextCheckpointPreparation + audience.fieldGuidance
 }
 
 func compactionThresholdNoticeTextFor(audience contextPressureAudience) string {

@@ -6,56 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/keakon/chord/internal/pathutil"
-)
-
-func claimEvidenceText(claims map[string][]string) string {
-	var parts []string
-	for claim, refs := range claims {
-		parts = append(parts, claim+"\n"+strings.Join(refs, ","))
-	}
-	slices.Sort(parts)
-	return strings.Join(parts, "\n")
-}
-
-func claimKindsText(kinds map[string]string) string {
-	parts := make([]string, 0, len(kinds))
-	for claim, kind := range kinds {
-		parts = append(parts, claim+"\n"+kind)
-	}
-	slices.Sort(parts)
-	return strings.Join(parts, "\n")
-}
-
-// Claim-kind, checkpoint-kind and stage-status vocabulary of compact_context.
-// These exported constants are the single definition of the enum values the
-// tool schema declares and the MainAgent runtime enforces. The tool package
-// cannot import the agent package, so the agent mirrors these values by
-// referencing the exported constants instead of repeating the literals.
-const (
-	CompactContextClaimObserved = "observed"
-	CompactContextClaimDerived  = "derived"
-	CompactContextClaimAssumed  = "assumed"
-	CompactContextClaimProposed = "proposed"
-
-	CompactContextCheckpointKindProvisional = "provisional"
-	CompactContextCheckpointKindCommitted   = "committed"
-
-	CompactContextStageActive     = "active"
-	CompactContextStageCandidate  = "candidate"
-	CompactContextStageCompleted  = "completed"
-	CompactContextStageBlocked    = "blocked"
-	CompactContextStageSuperseded = "superseded"
-)
-
-var (
-	compactContextClaimKinds      = []string{CompactContextClaimObserved, CompactContextClaimDerived, CompactContextClaimAssumed, CompactContextClaimProposed}
-	compactContextCheckpointKinds = []string{CompactContextCheckpointKindProvisional, CompactContextCheckpointKindCommitted}
-	compactContextStageStatuses   = []string{CompactContextStageActive, CompactContextStageCandidate, CompactContextStageCompleted, CompactContextStageBlocked, CompactContextStageSuperseded}
 )
 
 // CompactContextArgs is the structured continuation state the model submits
@@ -63,22 +17,15 @@ var (
 // model-authored; runtime facts (current user request, todos, subagents,
 // anchors, history map) are captured separately at checkpoint build time.
 type CompactContextArgs struct {
-	ActiveObjective    string              `json:"active_objective"`
-	Completed          []string            `json:"completed"`
-	Decisions          []string            `json:"decisions"`
-	Constraints        []string            `json:"constraints,omitempty"`
-	OpenIssues         []string            `json:"open_issues"`
-	OpenIssuesComplete bool                `json:"open_issues_complete"`
-	RetiredItems       []string            `json:"retired_items"`
-	NextStep           string              `json:"next_step"`
-	StateFiles         []string            `json:"state_files"`
-	PlannedStateFiles  []string            `json:"planned_state_files"`
-	EvidenceRefs       []string            `json:"evidence_refs"`
-	ClaimEvidence      map[string][]string `json:"claim_evidence"`
-	ClaimKinds         map[string]string   `json:"claim_kinds"`
-	StageID            string              `json:"stage_id"`
-	StageStatus        string              `json:"stage_status"`
-	CheckpointKind     string              `json:"checkpoint_kind"`
+	ActiveObjective    string   `json:"active_objective"`
+	Completed          []string `json:"completed"`
+	Decisions          []string `json:"decisions"`
+	Constraints        []string `json:"constraints,omitempty"`
+	OpenIssues         []string `json:"open_issues"`
+	OpenIssuesComplete bool     `json:"open_issues_complete"`
+	RetiredItems       []string `json:"retired_items"`
+	NextStep           string   `json:"next_step"`
+	StateFiles         []string `json:"state_files"`
 }
 
 // TokenEstimator estimates the input-token cost of a string. Defaults to a
@@ -159,20 +106,11 @@ func (v CompactContextValidator) ParseCompactContextArgs(raw json.RawMessage) (C
 	}
 	args.ActiveObjective = strings.TrimSpace(args.ActiveObjective)
 	args.NextStep = strings.TrimSpace(args.NextStep)
-	args.StageID = strings.TrimSpace(args.StageID)
-	args.StageStatus = strings.TrimSpace(args.StageStatus)
-	args.CheckpointKind = strings.TrimSpace(args.CheckpointKind)
 	if args.ActiveObjective == "" {
 		return CompactContextArgs{}, fmt.Errorf("missing required argument: active_objective")
 	}
 	if args.NextStep == "" {
 		return CompactContextArgs{}, fmt.Errorf("missing required argument: next_step")
-	}
-	if args.StageStatus != "" && !slices.Contains(compactContextStageStatuses, args.StageStatus) {
-		return CompactContextArgs{}, fmt.Errorf("invalid stage_status %q", args.StageStatus)
-	}
-	if args.CheckpointKind != "" && !slices.Contains(compactContextCheckpointKinds, args.CheckpointKind) {
-		return CompactContextArgs{}, fmt.Errorf("invalid checkpoint_kind %q", args.CheckpointKind)
 	}
 	var err error
 	if args.Completed, err = validateCompactContextList(args.Completed, 12, "completed"); err != nil {
@@ -195,61 +133,6 @@ func (v CompactContextValidator) ParseCompactContextArgs(raw json.RawMessage) (C
 		return CompactContextArgs{}, err
 	}
 	args.StateFiles = stateFiles
-	plannedStateFiles, err := validateStateFiles(args.PlannedStateFiles, 16, v.currentWorkDir())
-	if err != nil {
-		return CompactContextArgs{}, fmt.Errorf("validate planned_state_files: %w", err)
-	}
-	args.PlannedStateFiles = plannedStateFiles
-	args.PlannedStateFiles = removeRegisteredStateFiles(args.PlannedStateFiles, args.StateFiles)
-	if args.EvidenceRefs, err = validateCompactContextEvidenceRefs(args.EvidenceRefs, 24, "evidence_refs", ""); err != nil {
-		return CompactContextArgs{}, err
-	}
-	// Claim keys are natural-language assertions, not indices into
-	// completed/decisions: the model may paraphrase an entry instead of
-	// copying it verbatim, and downstream render/carry treat claim text as a
-	// standalone key. Evidence-ID validity is still enforced in the
-	// MainAgent runtime, so anchoring claim text to completed/decisions only
-	// added critical-path friction (verbatim-copy failures) without a
-	// functional payoff.
-	claimEvidence, err := normalizeCompactContextClaims(args.ClaimEvidence, "claim_evidence")
-	if err != nil {
-		return CompactContextArgs{}, err
-	}
-	args.ClaimEvidence = claimEvidence
-	for claim, refs := range claimEvidence {
-		normalized, err := validateCompactContextEvidenceRefs(refs, 8, "claim_evidence", claim)
-		if err != nil {
-			return CompactContextArgs{}, err
-		}
-		claimEvidence[claim] = normalized
-	}
-	claimKinds, err := normalizeCompactContextClaims(args.ClaimKinds, "claim_kinds")
-	if err != nil {
-		return CompactContextArgs{}, err
-	}
-	args.ClaimKinds = claimKinds
-	for claim, kind := range claimKinds {
-		if !slices.Contains(compactContextClaimKinds, kind) {
-			return CompactContextArgs{}, fmt.Errorf("invalid claim_kinds value %q for %q", kind, claim)
-		}
-	}
-	refs := slices.Clone(args.EvidenceRefs)
-	claimKeys := make([]string, 0, len(claimEvidence))
-	for claim := range claimEvidence {
-		claimKeys = append(claimKeys, claim)
-	}
-	slices.Sort(claimKeys)
-	for _, claim := range claimKeys {
-		for _, ref := range claimEvidence[claim] {
-			if !slices.Contains(refs, ref) {
-				refs = append(refs, ref)
-			}
-		}
-	}
-	if args.EvidenceRefs, err = validateCompactContextList(refs, 24, "evidence_refs"); err != nil {
-		return CompactContextArgs{}, err
-	}
-
 	if err := v.ValidateContinuationStateBudget(args); err != nil {
 		return CompactContextArgs{}, err
 	}
@@ -276,13 +159,6 @@ func (v CompactContextValidator) ValidateContinuationStateBudget(args CompactCon
 		{"open_issues", strings.Join(args.OpenIssues, "\n")},
 		{"retired_items", strings.Join(args.RetiredItems, "\n")},
 		{"state_files", strings.Join(args.StateFiles, "\n")},
-		{"planned_state_files", strings.Join(args.PlannedStateFiles, "\n")},
-		{"evidence_refs", strings.Join(args.EvidenceRefs, "\n")},
-		{"stage_id", args.StageID},
-		{"stage_status", args.StageStatus},
-		{"checkpoint_kind", args.CheckpointKind},
-		{"claim_evidence", claimEvidenceText(args.ClaimEvidence)},
-		{"claim_kinds", claimKindsText(args.ClaimKinds)},
 	}
 	texts := make([]string, len(fields))
 	for i, f := range fields {
@@ -316,10 +192,9 @@ func (v CompactContextValidator) ValidateContinuationStateBudget(args CompactCon
 			}
 			largest = fmt.Sprintf("; largest: %s", strings.Join(parts, ", "))
 		}
-		// Name exactly the fields that carry cost (stage_id/stage_status/
-		// checkpoint_kind are budgeted like every other field), so the model
-		// shortens what the budget actually counted; empty fields are omitted
-		// because there is nothing to shorten in them.
+		// Name exactly the fields that carry cost, so the model shortens what
+		// the budget actually counted; empty fields are omitted because there
+		// is nothing to shorten in them.
 		shorten := make([]string, 0, len(costs))
 		for _, c := range costs {
 			shorten = append(shorten, c.name)
@@ -355,104 +230,15 @@ const MaxCompactContextConstraints = 12
 
 // compactContextWorkerRemovedProperties are the schema properties the worker
 // surface does not declare. They mirror the removed fields of
-// CompactContextArgs: a worker has no evidence pack (evidence_refs,
-// claim_evidence, claim_kinds), no cross-generation carry (retired_items,
-// open_issues_complete, checkpoint_kind, stage_id, stage_status), no
-// planning-mode state (planned_state_files) and no session anchors the
-// owner-level constraints field feeds (constraints). Parameters() deletes
-// exactly these keys from the worker schema; the worker tool's strict
-// arguments then reject any of them a model still sends.
+// CompactContextArgs: a worker has no cross-generation carry (retired_items,
+// open_issues_complete) and no session anchors the owner-level constraints
+// field feeds (constraints). Parameters() deletes exactly these keys from the
+// worker schema; the worker tool's strict arguments then reject any of them a
+// model still sends.
 var compactContextWorkerRemovedProperties = []string{
 	"open_issues_complete",
 	"retired_items",
-	"planned_state_files",
-	"evidence_refs",
-	"claim_evidence",
-	"claim_kinds",
-	"stage_id",
-	"stage_status",
-	"checkpoint_kind",
 	"constraints",
-}
-
-func removeRegisteredStateFiles(planned, registered []string) []string {
-	if len(planned) == 0 || len(registered) == 0 {
-		return planned
-	}
-	seen := make(map[string]struct{}, len(registered))
-	for _, path := range registered {
-		seen[path] = struct{}{}
-	}
-	kept := planned[:0]
-	for _, path := range planned {
-		if _, exists := seen[path]; !exists {
-			kept = append(kept, path)
-		}
-	}
-	return kept
-}
-
-// maxCompactContextClaims caps how many claims claim_evidence and claim_kinds
-// may carry. It is the same limit the schema in Parameters() declares as
-// maxProperties for both objects.
-const maxCompactContextClaims = 20
-
-// normalizeCompactContextClaims trims every claim key, rejects empty keys,
-// caps the claim count at maxCompactContextClaims, and returns a new map.
-// claim_evidence and claim_kinds join on exact claim keys downstream (an
-// observed claim_kinds entry must line up with the claim_evidence entry that
-// carries its evidence), so both maps must go through the same
-// normalization: a whitespace-padded key surviving in one map but not the
-// other would otherwise surface as a false "observed claim has no evidence"
-// rejection, or split one claim across two entries.
-func normalizeCompactContextClaims[V any](claims map[string]V, name string) (map[string]V, error) {
-	normalized := make(map[string]V, len(claims))
-	for claim, value := range claims {
-		claim = strings.TrimSpace(claim)
-		if claim == "" {
-			return nil, fmt.Errorf("%s contains an empty claim", name)
-		}
-		normalized[claim] = value
-	}
-	if len(normalized) > maxCompactContextClaims {
-		return nil, fmt.Errorf("%s contains %d claims, exceeding the maximum of %d", name, len(normalized), maxCompactContextClaims)
-	}
-	return normalized, nil
-}
-
-// EvidenceIDShape is the only evidence-reference spelling the runtime
-// resolves: every ID is minted as "ev-" plus the first six bytes of a SHA-256
-// digest in lowercase hex, and both resolution sources — the live evidence
-// tracker and the Evidence ID lines rendered by checkpoint packs — carry
-// exactly that form. It is exported so a scanner of already-rendered
-// checkpoint text recognizes the same spelling a submitted list is validated
-// against instead of re-deriving it.
-var EvidenceIDShape = regexp.MustCompile(`^ev-[0-9a-f]{12}$`)
-
-// validateCompactContextEvidenceRefs applies the list contract plus the
-// evidence-ID shape to one reference list. field is the argument the list came
-// from and claim, when non-empty, is the claim_evidence key, so a rejection
-// names the entry the model has to edit: the runtime validates the merged
-// evidence_refs union, where a value authored under a claim is indistinguishable
-// from a top-level one. Values that can never resolve (a claim kind, a path, a
-// paraphrase) are rejected here instead of coming back as an unknown-ID
-// rejection against the wrong field.
-func validateCompactContextEvidenceRefs(refs []string, maxItems int, field, claim string) ([]string, error) {
-	out, err := validateCompactContextList(refs, maxItems, field)
-	if err != nil {
-		return nil, err
-	}
-	where := "argument " + field
-	if claim != "" {
-		where = fmt.Sprintf("%s for claim %q", field, claim)
-	}
-	for _, ref := range out {
-		if EvidenceIDShape.MatchString(ref) {
-			continue
-		}
-		return nil, fmt.Errorf("%s: %q is not an evidence ID (an ID is ev- followed by 12 lowercase hex characters, copied from an Evidence ID line visible in this conversation); cite such an ID or omit the entry", where, ref)
-	}
-	return out, nil
 }
 
 // validateCompactContextList trims every item, rejects empty items and arrays
@@ -542,7 +328,11 @@ func validateStateFiles(paths []string, maxItems int, projectRoot string) ([]str
 			within = rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 		}
 		if !within {
-			return nil, fmt.Errorf("state_files path %q must resolve inside the project root: pass a workspace-relative path (e.g. \"docs/usage.md\") or an absolute / \"~\" / \"./\" / \"../\" spelling of a file inside the project; state outside the project cannot be referenced, so remove the entry and capture it in completed/decisions/open_issues text instead", p)
+			rootHint := ""
+			if root != "" {
+				rootHint = fmt.Sprintf(" (the project root is %s; notes written in another checkout or worktree are outside it)", root)
+			}
+			return nil, fmt.Errorf("state_files path %q must resolve inside the project root%s: pass a workspace-relative path (e.g. \"docs/usage.md\") or an absolute / \"~\" / \"./\" / \"../\" spelling of a file inside the project; state outside the project cannot be referenced, so write the notes inside the project root and retry, or remove the entry and capture it in completed/decisions/open_issues text instead", p, rootHint)
 		}
 		if rel == "." {
 			return nil, fmt.Errorf("state_files path %q resolves to the project root directory itself; list a file or directory inside it", p)
@@ -605,14 +395,13 @@ func (t CompactContextTool) Description() string {
 		todoSync = "Before requesting, sync drifted entries with todo_write: the checkpoint snapshots runtime todos verbatim.\n"
 	}
 	// Timing and preparation under pressure are repeated by the context
-	// reminder when it fires, each evidence rule is restated by the rejection
-	// that enforces it, and every field-level rule lives in the matching
+	// reminder when it fires, and every field-level rule lives in the matching
 	// parameter description, so this always-sent text keeps only the call
 	// contract.
 	return "Request a durable context checkpoint: the runtime rewrites session history from these arguments plus runtime facts and continues the same turn. It is a costed state transition, not a routine progress save. A checkpoint never completes the task or replaces the final response.\n" +
 		"Do not call it when the task is complete and only the final response remains, or to wait for input (deliver the question to the user and wait). A terminal TODO state alone is not a reason to checkpoint. Without context pressure, finish a remaining commit, handoff, or final response directly instead of checkpointing solely for closure; under pressure, preserve a safe continuation even near completion. " +
-		"Call it alone (no sibling tool calls) at a safe stop: without context pressure, after the current atomic operation; when a pressure notice fires, the notice sets the stopping point. Under context pressure, a provisional checkpoint is expected even if the stage remains active or candidate.\n" +
-		"A minimal checkpoint can be {\"active_objective\":\"Verify parsing\",\"next_step\":\"Run parser tests\"}. All other fields are optional. Report new progress and changed decisions, and keep the structured fields a concise handoff: objective, verified progress, current blockers, next action, and the relevant notes section to read. Use constraints only for new explicit user instructions since the latest checkpoint; existing active anchors carry automatically, so do not repeat them. Use the schema's exact JSON types; never encode an object or array as a JSON string.\n" +
+		"Call it alone (no sibling tool calls) at a safe stop: without context pressure, after the current atomic operation; when a pressure notice fires, the notice sets the stopping point. Under context pressure, checkpoint even if the current work is unfinished.\n" +
+		"A minimal checkpoint can be {\"active_objective\":\"Verify parsing\",\"next_step\":\"Run parser tests\"}. All other fields are optional. Report new progress and changed decisions, and keep the structured fields a concise handoff: objective, verified progress, current blockers, next action, and the relevant notes section to read. Use constraints only to quote new standing instructions the user typed since the latest checkpoint; the original request, answered questions and existing anchors carry automatically, so do not repeat them. Use the schema's exact JSON types; never encode an object or array as a JSON string.\n" +
 		"The runtime records observed file mutations, shell tool outcomes, the todo snapshot and build-time repository state in bounded historical sections, where newer runtime state and tool results take precedence. Keep your fields for semantic progress, decisions, open questions and next steps rather than restating those mechanical facts.\n" +
 		"For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files.\n" +
 		"When recovery state is genuinely small or file writing is unavailable, carry it fully in structured arguments and leave state_files empty.\n" +
@@ -715,13 +504,13 @@ func compactContextToolProperties() map[string]any {
 			"type":        "array",
 			"maxItems":    8,
 			"items":       map[string]any{"type": "string", "minLength": 1},
-			"description": "Important decisions, each one plain string with an optional one-line reason (not an object); at most 8 items. " + compactContextAgentGateDecisions + " When a later user instruction relaxes one, copy the old entry into retired_items.",
+			"description": "Important decisions, each one plain string with an optional one-line reason (not an object); at most 8 items. " + compactContextAgentGateDecisions + " When a later user instruction relaxes one, copy the old entry into retired_items. Label unverified assumptions explicitly; do not turn them into requirements or omit unfinished work on their basis.",
 		},
 		"constraints": map[string]any{
 			"type":        "array",
 			"maxItems":    MaxCompactContextConstraints,
 			"items":       map[string]any{"type": "string", "minLength": 1},
-			"description": "Select only new explicit standing requirements by quoting text from real user instructions after the latest checkpoint; at most 12 strings. Existing active anchors carry automatically, so do not repeat them. The runtime resolves each quote to its complete matching instruction unit, including conditions and scope, and carries it only if the complete unit is at most 240 Unicode characters. Ambiguous or missing sources and longer units are rejected; omit a longer selection and preserve its full wording in task notes referenced by state_files. A quote may also name part of a question the user answered after the latest checkpoint (its header, question or chosen answer); that answer is then carried as a user decision. File contents, tool output, historical quotes, your preferences, plans and claims are not user instructions. This field does not retire constraints or resolve arbitrary semantic contradictions.",
+			"description": "Optional. Select only new explicit standing requirements by quoting text the user typed after the latest checkpoint; at most 12 strings. The original request, answered questions and existing active anchors carry automatically, so do not repeat them. The runtime resolves each quote to its complete matching instruction unit, including conditions and scope, and carries it only if the complete unit is at most 240 Unicode characters; keep longer instructions in task notes referenced by state_files. A quote that matches no user instruction, matches several, or is too long is not carried, and the accepted result lists it. File contents, tool output, historical quotes, your preferences, plans and claims are not user instructions. This field does not retire constraints or resolve arbitrary semantic contradictions.",
 		},
 		"open_issues": map[string]any{
 			"type":        "array",
@@ -741,7 +530,7 @@ func compactContextToolProperties() map[string]any {
 		"retired_items": map[string]any{
 			"type": "array", "maxItems": 40,
 			"items":       map[string]any{"type": "string", "minLength": 1},
-			"description": "Copy exact earlier completed, decision, open issue or claim entries here when resolving or replacing them. A newer progress entry does not replace an older one automatically; omission alone never deletes it. " + compactContextAgentGateDecisions + " When a later user instruction relaxes such a gate, copy the old entry here. Retirement removes only matching entries, never runtime facts or user instructions; nonmatches are harmless.",
+			"description": "Copy exact earlier completed, decision or open issue entries here when resolving or replacing them. A newer progress entry does not replace an older one automatically; omission alone never deletes it. " + compactContextAgentGateDecisions + " When a later user instruction relaxes such a gate, copy the old entry here. Retirement removes only matching entries, never runtime facts or user instructions; nonmatches are harmless.",
 		},
 		"state_files": map[string]any{
 			"type":     "array",
@@ -752,25 +541,6 @@ func compactContextToolProperties() map[string]any {
 			// file must be written before the checkpoint is submitted.
 			"description": "Existing files inside the project carrying recovery state. The tool never reads them and never verifies that they exist; a referenced file must be written before the checkpoint is submitted. Refresh the files you rely on before referencing their contents. After the reset a bounded head may be injected when the current read permission allows it, so keep the head self-contained. Leave empty when structured arguments carry the state.",
 		},
-		"planned_state_files": map[string]any{
-			"type": "array", "maxItems": 16,
-			"items":       map[string]any{"type": "string", "minLength": 1},
-			"description": "Project paths planned for future state; they do not externalize state and are not evidence that a file exists or that work is complete.",
-		},
-		"evidence_refs": map[string]any{
-			"type": "array", "maxItems": 24,
-			"items": map[string]any{"type": "string", "minLength": 1},
-			// The evidence rule (copy only visible ev- IDs; without one,
-			// omit evidence fields and classify as derived/assumed/
-			// proposed) is stated here once; claim_evidence and claim_kinds
-			// only point at it.
-			"description": "Evidence IDs (ev- plus 12 hex characters) copied verbatim from Evidence ID lines visible in this conversation. File paths, tool names, descriptions and claim kinds are not evidence IDs; copy only complete visible IDs, and with none visible, omit the evidence fields and classify the claims as derived, assumed or proposed. IDs in claim_evidence are automatically included in evidence_refs.",
-		},
-		"stage_id":        map[string]any{"type": "string", "description": "Stable identifier for the current work stage."},
-		"stage_status":    map[string]any{"type": "string", "enum": compactContextStageStatuses, "description": "State of this work stage, not of the whole request."},
-		"checkpoint_kind": map[string]any{"type": "string", "enum": compactContextCheckpointKinds, "description": "provisional reduces context; committed also requires stage_status=completed and an evidence_refs entry."},
-		"claim_evidence":  map[string]any{"type": "object", "maxProperties": maxCompactContextClaims, "additionalProperties": map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string", "minLength": 1}}, "description": "Maps a natural-language claim to the evidence IDs visible in this conversation that support it, following the evidence rule under evidence_refs. These IDs are automatically included in evidence_refs."},
-		"claim_kinds":     map[string]any{"type": "object", "maxProperties": maxCompactContextClaims, "additionalProperties": map[string]any{"type": "string", "enum": compactContextClaimKinds}, "description": "Classifies a claim; observed requires an evidence ID visible in this conversation in claim_evidence (see the evidence rule under evidence_refs), otherwise use derived, assumed or proposed; a provisional checkpoint records an observed claim without usable evidence as derived. Label unverified assumptions explicitly, including carried decisions; do not turn them into requirements or omit unfinished work on their basis."},
 	}
 }
 

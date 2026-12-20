@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-func TestCompactContextDerivesEvidenceUnion(t *testing.T) {
-	raw := json.RawMessage(`{"active_objective":"finish parser","next_step":"run tests","evidence_refs":["ev-00000000000a"],"claim_evidence":{"parser checked":["ev-00000000000b","ev-00000000000a"]},"claim_kinds":{"parser checked":"observed"},"retired_items":[" obsolete decision "]}`)
+func TestCompactContextNormalizationIsIdempotent(t *testing.T) {
+	raw := json.RawMessage(`{"active_objective":"finish parser","next_step":"run tests","retired_items":[" obsolete decision "],"state_files":["./notes/current.md"]}`)
 	args, err := testCompactValidator().ParseCompactContextArgs(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(args.EvidenceRefs, []string{"ev-00000000000a", "ev-00000000000b"}) || !slices.Equal(args.RetiredItems, []string{"obsolete decision"}) {
+	if !slices.Equal(args.RetiredItems, []string{"obsolete decision"}) || !slices.Equal(args.StateFiles, []string{"notes/current.md"}) {
 		t.Fatalf("unexpected normalization: %+v", args)
 	}
 	encoded, err := json.Marshal(args)
@@ -20,7 +20,7 @@ func TestCompactContextDerivesEvidenceUnion(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := testCompactValidator().ParseCompactContextArgs(encoded)
-	if err != nil || !slices.Equal(again.EvidenceRefs, args.EvidenceRefs) {
+	if err != nil || !slices.Equal(again.RetiredItems, args.RetiredItems) || !slices.Equal(again.StateFiles, args.StateFiles) {
 		t.Fatalf("normalization not idempotent: %+v, %v", again, err)
 	}
 }

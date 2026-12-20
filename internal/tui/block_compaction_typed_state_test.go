@@ -9,14 +9,12 @@ import (
 )
 
 func TestWrapCompactionTypedStateForDisplayWrapsPayload(t *testing.T) {
-	payload := `{"decisions":["keep the machine payload verbatim"],"stage_id":"display"}`
+	payload := `{"decisions":["keep the machine payload verbatim"]}`
 	body := "## Current User Request\n- continue\n\n" + message.CompactionTypedStateHeading + "\n- " + payload + "\n\n## Next Step\n- ship"
 	want := "## Current User Request\n- continue\n\n" + message.CompactionTypedStateHeading +
-		"\n### Stage\n- ID: display\n- Status: (not recorded)\n- Checkpoint kind: (not recorded)\n\n" +
-		"### Completed\n- None recorded\n\n### Decisions\n- keep the machine payload verbatim\n\n" +
+		"\n### Completed\n- None recorded\n\n### Decisions\n- keep the machine payload verbatim\n\n" +
 		"### Carried Decisions\n- None carried\n\n" +
-		"### Open Issues\n- None recorded\n\n### Carried Open Issues\n- None carried\n\n" +
-		"### Evidence References\n- None recorded\n\n### Claims\n- None recorded\n\n## Next Step\n- ship"
+		"### Open Issues\n- None recorded\n\n### Carried Open Issues\n- None carried\n\n## Next Step\n- ship"
 
 	if got := wrapCompactionTypedStateForDisplay(body); got != want {
 		t.Fatalf("wrapped body = %q, want %q", got, want)
@@ -28,7 +26,7 @@ func TestWrapCompactionTypedStateForDisplayKeepsProse(t *testing.T) {
 		"payload is not JSON":    message.CompactionTypedStateHeading + "\n- see the archived history",
 		"no payload":             message.CompactionTypedStateHeading + "\n",
 		"heading mid-line":       "- the card shows " + message.CompactionTypedStateHeading + " for machine state",
-		"heading inside a fence": "```\n" + message.CompactionTypedStateHeading + "\n- {\"stage_id\":\"x\"}\n```",
+		"heading inside a fence": "```\n" + message.CompactionTypedStateHeading + "\n- {\"decisions\":[\"x\"]}\n```",
 	}
 	for name, body := range cases {
 		if got := wrapCompactionTypedStateForDisplay(body); got != body {
@@ -41,7 +39,7 @@ func TestWrapCompactionTypedStateForDisplayKeepsUnprojectableJSONRaw(t *testing.
 	// A payload that parses as JSON but cannot be projected has no structured
 	// form, so it keeps rendering as a fenced JSON block.
 	for _, payload := range []string{
-		`{"decisions":"not a list","stage_id":"display"}`,
+		`{"decisions":"not a list"}`,
 		`[1,2]`,
 		`null`,
 	} {
@@ -56,26 +54,16 @@ func TestWrapCompactionTypedStateForDisplayKeepsUnprojectableJSONRaw(t *testing.
 	}
 }
 
-func TestWrapCompactionTypedStateForDisplayRendersClaimsDeterministically(t *testing.T) {
-	payload := `{"claims":{"z claim":{"kind":"derived","evidence_refs":["ev-z"],"status":"stale"},"a claim":{"kind":"observed","evidence_refs":["ev-a","ev-b"],"status":"active"}},"open_issues":["check | parser"],"checkpoint_kind":"provisional","stage_status":"active","stage_id":"aug-batch"}`
+func TestWrapCompactionTypedStateForDisplayEscapesListItems(t *testing.T) {
+	payload := `{"open_issues":["check | parser"],"carried_decisions":["keep [raw] state"]}`
 	body := message.CompactionTypedStateHeading + "\n- " + payload
 
 	got := wrapCompactionTypedStateForDisplay(body)
-	a := strings.Index(got, "- a claim")
-	z := strings.Index(got, "- z claim")
-	if a < 0 || z < 0 || a > z {
-		t.Fatalf("claims are not rendered in stable order:\n%s", got)
-	}
 	for _, want := range []string{
-		"### Stage",
-		"- ID: aug\\-batch",
-		"- Status: active",
-		"- Checkpoint kind: provisional",
 		"### Open Issues",
 		"- check \\| parser",
-		"- Kind: observed",
-		"- Status: active",
-		"- Evidence: ev\\-a, ev\\-b",
+		"### Carried Decisions",
+		"- keep \\[raw\\] state",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("display missing %q:\n%s", want, got)
@@ -84,7 +72,7 @@ func TestWrapCompactionTypedStateForDisplayRendersClaimsDeterministically(t *tes
 }
 
 func TestTypedCheckpointDisplayPreservesMultilineValues(t *testing.T) {
-	payload := `{"completed":["first line\nsecond line"],"stage_id":"display"}`
+	payload := `{"completed":["first line\nsecond line"]}`
 	body := message.CompactionTypedStateHeading + "\n- " + payload
 
 	got := wrapCompactionTypedStateForDisplay(body)
@@ -99,7 +87,7 @@ func TestTypedCheckpointDisplayPreservesMultilineValues(t *testing.T) {
 func TestCompactionTypedStateDisplayDoesNotChangeCopiedCheckpoint(t *testing.T) {
 	content := message.CompactionSummaryHeader +
 		message.CompactionTypedStateHeading + "\n- " +
-		`{"stage_id":"display","decisions":["keep raw state"]}` +
+		`{"decisions":["keep raw state"]}` +
 		message.CompactionCompressedTag + "\nArchived history files:\n- history-1.md"
 	block := &Block{
 		ID:                   0,
@@ -116,7 +104,7 @@ func TestCompactionTypedStateDisplayDoesNotChangeCopiedCheckpoint(t *testing.T) 
 // The card renders the structured projection of the machine payload instead of
 // displaying the JSON document itself.
 func TestCompactionCardRendersStructuredTypedState(t *testing.T) {
-	payload := `{"decisions":["keep the payload verbatim"],"evidence_refs":["ev-8ce7b70efe45"]}`
+	payload := `{"decisions":["keep the payload verbatim"],"open_issues":["verify the card"]}`
 	content := message.CompactionSummaryHeader +
 		"## Current User Request\n- continue the display work\n\n" +
 		message.CompactionTypedStateHeading + "\n- " + payload + "\n" +
@@ -128,7 +116,7 @@ func TestCompactionCardRendersStructuredTypedState(t *testing.T) {
 	if strings.Contains(plain, payload) {
 		t.Fatalf("typed state payload is still rendered as raw text:\n%s", plain)
 	}
-	for _, want := range []string{"Stage", "Decisions", "keep the payload verbatim"} {
+	for _, want := range []string{"Decisions", "keep the payload verbatim", "Open Issues", "verify the card"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("structured typed state label %q missing:\n%s", want, plain)
 		}

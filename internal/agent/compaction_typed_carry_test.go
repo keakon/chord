@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -39,12 +38,9 @@ func TestRenderTypedStateEscapesTagForgingItems(t *testing.T) {
 
 func TestParseTypedStateRoundTripsThroughCheckpointBody(t *testing.T) {
 	state := checkpointTypedState{
-		Decisions:    []string{"keep the parser contract", "drop the shim"},
-		OpenIssues:   []string{"port the loader"},
-		EvidenceRefs: []string{"ev-1", "ev-2"},
-		StageID:      "impl",
-		StageStatus:  "candidate",
-		Kind:         "provisional",
+		Decisions:  []string{"keep the parser contract", "drop the shim"},
+		OpenIssues: []string{"port the loader"},
+		Completed:  []string{"parser tested"},
 	}
 	body := "## Key Decisions\n- keep the parser contract\n\n## Typed Checkpoint State\n" + renderTypedStateJSON(state)
 	parsed, ok := typedStateForTest(body)
@@ -54,11 +50,8 @@ func TestParseTypedStateRoundTripsThroughCheckpointBody(t *testing.T) {
 	if strings.Join(parsed.Decisions, "|") != strings.Join(state.Decisions, "|") {
 		t.Fatalf("decisions = %v, want %v", parsed.Decisions, state.Decisions)
 	}
-	if strings.Join(parsed.EvidenceRefs, "|") != strings.Join(state.EvidenceRefs, "|") {
-		t.Fatalf("evidence refs = %v, want %v", parsed.EvidenceRefs, state.EvidenceRefs)
-	}
-	if parsed.StageStatus != "candidate" || parsed.Kind != "provisional" || parsed.StageID != "impl" {
-		t.Fatalf("stage = %+v", parsed)
+	if strings.Join(parsed.OpenIssues, "|") != strings.Join(state.OpenIssues, "|") || strings.Join(parsed.Completed, "|") != strings.Join(state.Completed, "|") {
+		t.Fatalf("parsed = %+v, want %+v", parsed, state)
 	}
 	if _, ok := typedStateForTest("## Key Decisions\n- plain body"); ok {
 		t.Fatal("body without a typed block must not parse")
@@ -73,7 +66,7 @@ func TestParseTypedStateIgnoresUnknownJSONFields(t *testing.T) {
 	// still machine state: encoding/json ignores unknown fields, so a future
 	// key added by a newer writer must never make an old reader drop the
 	// decisions it does understand.
-	body := "## Typed Checkpoint State\n- {\"unknown_key\":[\"x\"],\"decisions\":[\"d1\"]}"
+	body := "## Typed Checkpoint State\n- {\"unknown_key\":[\"x\"],\"stage_id\":\"impl\",\"claims\":{\"c\":{\"kind\":\"observed\"}},\"decisions\":[\"d1\"]}"
 	state, ok := typedStateForTest(body)
 	if !ok {
 		t.Fatal("typed state with an unknown field must parse")
@@ -85,29 +78,20 @@ func TestParseTypedStateIgnoresUnknownJSONFields(t *testing.T) {
 
 func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 	prior := checkpointTypedState{
-		Decisions:    []string{"d-old-1", "d-old-2", "d-old-3"},
-		EvidenceRefs: []string{"ev-old"},
-		StageStatus:  "completed",
-		Kind:         "committed",
+		Decisions: []string{"d-old-1", "d-old-2", "d-old-3"},
 	}
 	current := checkpointTypedState{
-		Decisions:   []string{"d-new-1", "d-new-2"},
-		OpenIssues:  []string{"issue-new"},
-		StageStatus: "candidate",
-		Kind:        "provisional",
+		Decisions:  []string{"d-new-1", "d-new-2"},
+		OpenIssues: []string{"issue-new"},
 	}
 	// Decisions cap is 8, so nothing is dropped here; the fresh submission's
-	// items are the stated set and the carried ones follow in their own set,
-	// and the fresh stage metadata wins.
-	merged, omitted, _, _ := mergeCheckpointTypedStates(prior, current)
+	// items are the stated set and the carried ones follow in their own set.
+	merged, omitted, _ := mergeCheckpointTypedStates(prior, current)
 	if omitted != 0 {
 		t.Fatalf("omitted = %d, want 0", omitted)
 	}
 	if strings.Join(merged.Decisions, "|") != "d-new-1|d-new-2" || strings.Join(merged.CarriedDecisions, "|") != "d-old-1|d-old-2|d-old-3" {
 		t.Fatalf("decisions = %v carried = %v", merged.Decisions, merged.CarriedDecisions)
-	}
-	if merged.StageStatus != "candidate" || merged.Kind != "provisional" {
-		t.Fatalf("stage must come from the fresh submission: %+v", merged)
 	}
 
 	// Exceeding the cap drops the oldest carried entries (the fresh
@@ -117,7 +101,7 @@ func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 	for i := range typedStateCarryMaxDecisions + 2 {
 		over.Decisions = append(over.Decisions, "old-"+string(rune('a'+i)))
 	}
-	merged, omitted, _, _ = mergeCheckpointTypedStates(over, current)
+	merged, omitted, _ = mergeCheckpointTypedStates(over, current)
 	if got := len(typedStateAllDecisions(merged)); got != typedStateCarryMaxDecisions {
 		t.Fatalf("merged decisions = %d, want cap %d", got, typedStateCarryMaxDecisions)
 	}
@@ -134,12 +118,12 @@ func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 	for i := range typedStateCarryMaxOpenIssues + 2 {
 		tooMany.OpenIssues = append(tooMany.OpenIssues, "issue-"+string(rune('a'+i)))
 	}
-	for i := range typedStateCarryMaxEvidenceRefs + 2 {
-		tooMany.EvidenceRefs = append(tooMany.EvidenceRefs, "ev-"+string(rune('a'+i)))
+	for i := range typedStateCarryMaxCompleted + 2 {
+		tooMany.Completed = append(tooMany.Completed, "done-"+string(rune('a'+i)))
 	}
-	merged, omitted, _, _ = mergeCheckpointTypedStates(checkpointTypedState{}, tooMany)
-	if len(merged.OpenIssues) != typedStateCarryMaxOpenIssues || len(merged.EvidenceRefs) != typedStateCarryMaxEvidenceRefs {
-		t.Fatalf("current typed lists exceeded bounds: open=%d evidence=%d", len(merged.OpenIssues), len(merged.EvidenceRefs))
+	merged, omitted, _ = mergeCheckpointTypedStates(checkpointTypedState{}, tooMany)
+	if len(merged.OpenIssues) != typedStateCarryMaxOpenIssues || len(merged.Completed) != typedStateCarryMaxCompleted {
+		t.Fatalf("current typed lists exceeded bounds: open=%d completed=%d", len(merged.OpenIssues), len(merged.Completed))
 	}
 	if omitted != 4 {
 		t.Fatalf("current typed list omissions = %d, want 4", omitted)
@@ -149,7 +133,7 @@ func TestMergeTypedStateKeepsNewestAndDisclosesOmission(t *testing.T) {
 	// the merge, so the readable sections and the typed block can never
 	// diverge on the same decision.
 	oversizedPrior := checkpointTypedState{Decisions: []string{strings.Repeat("x", typedStateCarryMaxItemRunes+50)}}
-	merged, omitted, _, _ = mergeCheckpointTypedStates(oversizedPrior, current)
+	merged, omitted, _ = mergeCheckpointTypedStates(oversizedPrior, current)
 	if omitted != 0 {
 		t.Fatalf("omitted = %d, want 0", omitted)
 	}
@@ -242,39 +226,6 @@ func typedStateForTest(body string) (checkpointTypedState, bool) {
 // survival assertions do not care which side of the split an entry is on.
 func typedStateAllDecisions(state checkpointTypedState) []string {
 	return append(slices.Clone(state.Decisions), state.CarriedDecisions...)
-}
-
-func TestTypedClaimsCarryIdentityAndStatus(t *testing.T) {
-	prior := checkpointTypedState{Claims: map[string]checkpointClaim{
-		"tests pass": {Kind: "observed", EvidenceRefs: []string{"ev-old"}, Status: "active"},
-	}}
-	current := checkpointTypedState{Claims: map[string]checkpointClaim{
-		"tests pass": {Kind: "derived", EvidenceRefs: []string{"ev-new"}, Status: "superseded"},
-		"next step":  {Kind: "proposed", Status: "active"},
-	}}
-	merged, _, _, _ := mergeCheckpointTypedStates(prior, current)
-	if got := merged.Claims["tests pass"]; got.Status != "superseded" || got.Kind != "derived" || len(got.EvidenceRefs) != 1 || got.EvidenceRefs[0] != "ev-new" {
-		t.Fatalf("fresh claim did not replace prior identity: %#v", got)
-	}
-	if got := merged.Claims["next step"]; got.Status != "active" {
-		t.Fatalf("new claim status = %q", got.Status)
-	}
-	encoded := renderTypedStateJSON(merged)
-	decoded, ok := typedStateForTest("## Typed Checkpoint State\n" + encoded)
-	if !ok || decoded.Claims["tests pass"].Status != "superseded" {
-		t.Fatalf("claim state did not round-trip: %#v", decoded.Claims)
-	}
-}
-
-func TestTypedClaimsInvalidateOnEvidenceStatus(t *testing.T) {
-	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ClaimKinds:    map[string]string{"tests pass": "observed"},
-		ClaimEvidence: map[string][]string{"tests pass": {evidenceItemID(evidenceItem{Key: "ev-1"})}},
-	}}
-	markTypedClaimsInvalidated(req, []evidenceItem{{Key: "ev-1", Validity: evidenceValidityInvalidated}})
-	if req.ClaimStatuses["tests pass"] != "invalidated" {
-		t.Fatalf("claim status = %q, want invalidated", req.ClaimStatuses["tests pass"])
-	}
 }
 
 func TestMergeTypedStateListDeduplicatesAcrossGenerations(t *testing.T) {
@@ -389,7 +340,7 @@ func TestMergePriorTypedCheckpointStateReadsFullBodyBeyondDisplayTruncation(t *t
 	}
 	// The merge works against the stripped full body (the head scanner passes
 	// the raw body to the merge).
-	merged, _, _, _, malformed := mergePriorTypedCheckpointState(req, full)
+	merged, _, _, malformed := mergePriorTypedCheckpointState(req, full)
 	if malformed {
 		t.Fatal("full body with a valid typed block must not report malformed")
 	}
@@ -427,7 +378,7 @@ func TestMergePriorTypedCheckpointStateDisclosesUnreadableCarry(t *testing.T) {
 		Decisions:       []string{"fresh-decision"},
 	}}
 	prior := "## Current User Request\n- continue\n\n## Typed Checkpoint State\n- {this is not valid json"
-	merged, _, _, _, malformed := mergePriorTypedCheckpointState(req, prior)
+	merged, _, _, malformed := mergePriorTypedCheckpointState(req, prior)
 	if !malformed {
 		t.Fatal("unparseable typed block must report malformed")
 	}
@@ -448,303 +399,6 @@ func TestMergePriorTypedCheckpointStateDisclosesUnreadableCarry(t *testing.T) {
 	}
 }
 
-// TestCrossGenerationCarriedClaimsSurviveWithoutRestatement pins the
-// cross-generation claim carry through the real render chain: a second
-// generation that does NOT restate the first generation's claims must still
-// carry them — classification, evidence association and status — because
-// mergePriorTypedCheckpointState keeps the merged claim set on the request.
-func TestCrossGenerationCarriedClaimsSurviveWithoutRestatement(t *testing.T) {
-	a := &MainAgent{}
-	// Round 1: a model declares two claims with kinds + evidence.
-	round1Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-		Decisions:       []string{"d1"},
-		ClaimKinds: map[string]string{
-			"tests pass":   "observed",
-			"design final": "assumed",
-		},
-		ClaimEvidence: map[string][]string{
-			"tests pass": {"ev-1", "ev-2"},
-		},
-	}}
-	one := []message.Message{
-		{Role: message.RoleUser, Content: "first request"},
-		{Role: message.RoleAssistant, Content: "first work"},
-	}
-	first := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: one}, one, len(one), round1Req)
-
-	// Round 2: the model does NOT restate the claims (only fresh decisions).
-	round2Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-		Decisions:       []string{"d2"},
-	}}
-	two := []message.Message{
-		{Role: message.RoleUser, Content: first, IsCompactionSummary: true},
-		{Role: message.RoleUser, Content: "second request"},
-	}
-	second := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: two}, two, len(two), round2Req)
-
-	state, ok := typedStateForTest(compactionSummaryBody(second))
-	if !ok {
-		t.Fatalf("round-2 checkpoint must carry a typed block:\n%s", second)
-	}
-	got := state.Claims["tests pass"]
-	if got.Kind != "observed" || len(got.EvidenceRefs) != 2 || got.Status == "" {
-		t.Fatalf("carried claim lost classification/evidence/status: %#v", got)
-	}
-	if secondKind := state.Claims["design final"]; secondKind.Kind != "assumed" {
-		t.Fatalf("carried assumed claim lost its kind: %#v", secondKind)
-	}
-	if !strings.Contains(second, "tests pass | kind: observed | status: invalidated | evidence: ev-1, ev-2") {
-		t.Fatalf("round-2 checkpoint must re-render the carried claim evidence:\n%s", second)
-	}
-	if !strings.Contains(second, "design final | kind: assumed") {
-		t.Fatalf("round-2 checkpoint must re-render the carried claim kind:\n%s", second)
-	}
-}
-
-// TestCarriedInvalidatedClaimStaysInvalidatedWithoutItsEvidence pins the
-// invalidated-state half of the claim carry across a render chain: a claim
-// invalidated in round 1 (its evidence later left the live window) must not
-// come back active in round 2 when the model does not restate it. Status
-// travels in the typed block, not as a re-derivation from live evidence.
-func TestCarriedInvalidatedClaimStaysInvalidatedWithoutItsEvidence(t *testing.T) {
-	a := &MainAgent{}
-	invalidatedID := evidenceItemID(evidenceItem{Key: "ev-gone"})
-	round1Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-		ClaimKinds:      map[string]string{"claims A works": "observed"},
-		ClaimEvidence:   map[string][]string{"claims A works": {invalidatedID}},
-	}}
-	// Round 1 renders with the evidence still marked invalidated.
-	markTypedClaimsInvalidated(round1Req, []evidenceItem{{Key: "ev-gone", Validity: evidenceValidityInvalidated}})
-	if round1Req.ClaimStatuses["claims A works"] != "invalidated" {
-		t.Fatal("round-1 invalidated marking missing")
-	}
-	one := []message.Message{
-		{Role: message.RoleUser, Content: "first request"},
-		{Role: message.RoleAssistant, Content: "first work"},
-	}
-	first := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: one}, one, len(one), round1Req)
-
-	// Round 2's live evidence window no longer contains the evidence at all;
-	// the model does not restate the claim.
-	round2Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-	}}
-	two := []message.Message{
-		{Role: message.RoleUser, Content: first, IsCompactionSummary: true},
-		{Role: message.RoleUser, Content: "second request"},
-	}
-	second := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: two}, two, len(two), round2Req)
-	state, ok := typedStateForTest(compactionSummaryBody(second))
-	if !ok {
-		t.Fatalf("round-2 checkpoint must carry a typed block:\n%s", second)
-	}
-	if got := state.Claims["claims A works"]; got.Status != "invalidated" {
-		t.Fatalf("invalidated claim must stay invalidated across generations, got %#v", got)
-	}
-}
-
-// TestRestatedInvalidatedClaimReadsFreshActive pins the restatement half of
-// the claim carry: when a later generation restates a claim that an earlier
-// checkpoint carried as invalidated, the fresh submission wins and the claim
-// reads as a fresh active claim with the new classification and evidence.
-// Invalidated is the carried claim's state, not a tombstone that blocks a
-// deliberate re-assertion.
-func TestRestatedInvalidatedClaimReadsFreshActive(t *testing.T) {
-	a := &MainAgent{}
-	invalidatedID := evidenceItemID(evidenceItem{Key: "ev-gone"})
-	freshID := evidenceItemID(evidenceItem{Key: "ev-new-1"})
-	round1Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-		ClaimKinds:      map[string]string{"claims A works": "observed"},
-		ClaimEvidence:   map[string][]string{"claims A works": {invalidatedID}},
-	}}
-	markTypedClaimsInvalidated(round1Req, []evidenceItem{{Key: "ev-gone", Validity: evidenceValidityInvalidated}})
-	one := []message.Message{
-		{Role: message.RoleUser, Content: "first request"},
-		{Role: message.RoleAssistant, Content: "first work"},
-	}
-	first := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: one}, one, len(one), round1Req)
-	if state, ok := typedStateForTest(compactionSummaryBody(first)); !ok || state.Claims["claims A works"].Status != "invalidated" {
-		t.Fatalf("round-1 checkpoint must carry the claim as invalidated:\n%s", first)
-	}
-
-	// Round 2 restates the same claim with fresh evidence and no status, so it
-	// is a fresh submission that re-asserts the claim as active. The fresh
-	// evidence is a live runtime item of the round-2 barrier, so the build's
-	// invalidation pass resolves it and leaves the restated claim active.
-	round2Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-		Decisions:       []string{"d2"},
-		ClaimKinds:      map[string]string{"claims A works": "observed"},
-		ClaimEvidence:   map[string][]string{"claims A works": {freshID}},
-	}}
-	two := []message.Message{
-		{Role: message.RoleUser, Content: first, IsCompactionSummary: true},
-		{Role: message.RoleUser, Content: "second request"},
-	}
-	second := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: two, evidenceItems: []evidenceItem{{Key: "ev-new-1"}}}, two, len(two), round2Req)
-	state, ok := typedStateForTest(compactionSummaryBody(second))
-	if !ok {
-		t.Fatalf("round-2 checkpoint must carry a typed block:\n%s", second)
-	}
-	got := state.Claims["claims A works"]
-	if got.Status != "active" {
-		t.Fatalf("restated claim must read as fresh active, got %#v", got)
-	}
-	if got.Kind != "observed" || len(got.EvidenceRefs) != 1 || got.EvidenceRefs[0] != freshID {
-		t.Fatalf("restated claim must carry the fresh classification and evidence: %#v", got)
-	}
-	if !strings.Contains(second, "claims A works | kind: observed | status: active | evidence: "+freshID) {
-		t.Fatalf("round-2 checkpoint must re-render the restated claim evidence:\n%s", second)
-	}
-}
-
-// TestMergeTypedStatesDoesNotInheritTerminalCarriedStage pins the stage half
-// of the empty-restate fix: a fresh submission that declares no stage must
-// not re-render a carried completed/committed stage as the current stage of
-// the new checkpoint (completed is terminal acceptance semantics that only
-// the armed fresh submission can declare, because only it ran the
-// committed-evidence validation). The completed work stays carried as
-// decisions and claims history.
-func TestMergeTypedStatesDoesNotInheritTerminalCarriedStage(t *testing.T) {
-	prior := checkpointTypedState{
-		StageID:     "task-one",
-		StageStatus: "completed",
-		Kind:        "committed",
-		Decisions:   []string{"task one done"},
-	}
-	current := checkpointTypedState{}
-	merged, _, _, _ := mergeCheckpointTypedStates(prior, current)
-	if merged.StageID != "" || merged.StageStatus != "" || merged.Kind != "" {
-		t.Fatalf("terminal carried stage must not become the current stage on an empty restate: %+v", merged)
-	}
-	if !containsString(merged.CarriedDecisions, "task one done") {
-		t.Fatalf("completed work must stay carried as history: %v", merged.CarriedDecisions)
-	}
-}
-
-// TestMergeTypedStatesKeepsInFlightCarriedStageOnEmptyRestate pins the
-// in-flight half of the stage rule: a carried stage that is not terminal
-// (still candidate/provisional) keeps falling back on an empty restate, so a
-// checkpoint submitted without stage metadata does not lose the
-// still-current stage mid-task.
-func TestMergeTypedStatesKeepsInFlightCarriedStageOnEmptyRestate(t *testing.T) {
-	prior := checkpointTypedState{
-		StageID:     "impl",
-		StageStatus: "candidate",
-		Kind:        "provisional",
-	}
-	current := checkpointTypedState{}
-	merged, _, _, _ := mergeCheckpointTypedStates(prior, current)
-	if merged.StageID != "impl" || merged.StageStatus != "candidate" || merged.Kind != "provisional" {
-		t.Fatalf("in-flight carried stage must stay current on an empty restate: %+v", merged)
-	}
-}
-
-// TestMergeTypedClaimsDemotesCarriedOnlyActiveClaimToStale pins the claim
-// downgrade: a claim the fresh submission does not restate keeps its kind and
-// evidence but loses the trusted active posture (stale until a later
-// generation restates it). Restating the claim replaces it wholesale with the
-// fresh active identity, and low-trust terminal postures (invalidated) are
-// never demoted.
-func TestMergeTypedClaimsDemotesCarriedOnlyActiveClaimToStale(t *testing.T) {
-	prior := map[string]checkpointClaim{
-		"tests pass":  {Kind: "observed", EvidenceRefs: []string{"ev-old"}, Status: typedClaimStatusActive},
-		"old finding": {Kind: "observed", EvidenceRefs: []string{"ev-stale"}, Status: typedClaimStatusInvalidated},
-	}
-	current := map[string]checkpointClaim{
-		"next step": {Kind: "proposed", Status: typedClaimStatusActive},
-	}
-	merged, dropped := mergeTypedClaims(prior, current)
-	if dropped != 0 {
-		t.Fatalf("dropped = %d, want 0", dropped)
-	}
-	if got := merged["tests pass"]; got.Status != typedClaimStatusStale || got.Kind != "observed" || len(got.EvidenceRefs) != 1 || got.EvidenceRefs[0] != "ev-old" {
-		t.Fatalf("carried-only claim must be demoted to stale while keeping kind and evidence: %#v", got)
-	}
-	if got := merged["old finding"]; got.Status != typedClaimStatusInvalidated {
-		t.Fatalf("invalidated claim must keep its low-trust posture: %#v", got)
-	}
-	if got := merged["next step"]; got.Status != typedClaimStatusActive {
-		t.Fatalf("fresh claim must stay active: %#v", got)
-	}
-
-	// Restating the claim replaces the carried identity: kind/evidence are
-	// the fresh submission's and the status reads active again.
-	restated := map[string]checkpointClaim{
-		"tests pass": {Kind: "derived", EvidenceRefs: []string{"ev-new"}},
-	}
-	merged, dropped = mergeTypedClaims(prior, restated)
-	if dropped != 0 {
-		t.Fatalf("dropped = %d, want 0", dropped)
-	}
-	if got := merged["tests pass"]; got.Status != typedClaimStatusActive || got.Kind != "derived" || len(got.EvidenceRefs) != 1 || got.EvidenceRefs[0] != "ev-new" {
-		t.Fatalf("restated claim must read as fresh active: %#v", got)
-	}
-}
-
-// TestMergeTypedClaimsBoundsCarriedSetAndDisclosesOmission pins the claim-set
-// bound end to end: carried-only claims beyond typedStateCarryMaxClaims are
-// evicted deterministically, the merge reports the eviction count, and the
-// checkpoint renderer discloses it with a note under the typed JSON line
-// (which the typed parser ignores, keeping the machine block intact).
-func TestMergeTypedClaimsBoundsCarriedSetAndDisclosesOmission(t *testing.T) {
-	prior := make(map[string]checkpointClaim, 45)
-	for i := range 45 {
-		prior[fmt.Sprintf("carried claim %d", i)] = checkpointClaim{Kind: "observed", EvidenceRefs: []string{"ev-1"}, Status: typedClaimStatusActive}
-	}
-	current := map[string]checkpointClaim{"fresh claim": {Kind: "proposed", Status: typedClaimStatusActive}}
-	merged, dropped := mergeTypedClaims(prior, current)
-	if len(merged) != typedStateCarryMaxClaims {
-		t.Fatalf("merged claim count = %d, want cap %d", len(merged), typedStateCarryMaxClaims)
-	}
-	if dropped != 45+1-typedStateCarryMaxClaims {
-		t.Fatalf("dropped = %d, want %d", dropped, 45+1-typedStateCarryMaxClaims)
-	}
-	if _, ok := merged["fresh claim"]; !ok {
-		t.Fatal("fresh claims must always survive the bound")
-	}
-	// The surviving carried set is deterministic under map iteration order:
-	// re-merging the same claims from a differently-built map must evict the
-	// same count.
-	reshuffled := make(map[string]checkpointClaim, len(prior))
-	maps.Copy(reshuffled, prior)
-	second, _ := mergeTypedClaims(reshuffled, current)
-	if len(second) != len(merged) {
-		t.Fatalf("deterministic eviction violated: %d != %d", len(second), len(merged))
-	}
-
-	// The disclosure note reaches the rendered checkpoint.
-	a := &MainAgent{}
-	priorBody := "## Key Decisions\n- d-old\n\n## Typed Checkpoint State\n" + renderTypedStateJSON(checkpointTypedState{Claims: prior})
-	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{ActiveObjective: "continue", NextStep: "go", Decisions: []string{"fresh decision"}}}
-	req, _, claimsOmitted, _, _ := mergePriorTypedCheckpointState(req, priorBody)
-	if claimsOmitted != len(prior)-typedStateCarryMaxClaims {
-		t.Fatalf("claimsOmitted = %d, want %d", claimsOmitted, len(prior)-typedStateCarryMaxClaims)
-	}
-	snapshot := []message.Message{
-		{Role: message.RoleUser, Content: priorBody, IsCompactionSummary: true},
-		{Role: message.RoleUser, Content: "continue"},
-	}
-	summary := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: snapshot}, snapshot, len(snapshot), req)
-	body := compactionSummaryBody(summary)
-	if !strings.Contains(body, typedStateClaimsOmittedNote) {
-		t.Fatalf("claim omission must be disclosed in the checkpoint:\n%s", body)
-	}
-	if _, ok := typedStateForTest(body); !ok {
-		t.Fatalf("disclosure note must not break the typed block:\n%s", body)
-	}
-}
-
 // TestTypedCarrySurvivesUsageSummaryBetweenModelDrivenCheckpoints pins the
 // usage-summary carry gap: a usage-driven summary sandwiched between two
 // model-driven checkpoints declares no typed block itself, so the third
@@ -753,22 +407,17 @@ func TestMergeTypedClaimsBoundsCarriedSetAndDisclosesOmission(t *testing.T) {
 // machine-carryable state.
 func TestTypedCarrySurvivesUsageSummaryBetweenModelDrivenCheckpoints(t *testing.T) {
 	a := &MainAgent{}
-	evID := evidenceItemID(evidenceItem{Key: "ev-1"})
 	round1Req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
 		ActiveObjective: "continue",
 		NextStep:        "go",
 		Decisions:       []string{"d1: model-driven decision"},
-		ClaimKinds:      map[string]string{"feature works": "observed"},
-		ClaimEvidence:   map[string][]string{"feature works": {evID}},
-		StageID:         "impl", StageStatus: "candidate", CheckpointKind: "provisional",
+		Completed:       []string{"feature works"},
 	}}
 	one := []message.Message{
 		{Role: message.RoleUser, Content: "first request"},
 		{Role: message.RoleAssistant, Content: "first work"},
 	}
-	// Round 1 renders with its evidence live in the runtime bundle, the way a
-	// real barrier capture would present a freshly observed claim.
-	first := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: one, evidenceItems: []evidenceItem{{Key: "ev-1"}}}, one, len(one), round1Req)
+	first := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: one}, one, len(one), round1Req)
 	firstMsg := message.Message{Role: message.RoleUser, Content: first, IsCompactionSummary: true, CompactionSummaryMode: compactionSummaryModeModelDriven}
 
 	// The usage-driven summary is the newest checkpoint and carries no typed
@@ -796,12 +445,8 @@ func TestTypedCarrySurvivesUsageSummaryBetweenModelDrivenCheckpoints(t *testing.
 	if state.Decisions[0] != "d3: fresh decision" {
 		t.Fatalf("fresh decision must lead: %v", state.Decisions)
 	}
-	got := state.Claims["feature works"]
-	if got.Kind != "observed" || len(got.EvidenceRefs) != 1 {
-		t.Fatalf("first generation's claim must survive with its classification and evidence: %#v", got)
-	}
-	if got.Status != typedClaimStatusStale {
-		t.Fatalf("carried-only claim must read as stale, not active: %#v", got)
+	if !containsString(state.Completed, "feature works") {
+		t.Fatalf("first generation's progress must survive the usage summary in between: %v", state.Completed)
 	}
 }
 
@@ -816,7 +461,7 @@ func TestTypedCarrySurvivesUsageSummaryBetweenModelDrivenCheckpoints(t *testing.
 func TestTypedCarryRecoveredFromUsageCheckpointAppendix(t *testing.T) {
 	a := &MainAgent{}
 	appendix := "## Key Decisions\n- carried via appendix\n\n## Typed Checkpoint State\n" +
-		renderTypedStateJSON(checkpointTypedState{Decisions: []string{"d1: archived decision"}, StageID: "impl", StageStatus: "candidate", Kind: "provisional"})
+		renderTypedStateJSON(checkpointTypedState{Decisions: []string{"d1: archived decision"}, OpenIssues: []string{"o1: archived issue"}})
 	// Mirrors the usage-driven runner: appendPriorCheckpointCarry appends the
 	// prior checkpoint body to the summary TEXT, and the checkpoint wrapper
 	// is built around that text afterwards — so the appendix sits inside the
@@ -846,8 +491,8 @@ func TestTypedCarryRecoveredFromUsageCheckpointAppendix(t *testing.T) {
 	if state.Decisions[0] != "d3: fresh decision" {
 		t.Fatalf("fresh decision must lead: %v", state.Decisions)
 	}
-	if state.StageID != "impl" || state.StageStatus != "candidate" {
-		t.Fatalf("carried stage must merge from the appendix: %+v", state)
+	if !containsString(state.OpenIssues, "o1: archived issue") {
+		t.Fatalf("carried open issue must merge from the appendix: %+v", state)
 	}
 }
 
@@ -869,13 +514,10 @@ func TestTypedStateSurvivesTwoRealGenericAppliesIntoModelDriven(t *testing.T) {
 	a.requestBatches.reserve(a.sessionEpoch, 0)
 
 	// Round 0: real context plus a model-driven checkpoint carrying typed
-	// state (a decision and an observed claim over archived evidence).
+	// state.
 	mdSummary := "## Current User Request\n- finish the loader\n\n## Active Objective\n- port it\n\n## Key Decisions\n- fresh loader note\n\n## Typed Checkpoint State\n" +
 		renderTypedStateJSON(checkpointTypedState{
-			Decisions:   []string{"d1: loader port complete"},
-			StageID:     "impl",
-			StageStatus: "candidate",
-			Kind:        "provisional",
+			Decisions: []string{"d1: loader port complete"},
 		})
 	mdMsg := message.Message{
 		Role:                  message.RoleUser,
@@ -952,123 +594,24 @@ func TestTypedStateSurvivesTwoRealGenericAppliesIntoModelDriven(t *testing.T) {
 	}
 }
 
-// TestRestatedClaimWithArchivedEvidenceIsDemoted pins the archived-evidence
-// downgrade of markTypedClaimsInvalidated: a claim the current generation
-// restates against evidence that no longer exists in the runtime evidence
-// (its source messages were archived by an earlier apply) must not keep
-// rendering as an active observed assertion. The claim's status is downgraded
-// to invalidated even though the runtime never marked that evidence
-// invalidated — the ref simply cannot be resolved any more, which is
-// functionally the same for the rendered posture.
-func TestRestatedClaimWithArchivedEvidenceIsDemoted(t *testing.T) {
-	a := &MainAgent{}
-	archivedID := evidenceItemID(evidenceItem{Key: "ev-archived"})
-	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "continue",
-		NextStep:        "go",
-		ClaimKinds:      map[string]string{"server contract holds": "observed"},
-		ClaimEvidence:   map[string][]string{"server contract holds": {archivedID}},
-	}}
-	// The round-1 build resolves nothing: the evidence left the runtime (empty
-	// bundle), exactly the post-apply state this fix targets.
-	snapshot := []message.Message{
-		{Role: message.RoleUser, Content: "first request"},
-		{Role: message.RoleAssistant, Content: "first work"},
-	}
-	summary := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: snapshot}, snapshot, len(snapshot), req)
-	state, ok := typedStateForTest(compactionSummaryBody(summary))
-	if !ok {
-		t.Fatalf("checkpoint must carry a typed block:\n%s", summary)
-	}
-	if got := state.Claims["server contract holds"]; got.Status != typedClaimStatusInvalidated {
-		t.Fatalf("restated claim with archived evidence must read as invalidated, got %#v", got)
-	}
-}
-
-// TestMarkTypedClaimsInvalidatedResolvesOnlyLiveEvidence pins the resolution
-// boundary of markTypedClaimsInvalidated at the function level: a claim whose
-// evidence is present and valid stays untouched (no status override), a claim
-// whose evidence is invalidated is downgraded, and a claim whose evidence is
-// gone from the runtime entirely is downgraded the same way. A claim that is
-// already carried as stale (demoted by the merge because the current
-// generation did not restate it) keeps its stale posture: stale already marks
-// it as not re-asserted, and the runtime does not upgrade it to invalidated
-// without a fresh restatement.
-func TestMarkTypedClaimsInvalidatedResolvesOnlyLiveEvidence(t *testing.T) {
-	validID := evidenceItemID(evidenceItem{Key: "ev-live"})
-	invalidatedID := evidenceItemID(evidenceItem{Key: "ev-bad"})
-	archivedID := evidenceItemID(evidenceItem{Key: "ev-gone"})
-
-	// Present and valid: no override.
-	live := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ClaimKinds:    map[string]string{"c": "observed"},
-		ClaimEvidence: map[string][]string{"c": {validID}},
-	}}
-	markTypedClaimsInvalidated(live, []evidenceItem{{Key: "ev-live"}})
-	if len(live.ClaimStatuses) != 0 {
-		t.Fatalf("live-valid claim must keep its active posture, got %v", live.ClaimStatuses)
-	}
-
-	// Present and invalidated: downgrade.
-	bad := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ClaimKinds:    map[string]string{"c": "observed"},
-		ClaimEvidence: map[string][]string{"c": {invalidatedID}},
-	}}
-	markTypedClaimsInvalidated(bad, []evidenceItem{{Key: "ev-bad", Validity: evidenceValidityInvalidated}})
-	if bad.ClaimStatuses["c"] != typedClaimStatusInvalidated {
-		t.Fatalf("invalidated evidence claim status = %q, want invalidated", bad.ClaimStatuses["c"])
-	}
-
-	// Gone from the runtime: downgrade a fresh active claim.
-	gone := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ClaimKinds:    map[string]string{"c": "observed"},
-		ClaimEvidence: map[string][]string{"c": {archivedID}},
-	}}
-	markTypedClaimsInvalidated(gone, nil)
-	if gone.ClaimStatuses["c"] != typedClaimStatusInvalidated {
-		t.Fatalf("archived-evidence claim status = %q, want invalidated", gone.ClaimStatuses["c"])
-	}
-
-	// Carried as stale (a prior-generation claim this submission did not
-	// restate) keeps stale even when its evidence is gone: the merge already
-	// demoted it, and a stale claim must not read as a fresh invalidation.
-	staleCarried := &modelDrivenCheckpointRequest{
-		ClaimStatuses: map[string]string{},
-		Claims: map[string]checkpointClaim{
-			"c": {Kind: "observed", EvidenceRefs: []string{archivedID}, Status: typedClaimStatusStale},
-		},
-	}
-	markTypedClaimsInvalidated(staleCarried, nil)
-	if _, overridden := staleCarried.ClaimStatuses["c"]; overridden {
-		t.Fatalf("carried stale claim must not be re-marked invalidated: %v", staleCarried.ClaimStatuses)
-	}
-}
-
 // TestTypedCarrySurvivesOverLimitAppendixThroughUsageSummary drives the
 // over-limit carry chain end to end: a model-driven checkpoint whose typed
-// JSON line sits past the display carry cap (claims fill the body past 2400
-// runes) is archived by a usage-driven compaction. The runner's verbatim
+// JSON line sits past the display carry cap (filler pushes the body past the
+// rune budget) is archived by a usage-driven compaction. The runner's verbatim
 // carry truncates the natural-language body from the top and — with the fix —
 // retains the typed section after it, so the next model-driven generation can
-// parse the prior claims/decisions out of the `## Previous Checkpoint`
+// parse the prior decisions and progress out of the `## Previous Checkpoint`
 // appendix instead of silently losing them.
 func TestTypedCarrySurvivesOverLimitAppendixThroughUsageSummary(t *testing.T) {
 	a := &MainAgent{}
 	// A model-driven checkpoint body whose typed line sits after the rune cap.
-	claims := map[string]checkpointClaim{
-		"feature works": {Kind: "observed", EvidenceRefs: []string{"ev-1"}, Status: typedClaimStatusActive},
-		"api stable":    {Kind: "derived", Status: typedClaimStatusStale},
-	}
 	priorState := checkpointTypedState{
-		Decisions:   []string{"d1: model-driven decision"},
-		StageID:     "impl",
-		StageStatus: "candidate",
-		Kind:        "provisional",
-		Claims:      claims,
+		Decisions: []string{"d1: model-driven decision"},
+		Completed: []string{"feature works"},
 	}
 	typedLine := renderTypedStateJSON(priorState)
 	filler := strings.Repeat("- carried natural-language line that keeps the body comfortably past the rune budget of the display carry cap\n", 60)
-	mdSummary := "## Current User Request\n- refactor the loader\n\n## Progress\n- done\n\n## Evidence References\n" + filler + "## Typed Checkpoint State\n" + typedLine
+	mdSummary := "## Current User Request\n- refactor the loader\n\n## Progress\n- done\n\n## Key Decisions\n" + filler + "## Typed Checkpoint State\n" + typedLine
 	if runeCount(mdSummary) <= compactCheckpointCarryMaxChars {
 		t.Fatal("fixture model-driven body must exceed the display carry cap")
 	}
@@ -1111,8 +654,8 @@ func TestTypedCarrySurvivesOverLimitAppendixThroughUsageSummary(t *testing.T) {
 	if !containsString(state.Decisions, "d1: model-driven decision") {
 		t.Fatalf("prior decision lost across the over-limit appendix: %v", state.Decisions)
 	}
-	if got := state.Claims["feature works"]; got.Kind != "observed" || len(got.EvidenceRefs) != 1 {
-		t.Fatalf("prior claim lost across the over-limit appendix: %#v", got)
+	if !containsString(state.Completed, "feature works") {
+		t.Fatalf("prior progress lost across the over-limit appendix: %v", state.Completed)
 	}
 
 	// Full render chain: the third generation merges the recovered state.
@@ -1130,8 +673,8 @@ func TestTypedCarrySurvivesOverLimitAppendixThroughUsageSummary(t *testing.T) {
 	if !containsString(thirdState.CarriedDecisions, "d1: model-driven decision") {
 		t.Fatalf("first generation's decision must survive the over-limit appendix: %v", typedStateAllDecisions(thirdState))
 	}
-	if got := thirdState.Claims["feature works"]; got.Kind != "observed" || len(got.EvidenceRefs) != 1 {
-		t.Fatalf("first generation's claim must survive the over-limit appendix: %#v", got)
+	if !containsString(thirdState.Completed, "feature works") {
+		t.Fatalf("first generation's progress must survive the over-limit appendix: %v", thirdState.Completed)
 	}
 }
 
@@ -1146,7 +689,7 @@ func TestMergeCheckpointTypedStatesSplitsCarriedDecisions(t *testing.T) {
 		CarriedDecisions: []string{"retry each shard at most once"},
 	}
 	current := checkpointTypedState{Decisions: []string{"keep the arena allocator", "batch the parser writes"}}
-	merged, omitted, _, _ := mergeCheckpointTypedStates(prior, current)
+	merged, omitted, _ := mergeCheckpointTypedStates(prior, current)
 	if !slices.Equal(merged.Decisions, current.Decisions) {
 		t.Fatalf("stated decisions = %q, want %q", merged.Decisions, current.Decisions)
 	}
@@ -1159,7 +702,7 @@ func TestMergeCheckpointTypedStatesSplitsCarriedDecisions(t *testing.T) {
 	for i := range typedStateCarryMaxDecisions {
 		many.Decisions = append(many.Decisions, fmt.Sprintf("decision %d", i))
 	}
-	bounded, omitted, _, _ := mergeCheckpointTypedStates(prior, many)
+	bounded, omitted, _ := mergeCheckpointTypedStates(prior, many)
 	if len(bounded.Decisions)+len(bounded.CarriedDecisions) != typedStateCarryMaxDecisions || omitted != 3 {
 		t.Fatalf("decision carry must stay bounded: %+v omitted=%d", bounded, omitted)
 	}
@@ -1170,7 +713,7 @@ func TestMergeCheckpointTypedStatesSplitsCarriedDecisions(t *testing.T) {
 		Decisions:    current.Decisions,
 		RetiredItems: []string{"retry each shard at most once"},
 	}}
-	mergedReq, _, _, _, malformed := mergePriorTypedCheckpointState(request, message.CompactionTypedStateHeading+"\n"+renderTypedStateJSON(prior))
+	mergedReq, _, _, malformed := mergePriorTypedCheckpointState(request, message.CompactionTypedStateHeading+"\n"+renderTypedStateJSON(prior))
 	if malformed || !slices.Equal(mergedReq.CarriedDecisions, []string{gate}) {
 		t.Fatalf("retired carried decision survived: %+v", mergedReq)
 	}
@@ -1185,7 +728,7 @@ func TestMergeCheckpointTypedStatesSplitsCarriedDecisions(t *testing.T) {
 	}
 
 	// Restating a carried decision moves it back to the stated set.
-	restated, _, _, _ := mergeCheckpointTypedStates(merged, checkpointTypedState{Decisions: []string{gate}})
+	restated, _, _ := mergeCheckpointTypedStates(merged, checkpointTypedState{Decisions: []string{gate}})
 	if !slices.Equal(restated.Decisions, []string{gate}) || slices.Contains(restated.CarriedDecisions, gate) {
 		t.Fatalf("restated decision stayed carried: %+v", restated)
 	}

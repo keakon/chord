@@ -166,7 +166,7 @@ func TestModelDrivenCheckpointCarriesTheActiveJobSnapshot(t *testing.T) {
 			{ID: "job-done", Description: "already finished", Status: "completed", StartedAt: now.Add(-time.Hour), FinishedAt: now.Add(-time.Minute)},
 		},
 	}
-	req := e2eCheckpointRequest("keep working", nil, nil, nil, "stage-1", "active", "provisional")
+	req := e2eCheckpointRequest("keep working", nil, nil)
 	summary := a.buildModelDrivenCheckpointSummary(bundle, snapshot, len(snapshot), req)
 	if !strings.Contains(summary, "job-live") || !strings.Contains(summary, "deadline=") {
 		t.Fatalf("checkpoint missing the live job snapshot:\n%s", summary)

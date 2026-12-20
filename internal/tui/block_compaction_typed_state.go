@@ -2,30 +2,18 @@ package tui
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tui/markdownutil"
 )
 
-type typedCheckpointDisplayClaim struct {
-	Kind         string   `json:"kind"`
-	EvidenceRefs []string `json:"evidence_refs"`
-	Status       string   `json:"status"`
-}
-
 type typedCheckpointDisplayState struct {
-	Completed         []string                               `json:"completed"`
-	Decisions         []string                               `json:"decisions"`
-	CarriedDecisions  []string                               `json:"carried_decisions"`
-	OpenIssues        []string                               `json:"open_issues"`
-	CarriedOpenIssues []string                               `json:"carried_open_issues"`
-	EvidenceRefs      []string                               `json:"evidence_refs"`
-	StageID           string                                 `json:"stage_id"`
-	StageStatus       string                                 `json:"stage_status"`
-	CheckpointKind    string                                 `json:"checkpoint_kind"`
-	Claims            map[string]typedCheckpointDisplayClaim `json:"claims"`
+	Completed         []string `json:"completed"`
+	Decisions         []string `json:"decisions"`
+	CarriedDecisions  []string `json:"carried_decisions"`
+	OpenIssues        []string `json:"open_issues"`
+	CarriedOpenIssues []string `json:"carried_open_issues"`
 }
 
 // wrapCompactionTypedStateForDisplay renders the machine-carryable checkpoint
@@ -104,14 +92,12 @@ func wrapCompactionTypedStateForDisplay(body string) string {
 }
 
 func renderTypedCheckpointDisplay(state typedCheckpointDisplayState) []string {
-	lines := []string{
-		"### Stage",
-		"- ID: " + typedCheckpointDisplayValue(state.StageID),
-		"- Status: " + typedCheckpointDisplayValue(state.StageStatus),
-		"- Checkpoint kind: " + typedCheckpointDisplayValue(state.CheckpointKind),
-	}
+	var lines []string
 	appendList := func(heading string, items []string, emptyLabel string) {
-		lines = append(lines, "", "### "+heading)
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "### "+heading)
 		if len(items) == 0 {
 			lines = append(lines, "- "+emptyLabel)
 			return
@@ -125,35 +111,6 @@ func renderTypedCheckpointDisplay(state typedCheckpointDisplayState) []string {
 	appendList("Carried Decisions", state.CarriedDecisions, "None carried")
 	appendList("Open Issues", state.OpenIssues, "None recorded")
 	appendList("Carried Open Issues", state.CarriedOpenIssues, "None carried")
-	appendList("Evidence References", state.EvidenceRefs, "None recorded")
-
-	lines = append(lines, "", "### Claims")
-	if len(state.Claims) == 0 {
-		lines = append(lines, "- None recorded")
-	} else {
-		claimNames := make([]string, 0, len(state.Claims))
-		for claim := range state.Claims {
-			claimNames = append(claimNames, claim)
-		}
-		slices.Sort(claimNames)
-		for _, claim := range claimNames {
-			lines = append(lines, "- "+typedCheckpointDisplayValue(claim))
-			item := state.Claims[claim]
-			if item.Kind != "" {
-				lines = append(lines, "  - Kind: "+typedCheckpointDisplayValue(item.Kind))
-			}
-			if item.Status != "" {
-				lines = append(lines, "  - Status: "+typedCheckpointDisplayValue(item.Status))
-			}
-			if len(item.EvidenceRefs) > 0 {
-				refs := make([]string, len(item.EvidenceRefs))
-				for i, ref := range item.EvidenceRefs {
-					refs[i] = typedCheckpointDisplayValue(ref)
-				}
-				lines = append(lines, "  - Evidence: "+strings.Join(refs, ", "))
-			}
-		}
-	}
 	return lines
 }
 

@@ -387,14 +387,12 @@ func renderEvidenceArtifactContent(items []evidenceItem) string {
 	sb.WriteString("Verbatim excerpts preserved for the immediate continuation.\n")
 	for i, item := range items {
 		fmt.Fprintf(&sb, "\n%d. %s\n", i+1, item.Title)
-		// Render the stable evidence ID so the main model can reference real
-		// IDs in a later compact_context evidence_refs/claim_evidence instead
-		// of inventing them (the ID is deterministic for a given evidence key).
+		// The stable evidence ID (deterministic for a given evidence key)
+		// identifies the row for request-view deduplication, which replaces a
+		// repeated excerpt with a short reference to it.
 		fmt.Fprintf(&sb, "Evidence ID: %s\n", evidenceItemID(item))
-		// Render the machine-readable category and validity alongside the ID so
-		// a later generation's runtime validation can verify an archived item's
-		// acceptance semantics from the checkpoint pack alone instead of only
-		// proving that the ID exists.
+		// The category and validity tell the continuation what kind of record
+		// the excerpt is and whether it still holds.
 		if item.Kind != "" {
 			fmt.Fprintf(&sb, "Evidence Kind: %s\n", item.Kind)
 		}

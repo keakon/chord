@@ -26,7 +26,7 @@ func TestCarriedOnlyOpenIssueIsDemotedAndNeverReadsAsCurrent(t *testing.T) {
 	prior := checkpointTypedState{OpenIssues: []string{"tests not written yet"}}
 	// Generation 2 does not restate the issue: it is no longer a blocker of
 	// this checkpoint, so it leaves the current list and keeps its provenance.
-	merged, omitted, _, openIssuesOmitted := mergeCheckpointTypedStates(prior, checkpointTypedState{OpenIssuesComplete: true})
+	merged, omitted, openIssuesOmitted := mergeCheckpointTypedStates(prior, checkpointTypedState{OpenIssuesComplete: true})
 	if len(merged.OpenIssues) != 0 {
 		t.Fatalf("a carried-only issue must not stay current: %v", merged.OpenIssues)
 	}
@@ -41,7 +41,7 @@ func TestCarriedOnlyOpenIssueIsDemotedAndNeverReadsAsCurrent(t *testing.T) {
 	// Generation 3: the historical entry survives the next carry unchanged —
 	// still not current, still in the historical bucket —
 	// so the chain never auto-upgrades it just because it survived.
-	third, _, _, _ := mergeCheckpointTypedStates(merged, checkpointTypedState{})
+	third, _, _ := mergeCheckpointTypedStates(merged, checkpointTypedState{})
 	if len(third.OpenIssues) != 0 || !slices.Equal(third.CarriedOpenIssues, want) {
 		t.Fatalf("third generation = %+v, want the same historical entry", third)
 	}
@@ -49,7 +49,7 @@ func TestCarriedOnlyOpenIssueIsDemotedAndNeverReadsAsCurrent(t *testing.T) {
 
 func TestOpenIssueOmissionCarriesForwardUnlessSnapshotIsComplete(t *testing.T) {
 	prior := checkpointTypedState{OpenIssues: []string{"still risky"}}
-	merged, _, _, _ := mergeCheckpointTypedStates(prior, checkpointTypedState{})
+	merged, _, _ := mergeCheckpointTypedStates(prior, checkpointTypedState{})
 	if !slices.Equal(merged.OpenIssues, []string{"still risky"}) || len(merged.CarriedOpenIssues) != 0 {
 		t.Fatalf("omitted issue must remain current under incremental semantics: %+v", merged)
 	}
@@ -67,7 +67,7 @@ func TestTruncatedOpenIssueRestatesAndRetiresByRenderedText(t *testing.T) {
 
 	// Restating the truncated text verbatim is the same issue: it stays
 	// current once and is not also demoted into the historical bucket.
-	restated, _, _, _ := mergeCheckpointTypedStates(prior, checkpointTypedState{OpenIssues: []string{rendered}, OpenIssuesComplete: true})
+	restated, _, _ := mergeCheckpointTypedStates(prior, checkpointTypedState{OpenIssues: []string{rendered}, OpenIssuesComplete: true})
 	if !slices.Equal(restated.OpenIssues, []string{rendered}) || len(restated.CarriedOpenIssues) != 0 {
 		t.Fatalf("verbatim restatement duplicated the issue: %+v", restated)
 	}
@@ -75,8 +75,8 @@ func TestTruncatedOpenIssueRestatesAndRetiresByRenderedText(t *testing.T) {
 	// Without the restatement the issue is demoted, and the rendered text the
 	// model can see retires it from either bucket, however many generations
 	// the carry has run.
-	demoted, _, _, _ := mergeCheckpointTypedStates(prior, checkpointTypedState{OpenIssuesComplete: true})
-	carried, _, _, _ := mergeCheckpointTypedStates(demoted, checkpointTypedState{})
+	demoted, _, _ := mergeCheckpointTypedStates(prior, checkpointTypedState{OpenIssuesComplete: true})
+	carried, _, _ := mergeCheckpointTypedStates(demoted, checkpointTypedState{})
 	if !slices.Equal(carried.CarriedOpenIssues, []string{rendered}) {
 		t.Fatalf("demoted issue = %+v, want the rendered text", carried.CarriedOpenIssues)
 	}
@@ -97,7 +97,7 @@ func TestRestatedOpenIssueMovesToCurrentWithoutDuplicate(t *testing.T) {
 	}
 	// Surrounding whitespace is insignificant; exact restatement refreshes the issue.
 	current := checkpointTypedState{OpenIssues: []string{"  verify parser  ", "new issue"}, OpenIssuesComplete: true}
-	merged, omitted, _, openIssuesOmitted := mergeCheckpointTypedStates(prior, current)
+	merged, omitted, openIssuesOmitted := mergeCheckpointTypedStates(prior, current)
 	if omitted != 0 || openIssuesOmitted != 0 {
 		t.Fatalf("omitted=%d openIssuesOmitted=%d, want 0", omitted, openIssuesOmitted)
 	}
@@ -112,7 +112,7 @@ func TestRestatedOpenIssueMovesToCurrentWithoutDuplicate(t *testing.T) {
 	// Distinct wording is never merged: "verify parser" and "verify the
 	// parser" stay two issues, because identity is the trimmed text and not a
 	// semantic matcher.
-	distinct, _, _, _ := mergeCheckpointTypedStates(
+	distinct, _, _ := mergeCheckpointTypedStates(
 		checkpointTypedState{OpenIssues: []string{"verify parser"}},
 		checkpointTypedState{OpenIssues: []string{"verify the parser"}, OpenIssuesComplete: true},
 	)
@@ -140,23 +140,24 @@ func TestRetiredOpenIssueLeavesBothBuckets(t *testing.T) {
 
 	// A retired entry stays retired across the generations that follow: the
 	// merge sees neither bucket and cannot resurrect it.
-	merged, _, _, _ := mergeCheckpointTypedStates(state, checkpointTypedState{})
+	merged, _, _ := mergeCheckpointTypedStates(state, checkpointTypedState{})
 	if len(merged.OpenIssues) != 0 || len(merged.CarriedOpenIssues) != 0 {
 		t.Fatalf("retired state resurrected: %+v", merged)
 	}
 
-	// Claims also keep their exact-after-trim retirement contract.
-	withClaim := checkpointTypedState{Claims: map[string]checkpointClaim{"Use option A": {Status: typedClaimStatusActive}}}
-	kept := retireCheckpointItems(withClaim, []string{"use option a"})
-	if _, exists := kept.Claims["Use option A"]; !exists {
-		t.Fatal("claim retirement must keep the exact-key contract")
+	// Retirement keeps the exact-after-trim contract: a case-folded entry is
+	// a different item.
+	withDecision := checkpointTypedState{Decisions: []string{"Use option A"}}
+	kept := retireCheckpointItems(withDecision, []string{"use option a"})
+	if !containsString(kept.Decisions, "Use option A") {
+		t.Fatal("retirement must keep the exact-key contract")
 	}
 }
 
 func TestOpenIssueBudgetIsSharedAndDisclosed(t *testing.T) {
 	prior := checkpointTypedState{OpenIssues: []string{"old-a", "old-b", "old-c", "old-d", "old-e", "old-f"}}
 	current := checkpointTypedState{OpenIssues: []string{"new-1", "new-2", "new-3", "new-4", "new-5", "new-6", "new-7", "new-8"}, OpenIssuesComplete: true}
-	merged, omitted, _, openIssuesOmitted := mergeCheckpointTypedStates(prior, current)
+	merged, omitted, openIssuesOmitted := mergeCheckpointTypedStates(prior, current)
 	// One shared budget, not one per bucket: 8 current + 6 historical compete
 	// for the same 12 slots, so the 2 oldest historical entries drop.
 	if len(merged.OpenIssues)+len(merged.CarriedOpenIssues) != typedStateCarryMaxOpenIssues {
@@ -175,7 +176,7 @@ func TestOpenIssueBudgetIsSharedAndDisclosed(t *testing.T) {
 
 func TestCurrentOnlyTypedBlockOpenIssuesEnterHistoricalOnNextCarry(t *testing.T) {
 	// A checkpoint without carried issues keeps its current blockers.
-	currentOnly := `{"open_issues":["tests not written"],"decisions":["d1"],"stage_status":"candidate"}`
+	currentOnly := `{"open_issues":["tests not written"],"decisions":["d1"]}`
 	parsed, found, malformed := typedStateFromBody(message.CompactionTypedStateHeading + "\n- " + currentOnly)
 	if !found || malformed {
 		t.Fatalf("currentOnly typed block must parse found=%v malformed=%v", found, malformed)
@@ -189,7 +190,7 @@ func TestCurrentOnlyTypedBlockOpenIssuesEnterHistoricalOnNextCarry(t *testing.T)
 	// change.
 	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{ActiveObjective: "continue", NextStep: "go"}}
 	req.Args.OpenIssuesComplete = true
-	merged, omitted, _, openIssuesOmitted, broken := mergePriorTypedCheckpointState(req, message.CompactionTypedStateHeading+"\n- "+currentOnly)
+	merged, omitted, openIssuesOmitted, broken := mergePriorTypedCheckpointState(req, message.CompactionTypedStateHeading+"\n- "+currentOnly)
 	if broken {
 		t.Fatal("currentOnly block must not read as malformed")
 	}
@@ -315,7 +316,7 @@ func TestOpenIssueHelpersHandleEmptyInputs(t *testing.T) {
 	if got := boundTypedStateItems([]string{"  "}); got != nil {
 		t.Fatalf("blank carried entries must be dropped: %+v", got)
 	}
-	blank, blankOmitted, _, _ := mergeCheckpointTypedStates(
+	blank, blankOmitted, _ := mergeCheckpointTypedStates(
 		checkpointTypedState{OpenIssues: []string{"  "}},
 		checkpointTypedState{OpenIssues: []string{"\t"}},
 	)

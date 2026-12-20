@@ -28,6 +28,8 @@ const (
 	MaxQuestionBatch              = 4
 	MaxPendingQuestions           = 32
 	MaxQuestionTextBytes          = 8192
+	MaxQuestionHeaderBytes        = 256
+	MaxQuestionOptionLabelBytes   = 1024
 	MaxQuestionOptions            = 16
 )
 
@@ -156,12 +158,12 @@ func ValidateQuestionItems(items []QuestionItem) error {
 		if strings.TrimSpace(q.Question) == "" || strings.TrimSpace(q.Header) == "" {
 			return fmt.Errorf("question[%d]: question and header are required", i)
 		}
-		if len(q.Question) > MaxQuestionTextBytes || len(q.Header) > 256 || len(q.Options) > MaxQuestionOptions {
+		if len(q.Question) > MaxQuestionTextBytes || len(q.Header) > MaxQuestionHeaderBytes || len(q.Options) > MaxQuestionOptions {
 			return fmt.Errorf("question[%d]: size limit exceeded", i)
 		}
 		ids := map[string]bool{}
 		for _, o := range q.Options {
-			if strings.TrimSpace(o.ID) == "" || strings.TrimSpace(o.Label) == "" || ids[o.ID] || len(o.ID) > 128 || len(o.Label) > 1024 || len(o.Description) > MaxQuestionTextBytes {
+			if strings.TrimSpace(o.ID) == "" || strings.TrimSpace(o.Label) == "" || ids[o.ID] || len(o.ID) > 128 || len(o.Label) > MaxQuestionOptionLabelBytes || len(o.Description) > MaxQuestionTextBytes {
 				return fmt.Errorf("question[%d]: options require unique nonempty IDs and bounded labels/descriptions", i)
 			}
 			ids[o.ID] = true

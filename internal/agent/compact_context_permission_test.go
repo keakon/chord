@@ -160,7 +160,9 @@ func TestContextPressureReminderSelfContained(t *testing.T) {
 	for _, want := range []string{
 		"compact_context",
 		"prepare the checkpoint as soon as possible",
-		"Request a provisional checkpoint with compact_context alone",
+		"Request the checkpoint with compact_context alone",
+		"answered questions and active anchors carry automatically",
+		"state_files outside the project root are rejected",
 		"register the saved file in state_files",
 		"If the recovery state is small or file writing is unavailable, preserve it in structured arguments.",
 		"final response",

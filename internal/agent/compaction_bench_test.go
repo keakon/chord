@@ -162,14 +162,14 @@ func benchmarkTypedCheckpointList(prefix string, count int) []string {
 // read would drop the block before the merge could see it.
 func benchmarkPriorTypedCheckpointMessage() message.Message {
 	prior := checkpointTypedState{
-		Decisions:    benchmarkTypedCheckpointList("carried-d", typedStateCarryMaxDecisions),
-		OpenIssues:   benchmarkTypedCheckpointList("carried-o", typedStateCarryMaxOpenIssues),
-		EvidenceRefs: benchmarkTypedCheckpointList("carried-ev", typedStateCarryMaxEvidenceRefs),
-		StageID:      "impl",
-		StageStatus:  "candidate",
-		Kind:         "provisional",
+		Decisions:  benchmarkTypedCheckpointList("carried-d", typedStateCarryMaxDecisions),
+		OpenIssues: benchmarkTypedCheckpointList("carried-o", typedStateCarryMaxOpenIssues),
+		Completed:  benchmarkTypedCheckpointList("carried-c", typedStateCarryMaxCompleted),
 	}
-	body := "## Current User Request\n- Latest user request: continue\n\n## Typed Checkpoint State\n" + renderTypedStateJSON(prior)
+	// The readable Progress section renders the carried completed work the
+	// way a real checkpoint does, ahead of the machine block.
+	body := "## Current User Request\n- Latest user request: continue\n\n## Progress\n- " + strings.Join(prior.Completed, "\n- ") +
+		"\n\n## Typed Checkpoint State\n" + renderTypedStateJSON(prior)
 	return message.Message{Role: message.RoleUser, Content: body, IsCompactionSummary: true}
 }
 
@@ -191,7 +191,7 @@ func BenchmarkModelDrivenCheckpointTypedRender(b *testing.B) {
 			messages := benchmarkContextReductionMessages(30)
 			decisions := typedStateCarryMaxDecisions
 			openIssues := typedStateCarryMaxOpenIssues
-			evidenceRefs := typedStateCarryMaxEvidenceRefs
+			completed := typedStateCarryMaxCompleted
 			if mergePrior {
 				messages = append([]message.Message{benchmarkPriorTypedCheckpointMessage()}, messages...)
 				// The prior checkpoint already sits at the caps with distinct
@@ -200,17 +200,14 @@ func BenchmarkModelDrivenCheckpointTypedRender(b *testing.B) {
 				// them at a full fresh cap.
 				decisions = typedStateCarryMaxDecisions / 2
 				openIssues = typedStateCarryMaxOpenIssues / 2
-				evidenceRefs = typedStateCarryMaxEvidenceRefs / 2
+				completed = typedStateCarryMaxCompleted / 2
 			}
 			req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
 				ActiveObjective: "implement the unified context-management optimization",
 				NextStep:        "continue",
 				Decisions:       benchmarkTypedCheckpointList("d", decisions),
 				OpenIssues:      benchmarkTypedCheckpointList("o", openIssues),
-				EvidenceRefs:    benchmarkTypedCheckpointList("ev", evidenceRefs),
-				StageID:         "impl",
-				StageStatus:     "candidate",
-				CheckpointKind:  "provisional",
+				Completed:       benchmarkTypedCheckpointList("c", completed),
 			}}
 			bundle := modelDrivenBarrierSnapshot{snapshot: messages}
 			headSplit := len(messages) - 1
@@ -254,10 +251,7 @@ func TestModelDrivenCheckpointTypedRenderGuard(t *testing.T) {
 		NextStep:        "continue",
 		Decisions:       benchmarkTypedCheckpointList("d", typedStateCarryMaxDecisions),
 		OpenIssues:      benchmarkTypedCheckpointList("o", typedStateCarryMaxOpenIssues),
-		EvidenceRefs:    benchmarkTypedCheckpointList("ev", typedStateCarryMaxEvidenceRefs),
-		StageID:         "impl",
-		StageStatus:     "candidate",
-		CheckpointKind:  "provisional",
+		Completed:       benchmarkTypedCheckpointList("c", typedStateCarryMaxCompleted),
 	}}
 	bundle := modelDrivenBarrierSnapshot{snapshot: messages}
 	headSplit := len(messages) - 1

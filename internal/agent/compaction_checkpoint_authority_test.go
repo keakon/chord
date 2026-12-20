@@ -20,7 +20,7 @@ func TestStateFilesSectionNeverStampsExistence(t *testing.T) {
 		"notes.md — the running task notes",
 		"missing/plan.md",
 		"the design decisions we agreed on",
-	}, nil, nil)
+	}, nil)
 	if strings.Contains(section, "verified present") || strings.Contains(section, "NOT FOUND") {
 		t.Fatalf("state_files must never be existence-stamped:\n%s", section)
 	}
@@ -36,20 +36,14 @@ func TestStateFilesSectionNeverStampsExistence(t *testing.T) {
 }
 
 func TestStateFilesSectionEmptyFallback(t *testing.T) {
-	section := renderStateFilesSection(nil, nil, nil)
+	section := renderStateFilesSection(nil, nil)
 	if !strings.Contains(section, "none reported") {
 		t.Fatalf("empty state_files must render a fallback marker:\n%s", section)
 	}
 	// An empty list is legitimate, so the fallback is actionable rather than a
 	// rejection: it states the archive facts and points at the next checkpoint
 	// as the place to register a notes/plan file.
-	//
-	// Nothing is archived here, so there is no ID to cite: the ID route must
-	// not be offered, or the continuation is told to take an action it cannot.
-	if strings.Contains(section, "Cite an archived ID") {
-		t.Fatalf("an empty archive has no ID to cite:\n%s", section)
-	}
-	if !strings.Contains(section, "no archived evidence exists to cite") {
+	if !strings.Contains(section, "no archived evidence exists") {
 		t.Fatalf("empty state_files must state that no archived evidence exists:\n%s", section)
 	}
 	if !strings.Contains(section, "save them in task notes and register the file at the next checkpoint") {
@@ -57,46 +51,36 @@ func TestStateFilesSectionEmptyFallback(t *testing.T) {
 	}
 	// The nudge belongs to the empty case only; a registered reference must
 	// not carry it.
-	registered := renderStateFilesSection([]string{"notes/current.md"}, nil, nil)
+	registered := renderStateFilesSection([]string{"notes/current.md"}, nil)
 	if strings.Contains(registered, "save them in task notes and register the file at the next checkpoint") {
 		t.Fatalf("a non-empty state_files section must not carry the empty-case nudge:\n%s", registered)
 	}
 }
 
-// The empty case states how much archived evidence exists and how much of it
-// the submission's own references resolve to, so the continuation can tell
-// whether the record it needs is still reachable by ID instead of re-deriving
-// it from the archive.
-func TestStateFilesSectionEmptyFallbackCountsArchivedReferences(t *testing.T) {
+// The empty case states how much archived evidence remains, so the
+// continuation can tell whether the archive it received holds verbatim
+// excerpts to recover from instead of re-deriving them.
+func TestStateFilesSectionEmptyFallbackCountsArchivedEvidence(t *testing.T) {
 	messages := []message.Message{{Role: message.RoleTool, ToolCallID: "call-1", ToolStatus: message.ToolStatusError, Content: "boom"}}
 	items := selectEvidenceItems(messages, 8192)
 	if len(items) == 0 {
 		t.Fatal("expected the failing tool result to produce an evidence item")
 	}
-	section := renderStateFilesSection(nil, items, []string{evidenceItemID(items[0])})
-	if !strings.Contains(section, "1 archived evidence item(s) exist") {
+	section := renderStateFilesSection(nil, items)
+	if !strings.Contains(section, "1 archived evidence item(s) remain in the archive") {
 		t.Fatalf("the archived count must be stated:\n%s", section)
 	}
-	// An archive is present, so the ID route is actionable and stays offered.
-	if !strings.Contains(section, "Cite an archived ID") {
-		t.Fatalf("a non-empty archive must offer the ID route:\n%s", section)
-	}
-	if !strings.Contains(section, "references 1 of them") {
-		t.Fatalf("a cited archived ID must be counted as referenced:\n%s", section)
-	}
-	uncited := renderStateFilesSection(nil, items, []string{"ev-000000000000"})
-	if !strings.Contains(uncited, "references 0 of them") {
-		t.Fatalf("an unknown reference must not be counted:\n%s", uncited)
+	if strings.Contains(section, "Cite") {
+		t.Fatalf("no field accepts evidence IDs, so the footer must not ask to cite one:\n%s", section)
 	}
 }
 
-// The footer's counts must describe the archive the continuation actually
+// The footer's count must describe the archive the continuation actually
 // receives. Evidence the archival pack drops — an invalidated item, or a kind
-// the pack does not carry — is not reachable by ID, so counting it would
-// promise a record that is not there, and a reference to it would look
-// resolved. The raw barrier snapshot still feeds the sections that need to
-// know about every item, so the filtering has to happen where the footer is
-// rendered.
+// the pack does not carry — is not in the archive, so counting it would
+// promise a record that is not there. The raw barrier snapshot still feeds the
+// sections that need to know about every item, so the filtering has to happen
+// where the footer is rendered.
 func TestCheckpointStateFilesFooterCountsTheArchivedPackNotRawEvidence(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
@@ -108,33 +92,13 @@ func TestCheckpointStateFilesFooterCountsTheArchivedPackNotRawEvidence(t *testin
 		snapshot:      snapshot,
 		evidenceItems: []evidenceItem{kept, invalidated, unarchived},
 	}
-
-	summaryFor := func(refs ...string) string {
-		req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-			ActiveObjective: "keep going",
-			NextStep:        "continue",
-			EvidenceRefs:    refs,
-		}}
-		return a.buildModelDrivenCheckpointSummary(bundle, snapshot, len(snapshot), req)
-	}
-
-	summary := summaryFor()
-	if !strings.Contains(summary, "1 archived evidence item(s) exist") {
+	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
+		ActiveObjective: "keep going",
+		NextStep:        "continue",
+	}}
+	summary := a.buildModelDrivenCheckpointSummary(bundle, snapshot, len(snapshot), req)
+	if !strings.Contains(summary, "1 archived evidence item(s) remain in the archive") {
 		t.Fatalf("the footer must count only what the pack carries:\n%s", summary)
-	}
-	if !strings.Contains(summaryFor(evidenceItemID(kept)), "references 1 of them") {
-		t.Fatalf("a reference to archived evidence must be counted:\n%s", summaryFor(evidenceItemID(kept)))
-	}
-	// A dropped item cannot be reached by ID from the archive, so neither the
-	// count nor the reference resolution may include it.
-	for name, ref := range map[string]string{
-		"invalidated": evidenceItemID(invalidated),
-		"unarchived":  evidenceItemID(unarchived),
-	} {
-		got := summaryFor(ref)
-		if !strings.Contains(got, "references 0 of them") {
-			t.Fatalf("a reference to %s evidence must not resolve:\n%s", name, got)
-		}
 	}
 }
 

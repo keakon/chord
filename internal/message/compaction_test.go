@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-func TestIsCompactionEvidenceArtifactText(t *testing.T) {
-	if !IsCompactionEvidenceArtifactText("[Context Evidence]\nhello") {
-		t.Fatal("expected compaction evidence marker to be detected")
-	}
-	if IsCompactionEvidenceArtifactText("plain") {
-		t.Fatal("did not expect plain text to be compaction evidence")
-	}
-}
-
 func TestCompactionAnchorLineNormalizesToSingleBoundedLine(t *testing.T) {
 	// The bound applies to the raw text before markers are stripped, so "- # "
 	// spends four of the twelve runes and the heading survives as "Head".

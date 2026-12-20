@@ -25,8 +25,8 @@ func (a *MainAgent) recordEvidenceFromMessageWithCalls(msg message.Message, ques
 	}
 	// An answered question is a user decision even though it is neither user
 	// prose nor, for a synchronous answer, a user-role message.
-	for _, text := range userDecisionTexts(msg, questionCalls) {
-		a.addEvidenceCandidate(buildUserDecisionEvidence("runtime question answer", text))
+	for _, entry := range userDecisionTexts(msg, questionCalls) {
+		a.addEvidenceCandidate(buildUserDecisionEvidence("runtime question answer", entry.text))
 	}
 	if msg.Role == message.RoleUser && !message.IsUserAuthored(msg) {
 		return

@@ -114,10 +114,10 @@ func TestLatestPriorCheckpointBodyTruncatesAtLineBoundary(t *testing.T) {
 // TestLatestPriorCheckpointBodyRetainsTypedStateBeyondRuneCap pins the
 // typed-carry protection across the display truncation: the typed JSON line of
 // a model-driven checkpoint sits late in the body, past the first 2400 runes
-// once claims fill their cap, so a plain from-the-top truncation drops it. The
+// once the carried lists fill their caps, so a plain from-the-top truncation drops it. The
 // display carry must keep the typed section after the truncated
 // natural-language lines so the next generation can still parse the prior
-// decisions/claims out of the carry.
+// decisions and progress out of the carry.
 func TestLatestPriorCheckpointBodyRetainsTypedStateBeyondRuneCap(t *testing.T) {
 	msg := benchmarkPriorTypedCheckpointMessage()
 	body := latestPriorCheckpointStrippedBody([]message.Message{msg})
@@ -301,8 +301,8 @@ func TestPriorCheckpointCarryDoesNotConsumeProseQuotingTheTypedHeading(t *testin
 
 func TestTypedStateSectionLocatedByStandaloneHeadingLine(t *testing.T) {
 	typed := renderTypedStateJSON(checkpointTypedState{Decisions: []string{"d1: real decision"}})
-	// Mid-line mentions of the heading text appear in prose and even inside a
-	// claim key rendered into the JSON payload; only the standalone heading
+	// Mid-line mentions of the heading text appear in prose and even inside an
+	// item rendered into the JSON payload; only the standalone heading
 	// line that opens the real section may start the machine block.
 	body := "## Key Decisions\n- the plan quotes `## Typed Checkpoint State` mid-sentence\n\n" +
 		"## Typed Checkpoint State\n" + typed
@@ -314,15 +314,13 @@ func TestTypedStateSectionLocatedByStandaloneHeadingLine(t *testing.T) {
 		t.Fatalf("decisions = %v, want the real block's decision", state.Decisions)
 	}
 
-	claimBody := "## Typed Checkpoint State\n" + renderTypedStateJSON(checkpointTypedState{Claims: map[string]checkpointClaim{
-		"## Typed Checkpoint State": {Kind: "observed", EvidenceRefs: []string{"ev-1"}, Status: typedClaimStatusActive},
-	}})
-	state, found, malformed = typedStateFromBody(claimBody)
+	itemBody := "## Typed Checkpoint State\n" + renderTypedStateJSON(checkpointTypedState{Completed: []string{"## Typed Checkpoint State"}})
+	state, found, malformed = typedStateFromBody(itemBody)
 	if !found || malformed {
-		t.Fatalf("claim key equal to the heading text must parse as data, not section marker found=%v malformed=%v", found, malformed)
+		t.Fatalf("an item equal to the heading text must parse as data, not section marker found=%v malformed=%v", found, malformed)
 	}
-	if got := state.Claims["## Typed Checkpoint State"]; got.Kind != "observed" || len(got.EvidenceRefs) != 1 {
-		t.Fatalf("heading-text claim key lost: %#v", got)
+	if !containsString(state.Completed, "## Typed Checkpoint State") {
+		t.Fatalf("heading-text item lost: %#v", state.Completed)
 	}
 
 	// A prose doppelgänger that renders the heading as its own line ahead of

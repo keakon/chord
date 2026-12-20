@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/keakon/chord/internal/agent/requesttrim"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -24,7 +25,7 @@ import (
 
 const (
 	userDecisionEvidenceTitle  = "User decision"
-	userDecisionEvidenceReason = "The user chose this answer to a question. It stays in force for the same class of action unless the user limited its scope or a later answer to the same question replaces it."
+	userDecisionEvidenceReason = "The user chose this answer to a question. The complete decision, including any option description that limits authorization, is carried in Session Anchors; this shortened evidence excerpt is not a complete authorization."
 	// userDecisionAnswersMarker prefilters tool results before the JSON decode:
 	// a question tool result always carries an answers array when it reports
 	// a decision, and jsonx encodes it without spaces.
@@ -35,19 +36,30 @@ const (
 type toolCallLookup func(callID string) (message.ToolCall, bool)
 
 func buildUserDecisionEvidence(source, text string) evidenceItem {
-	item := buildEvidenceItem(evidenceUserDecision, userDecisionEvidenceTitle, userDecisionEvidenceReason, source, text)
-	// The decision text is already a bounded single line; carrying it as the
-	// anchor text keeps the anchor identical to the evidence excerpt.
+	item := buildEvidenceItem(evidenceUserDecision, userDecisionEvidenceTitle, userDecisionEvidenceReason, source, requesttrim.TextSnippet(text, compactUserConstraintExcerptChars))
+	// Keep the full choice for the durable anchor. The evidence excerpt is only
+	// a prompt-sized reminder and may not contain the complete authorization.
+	item.Key = string(evidenceUserDecision) + "\x00" + text
 	item.AnchorText = text
 	return item
+}
+
+// userDecisionEntry is one answered question: text is the bounded decision
+// line carried as an anchor, and surface is every text the model saw for the
+// same answer (the rendered answer message, or the question, the chosen labels
+// with their option IDs and descriptions). A constraints quote copied from any
+// of it selects this decision.
+type userDecisionEntry struct {
+	text    string
+	surface string
 }
 
 // userDecisionTexts returns the user decisions msg records: the decision of a
 // recorded question result, or every answered entry of a question tool
 // result, paired with the question call it answers through lookup.
-func userDecisionTexts(msg message.Message, lookup toolCallLookup) []string {
+func userDecisionTexts(msg message.Message, lookup toolCallLookup) []userDecisionEntry {
 	if text, ok := message.AnsweredQuestionDecisionText(msg); ok {
-		return []string{text}
+		return []userDecisionEntry{{text: text, surface: text + "\n" + msg.Content}}
 	}
 	if msg.Role != message.RoleTool {
 		return nil
@@ -62,7 +74,7 @@ func userDecisionTexts(msg message.Message, lookup toolCallLookup) []string {
 // merely looks like a question result is not the user's answer. An answer
 // without selected values (a wait that reports only the outcome of a decision
 // delivered earlier) adds nothing and is skipped.
-func questionToolResultDecisions(msg message.Message, lookup toolCallLookup) []string {
+func questionToolResultDecisions(msg message.Message, lookup toolCallLookup) []userDecisionEntry {
 	callID := strings.TrimSpace(msg.ToolCallID)
 	if callID == "" || lookup == nil {
 		return nil
@@ -86,24 +98,37 @@ func questionToolResultDecisions(msg message.Message, lookup toolCallLookup) []s
 	// alone.
 	args, _ := tools.DecodeQuestionArgs(call.Args)
 	used := make([]bool, len(args.Questions))
-	var out []string
+	var out []userDecisionEntry
 	for _, answer := range result.Answers {
 		if answer.Outcome != tools.QuestionOutcomeAnswered || len(answer.Selected) == 0 {
 			continue
 		}
 		header, question := answer.Header, ""
-		for i, item := range args.Questions {
-			if !used[i] && strings.TrimSpace(item.Header) == strings.TrimSpace(answer.Header) {
+		var item tools.QuestionItem
+		for i, candidate := range args.Questions {
+			if !used[i] && strings.TrimSpace(candidate.Header) == strings.TrimSpace(answer.Header) {
 				used[i] = true
-				header, question = item.Header, item.Question
+				item = candidate
+				header, question = candidate.Header, candidate.Question
 				break
 			}
 		}
 		if strings.TrimSpace(header) == "" {
 			header = answer.QuestionID
 		}
-		if text := message.FormatQuestionDecision(header, question, answer.Selected); text != "" {
-			out = append(out, text)
+		answers := answer.Selected
+		surface := []string{header, question}
+		if options := answer.SelectedOptions(item); len(options) > 0 {
+			answers = make([]string, len(options))
+			for i, option := range options {
+				answers[i] = message.QuestionAnswerText(option.Label, option.Description)
+				surface = append(surface, fmt.Sprintf("%s (id=%s)", option.Label, option.ID), option.Description)
+			}
+		} else {
+			surface = append(surface, answer.Selected...)
+		}
+		if text := message.FormatQuestionDecision(header, question, answers); text != "" {
+			out = append(out, userDecisionEntry{text: text, surface: text + "\n" + strings.Join(surface, "\n")})
 		}
 	}
 	return out
@@ -160,8 +185,9 @@ func (a *MainAgent) contextToolCall(callID string) (message.ToolCall, bool) {
 // userDecisionSource is one answered question found in a transcript, with its
 // position so selections can be ordered by when the user answered.
 type userDecisionSource struct {
-	text  string
-	order int
+	text    string
+	surface string
+	order   int
 }
 
 func userDecisionsInMessages(messages []message.Message) []userDecisionSource {
@@ -171,23 +197,24 @@ func userDecisionsInMessages(messages []message.Message) []userDecisionSource {
 		if msg.IsCompactionSummary {
 			continue
 		}
-		for _, text := range userDecisionTexts(msg, lookup) {
-			out = append(out, userDecisionSource{text: text, order: i + 1})
+		for _, entry := range userDecisionTexts(msg, lookup) {
+			out = append(out, userDecisionSource{text: entry.text, surface: entry.surface, order: i + 1})
 		}
 	}
 	return out
 }
 
 // matchUserDecision resolves a model quote against the answered questions of
-// the live window. A quote may name any part of a decision (its header, the
-// question excerpt or the selected answer); it must identify one question,
-// and when that question was answered more than once the latest answer wins.
+// the live window. A quote may name any part of what the model saw for a
+// decision (its header, the question, the selected label with its option ID,
+// or the option description); it must identify one question, and when that
+// question was answered more than once the latest answer wins.
 func matchUserDecision(decisions []userDecisionSource, quote string) (userDecisionSource, bool, error) {
 	var match userDecisionSource
 	matchedHeader := ""
 	found := false
 	for _, decision := range decisions {
-		if !strings.Contains(decision.text, quote) {
+		if !strings.Contains(decision.surface, quote) {
 			continue
 		}
 		header := userDecisionHeaderKey(decision.text)

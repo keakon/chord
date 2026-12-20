@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,26 +34,6 @@ func TestCompactContextParseValidArgs(t *testing.T) {
 	}
 	if len(args.StateFiles) != 1 || args.StateFiles[0] != "internal/agent/compaction_model_driven.go" {
 		t.Fatalf("state_files = %#v", args.StateFiles)
-	}
-}
-
-func TestCompactContextPlannedStateFilesAreNormalizedSeparately(t *testing.T) {
-	args, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(`{"active_objective":"a","next_step":"b","state_files":["notes/current.md"],"planned_state_files":["./notes/future.md"]}`))
-	if err != nil {
-		t.Fatalf("ParseCompactContextArgs: %v", err)
-	}
-	if !slices.Equal(args.StateFiles, []string{"notes/current.md"}) {
-		t.Fatalf("state_files = %#v", args.StateFiles)
-	}
-	if !slices.Equal(args.PlannedStateFiles, []string{"notes/future.md"}) {
-		t.Fatalf("planned_state_files = %#v", args.PlannedStateFiles)
-	}
-}
-
-func TestCompactContextEvidenceRefsAreTrimmedAndBudgeted(t *testing.T) {
-	args, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(`{"active_objective":"a","next_step":"b","evidence_refs":["  ev-000000000001  "]}`))
-	if err != nil || !slices.Equal(args.EvidenceRefs, []string{"ev-000000000001"}) {
-		t.Fatalf("args=%#v err=%v", args, err)
 	}
 }
 
@@ -454,58 +433,13 @@ func TestCompactContextTokenBudgetNamesLargestFields(t *testing.T) {
 	}
 }
 
-func TestCompactContextRejectsUnknownStageMetadata(t *testing.T) {
-	for _, raw := range []string{
-		`{"active_objective":"a","next_step":"b","stage_status":"done"}`,
-		`{"active_objective":"a","next_step":"b","checkpoint_kind":"authoritative"}`,
-	} {
-		if _, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(raw)); err == nil {
-			t.Fatalf("expected invalid stage metadata to be rejected: %s", raw)
-		}
-	}
-}
-
-func TestCompactContextClaimEvidenceIsTrimmed(t *testing.T) {
-	args, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(`{"active_objective":"a","next_step":"b","completed":["tests pass"],"claim_evidence":{"tests pass":["  ev-000000000001  "]}}`))
-	if err != nil {
-		t.Fatalf("ParseCompactContextArgs: %v", err)
-	}
-	if !slices.Equal(args.ClaimEvidence["tests pass"], []string{"ev-000000000001"}) {
-		t.Fatalf("claim_evidence = %#v", args.ClaimEvidence)
-	}
-}
-
-func TestCompactContextClaimEvidenceAcceptsStandaloneClaim(t *testing.T) {
-	raw := `{"active_objective":"a","next_step":"b","completed":["implemented parser"],"claim_evidence":{"unrelated claim":["ev-000000000001"]}}`
-	args, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(raw))
-	if err != nil {
-		t.Fatalf("standalone claim evidence should be accepted: %v", err)
-	}
-	if _, ok := args.ClaimEvidence["unrelated claim"]; !ok {
-		t.Fatal("claim_evidence should preserve the standalone claim")
-	}
-}
-
-func TestCompactContextDescriptionDoesNotTreatPlannedFilesAsExternalized(t *testing.T) {
-	properties := NewCompactContextTool(testCompactValidator()).Parameters()["properties"].(map[string]any)
-	planned, ok := properties["planned_state_files"].(map[string]any)
-	if !ok {
-		t.Fatal("Parameters() must declare planned_state_files")
-	}
-	desc, _ := planned["description"].(string)
-	if !strings.Contains(desc, "do not externalize state") {
-		t.Fatalf("planned_state_files schema must distinguish planned files from externalized state: %q", desc)
-	}
-}
-
 func TestCompactContextDescriptionExplainsPressureAwareSafeStops(t *testing.T) {
 	description := NewCompactContextTool(testCompactValidator()).Description()
 	for _, want := range []string{
 		"costed state transition",
 		"safe stop",
 		"the notice sets the stopping point",
-		"provisional checkpoint",
-		"stage remains active or candidate",
+		"checkpoint even if the current work is unfinished",
 		"task is complete and only the final response remains",
 		"A checkpoint never completes the task or replaces the final response",
 		"deliver the question to the user and wait",
@@ -670,110 +604,6 @@ func TestCompactContextStatesWhenStateFilesMayBeEmpty(t *testing.T) {
 	}
 }
 
-// Claim keys are normalized the same way in claim_evidence and claim_kinds.
-// claim_evidence keys have always been trimmed, so a padded claim_kinds key
-// used to survive untouched and drift apart from its claim_evidence twin —
-// the runtime join on exact keys then reported "observed but has no
-// claim_evidence" for a claim that did carry evidence, or split one claim
-// across two entries.
-func TestCompactContextClaimKindsKeysNormalizedLikeClaimEvidence(t *testing.T) {
-	raw := `{
-		"active_objective": "a", "next_step": "b",
-		"completed": ["tests pass"],
-		"claim_evidence": {"tests pass": ["ev-000000000001"]},
-		"claim_kinds": {"  tests pass  ": "observed"}
-	}`
-	args, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(raw))
-	if err != nil {
-		t.Fatalf("ParseCompactContextArgs: %v", err)
-	}
-	if got := args.ClaimKinds["tests pass"]; got != "observed" {
-		t.Fatalf("claim_kinds key was not normalized: %q = %#v", "tests pass", args.ClaimKinds)
-	}
-	if _, ok := args.ClaimEvidence["tests pass"]; !ok {
-		t.Fatalf("claim_evidence = %#v, want the trimmed twin key present", args.ClaimEvidence)
-	}
-}
-
-func TestCompactContextClaimEvidenceCollapsesWhitespaceTwins(t *testing.T) {
-	raw := `{"active_objective":"a","next_step":"b","claim_evidence":{"fact":["ev-000000000001"],"  fact  ":["ev-000000000002"]}}`
-	args, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(raw))
-	if err != nil {
-		t.Fatalf("ParseCompactContextArgs: %v", err)
-	}
-	if len(args.ClaimEvidence) != 1 {
-		t.Fatalf("claim_evidence = %#v, want the whitespace twins collapsed to one claim", args.ClaimEvidence)
-	}
-	if _, ok := args.ClaimEvidence["fact"]; !ok {
-		t.Fatalf("claim_evidence = %#v, want key %q", args.ClaimEvidence, "fact")
-	}
-}
-
-func TestCompactContextClaimKindsRejectsEmptyKey(t *testing.T) {
-	for name, raw := range map[string]string{
-		"blank_key": `{"active_objective":"a","next_step":"b","claim_kinds":{" ": "observed"}}`,
-		"empty_key": `{"active_objective":"a","next_step":"b","claim_kinds":{"": "observed"}}`,
-		"tabs_key":  `{"active_objective":"a","next_step":"b","claim_kinds":{"\t\t": "observed"}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := testCompactValidator().ParseCompactContextArgs(json.RawMessage(raw)); err == nil {
-				t.Fatalf("expected whitespace-only claim_kinds key %s to be rejected", name)
-			}
-		})
-	}
-}
-
-func TestCompactContextClaimKindsEnforcesClaimCap(t *testing.T) {
-	kinds := make(map[string]any, 21)
-	for i := range 21 {
-		kinds[fmt.Sprintf("claim-%d", i)] = "derived"
-	}
-	raw, err := json.Marshal(map[string]any{
-		"active_objective": "a",
-		"next_step":        "b",
-		"claim_kinds":      kinds,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = testCompactValidator().ParseCompactContextArgs(raw)
-	if err == nil || !strings.Contains(err.Error(), "claim_kinds contains 21 claims, exceeding the maximum of 20") {
-		t.Fatalf("error = %v, want claim_kinds cap rejection", err)
-	}
-}
-
-// The token-budget rejection must list every field that carries cost, which
-// includes the stage metadata trio (stage_id/stage_status/checkpoint_kind). A
-// shorten list that omitted them made the model shorten only the headline
-// fields while the budget was still consumed by stage text. stage_status and
-// checkpoint_kind are short enum values (they pass enum validation, so the
-// budget branch runs), and stage_id is free text — the only stage field that
-// can dominate the budget on its own.
-func TestCompactContextTokenBudgetShortenListIncludesStageMetadata(t *testing.T) {
-	v := CompactContextValidator{ContinuationStateMaxTokens: 60}
-	longStageID := strings.Repeat("s", 300) // ~100 estimated tokens with the bytes/3 estimator
-	raw := `{
-		"active_objective": "a",
-		"next_step": "b",
-		"stage_id": "` + longStageID + `",
-		"stage_status": "active",
-		"checkpoint_kind": "provisional"
-	}`
-	_, err := v.ParseCompactContextArgs(json.RawMessage(raw))
-	if err == nil {
-		t.Fatal("expected token budget rejection")
-	}
-	msg := err.Error()
-	// Shorten list is cost-descending: stage_id (100) first, then the enum
-	// trio members checkpoint_kind≈3 and stage_status≈2, ahead of the tiny
-	// text fields at ≈0. Its prefix must carry all three stage fields.
-	for _, want := range []string{"token budget", "largest: stage_id≈100", "shorten stage_id/checkpoint_kind/stage_status"} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("error = %q, want substring %q", msg, want)
-		}
-	}
-}
-
 // A budget rejection must name the externalization route alongside the
 // shortening one. Without it the only compliant action visible to the model is
 // a shorter retry, which drops the facts the checkpoint existed to preserve.
@@ -808,21 +638,6 @@ func TestCompactContextTokenBudgetRejectionNamesStateFilesRoute(t *testing.T) {
 	}
 }
 
-func TestCompactContextParametersCrossReferenceEvidenceRefsForObservedClaims(t *testing.T) {
-	tool := NewCompactContextTool(testCompactValidator())
-	properties := tool.Parameters()["properties"].(map[string]any)
-	claimEvidence := properties["claim_evidence"].(map[string]any)["description"].(string)
-	evidenceRefs := properties["evidence_refs"].(map[string]any)["description"].(string)
-	for name, desc := range map[string]string{"claim_evidence": claimEvidence, "evidence_refs": evidenceRefs} {
-		if !strings.Contains(desc, "evidence_refs") || !strings.Contains(desc, "automatically included") {
-			t.Fatalf("%s description must cross-reference evidence_refs for observed claims: %q", name, desc)
-		}
-	}
-	if got := properties["claim_evidence"].(map[string]any)["maxProperties"]; got != maxCompactContextClaims {
-		t.Fatalf("claim_evidence maxProperties = %v, want %d", got, maxCompactContextClaims)
-	}
-}
-
 // The runtime captures branch/HEAD/working-tree state, but not whether verified
 // changes were pushed, reviewed, or merged. The checkpoint's completed field is
 // the semantic home for that workflow state; the schema must say so without
@@ -840,88 +655,6 @@ func TestCompactContextCompletedParamPreservesVerifiedWorkflowState(t *testing.T
 		if !strings.Contains(desc, want) {
 			t.Fatalf("completed description missing %q: %q", want, desc)
 		}
-	}
-}
-
-// Values that can never resolve are rejected where the error can name the
-// field and the claim they came from: the runtime validates the merged
-// evidence_refs union, so its unknown-ID rejection cannot say which field the
-// model has to edit.
-func TestCompactContextRejectsNonEvidenceIDReferences(t *testing.T) {
-	v := testCompactValidator()
-	cases := []struct {
-		name string
-		raw  string
-		want []string
-	}{
-		{
-			name: "claim_kind_in_evidence_refs",
-			raw:  `{"active_objective":"a","next_step":"b","evidence_refs":["derived"]}`,
-			want: []string{"argument evidence_refs", `"derived"`, "not an evidence ID"},
-		},
-		{
-			name: "claim_kind_in_claim_evidence",
-			raw:  `{"active_objective":"a","next_step":"b","claim_evidence":{"tests pass":["derived"]}}`,
-			want: []string{`claim_evidence for claim "tests pass"`, `"derived"`, "not an evidence ID"},
-		},
-		{
-			name: "path_in_claim_evidence",
-			raw:  `{"active_objective":"a","next_step":"b","claim_evidence":{"tests pass":["internal/agent/compaction.go"]}}`,
-			want: []string{`claim_evidence for claim "tests pass"`, "not an evidence ID"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := v.ParseCompactContextArgs(json.RawMessage(tc.raw))
-			if err == nil {
-				t.Fatal("expected a rejection")
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("error %q must contain %q", err, want)
-				}
-			}
-		})
-	}
-	// A well-shaped but unresolvable ID passes the tool layer: only the
-	// runtime can tell whether it exists.
-	args, err := v.ParseCompactContextArgs(json.RawMessage(`{"active_objective":"a","next_step":"b","evidence_refs":["ev-000000000000"]}`))
-	if err != nil || !slices.Equal(args.EvidenceRefs, []string{"ev-000000000000"}) {
-		t.Fatalf("well-shaped IDs must pass the tool layer: args=%+v err=%v", args, err)
-	}
-}
-
-// The evidence-ID contract must teach the only form the main model actually
-// sees and rule out stand-in values: a bare path or prose description in
-// claim_evidence/evidence_refs is the observed first-attempt failure, and the
-// [evidence:ev-...] rendering lives only in the summarization prompt, so
-// pointing the main model at it sends it looking for an ID it cannot find.
-// The full rule (stand-in prohibition plus fallback classification) has one
-// home in evidence_refs; claim_evidence and claim_kinds point at it while
-// still requiring conversation-visible IDs at their own point of use.
-func TestCompactContextEvidenceParamsStateVisibleIDContract(t *testing.T) {
-	properties := NewCompactContextTool(testCompactValidator()).Parameters()["properties"].(map[string]any)
-	for _, field := range []string{"claim_evidence", "claim_kinds", "evidence_refs"} {
-		desc, _ := properties[field].(map[string]any)["description"].(string)
-		if !strings.Contains(strings.ToLower(desc), "evidence id") {
-			t.Errorf("%s description must name evidence IDs, got: %q", field, desc)
-		}
-		if !strings.Contains(desc, "visible in this conversation") {
-			t.Errorf("%s description must require an ID visible in this conversation, got: %q", field, desc)
-		}
-		if strings.Contains(desc, "[evidence:") {
-			t.Errorf("%s description must not point at the summarization-only [evidence:...] rendering, got: %q", field, desc)
-		}
-	}
-	evidenceRefs, _ := properties["evidence_refs"].(map[string]any)["description"].(string)
-	for _, want := range []string{"File paths", "are not evidence IDs", "claim kinds", "derived, assumed or proposed"} {
-		if !strings.Contains(evidenceRefs, want) {
-			t.Errorf("evidence_refs description must forbid stand-in values and name the fallback, missing %q in: %q", want, evidenceRefs)
-		}
-	}
-	claimEvidence, _ := properties["claim_evidence"].(map[string]any)["description"].(string)
-	if !strings.Contains(claimEvidence, "evidence rule under evidence_refs") {
-		t.Errorf("claim_evidence description must point at the single evidence rule, got: %q", claimEvidence)
 	}
 }
 
@@ -959,8 +692,47 @@ func TestCompactContextWorkerSchemaDropsMainAgentOnlyProperties(t *testing.T) {
 		t.Errorf("worker state_files description must not promise automatic content injection, got: %q", desc)
 	}
 	mainProperties := NewCompactContextTool(testCompactValidator()).Parameters()["properties"].(map[string]any)
-	if _, ok := mainProperties["planned_state_files"]; !ok {
-		t.Error("main schema must keep planned_state_files")
+	for _, name := range compactContextWorkerRemovedProperties {
+		if _, ok := mainProperties[name]; !ok {
+			t.Errorf("main schema must keep %q", name)
+		}
+	}
+}
+
+// The checkpoint is a handoff, so the schema offers only handoff fields. The
+// evidence, claim, stage and planned-file fields were removed: none of them
+// carried state the runtime did not already record, and every one was a
+// source of rejections on the compaction critical path.
+func TestCompactContextSchemaOffersOnlyHandoffFields(t *testing.T) {
+	properties := NewCompactContextTool(testCompactValidator()).Parameters()["properties"].(map[string]any)
+	got := make([]string, 0, len(properties))
+	for name := range properties {
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	want := []string{"active_objective", "completed", "constraints", "decisions", "next_step", "open_issues", "open_issues_complete", "retired_items", "state_files"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("schema properties = %v, want %v", got, want)
+	}
+	desc := properties["constraints"].(map[string]any)["description"].(string)
+	for _, text := range []string{"answered questions", "carry automatically", "is not carried, and the accepted result lists it"} {
+		if !strings.Contains(desc, text) {
+			t.Errorf("constraints description must mention %q, got %q", text, desc)
+		}
+	}
+}
+
+func TestCompactContextStateFileOutsideRootNamesTheRoot(t *testing.T) {
+	root := t.TempDir()
+	v := CompactContextValidator{WorkDir: func() string { return root }}
+	_, err := v.ParseCompactContextArgs(json.RawMessage(`{"active_objective":"a","next_step":"b","state_files":["/elsewhere/.chord/notes/x.md"]}`))
+	if err == nil {
+		t.Fatal("expected an out-of-root rejection")
+	}
+	for _, want := range []string{"the project root is " + root, "write the notes inside the project root"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q must contain %q", err, want)
+		}
 	}
 }
 

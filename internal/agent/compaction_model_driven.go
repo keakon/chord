@@ -3,7 +3,6 @@ package agent
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -21,20 +20,11 @@ import (
 // tool-batch barrier (all sibling calls and batch hooks done) and never
 // touched from the compaction worker goroutine.
 type modelDrivenCheckpointRequest struct {
-	ToolCallID    string
-	Args          tools.CompactContextArgs
-	ClaimStatuses map[string]string
+	ToolCallID string
+	Args       tools.CompactContextArgs
 	// ArgsFingerprint is the canonical argument fingerprint used with the
 	// post-apply runtime fingerprint to reject an unchanged checkpoint request.
 	ArgsFingerprint string
-	// Claims is the authoritative claim set when it is set: the merged carry
-	// (fresh submission claims plus carried claims it did not restate) that
-	// mergePriorTypedCheckpointState produces. Rendering and invalidation read
-	// this instead of rebuilding from Args, so a carried claim keeps its
-	// observed/assumed classification, evidence association and status. It is
-	// nil for a fresh request that carried no prior typed state, in which case
-	// the Args-derived claims are used.
-	Claims map[string]checkpointClaim
 	// CarriedOpenIssues is the authoritative historical open-issue set when it
 	// is set: the open issues an earlier generation confirmed that this
 	// submission did not restate. Rendering reads it instead of rebuilding
@@ -133,10 +123,8 @@ func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) 
 	if err != nil {
 		return "", tools.CompactContextArgs{}, err
 	}
-	selected, err := resolveCheckpointConstraints(a.ctxMgr.Snapshot(), args.Constraints)
-	if err != nil {
-		return "", args, err
-	}
+	selected, skipped := resolveCheckpointConstraints(a.ctxMgr.Snapshot(), args.Constraints)
+	args.Constraints = withoutSkippedConstraints(args.Constraints, skipped)
 	expandedArgs := args
 	expandedArgs.Constraints = make([]string, len(selected))
 	for i := range selected {
@@ -145,7 +133,7 @@ func (a *MainAgent) validateCompactContextResult(callID string, rawArgs string) 
 	if err := a.compactContextValidator().ValidateContinuationStateBudget(expandedArgs); err != nil {
 		return "", args, err
 	}
-	return requestAcceptedToolResult, args, nil
+	return requestAcceptedToolResult + checkpointConstraintSkipNotice(skipped), args, nil
 }
 
 // parseCompactContextArgs re-validates model arguments on the event loop with
@@ -189,27 +177,6 @@ func compactContextSoleToolCall(messages []message.Message, callID string) bool 
 func (a *MainAgent) tryArmModelDrivenCheckpoint(callID string, rawArgs string) (string, error) {
 	result, args, err := a.validateCompactContextResult(callID, rawArgs)
 	if err != nil {
-		args, _ = a.downgradeUnsupportedObservedClaims(args)
-		refErr := a.validateModelDrivenEvidenceRefGroups(checkpointEvidenceRefGroups(args))
-		return "", joinCheckpointValidationProblems([]error{err, refErr})
-	}
-	args, downgraded := a.downgradeUnsupportedObservedClaims(args)
-	if err := a.validateModelDrivenEvidenceRefGroups(checkpointEvidenceRefGroups(args)); err != nil {
-		return "", err
-	}
-	var validationProblems []error
-	if err := validateModelDrivenCheckpointKind(args); err != nil {
-		validationProblems = append(validationProblems, a.explainCheckpointRejection(err))
-	}
-	strictEvidence := args.CheckpointKind == checkpointKindCommitted || args.StageStatus == stageStatusCompleted
-	if strictEvidence {
-		if err := a.validateCommittedEvidence(args); err != nil {
-			validationProblems = append(validationProblems, err)
-		}
-	} else if err := a.validateObservedClaimEvidence(args); err != nil {
-		validationProblems = append(validationProblems, err)
-	}
-	if err := joinCheckpointValidationProblems(validationProblems); err != nil {
 		return "", err
 	}
 	a.pendingModelDriven = &modelDrivenCheckpointRequest{
@@ -230,14 +197,14 @@ func (a *MainAgent) tryArmModelDrivenCheckpoint(callID string, rawArgs string) (
 		a.stageCompletionCandidatePromptDelivered = false
 	}
 	a.recordCompactionLifecycleEvent("accepted", diagnostic)
-	log.Infof("model-driven checkpoint request accepted call_id=%v state_files=%v evidence_refs=%v open_issues=%v", callID, len(args.StateFiles), len(args.EvidenceRefs), len(args.OpenIssues))
+	log.Infof("model-driven checkpoint request accepted call_id=%v state_files=%v constraints=%v open_issues=%v", callID, len(args.StateFiles), len(args.Constraints), len(args.OpenIssues))
 	// The model called compact_context in this window:
 	// whatever the attempt settles to, the reminder nudge has been answered,
 	// so the sticky reminder stops re-attaching until a fresh window resets
 	// the claim (a durable apply advances the window; a skip/failure is
 	// surfaced by the continuation notice).
 	a.markReminderCompactContextCalled()
-	return result + downgradedClaimsNotice(downgraded), nil
+	return result, nil
 }
 
 func modelDrivenArgsFingerprint(args tools.CompactContextArgs) string {
@@ -257,18 +224,4 @@ func modelDrivenCheckpointFingerprint(argsFingerprint, runtimeFingerprint string
 	}
 	sum := sha256.Sum256([]byte(argsFingerprint + "\x00" + runtimeFingerprint))
 	return fmt.Sprintf("%x", sum[:])
-}
-
-// explainCheckpointRejection appends the runtime state a rejection needs to be
-// actionable. Most violations are fixed by editing the field the message
-// names, so their text is already complete; a check whose remedy depends on
-// what the runtime currently resolves gets that list appended instead of
-// leaving the model to guess. It cannot live in the tool description, which is
-// baked at registration and participates in the tool-surface hash and the
-// frozen prompt prefix, while the resolvable IDs change every generation.
-func (a *MainAgent) explainCheckpointRejection(err error) error {
-	if _, ok := errors.AsType[checkpointClaimNeedsEvidenceError](err); !ok {
-		return err
-	}
-	return fmt.Errorf("%w; %s", err, a.resolvableEvidenceHint())
 }

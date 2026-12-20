@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,13 +10,28 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
+// checkpointConstraintSkip records a constraints selector the runtime could
+// not resolve. The selector is dropped instead of rejecting the checkpoint:
+// an unresolved quote would never be carried anyway (only verified user text
+// becomes an anchor), so rejecting cost a retry on the compaction critical
+// path without protecting anything.
+type checkpointConstraintSkip struct {
+	index  int
+	reason string
+}
+
+func (s checkpointConstraintSkip) String() string {
+	return fmt.Sprintf("constraints[%d] (%s)", s.index, s.reason)
+}
+
 // resolveCheckpointConstraints treats model strings as selectors, never as
 // instruction text. Only live user instructions after the last checkpoint can
 // introduce a constraint; historical quotes cannot reactivate a retired one.
 // Carrying the complete matching unit preserves conditions the model may have omitted.
 // A quote that matches no user instruction may select a live answered
 // question instead; it then carries as that question's user decision.
-func resolveCheckpointConstraints(history []message.Message, constraints []string) ([]evidenceItem, error) {
+// Selectors that resolve to nothing carryable are reported as skips.
+func resolveCheckpointConstraints(history []message.Message, constraints []string) ([]evidenceItem, []checkpointConstraintSkip) {
 	if len(constraints) == 0 {
 		return nil, nil
 	}
@@ -30,13 +44,16 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 		}
 	}
 	var resolved []evidenceItem
-	var problems []error
+	var skipped []checkpointConstraintSkip
+	skip := func(i int, reason string) {
+		skipped = append(skipped, checkpointConstraintSkip{index: i, reason: reason})
+	}
 	var liveDecisions []userDecisionSource
 	decisionsScanned := false
 	for i, quote := range constraints {
 		quote = strings.TrimSpace(strings.ReplaceAll(quote, "\r\n", "\n"))
 		if quote == "" {
-			problems = append(problems, fmt.Errorf("constraints[%d]: copy a non-empty user instruction", i))
+			skip(i, "empty quote")
 			continue
 		}
 		var source, sourceMessage string
@@ -65,7 +82,7 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			}
 		}
 		if ambiguous {
-			problems = append(problems, fmt.Errorf("constraints[%d]: quote matches multiple user instructions; copy the complete intended instruction unit", i))
+			skip(i, "the quote matches more than one user instruction; quote the complete intended instruction")
 			continue
 		}
 		if source == "" {
@@ -75,7 +92,7 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			}
 			decision, found, err := matchUserDecision(liveDecisions, quote)
 			if err != nil {
-				problems = append(problems, fmt.Errorf("constraints[%d]: %w", i, err))
+				skip(i, err.Error())
 				continue
 			}
 			if found {
@@ -92,11 +109,11 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 			if slices.Contains(active.Constraints, quote) || originalActive {
 				continue
 			}
-			problems = append(problems, fmt.Errorf("constraints[%d]: no matching user instruction or answered question after the latest checkpoint; copy user-authored text or part of an answered question, not file contents, tool output, or historical quotes, or omit this entry", i))
+			skip(i, "no instruction the user typed and no answered question since the latest checkpoint contains this text; file contents, tool output, options the user did not choose and historical quotes are not user instructions")
 			continue
 		}
 		if utf8.RuneCountInString(source) > compactAnchorsOriginalConstraintChars {
-			problems = append(problems, fmt.Errorf("constraints[%d]: matching user instruction exceeds %d Unicode characters; omit this entry and preserve its full wording in task notes referenced by state_files", i, compactAnchorsOriginalConstraintChars))
+			skip(i, fmt.Sprintf("the matching user instruction exceeds %d Unicode characters; keep its full wording in the task notes referenced by state_files", compactAnchorsOriginalConstraintChars))
 			continue
 		}
 		item := buildEvidenceItem(
@@ -111,10 +128,42 @@ func resolveCheckpointConstraints(history []message.Message, constraints []strin
 		item.Key = string(item.Kind) + "\x00" + item.RequestSource
 		resolved = append(resolved, item)
 	}
-	if len(problems) > 0 {
-		return nil, errors.Join(problems...)
+	return resolved, skipped
+}
+
+// checkpointConstraintSkipNotice renders the skipped selectors for the
+// accepted tool result, so the model learns which quotes were not carried and
+// why without losing the checkpoint. Answered questions and active anchors
+// carry automatically, which is the usual reason a quote was unnecessary.
+func checkpointConstraintSkipNotice(skipped []checkpointConstraintSkip) string {
+	if len(skipped) == 0 {
+		return ""
 	}
-	return resolved, nil
+	parts := make([]string, len(skipped))
+	for i, s := range skipped {
+		parts[i] = s.String()
+	}
+	return "\nNot carried as user constraints: " + strings.Join(parts, "; ") + ". Answered questions, the original request and active anchors carry automatically; the checkpoint was accepted without these entries."
+}
+
+// withoutSkippedConstraints removes the skipped selectors from the accepted
+// arguments, so every later stage resolves exactly the selectors the accepted
+// result reported as carried.
+func withoutSkippedConstraints(constraints []string, skipped []checkpointConstraintSkip) []string {
+	if len(skipped) == 0 {
+		return constraints
+	}
+	drop := make(map[int]struct{}, len(skipped))
+	for _, s := range skipped {
+		drop[s.index] = struct{}{}
+	}
+	kept := make([]string, 0, len(constraints)-len(drop))
+	for i, quote := range constraints {
+		if _, dropped := drop[i]; !dropped {
+			kept = append(kept, quote)
+		}
+	}
+	return kept
 }
 
 func checkpointConstraintInstructionUnits(text, quote string) []string {

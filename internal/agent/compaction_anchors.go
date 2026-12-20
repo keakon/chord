@@ -25,6 +25,12 @@ const (
 	compactAnchorsMaxConstraints          = tools.MaxCompactContextConstraints
 	compactAnchorsOriginalConstraintChars = 240
 	compactAnchorsRequestChars            = message.CompactionAnchorRequestChars
+	// compactAnchorsDecisionMaxBytes bounds the decisions every checkpoint
+	// carries verbatim, on the scale of the retained-recent budget (about 4K
+	// tokens of English text). Any single-choice or typed answer at the
+	// question field limits fits whole; only a multi-choice answer whose
+	// option descriptions together exceed the budget can be left out.
+	compactAnchorsDecisionMaxBytes = 2 * tools.MaxQuestionTextBytes
 	// When the constraint list overflows, the oldest entries are kept as well
 	// as the newest: early constraints tend to be project-wide ground rules,
 	// while recent ones describe the task at hand. Only the middle is dropped.
@@ -56,7 +62,7 @@ type compactionAnchors struct {
 
 func (a compactionAnchors) empty() bool {
 	return strings.TrimSpace(a.OriginalRequest) == "" && len(a.Constraints) == 0 &&
-		len(a.SupersededConstraints) == 0 && len(a.Decisions) == 0
+		len(a.SupersededConstraints) == 0 && len(a.Decisions) == 0 && a.DecisionsOmittedNote == ""
 }
 
 type compactionAnchorsSection int
@@ -276,10 +282,10 @@ func buildCompactionAnchors(previous compactionAnchors, originalRequest string, 
 	} else if previous.OmittedNote != "" {
 		next.OmittedNote = previous.OmittedNote
 	}
-	preBound = len(next.Decisions)
-	next.Decisions = boundAnchorConstraints(next.Decisions)
-	if dropped := preBound - len(next.Decisions); dropped > 0 {
-		next.DecisionsOmittedNote = fmt.Sprintf("%d earlier user decision(s) omitted here; the full list remains in the archived session history", dropped)
+	decisions, dropped := boundUserDecisionAnchors(next.Decisions)
+	next.Decisions = decisions
+	if dropped > 0 {
+		next.DecisionsOmittedNote = fmt.Sprintf("%d user decision(s) omitted from the bounded anchors; do not infer authorization from omitted decisions", dropped)
 		log.Infof("compaction anchor user decisions overflow: dropped=%d kept=%d", dropped, len(next.Decisions))
 	} else if previous.DecisionsOmittedNote != "" {
 		next.DecisionsOmittedNote = previous.DecisionsOmittedNote
@@ -306,6 +312,31 @@ func boundAnchorConstraints(constraints []string) []string {
 	out := make([]string, 0, compactAnchorsMaxConstraints)
 	out = append(out, constraints[:compactAnchorsKeepOldest]...)
 	return append(out, constraints[len(constraints)-keepNewest:]...)
+}
+
+func boundUserDecisionAnchors(decisions []string) ([]string, int) {
+	bounded := boundAnchorConstraints(decisions)
+	dropped := len(decisions) - len(bounded)
+	// Fill the byte budget from the newest decision back and leave out whole
+	// decisions that do not fit: an answer is never cut into a partial
+	// authorization, and one oversized answer does not evict the others.
+	keep := make([]bool, len(bounded))
+	remaining := compactAnchorsDecisionMaxBytes
+	for i := len(bounded) - 1; i >= 0; i-- {
+		if n := len(bounded[i]); n <= remaining {
+			keep[i] = true
+			remaining -= n
+			continue
+		}
+		dropped++
+	}
+	out := make([]string, 0, len(bounded))
+	for i, decision := range bounded {
+		if keep[i] {
+			out = append(out, decision)
+		}
+	}
+	return out, dropped
 }
 
 func anchorDedupKey(line string) string {

@@ -128,14 +128,12 @@ func (a *MainAgent) modelDrivenLowGainPreflight(bundle modelDrivenBarrierSnapsho
 
 // modelDrivenCheckpointCoverage counts the resumable state a checkpoint
 // externalizes beyond its own summary text. The low-gain gate protects
-// continuity, so a checkpoint that points at working-state files and either
-// cites archived evidence or leaves open issues to resume has already carried
-// most of what the relative size gate protects; the raw head is still archived
-// and readable.
+// continuity, so a checkpoint that points at working-state files and leaves
+// open issues to resume carries the state protected by the relative size gate;
+// the raw head is still archived and readable.
 type modelDrivenCheckpointCoverage struct {
-	StateFiles   int
-	EvidenceRefs int
-	OpenIssues   int
+	StateFiles int
+	OpenIssues int
 }
 
 // sufficient reports whether the checkpoint externalizes enough state to pass
@@ -143,7 +141,7 @@ type modelDrivenCheckpointCoverage struct {
 // that saves almost nothing is not worth the durable rewrite and prompt-cache
 // rebuild no matter how well the state is covered.
 func (c modelDrivenCheckpointCoverage) sufficient() bool {
-	return c.StateFiles > 0 && (c.EvidenceRefs > 0 || c.OpenIssues > 0)
+	return c.StateFiles > 0 && c.OpenIssues > 0
 }
 
 // modelDrivenLowGainCheck applies the low-gain gates to a savings estimate and
@@ -163,7 +161,7 @@ func modelDrivenLowGainCheck(currentTokens, saved int, coverage modelDrivenCheck
 		return fmt.Sprintf("projected savings %d tokens is below the low-gain gate (%d tokens and %d%% of the prepared surface)", saved, modelDrivenLowGainMinTokens, int(modelDrivenLowGainMinRatio*100)), true
 	}
 	if saved < int(float64(currentTokens)*modelDrivenLowGainMinRatio) && !coverage.sufficient() {
-		return fmt.Sprintf("projected savings %d tokens is below the low-gain gate (%d tokens and %d%% of the prepared surface) and the checkpoint registers no state file with evidence or open issues to resume from", saved, modelDrivenLowGainMinTokens, int(modelDrivenLowGainMinRatio*100)), true
+		return fmt.Sprintf("projected savings %d tokens is below the low-gain gate (%d tokens and %d%% of the prepared surface) and the checkpoint does not pair a state file with an open issue to resume from", saved, modelDrivenLowGainMinTokens, int(modelDrivenLowGainMinRatio*100)), true
 	}
 	return "", false
 }

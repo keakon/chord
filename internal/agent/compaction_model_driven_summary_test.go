@@ -189,29 +189,26 @@ func TestModelDrivenCheckpointDoesNotCarryPriorNaturalLanguageBody(t *testing.T)
 
 func TestModelDrivenCheckpointCarriesTypedStateAcrossGenerations(t *testing.T) {
 	a := &MainAgent{}
-	// The prior checkpoint's typed state block (decisions/open issues/evidence
-	// references/stage) is the only machine channel across generations: the
-	// merge keeps the fresh submission's items first and the carried ones
-	// after, and the new checkpoint re-renders both the readable sections and
-	// the typed block from the merged state.
-	prior := buildCompactionCheckpointMessage("## Typed Checkpoint State\n- {\"evidence_refs\":[\"ev-old\"],\"stage_status\":\"completed\"}", nil, compactionSummaryModeModelDriven, nil)
+	// The prior checkpoint's typed state block (completed work, decisions,
+	// open issues) is the only machine channel across generations: the merge
+	// keeps the fresh submission's items first and the carried ones after,
+	// and the new checkpoint re-renders both the readable sections and the
+	// typed block from the merged state.
+	prior := buildCompactionCheckpointMessage("## Typed Checkpoint State\n- {\"completed\":[\"old outcome\"]}", nil, compactionSummaryModeModelDriven, nil)
 	snapshot := []message.Message{{Role: message.RoleUser, Content: prior, IsCompactionSummary: true}, {Role: message.RoleUser, Content: "new request"}}
-	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{ActiveObjective: "continue", NextStep: "verify", EvidenceRefs: []string{"ev-new"}, StageStatus: "candidate", CheckpointKind: "provisional"}}
+	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{ActiveObjective: "continue", NextStep: "verify", Completed: []string{"new outcome"}}}
 	summary := a.buildModelDrivenCheckpointSummary(modelDrivenBarrierSnapshot{snapshot: snapshot}, snapshot, len(snapshot), req)
-	if !strings.Contains(summary, "evidence_refs") || !strings.Contains(summary, "ev-old") {
-		t.Fatalf("typed checkpoint state was not carried: %s", summary)
-	}
-	// The fresh submission's items precede the carried ones and its stage
-	// metadata overrides the carried one.
 	state, ok := typedStateForTest(compactionSummaryBody(summary))
 	if !ok {
 		t.Fatalf("typed state missing from the new checkpoint: %s", summary)
 	}
-	if len(state.EvidenceRefs) != 2 || state.EvidenceRefs[0] != "ev-new" || state.EvidenceRefs[1] != "ev-old" {
-		t.Fatalf("evidence refs = %v, want [ev-new ev-old]", state.EvidenceRefs)
+	if len(state.Completed) != 2 || state.Completed[0] != "new outcome" || state.Completed[1] != "old outcome" {
+		t.Fatalf("completed = %v, want [new outcome old outcome]", state.Completed)
 	}
-	if state.StageStatus != "candidate" || state.Kind != "provisional" {
-		t.Fatalf("stage = status %q kind %q, want candidate/provisional", state.StageStatus, state.Kind)
+	for _, gone := range []string{"## Claims", "## Checkpoint Stage", "## Evidence References", "## Planned Externalized State"} {
+		if strings.Contains(summary, gone) {
+			t.Fatalf("checkpoint must not render %q:\n%s", gone, summary)
+		}
 	}
 }
 
@@ -259,98 +256,5 @@ func TestModelDrivenCheckpointRenderReusesBuilderAndAddsExportedArchive(t *testi
 	// The two renders differ only by the history map line.
 	if strings.Count(preflightContent, "## Active Objective") != 1 || strings.Count(postContent, "## Active Objective") != 1 {
 		t.Fatal("both renders must contain the deterministic summary exactly once")
-	}
-}
-
-// assertNoFakeTopLevelSection fails when rendered contains a line that opens a
-// top-level checkpoint section at column zero ("## ".."###### "), the exact
-// structure the next generation's typed/heading parsers key on.
-func assertNoFakeTopLevelSection(t *testing.T, label, rendered string) {
-	t.Helper()
-	for line := range strings.SplitSeq(rendered, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") ||
-			strings.HasPrefix(trimmed, "#### ") || strings.HasPrefix(trimmed, "##### ") ||
-			strings.HasPrefix(trimmed, "###### ") {
-			t.Fatalf("%s leaked a top-level heading: %q\nrendered:\n%s", label, line, rendered)
-		}
-	}
-}
-
-func TestCheckpointInlineValueFlattensMultilineHeadingValues(t *testing.T) {
-	if got := checkpointInlineValue("plain text"); got != "plain text" {
-		t.Fatalf("plain value changed: %q", got)
-	}
-	if got := checkpointInlineValue("#tag"); got != "#tag" {
-		t.Fatalf("hash without trailing space must survive: %q", got)
-	}
-	if got := checkpointInlineValue("## heading stripped"); got != "heading stripped" {
-		t.Fatalf("single-line heading marker must be stripped: %q", got)
-	}
-	multi := "## Injected Section\nstill a line"
-	got := checkpointInlineValue(multi)
-	if strings.Contains(got, "\n") || strings.HasPrefix(got, "## ") {
-		t.Fatalf("multiline value must flatten and strip headings: %q", got)
-	}
-	assertNoFakeTopLevelSection(t, "checkpointInlineValue", got)
-}
-
-func TestModelDrivenClaimAndStageRenderersEscapeMultilineHeadingValues(t *testing.T) {
-	// Model-authored claim names, kinds, stage metadata and planned file paths
-	// may embed newlines plus "## " at column zero. The renderers must strip
-	// the heading markers and flatten the value, so no value can open a fake
-	// top-level section that the next generation's parsers would read as a
-	// real heading.
-	evidence := renderCheckpointClaims(&modelDrivenCheckpointRequest{Claims: map[string]checkpointClaim{
-		"## Claim One": {Kind: "observed", EvidenceRefs: []string{"ev-1", "## Fake Evidence"}},
-		"plain":        {EvidenceRefs: []string{"ev-2"}},
-	}})
-	assertNoFakeTopLevelSection(t, "claim evidence", evidence)
-	if !strings.Contains(evidence, "Claim One") {
-		t.Fatalf("flattened claim name must still read:\n%s", evidence)
-	}
-
-	kinds := renderCheckpointClaims(&modelDrivenCheckpointRequest{Claims: map[string]checkpointClaim{
-		"## Fake Claim": {Kind: "## observed"},
-	}})
-	assertNoFakeTopLevelSection(t, "claim kinds", kinds)
-	if !strings.Contains(kinds, "Fake Claim | kind: observed") {
-		t.Fatalf("flattened kind line = %q", kinds)
-	}
-
-	stage := renderModelDrivenStageSection("## stage-id", "## completed\nstill there", "committed")
-	assertNoFakeTopLevelSection(t, "stage", stage)
-	if !strings.Contains(stage, "Stage ID: stage-id") || !strings.Contains(stage, "Stage status: completed still there") {
-		t.Fatalf("flattened stage line = %q", stage)
-	}
-
-	planned := renderPlannedStateFilesSection([]string{"docs/plan.md", "## Fake Path\nsecond line"})
-	assertNoFakeTopLevelSection(t, "planned state files", planned)
-	if !strings.Contains(planned, "Fake Path second line") {
-		t.Fatalf("flattened planned path = %q", planned)
-	}
-
-	stateFiles := renderStateFilesSection([]string{"src/main.go", "## Fake\nsrc/other.go"}, nil, nil)
-	assertNoFakeTopLevelSection(t, "state files", stateFiles)
-}
-
-func TestRenderFallbackSummarySectionsDropsEmptyCheckpointStage(t *testing.T) {
-	rendered := renderFallbackSummarySections([]fallbackSummarySection{
-		{"## Current User Request", "- keep going"},
-		{"## Checkpoint Stage", renderModelDrivenStageSection("", "", "")},
-	})
-	if strings.Contains(rendered, "## Checkpoint Stage") {
-		t.Fatalf("empty stage section must be omitted, got:\n%s", rendered)
-	}
-	if strings.Contains(rendered, "No stage metadata reported by the model") {
-		t.Fatalf("empty stage body must not survive, got:\n%s", rendered)
-	}
-
-	kept := renderFallbackSummarySections([]fallbackSummarySection{
-		{"## Current User Request", "- keep going"},
-		{"## Checkpoint Stage", renderModelDrivenStageSection("stage-1", "completed", "committed")},
-	})
-	if !strings.Contains(kept, "## Checkpoint Stage") || !strings.Contains(kept, "Stage ID: stage-1") {
-		t.Fatalf("reported stage metadata must be kept, got:\n%s", kept)
 	}
 }

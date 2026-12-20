@@ -7,11 +7,11 @@ import (
 
 func TestOpenIssuesPreserveSignificantSpelling(t *testing.T) {
 	issues := []string{"Fix `Foo`", "Fix `foo`", "Handle `a b`", "Handle `a  b`"}
-	merged, _, _, _ := mergeCheckpointTypedStates(checkpointTypedState{}, checkpointTypedState{OpenIssues: issues})
+	merged, _, _ := mergeCheckpointTypedStates(checkpointTypedState{}, checkpointTypedState{OpenIssues: issues})
 	if !slices.Equal(merged.OpenIssues, issues) {
 		t.Fatalf("distinct issues merged: %v", merged.OpenIssues)
 	}
-	merged, _, _, _ = mergeCheckpointTypedStates(merged, checkpointTypedState{OpenIssuesComplete: true})
+	merged, _, _ = mergeCheckpointTypedStates(merged, checkpointTypedState{OpenIssuesComplete: true})
 	retired := retireCheckpointItems(merged, []string{" Fix `Foo` "})
 	remaining := append([]string(nil), retired.CarriedOpenIssues...)
 	if !slices.Equal(remaining, issues[1:]) {

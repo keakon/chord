@@ -80,6 +80,20 @@ func mustJSONRawForDecisionTest(v any) []byte {
 	return data
 }
 
+func longQuestionOptionDescription() string {
+	const middle = "AUTHORIZED_SCOPE: run the isolated benchmark only; do not publish its results."
+	padding := (tools.MaxQuestionTextBytes - len(middle)) / 2
+	return strings.Repeat("p", padding) + middle + strings.Repeat("s", tools.MaxQuestionTextBytes-padding-len(middle))
+}
+
+func decisionEntryTexts(entries []userDecisionEntry) []string {
+	out := make([]string, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.text
+	}
+	return out
+}
+
 func userDecisionItems(items []evidenceItem) []string {
 	var out []string
 	for _, item := range items {
@@ -93,7 +107,7 @@ func userDecisionItems(items []evidenceItem) []string {
 func TestQuestionToolResultDecisionsPairWithTheQuestionCall(t *testing.T) {
 	call, result := syncQuestionExchange("call-1", "Retry scope", "Retry the isolated run after the failure?", tools.QuestionOutcomeAnswered, "Retry once")
 	lookup := questionCallLookupFromMessages([]message.Message{call, result})
-	got := questionToolResultDecisions(result, lookup)
+	got := decisionEntryTexts(questionToolResultDecisions(result, lookup))
 	if want := []string{"Retry scope: Retry the isolated run after the failure? → Retry once"}; !slices.Equal(got, want) {
 		t.Fatalf("decisions = %q, want %q", got, want)
 	}
@@ -108,8 +122,8 @@ func TestQuestionToolResultDecisionsPairWithTheQuestionCall(t *testing.T) {
 		t.Fatalf("an unpaired result must not become a user decision: %q", got)
 	}
 	for _, outcome := range []string{tools.QuestionOutcomeDefaulted, tools.QuestionOutcomeNoResponse, tools.QuestionOutcomeCancelled, tools.QuestionOutcomeSuperseded} {
-		call, result := syncQuestionExchange("call-2", "Retry scope", "Retry?", outcome, "Retry once")
-		if got := questionToolResultDecisions(result, questionCallLookupFromMessages([]message.Message{call, result})); len(got) != 0 {
+		caseCall, caseResult := syncQuestionExchange("call-2", "Retry scope", "Retry?", outcome, "Retry once")
+		if got := questionToolResultDecisions(caseResult, questionCallLookupFromMessages([]message.Message{caseCall, caseResult})); len(got) != 0 {
 			t.Fatalf("%s outcome must not become a user decision: %q", outcome, got)
 		}
 	}
@@ -117,6 +131,35 @@ func TestQuestionToolResultDecisionsPairWithTheQuestionCall(t *testing.T) {
 	call, result = syncQuestionExchange("call-3", "Retry scope", "Retry?", tools.QuestionOutcomeAnswered)
 	if got := questionToolResultDecisions(result, questionCallLookupFromMessages([]message.Message{call, result})); len(got) != 0 {
 		t.Fatalf("an outcome-only answer must not become a user decision: %q", got)
+	}
+}
+
+func TestQuestionToolResultDecisionPreservesFullOptionDescription(t *testing.T) {
+	description := longQuestionOptionDescription()
+	call := message.Message{
+		Role: message.RoleAssistant,
+		ToolCalls: []message.ToolCall{{
+			ID:   "call-long-scope",
+			Name: tools.NameQuestion,
+			Args: mustJSONRawForDecisionTest(map[string]any{"questions": []any{map[string]any{
+				"header":   "Load benchmark",
+				"question": "Run the isolated benchmark?",
+				"options":  []any{map[string]any{"id": "run", "label": "Run once", "description": description}},
+			}}}),
+		}},
+	}
+	payload := string(mustJSONRawForDecisionTest(map[string]any{"status": tools.QuestionStatusResolved, "answers": []any{map[string]any{
+		"question_id":  "q-long-scope",
+		"header":       "Load benchmark",
+		"selected":     []string{"Run once"},
+		"selected_ids": []string{"run"},
+		"outcome":      tools.QuestionOutcomeAnswered,
+	}}}))
+	result := message.Message{Role: message.RoleTool, ToolCallID: "call-long-scope", Content: payload, ToolPayload: payload}
+	got := decisionEntryTexts(questionToolResultDecisions(result, questionCallLookupFromMessages([]message.Message{call, result})))
+	want := "Load benchmark: Run the isolated benchmark? → Run once (" + description + ")"
+	if !slices.Equal(got, []string{want}) {
+		t.Fatalf("synchronous decision lost selected-option scope: got %d bytes, want %d bytes", len(strings.Join(got, "")), len(want))
 	}
 }
 
@@ -236,6 +279,77 @@ func TestBuildCompactionAnchorsBoundsUserDecisions(t *testing.T) {
 	}
 }
 
+func TestBuildCompactionAnchorsDropsWholeOldestDecisionsAtByteBudget(t *testing.T) {
+	older := "Earlier scope: " + strings.Repeat("o", compactAnchorsDecisionMaxBytes/2)
+	newer := "Current scope: " + strings.Repeat("n", compactAnchorsDecisionMaxBytes/2)
+	anchors := buildCompactionAnchors(compactionAnchors{}, "", []evidenceItem{
+		withSequence(buildUserDecisionEvidence("message 1", older), 1),
+		withSequence(buildUserDecisionEvidence("message 2", newer), 2),
+	})
+	if !slices.Equal(anchors.Decisions, []string{newer}) {
+		t.Fatalf("decision byte bound must drop whole oldest entries, got %d decisions", len(anchors.Decisions))
+	}
+	if len(newer) > compactAnchorsDecisionMaxBytes || anchors.DecisionsOmittedNote == "" ||
+		!strings.Contains(anchors.DecisionsOmittedNote, "do not infer authorization") {
+		t.Fatalf("bounded decision state is not fail-closed: decisions=%d bytes note=%q", len(newer), anchors.DecisionsOmittedNote)
+	}
+}
+
+func TestBuildCompactionAnchorsSkipsOversizedDecisionAndKeepsOthers(t *testing.T) {
+	first := "Cleanup: Remove the scratch directory? → Remove it"
+	second := "Retry scope: Retry the isolated run? → Retry once"
+	oversized := "Load benchmark: " + strings.Repeat("x", compactAnchorsDecisionMaxBytes)
+	anchors := buildCompactionAnchors(compactionAnchors{}, "", []evidenceItem{
+		withSequence(buildUserDecisionEvidence("message 1", first), 1),
+		withSequence(buildUserDecisionEvidence("message 2", second), 2),
+		withSequence(buildUserDecisionEvidence("message 3", oversized), 3),
+	})
+	if !slices.Equal(anchors.Decisions, []string{first, second}) {
+		t.Fatalf("an oversized decision must be left out whole without evicting fitting ones: %q", anchors.Decisions)
+	}
+	if !strings.HasPrefix(anchors.DecisionsOmittedNote, "1 user decision(s) omitted") ||
+		!strings.Contains(anchors.DecisionsOmittedNote, "do not infer authorization") {
+		t.Fatalf("omitted oversized decision is not disclosed fail-closed: %q", anchors.DecisionsOmittedNote)
+	}
+}
+
+func TestDecisionByteBudgetFitsAnySingleChoiceOrTypedAnswer(t *testing.T) {
+	header := strings.Repeat("h", tools.MaxQuestionHeaderBytes)
+	// Four-byte runes make the bounded question excerpt as large as it can get.
+	question := strings.Repeat("😀", tools.MaxQuestionTextBytes/4)
+	singleChoice := message.FormatQuestionDecision(header, question, []string{
+		message.QuestionAnswerText(strings.Repeat("l", tools.MaxQuestionOptionLabelBytes), strings.Repeat("d", tools.MaxQuestionTextBytes)),
+	})
+	typed := message.FormatQuestionDecision(header, question, []string{strings.Repeat("t", tools.MaxQuestionTextBytes)})
+	for name, decision := range map[string]string{"single choice": singleChoice, "typed": typed} {
+		anchors := buildCompactionAnchors(compactionAnchors{}, "", []evidenceItem{
+			withSequence(buildUserDecisionEvidence("message", decision), 1),
+		})
+		if !slices.Equal(anchors.Decisions, []string{decision}) || anchors.DecisionsOmittedNote != "" {
+			t.Fatalf("%s answer at the question field limits (%d bytes) must fit the %d-byte decision budget whole", name, len(decision), compactAnchorsDecisionMaxBytes)
+		}
+	}
+}
+
+func TestUserDecisionEvidenceIdentityUsesCompleteDecision(t *testing.T) {
+	prefix := "Load benchmark: " + strings.Repeat("p", 1000)
+	suffix := strings.Repeat("s", 1000)
+	first := buildUserDecisionEvidence("message", prefix+"authorized for one run only"+suffix)
+	second := buildUserDecisionEvidence("message", prefix+"authorized without a run limit"+suffix)
+	if first.Excerpt != second.Excerpt {
+		t.Fatalf("test decisions must collide under the shortened excerpt: %q != %q", first.Excerpt, second.Excerpt)
+	}
+	if first.Key == second.Key {
+		t.Fatal("distinct complete decisions must have distinct evidence identities")
+	}
+	var tracker evidenceCandidateTracker
+	tracker.add(first)
+	tracker.add(second)
+	if items := tracker.snapshot(); len(items) != 2 || items[0].AnchorText != first.AnchorText || items[1].AnchorText != second.AnchorText {
+		t.Fatalf("shortened excerpts merged distinct authorization scopes: %+v", items)
+	}
+}
+
 func withSequence(item evidenceItem, sequence int) evidenceItem {
 	item.Sequence = sequence
 	return item
@@ -257,8 +371,8 @@ func TestResolveCheckpointConstraintsSelectsAnsweredQuestions(t *testing.T) {
 		selected[0].AnchorText != "Load benchmark: Run the isolated load benchmark now? → Run the isolated load benchmark now" {
 		t.Fatalf("the latest answer must be selected as a user decision: %+v", selected)
 	}
-	if _, err := resolveCheckpointConstraints(history, []string{"the isolated"}); err == nil || !strings.Contains(err.Error(), "multiple answered questions") {
-		t.Fatalf("a quote matching two questions must be rejected, got %v", err)
+	if _, skipped := resolveCheckpointConstraints(history, []string{"the isolated"}); !strings.Contains(checkpointConstraintSkipNotice(skipped), "multiple answered questions") {
+		t.Fatalf("a quote matching two questions must be skipped, got %v", skipped)
 	}
 	// A user instruction match keeps precedence over answered questions.
 	selected, err = resolveCheckpointConstraints(history, []string{"profile the parser"})
@@ -314,9 +428,33 @@ func TestUserDecisionsSurviveRecursiveModelDrivenCheckpoints(t *testing.T) {
 	}
 	appendRecorded(message.Message{Role: message.RoleUser, Content: "reduce the parser memory use and verify it with the load benchmark"})
 	appendRecorded(message.Message{Role: message.RoleAssistant, Content: "asking whether the load benchmark may run now"})
-	appendRecorded(asyncQuestionAnswerMessage("q1", "Load benchmark", "The load benchmark may slow this machine down. Run the isolated load benchmark now?", tools.QuestionOutcomeAnswered, "Run the isolated load benchmark now"))
+	longDescription := longQuestionOptionDescription()
+	longAnswer := message.Message{
+		Role: message.RoleUser, Kind: message.KindQuestionResult,
+		Content: "Question answered: Load benchmark",
+		Question: mustJSONRawForDecisionTest(map[string]any{
+			"operation": "answer",
+			"updates": []any{map[string]any{
+				"request_id": "q1",
+				"item": map[string]any{
+					"header":   "Load benchmark",
+					"question": "The load benchmark may slow this machine down. Run the isolated load benchmark now?",
+					"options":  []any{map[string]any{"id": "run_now", "label": "Run the isolated load benchmark now", "description": longDescription}},
+				},
+			}},
+			"result": map[string]any{
+				"question_id":  "q1",
+				"result_id":    "q1-result",
+				"header":       "Load benchmark",
+				"selected":     []string{"Run the isolated load benchmark now"},
+				"selected_ids": []string{"run_now"},
+				"outcome":      tools.QuestionOutcomeAnswered,
+			},
+		}),
+	}
+	appendRecorded(longAnswer)
 	appendRecorded(asyncQuestionAnswerMessage("q2", "Report format", "Attach raw samples to the report?", tools.QuestionOutcomeDefaulted, "Defer the load benchmark"))
-	const decision = "Load benchmark: The load benchmark may slow this machine down. Run the isolated load benchmark now? → Run the isolated load benchmark now"
+	decision := "Load benchmark: The load benchmark may slow this machine down. Run the isolated load benchmark now? → Run the isolated load benchmark now (" + longDescription + ")"
 
 	for round := 1; round <= 4; round++ {
 		appendRecorded(message.Message{Role: message.RoleAssistant, Content: fmt.Sprintf("round %d: benchmark iteration", round)})
@@ -397,5 +535,60 @@ func TestEvidenceTrackerSparesUserDecisionsOnOverflow(t *testing.T) {
 	}
 	if got := userDecisionItems(decisions.snapshot()); len(got) != maxEvidenceCandidates || got[0] != "Question 02: Proceed? → Yes" {
 		t.Fatalf("decision overflow must drop the oldest decisions: %q", got[:2])
+	}
+}
+
+// A recorded answer shows the model "Selected: <label> (id=<id>)" and the
+// option's "Description:" line. Quoting either must select that decision, and
+// the carried decision keeps the description: it states the scope the user
+// agreed to, which a bare "Yes" would lose.
+func TestResolveCheckpointConstraintsMatchesRenderedAnswerLines(t *testing.T) {
+	description := longQuestionOptionDescription()
+	fact := map[string]any{
+		"operation": "answer",
+		"updates": []any{map[string]any{
+			"request_id": "q1",
+			"item": map[string]any{
+				"header":   "Model pilot",
+				"question": "Lift the earlier no-training limit?",
+				"options": []any{
+					map[string]any{"id": "bounded_pilot", "label": "Yes, run a bounded pilot", "description": description},
+					map[string]any{"id": "design_only", "label": "Not yet", "description": "Only evaluate the design."},
+				},
+			},
+		}},
+		"result": map[string]any{
+			"question_id":  "q1",
+			"header":       "Model pilot",
+			"selected":     []string{"Yes, run a bounded pilot"},
+			"selected_ids": []string{"bounded_pilot"},
+			"outcome":      tools.QuestionOutcomeAnswered,
+		},
+	}
+	answer := message.Message{
+		Role:     message.RoleUser,
+		Kind:     message.KindQuestionResult,
+		Content:  "Question answered: Model pilot\nQuestion: Lift the earlier no-training limit?\nSelected: Yes, run a bounded pilot (id=bounded_pilot)\nDescription: " + description,
+		Question: mustJSONRawForDecisionTest(fact),
+	}
+	history := []message.Message{{Role: message.RoleUser, Content: "Can a model improve the strategy?"}, answer}
+	want := "Model pilot: Lift the earlier no-training limit? → Yes, run a bounded pilot (" + description + ")"
+	for _, quote := range []string{description, "Yes, run a bounded pilot (id=bounded_pilot)"} {
+		selected, skipped := resolveCheckpointConstraints(history, []string{quote})
+		if len(skipped) != 0 || len(selected) != 1 || selected[0].AnchorText != want {
+			t.Fatalf("quote %q: selected=%+v skipped=%v, want decision %q", quote, selected, skipped, want)
+		}
+	}
+	// A description of an option the user did not choose selects nothing.
+	if _, skipped := resolveCheckpointConstraints(history, []string{"Only evaluate the design."}); len(skipped) != 1 {
+		t.Fatalf("an unchosen option description must not select the decision: %v", skipped)
+	}
+	// The runtime carries the answer as a decision without any quote.
+	if got := userDecisionItems(collectEvidenceItems(history)); !slices.Equal(got, []string{want}) {
+		t.Fatalf("runtime decisions = %q, want %q", got, want)
+	}
+	evidence := buildUserDecisionEvidence("message", want)
+	if evidence.AnchorText != want || evidence.Excerpt == want || !strings.Contains(evidence.WhyNeeded, "not a complete authorization") {
+		t.Fatalf("long decision evidence must keep its full anchor and label its short excerpt: anchor=%d excerpt=%d reason=%q", len(evidence.AnchorText), len(evidence.Excerpt), evidence.WhyNeeded)
 	}
 }

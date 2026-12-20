@@ -392,9 +392,8 @@ func TestEvidenceTrackerSequenceIgnoresCallerSuppliedValue(t *testing.T) {
 // the archival profile's evidence keep-set: the archival summary is generated
 // once and never re-scans the archived content, so a declarative constraint
 // dropped from the evidence pack would be lost for the rest of the session.
-// The keep-set also covers every kind a committed checkpoint may cite as
-// acceptance evidence (user corrections, stated constraints, tool diffs), so
-// a validated ID is always visible inside the checkpoint.
+// The keep-set also covers user corrections and recent tool diffs, which the
+// continuation needs verbatim.
 func TestFilterCompactionEvidenceForArchivalKeepsStatedConstraints(t *testing.T) {
 	items := []evidenceItem{
 		{Kind: evidenceUserCorrection, Title: "User correction / constraint", Excerpt: "do not change the public API", Priority: 100, Sequence: 1},

@@ -89,15 +89,18 @@ func TestAnsweredQuestionDecisionTextKeepsOnlyAnsweredOutcomes(t *testing.T) {
 	}
 }
 
-func TestFormatQuestionDecisionBoundsAndHeader(t *testing.T) {
+func TestFormatQuestionDecisionPreservesAnswersAndHeader(t *testing.T) {
 	question := strings.Repeat("q", 200)
 	answer := strings.Repeat("a", 400)
 	line := FormatQuestionDecision("Scope", question, []string{answer})
-	if n := utf8.RuneCountInString(line); n > QuestionDecisionMaxRunes {
-		t.Fatalf("decision has %d runes, want at most %d: %q", n, QuestionDecisionMaxRunes, line)
+	if n := utf8.RuneCountInString(line); n <= 240 {
+		t.Fatalf("decision has %d runes, want the full long answer preserved: %q", n, line)
 	}
 	if strings.Contains(line, "\n") {
 		t.Fatalf("decision must stay on one line: %q", line)
+	}
+	if !strings.Contains(line, answer) {
+		t.Fatalf("decision truncated the answer: %q", line)
 	}
 	if !strings.HasPrefix(line, "Scope: "+strings.Repeat("q", 120)+"...") {
 		t.Fatalf("question excerpt not bounded at 120 runes: %q", line)

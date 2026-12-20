@@ -170,9 +170,8 @@ func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 	projected := target + checkpointTokens
 	savings := estimated - projected
 	coverage := modelDrivenCheckpointCoverage{
-		StateFiles:   len(req.Args.StateFiles),
-		EvidenceRefs: len(req.Args.EvidenceRefs),
-		OpenIssues:   len(req.Args.OpenIssues),
+		StateFiles: len(req.Args.StateFiles),
+		OpenIssues: len(req.Args.OpenIssues),
 	}
 	if _, skip := modelDrivenLowGainCheck(estimated, savings, coverage); skip {
 		s.settleModelDrivenSkip(fmt.Sprintf(subModelDrivenSkipLowGain, savings, modelDrivenLowGainMinTokens, int(modelDrivenLowGainMinRatio*100)))

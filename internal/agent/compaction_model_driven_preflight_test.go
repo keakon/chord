@@ -369,24 +369,34 @@ func TestModelDrivenLowGainCheckStateCoverageRelaxesRelativeGate(t *testing.T) {
 	if reason, skip := modelDrivenLowGainCheck(100000, 4000, covered); skip {
 		t.Fatalf("covered low-gain checkpoint must pass the relative gate, got %q", reason)
 	}
-	// Evidence references count the same way as open issues.
-	if reason, skip := modelDrivenLowGainCheck(100000, 4000, modelDrivenCheckpointCoverage{StateFiles: 2, EvidenceRefs: 3}); skip {
-		t.Fatalf("covered low-gain checkpoint with evidence refs must pass, got %q", reason)
-	}
-	// A state file without evidence or open issues is not enough: nothing
+	// A state file without progress or open issues is not enough: nothing
 	// tells the continuation what to resume from.
 	if reason, skip := modelDrivenLowGainCheck(100000, 4000, modelDrivenCheckpointCoverage{StateFiles: 1}); !skip {
 		t.Fatalf("uncovered low-gain checkpoint must still skip, got %q", reason)
 	}
 	// Open issues without an externalized state file are not enough either:
 	// the details the reset archives would exist only in the archive.
-	if reason, skip := modelDrivenLowGainCheck(100000, 4000, modelDrivenCheckpointCoverage{OpenIssues: 1, EvidenceRefs: 2}); !skip {
+	if reason, skip := modelDrivenLowGainCheck(100000, 4000, modelDrivenCheckpointCoverage{OpenIssues: 1}); !skip {
 		t.Fatalf("low-gain checkpoint without a state file must still skip, got %q", reason)
 	}
 	// Coverage never waives the absolute floor: a reset that saves almost
 	// nothing is not worth the durable rewrite and prompt-cache rebuild.
 	if reason, skip := modelDrivenLowGainCheck(100000, 1000, covered); !skip {
 		t.Fatalf("covered checkpoint below the absolute floor must skip, got %q", reason)
+	}
+}
+
+func TestModelDrivenLowGainCheckDoesNotTrustReportedCompletion(t *testing.T) {
+	builder := &modelDrivenCheckpointBuilder{
+		req: &modelDrivenCheckpointRequest{
+			Args: tools.CompactContextArgs{
+				StateFiles: []string{"notes.md"},
+				Completed:  []string{"finished the implementation"},
+			},
+		},
+	}
+	if reason, skip := modelDrivenLowGainCheck(100000, 4000, builder.coverage()); !skip {
+		t.Fatalf("model-reported completion alone must not waive the relative gate, got %q", reason)
 	}
 }
 

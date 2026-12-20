@@ -12,7 +12,6 @@ import (
 	"github.com/keakon/chord/internal/agent/requesttrim"
 	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/message"
-	"github.com/keakon/chord/internal/tools"
 )
 
 func requestViewFixture() message.Message {
@@ -55,7 +54,7 @@ func TestCheckpointRequestProjectionPreservesDurableCarryAndCorrections(t *testi
 	if !reflect.DeepEqual(projectCheckpointRequests(restored), projected) {
 		t.Fatal("resume changes request view")
 	}
-	req, _, _, _, broken := mergePriorTypedCheckpointState(&modelDrivenCheckpointRequest{}, restored[0].Content)
+	req, _, _, broken := mergePriorTypedCheckpointState(&modelDrivenCheckpointRequest{}, restored[0].Content)
 	if broken || len(req.CarriedDecisions) != 1 || req.CarriedDecisions[0] != "preserve empty input" {
 		t.Fatal("durable carry lost")
 	}
@@ -146,39 +145,6 @@ func TestCheckpointProjectionBeforeReductionAndFallbackPreparation(t *testing.T)
 		if !strings.Contains(msgs[0].Content, message.CompactionTypedStateHeading) {
 			t.Fatal("durable checkpoint changed")
 		}
-	}
-}
-
-func TestCheckpointValidationReportsIndependentRepairsTogether(t *testing.T) {
-	args := tools.CompactContextArgs{CheckpointKind: checkpointKindCommitted, ClaimKinds: map[string]string{"second": claimKindObserved, "first": claimKindObserved}}
-	err := validateModelDrivenCheckpointKind(args)
-	if err == nil {
-		t.Fatal("invalid checkpoint accepted")
-	}
-	text := err.Error()
-	for _, want := range []string{"stage_status=completed", "at least one evidence_refs", `claim_kinds "first"`, `claim_kinds "second"`} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q in %s", want, text)
-		}
-	}
-	if strings.Index(text, `"first"`) > strings.Index(text, `"second"`) {
-		t.Fatal("errors not sorted")
-	}
-	for range 20 {
-		if validateModelDrivenCheckpointKind(args).Error() != text {
-			t.Fatal("unstable error order")
-		}
-	}
-	explained := (&MainAgent{}).explainCheckpointRejection(err).Error()
-	if strings.Count(explained, "no evidence ID is resolvable") != 1 {
-		t.Fatal("evidence hint not attached exactly once")
-	}
-	args = tools.CompactContextArgs{ClaimKinds: map[string]string{}, ClaimEvidence: map[string][]string{}}
-	for _, key := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
-		args.ClaimKinds[key] = claimKindObserved
-	}
-	if err := validateModelDrivenCheckpointKind(args); err == nil || !strings.Contains(err.Error(), "2 additional checkpoint validation errors omitted") {
-		t.Fatalf("unbounded or accepted errors: %v", err)
 	}
 }
 

@@ -127,14 +127,11 @@ func filterCompactionEvidenceForArchival(items []evidenceItem) []evidenceItem {
 			continue
 		}
 		switch item.Kind {
-		// The pack covers every kind a committed checkpoint may cite as
-		// acceptance evidence (user corrections, stated constraints, tool
-		// diffs) plus the constraint/error records provisional stages lean
-		// on. tool_diff is in the list so an ID the completed-evidence
-		// widening admits is always visible inside the checkpoint instead of
-		// passing validation but being unreachable after the apply. User
-		// decisions are kept because the archival profile builds its session
-		// anchors from this filtered set.
+		// The pack keeps the records a continuation needs verbatim: user
+		// corrections, stated constraints, recent code diffs and the error
+		// and escalation records of unfinished work. User decisions are kept
+		// because the archival profile builds its session anchors from this
+		// filtered set.
 		case evidenceUserCorrection, evidenceStatedConstraint, evidenceUserDecision, evidenceToolDiff, evidenceToolError, evidenceEscalate:
 			out = append(out, item)
 		}

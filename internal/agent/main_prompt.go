@@ -383,7 +383,7 @@ func (a *MainAgent) plannerModePromptBlock() string {
 		fileWriteStep += " If this role cannot write the plan file, explain the limitation and " + a.plannerPermissionAdjustmentInstruction() + "."
 	}
 	if a.compactContextVisible() {
-		fileWriteStep += " Once saved, this plan document can be listed in the compact_context tool's state_files parameter when a checkpoint is worthwhile, following the tool's file-reference and permission rules. Use planned_state_files only for paths that are not yet written; those paths are not completion evidence."
+		fileWriteStep += " Once saved, this plan document can be listed in the compact_context tool's state_files parameter when a checkpoint is worthwhile, following the tool's file-reference and permission rules."
 	}
 	handoffStep := "4. "
 	if hasHandoff {

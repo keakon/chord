@@ -102,5 +102,5 @@ func stageBoundaryPressureReminder() string {
 	return "This request contains a task-completion report or a terminal todo list. Treat it as a candidate stage boundary, not proof that the work is verified or the whole request is done. " +
 		"Content added since the last usage reading is estimated to bring context to the reminder line.\n" +
 		contextPressureReminderActionFor(contextPressureAudienceMain) +
-		" Set stage_status from the verified state and preserve every unfinished workstream."
+		" Record only verified results as completed and preserve every unfinished workstream in open_issues."
 }

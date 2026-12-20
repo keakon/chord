@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/keakon/chord/internal/agent/checkpointfmt"
-	"github.com/keakon/chord/internal/ctxmgr"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -22,17 +21,13 @@ import (
 
 // e2eCheckpointRequest builds a compact_context submission carrying the
 // machine-carryable typed state.
-func e2eCheckpointRequest(active string, decisions, openIssues, evidenceRefs []string, stageID, stageStatus, kind string) *modelDrivenCheckpointRequest {
+func e2eCheckpointRequest(active string, decisions, openIssues []string) *modelDrivenCheckpointRequest {
 	return &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
 		ActiveObjective:    active,
 		NextStep:           "continue",
 		Decisions:          decisions,
 		OpenIssues:         openIssues,
 		OpenIssuesComplete: true,
-		EvidenceRefs:       evidenceRefs,
-		StageID:            stageID,
-		StageStatus:        stageStatus,
-		CheckpointKind:     kind,
 	}}
 }
 
@@ -84,7 +79,7 @@ func e2eCheckpointAt(t *testing.T, a *MainAgent) message.Message {
 // TestE2EModelDrivenThreeRoundChainKeepsTypedState drives three full
 // checkpoint build+apply rounds with new user requests and tool results
 // landing between generations, and pins that the machine-carryable state
-// (decisions, open issues, evidence references) accumulates newest-first
+// (decisions, open issues) accumulates newest-first
 // across real durable applies without a natural-language carry.
 //
 // Open issues do not accumulate flat once a submission declares its list
@@ -114,11 +109,7 @@ func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 	// Round 1: plan the work.
 	appendConversation("implement the context-management optimization", "round 1: scoping the plan", "")
 	// Archive the request, keep the assistant reply as tail.
-	e2eApplyModelDrivenCheckpoint(t, a, 1, 1, e2eCheckpointRequest(
-		"implement the context-management optimization",
-		[]string{"d1: unify context reduction and compaction state"}, []string{"o1: verify the carry format"}, []string{"ev-1"},
-		"plan", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 1, 1, e2eCheckpointRequest("implement the context-management optimization", []string{"d1: unify context reduction and compaction state"}, []string{"o1: verify the carry format"}))
 	first := e2eTypedStateOf(t, e2eCheckpointAt(t, a))
 	if slices.Equal(first.Decisions, []string{"d1: unify context reduction and compaction state"}) == false {
 		t.Fatalf("round-1 decisions = %v", first.Decisions)
@@ -127,11 +118,7 @@ func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 	// Round 2: a new user request plus a tool result land before the next
 	// checkpoint; both get archived into the round-2 head.
 	appendConversation("review the typed carry merge", "round 2: reading the merge code", "file read: mergeTypedStateList keeps newest first")
-	e2eApplyModelDrivenCheckpoint(t, a, 2, 3, e2eCheckpointRequest(
-		"review the typed carry merge",
-		[]string{"d2: fresh submission must win the merge"}, []string{"o2: cap disclosure text"}, []string{"ev-2"},
-		"plan", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 2, 3, e2eCheckpointRequest("review the typed carry merge", []string{"d2: fresh submission must win the merge"}, []string{"o2: cap disclosure text"}))
 	second := e2eTypedStateOf(t, e2eCheckpointAt(t, a))
 	// The round-1 decision survived the durable apply and is carried in the
 	// labeled set behind the fresh round-2 submission.
@@ -148,19 +135,12 @@ func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 	if got := second.CarriedOpenIssues; slices.Equal(got, []string{"o1: verify the carry format"}) == false {
 		t.Fatalf("round-2 carried issues = %v", got)
 	}
-	if slices.Equal(second.EvidenceRefs, []string{"ev-2", "ev-1"}) == false {
-		t.Fatalf("round-2 evidence refs = %v", second.EvidenceRefs)
-	}
 
 	// Round 3: same again; the final transcript head must carry every round's
 	// state with the newest submission first and no natural-language prior
 	// checkpoint section.
 	appendConversation("add the e2e regression tests", "round 3: writing session-level tests", "tool result: tests added")
-	e2eApplyModelDrivenCheckpoint(t, a, 3, 4, e2eCheckpointRequest(
-		"add the e2e regression tests",
-		[]string{"d3: session-level tests pin the chain"}, []string{"o3: benchmark guard still missing"}, []string{"ev-3"},
-		"impl", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 3, 4, e2eCheckpointRequest("add the e2e regression tests", []string{"d3: session-level tests pin the chain"}, []string{"o3: benchmark guard still missing"}))
 	final := e2eCheckpointAt(t, a)
 	finalState := e2eTypedStateOf(t, final)
 	if slices.Equal(finalState.Decisions, []string{"d3: session-level tests pin the chain"}) == false ||
@@ -175,12 +155,6 @@ func TestE2EModelDrivenThreeRoundChainKeepsTypedState(t *testing.T) {
 	// them just because they survived the carry.
 	if got := finalState.CarriedOpenIssues; slices.Equal(got, []string{"o2: cap disclosure text", "o1: verify the carry format"}) == false {
 		t.Fatalf("round-3 carried issues = %v", got)
-	}
-	if slices.Equal(finalState.EvidenceRefs, []string{"ev-3", "ev-2", "ev-1"}) == false {
-		t.Fatalf("round-3 evidence refs = %v", finalState.EvidenceRefs)
-	}
-	if finalState.StageID != "impl" || finalState.StageStatus != "candidate" || finalState.Kind != "provisional" {
-		t.Fatalf("round-3 stage must be the fresh submission's: %+v", finalState)
 	}
 	body := compactionSummaryBody(final.Content)
 	if strings.Contains(body, priorCheckpointSectionHeading) {
@@ -237,11 +211,7 @@ func TestE2EModelDrivenLatestRequestOverridesCheckpointedClaim(t *testing.T) {
 	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "ok, adopting plan B"})
 	// Checkpoint on claim B. headSplit 3 archives the exploration including
 	// the B decision request; the assistant reply stays as tail.
-	e2eApplyModelDrivenCheckpoint(t, a, 1, 3, e2eCheckpointRequest(
-		"adopt plan B",
-		[]string{"adopt plan B after A/B comparison"}, nil, []string{"ev-b"},
-		"explore", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 1, 3, e2eCheckpointRequest("adopt plan B", []string{"adopt plan B after A/B comparison"}, nil))
 	firstBody := compactionSummaryBody(e2eCheckpointAt(t, a).Content)
 	if !strings.Contains(firstBody, "user chooses plan B after comparing A and B") {
 		t.Fatalf("round-1 checkpoint must anchor the B request:\n%s", firstBody)
@@ -252,11 +222,7 @@ func TestE2EModelDrivenLatestRequestOverridesCheckpointedClaim(t *testing.T) {
 	// claim, and the fresh C decision must lead the carried list.
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "plan B hit a wall; switch to plan C"})
 	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "starting plan C"})
-	e2eApplyModelDrivenCheckpoint(t, a, 2, 2, e2eCheckpointRequest(
-		"switch to plan C",
-		[]string{"abandon plan B; adopt plan C"}, nil, []string{"ev-c"},
-		"explore", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 2, 2, e2eCheckpointRequest("switch to plan C", []string{"abandon plan B; adopt plan C"}, nil))
 	final := e2eCheckpointAt(t, a)
 	body := compactionSummaryBody(final.Content)
 	if !strings.Contains(body, "plan B hit a wall; switch to plan C") {
@@ -269,9 +235,6 @@ func TestE2EModelDrivenLatestRequestOverridesCheckpointedClaim(t *testing.T) {
 	if slices.Equal(state.Decisions, []string{"abandon plan B; adopt plan C"}) == false ||
 		slices.Equal(state.CarriedDecisions, []string{"adopt plan B after A/B comparison"}) == false {
 		t.Fatalf("decisions must lead with the fresh C submission: %v carried = %v", state.Decisions, state.CarriedDecisions)
-	}
-	if slices.Equal(state.EvidenceRefs, []string{"ev-c", "ev-b"}) == false {
-		t.Fatalf("evidence refs must lead with the fresh submission: %v", state.EvidenceRefs)
 	}
 }
 
@@ -304,11 +267,7 @@ func TestE2EModelDrivenApplyWithQueuedUserInputMergesIntoContinuation(t *testing
 
 	// Apply the checkpoint (headSplit 1 archives the original request; the
 	// in-flight assistant reply stays live).
-	e2eApplyModelDrivenCheckpoint(t, a, 1, 1, e2eCheckpointRequest(
-		"implement the parser contract",
-		[]string{"keep the parser contract"}, nil, nil,
-		"impl", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 1, 1, e2eCheckpointRequest("implement the parser contract", []string{"keep the parser contract"}, nil))
 
 	// The apply itself must not touch the queued messages: they stay queued
 	// in arrival order, are not part of the rewritten live context, and are
@@ -365,11 +324,11 @@ func TestE2EModelDrivenApplyWithQueuedUserInputMergesIntoContinuation(t *testing
 	}
 }
 
-// TestE2EModelDrivenStageSwitchAcrossUnrelatedTasks pins the stage semantics
-// across real applies: a checkpoint that completes one stage must not pin the
-// session into that stage — the next, unrelated task's checkpoint replaces
-// the stage metadata with its own while the earlier decisions stay carried.
-func TestE2EModelDrivenStageSwitchAcrossUnrelatedTasks(t *testing.T) {
+// TestE2EModelDrivenDecisionsCarryAcrossUnrelatedTasks pins the decision split
+// across real applies: the next, unrelated task's checkpoint presents its own
+// decisions as current while the earlier task's decisions stay carried as
+// history.
+func TestE2EModelDrivenDecisionsCarryAcrossUnrelatedTasks(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
@@ -378,15 +337,7 @@ func TestE2EModelDrivenStageSwitchAcrossUnrelatedTasks(t *testing.T) {
 
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "finish task one"})
 	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "task one done"})
-	e2eApplyModelDrivenCheckpoint(t, a, 1, 1, e2eCheckpointRequest(
-		"finish task one",
-		[]string{"task one completed cleanly"}, nil, []string{"ev-1"},
-		"task-one", "completed", "committed",
-	))
-	first := e2eTypedStateOf(t, e2eCheckpointAt(t, a))
-	if first.StageID != "task-one" || first.StageStatus != "completed" || first.Kind != "committed" {
-		t.Fatalf("round-1 stage = %+v", first)
-	}
+	e2eApplyModelDrivenCheckpoint(t, a, 1, 1, e2eCheckpointRequest("finish task one", []string{"task one completed cleanly"}, nil))
 
 	// The user moves to an unrelated task. Its checkpoint must carry the
 	// completed stage's decision as history but present its own stage as
@@ -394,126 +345,13 @@ func TestE2EModelDrivenStageSwitchAcrossUnrelatedTasks(t *testing.T) {
 	// the new task as already finished.
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "start task two, unrelated to task one"})
 	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "task two underway"})
-	e2eApplyModelDrivenCheckpoint(t, a, 2, 2, e2eCheckpointRequest(
-		"start task two",
-		[]string{"task two: rewrite the loader"}, nil, []string{"ev-2"},
-		"task-two", "candidate", "provisional",
-	))
+	e2eApplyModelDrivenCheckpoint(t, a, 2, 2, e2eCheckpointRequest("start task two", []string{"task two: rewrite the loader"}, nil))
 	final := e2eCheckpointAt(t, a)
 	state := e2eTypedStateOf(t, final)
-	if state.StageID != "task-two" || state.StageStatus != "candidate" || state.Kind != "provisional" {
-		t.Fatalf("round-2 stage must come from the fresh submission, got %+v", state)
-	}
 	// The completed stage's decision survives as history but is no longer the
 	// current direction marker.
 	if slices.Equal(state.Decisions, []string{"task two: rewrite the loader"}) == false ||
 		slices.Equal(state.CarriedDecisions, []string{"task one completed cleanly"}) == false {
 		t.Fatalf("completed-stage decision must still be carried: %v carried = %v", state.Decisions, state.CarriedDecisions)
-	}
-}
-
-// TestE2EModelDrivenCheckpointRerendersDeclaredEvidenceRefs pins the evidence
-// reference carry across a durable apply. The checkpoint's `## Evidence
-// References` section lists the merged ref set, but the next generation
-// resolves refs against evidence packs alone — the live tracker is rebuilt
-// from the compacted transcript — so a declared ref the pack does not itself
-// render (the archival filter drops its kind, or the evidence caps left it
-// out) has to be re-rendered as machine rows or it dies one generation later
-// while the checkpoint still declares it.
-func TestE2EModelDrivenCheckpointRerendersDeclaredEvidenceRefs(t *testing.T) {
-	t.Parallel()
-	sessionDir := t.TempDir()
-	a := newTestMainAgent(t, sessionDir)
-	a.sessionDir = sessionDir
-	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "implement the carry fix"})
-	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "working on it"})
-
-	// One declared ref the pack carries, one of a kind the archival filter
-	// never carries: pack-only resolution would lose the second.
-	packed := evidenceItem{Kind: evidenceToolError, Title: "build failure", Excerpt: "undefined: foo", Key: "err:1", Sequence: 1}
-	live := evidenceItem{Kind: evidenceUserRequest, Title: "latest user request", Key: "request:1", Sequence: 2}
-	packedID := evidenceItemID(packed)
-	liveID := evidenceItemID(live)
-
-	snapshot := a.ctxMgr.Snapshot()
-	req := e2eCheckpointRequest("implement the carry fix", []string{"d1: keep refs resolvable"}, nil, []string{packedID, liveID}, "impl", "candidate", "provisional")
-	bundle := modelDrivenBarrierSnapshot{snapshot: snapshot, sessionDir: sessionDir, evidenceItems: []evidenceItem{packed, live}}
-	content, _ := a.newModelDrivenCheckpointBuilder(t.Context(), bundle, snapshot, 1, req).render("")
-
-	meta := parseCheckpointEvidencePackMetadata(content)
-	if got := meta[packedID].kind; got != evidenceToolError {
-		t.Fatalf("the packed ref must resolve from its own row, got %q:\n%s", got, content)
-	}
-	if got := meta[liveID].kind; got != evidenceUserRequest {
-		t.Fatalf("the declared ref outside the pack must be re-rendered with its kind, got %q:\n%s", got, content)
-	}
-	if got := strings.Count(content, "Evidence ID: "+packedID); got != 1 {
-		t.Fatalf("a ref the pack already carries must not be re-rendered, got %d rows", got)
-	}
-
-	// The next generation holds only the applied checkpoint. Both refs must
-	// still resolve, and the re-rendered classification must still support an
-	// observed claim.
-	next := newTestMainAgent(t, t.TempDir())
-	next.ctxMgr = ctxmgr.NewManager(100000, 0.5)
-	next.ctxMgr.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: content, IsCompactionSummary: true}})
-	if err := next.validateModelDrivenEvidenceRefs("evidence_refs", []string{packedID, liveID}); err != nil {
-		t.Fatalf("the re-rendered refs must resolve for the next generation: %v", err)
-	}
-	if err := next.validateObservedClaimEvidence(tools.CompactContextArgs{
-		ClaimKinds:    map[string]string{"the carry works": claimKindObserved},
-		ClaimEvidence: map[string][]string{"the carry works": {liveID}},
-	}); err != nil {
-		t.Fatalf("an observed claim must resolve through the re-rendered kind: %v", err)
-	}
-}
-
-// A declared ref the runtime cannot classify still re-renders as a bare
-// Evidence ID row: it stays resolvable by existence, so the next generation
-// answers with the actionable "without classification" rejection — which tells
-// the model to reclassify the claim — instead of an unknown-ID one.
-func TestE2EModelDrivenCheckpointRerendersUnclassifiedCarriedRef(t *testing.T) {
-	t.Parallel()
-	const carriedRef = "ev-0123456789ab"
-	sessionDir := t.TempDir()
-	a := newTestMainAgent(t, sessionDir)
-	a.sessionDir = sessionDir
-	// The prior checkpoint declares a ref whose pack is gone: only the typed
-	// state carries the ID, so the runtime has no classification for it.
-	prior := buildCompactionCheckpointMessage(`## Typed Checkpoint State
-- {"evidence_refs":["`+carriedRef+`"]}`, nil, compactionSummaryModeModelDriven, nil)
-	snapshot := []message.Message{
-		{Role: message.RoleUser, Content: prior, IsCompactionSummary: true},
-		{Role: message.RoleUser, Content: "keep going"},
-	}
-	req := &modelDrivenCheckpointRequest{Args: tools.CompactContextArgs{
-		ActiveObjective: "keep going",
-		NextStep:        "continue",
-		StageStatus:     "candidate",
-		CheckpointKind:  "provisional",
-	}}
-	bundle := modelDrivenBarrierSnapshot{snapshot: snapshot, sessionDir: sessionDir}
-	content, _ := a.newModelDrivenCheckpointBuilder(t.Context(), bundle, snapshot, len(snapshot), req).render("")
-
-	meta, ok := parseCheckpointEvidencePackMetadata(content)[carriedRef]
-	if !ok {
-		t.Fatalf("the carried ref must be re-rendered by existence:\n%s", content)
-	}
-	if meta.kind != "" {
-		t.Fatalf("no classification is known for the carried ref, got %q", meta.kind)
-	}
-
-	next := newTestMainAgent(t, t.TempDir())
-	next.ctxMgr = ctxmgr.NewManager(100000, 0.5)
-	next.ctxMgr.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: content, IsCompactionSummary: true}})
-	if err := next.validateModelDrivenEvidenceRefs("evidence_refs", []string{carriedRef}); err != nil {
-		t.Fatalf("an existence-only ref must resolve for the next generation: %v", err)
-	}
-	err := next.validateObservedClaimEvidence(tools.CompactContextArgs{
-		ClaimKinds:    map[string]string{"the carry works": claimKindObserved},
-		ClaimEvidence: map[string][]string{"the carry works": {carriedRef}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "without classification") {
-		t.Fatalf("an observed claim on an unclassified ref must get the classification hint, got %v", err)
 	}
 }

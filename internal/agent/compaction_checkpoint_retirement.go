@@ -1,7 +1,5 @@
 package agent
 
-import "maps"
-
 // retireCheckpointItems applies the explicit retirement list of a fresh
 // submission to the carried typed state, so an item the model declares
 // finished (or explicitly withdrawn) never travels into the next generation.
@@ -17,9 +15,5 @@ func retireCheckpointItems(state checkpointTypedState, retired []string) checkpo
 	state.OpenIssues = removeCheckpointItems(state.OpenIssues, retired)
 	state.CarriedOpenIssues = removeCheckpointItems(state.CarriedOpenIssues, retired)
 	state.CarriedDecisions = removeCheckpointItems(state.CarriedDecisions, retired)
-	state.Claims = maps.Clone(state.Claims)
-	for _, item := range retired {
-		delete(state.Claims, checkpointItemKey(item))
-	}
 	return state
 }
