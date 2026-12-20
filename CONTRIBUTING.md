@@ -6,7 +6,7 @@ This repository is intended for open-source contributors. Development can be don
 
 ## Prerequisites
 
-- Go 1.27.0+
+- Go 1.27.5+
 - Go quality tools:
 
 ```bash
@@ -126,6 +126,7 @@ The Makefile targets mirror CI and should be preferred over copying individual c
 make preflight     # Same Go gates as the pre-push hook; docs checks depend on changed paths.
 make fmt-check
 make deps-check
+make vuln-check   # Reachable stdlib and dependency vulnerabilities (also in CI).
 make test-cover    # CI requires total coverage >= 80.0%.
 make race-fast     # Race gate through the managed cache runner without the automatic RAM temp resolver.
 make race          # Same race gate and temp path via the CI entry script.

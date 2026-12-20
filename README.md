@@ -71,7 +71,7 @@ chord --version
 
 On Windows, download the archive from [GitHub Releases](https://github.com/keakon/chord/releases), extract it, and put `chord` on your `PATH`.
 
-With Go 1.27.0 or newer:
+With Go 1.27.5 or newer:
 
 ```bash
 go install github.com/keakon/chord/cmd/chord@latest

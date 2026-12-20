@@ -143,6 +143,27 @@ jobs:
       - name: Audit dependencies
         run: scripts/check_deps.sh
 
+  vulnerability:
+    name: Go vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Scan dependencies and reachable code
+        run: govulncheck ./...
+
   vet:
     name: Vet
     runs-on: ubuntu-latest

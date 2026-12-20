@@ -18,6 +18,7 @@ RUN_GO = CHORD_GO='$(GO)' bash scripts/run_tests.sh --default-temp
 
 GOIMPORTS ?= goimports
 STATICCHECK ?= staticcheck
+VULNCHECK_VERSION ?= v1.11.0
 GOPLS_VERSION ?= v0.24.0
 # gopls runs on the host even when GOOS/GOARCH select another analysis target,
 # and the versioned directory keeps an older pin from being reused.
@@ -26,9 +27,9 @@ GOPLS ?= $(GOPLS_DIR)/gopls
 MODERNIZE_VERSION ?= v0.50.0
 MODERNIZE ?= $(GO) run golang.org/x/tools/go/analysis/passes/modernize/cmd/modernize@$(MODERNIZE_VERSION)
 
-.PHONY: ci preflight build build-fast fmt fmt-check deps-check test test-fast test-cover stress race race-fast vet staticcheck gopls-install gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check model-catalog-check bench-tui clean
+.PHONY: ci preflight build build-fast fmt fmt-check deps-check vuln-check test test-fast test-cover stress race race-fast vet staticcheck gopls-install gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check model-catalog-check bench-tui clean
 
-ci: fmt-check deps-check test-cover stress race vet staticcheck gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check
+ci: fmt-check deps-check vuln-check test-cover stress race vet staticcheck gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check
 
 # Same Go gates as .githooks/pre-push; docs checks stay in the hook because
 # they depend on the changed paths. deadcode-check covers the host target only;
@@ -62,6 +63,11 @@ fmt-check:
 
 deps-check:
 	./scripts/check_deps.sh
+
+# Reachable vulnerability scan. Kept out of preflight: it downloads the
+# vulnerability database and can be slow, so CI owns it and `make ci` reproduces it.
+vuln-check:
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(VULNCHECK_VERSION) ./...
 
 test:
 	@CHORD_GO='$(GO)' bash scripts/run_tests.sh --default-temp $(GO) test -count=1 $(value GO_TESTFLAGS) $(PKGS)

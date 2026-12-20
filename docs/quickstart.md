@@ -41,7 +41,7 @@ Download the archive for your OS and architecture from [GitHub Releases](https:/
 
 ### Install with Go
 
-With Go 1.27.0 or newer:
+With Go 1.27.5 or newer:
 
 ```bash
 go install github.com/keakon/chord/cmd/chord@latest

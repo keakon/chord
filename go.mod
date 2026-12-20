@@ -1,8 +1,6 @@
 module github.com/keakon/chord
 
-go 1.27.0
-
-toolchain go1.27.3
+go 1.27.5
 
 require (
 	github.com/abadojack/whatlanggo v1.0.1
@@ -28,7 +26,7 @@ require (
 	github.com/keakon/ultraviolet v0.0.1-fork.12
 	github.com/keakon/x/ansi v0.11.9-fork.1
 	github.com/keakon/x/powernap v0.1.10-fork
-	github.com/klauspost/compress v1.20.0
+	github.com/klauspost/compress v1.20.2
 	github.com/mackee/go-readability v0.3.1
 	github.com/mattn/go-runewidth v0.0.30
 	github.com/muesli/cancelreader v0.2.2
@@ -42,9 +40,9 @@ require (
 	github.com/yuin/goldmark v1.8.6
 	golang.design/x/clipboard v0.9.0
 	golang.org/x/image v0.46.0
-	golang.org/x/net v0.59.0
-	golang.org/x/sys v0.48.0
-	golang.org/x/text v0.42.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
 	mvdan.cc/sh/v3 v3.14.1
@@ -72,10 +70,10 @@ require (
 	golang.design/x/x11 v0.2.0 // indirect
 	golang.org/x/exp/shiny v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e // indirect
-	golang.org/x/mod v0.41.0 // indirect
-	golang.org/x/sync v0.23.0 // indirect
-	golang.org/x/telemetry v0.0.0-20260908163034-4bcc4b2ee518 // indirect
-	golang.org/x/tools v0.50.0 // indirect
+	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a // indirect
+	golang.org/x/tools v0.52.0 // indirect
 )
 
 tool golang.org/x/tools/cmd/deadcode

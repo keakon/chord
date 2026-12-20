@@ -71,7 +71,7 @@ chord --version
 
 Windows 从 [GitHub Releases](https://github.com/keakon/chord/releases) 下载压缩包，解压后把 `chord` 加入 `PATH`。
 
-使用 Go 1.27.0 或更新版本：
+使用 Go 1.27.5 或更新版本：
 
 ```bash
 go install github.com/keakon/chord/cmd/chord@latest

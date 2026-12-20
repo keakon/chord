@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.s
 
 ### 用 Go 安装
 
-使用 Go 1.27.0 或更新版本：
+使用 Go 1.27.5 或更新版本：
 
 ```bash
 go install github.com/keakon/chord/cmd/chord@latest
