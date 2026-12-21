@@ -79,8 +79,8 @@ github.com/keakon/displaywidth v0.11.0-fork.1 h1:j+GtJQQCfI2alTHFOFD+HMnBdA0yMRo
 github.com/keakon/displaywidth v0.11.0-fork.1/go.mod h1:ZP2VZM0pecj/mAcpmPoXldxITNP7jgYWWEukRofoGJg=
 github.com/keakon/glamour/v2 v2.0.1-fork.4 h1:YElwnw6tRF6rFNTiR78WsF5JQ0iiqnG+bVdUWojXy2Q=
 github.com/keakon/glamour/v2 v2.0.1-fork.4/go.mod h1:RTP4ZtMpcnkk0+y9abEjzg3YjDv+6P0C7VDWV8iigLU=
-github.com/keakon/golog v0.4.1 h1:ypNKDc+jIs1uiGP5uMSGaxa9SQKuG1G8QrnAofUOP10=
-github.com/keakon/golog v0.4.1/go.mod h1:VaRf1sNrjyL0MBAGAJUXajaJ3Zg0Z8+5A6faep08BHA=
+github.com/keakon/golog v0.5.0 h1:zJwrRMgs0p+OA82mKWZZB/Mng5cVXsIaQxCKIa5sLhY=
+github.com/keakon/golog v0.5.0/go.mod h1:VaRf1sNrjyL0MBAGAJUXajaJ3Zg0Z8+5A6faep08BHA=
 github.com/keakon/lipgloss/v2 v2.1.0-fork.1 h1:sDWevIUa+mmR05t2bFxVAfRbkaBjy4CZn9LemGj1mIM=
 github.com/keakon/lipgloss/v2 v2.1.0-fork.1/go.mod h1:0KtQY8vdkxvDhwEN/NUA+/KNZ1o0eSiZS8uBPqLDrF8=
 github.com/keakon/ultraviolet v0.0.1-fork.12 h1:y0O01NSAVUAgEWg8U778cdcqdF+bcDPdHDhdKdH6F6k=

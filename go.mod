@@ -21,7 +21,7 @@ require (
 	github.com/keakon/bubbletea/v2 v2.1.1-fork.2
 	github.com/keakon/dbus/v5 v5.2.3-fork.2
 	github.com/keakon/glamour/v2 v2.0.1-fork.4
-	github.com/keakon/golog v0.4.1
+	github.com/keakon/golog v0.5.0
 	github.com/keakon/lipgloss/v2 v2.1.0-fork.1
 	github.com/keakon/ultraviolet v0.0.1-fork.12
 	github.com/keakon/x/ansi v0.11.9-fork.1
