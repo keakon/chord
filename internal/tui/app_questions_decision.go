@@ -86,7 +86,7 @@ func questionDecisionCardBody(fact agent.QuestionFact) string {
 	if len(result.SelectedIDs) == 0 && len(result.Selected) > 0 {
 		lines = append(lines, "Free-text answer:", strings.Join(result.Selected, "\n"))
 	}
-	if notice := agent.QuestionDecisionNotice(result.Outcome); notice != "" {
+	if notice := agent.QuestionDecisionNoticeForFact(fact); notice != "" {
 		lines = append(lines, notice)
 	}
 	return strings.Join(lines, "\n")

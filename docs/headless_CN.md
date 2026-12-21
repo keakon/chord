@@ -288,14 +288,14 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 
 | action | 用途 |
 | --- | --- |
-| `presented` | 确认回答入口与默认提示可用；必须带当前 `version`、`binding_id` 和 `supports_interaction`。不能检测用户开始操作的答题端先传 `false`，等成功停用计时后再开放入口。 |
-| `interact` | 永久取消本题计时，不提交答案。 |
+| `presented` | 确认回答入口与默认提示可用；必须带当前 `version`、`binding_id` 和 `supports_interaction`。不能检测用户开始操作的答题端传 `false`；必要确认题从展示时开始固定五分钟期限，因为后续操作无法续期。答题端收到成功回执后再开放入口。 |
+| `interact` | 记录用户活动，不提交答案：必要确认题会重置五分钟无活动计时；允许默认方案题与 optional 题会永久取消计时。 |
 | `answer` | 回答 pending 题。不回答时必须用 `withdraw_requirement` 取消；不存在 "declined" 状态。 |
-| `revise` | 为历史题追加修正，保留原终态与任务归属；即使有其它新题也可使用。 |
+| `revise` | 为历史题追加修正，保留原终态与任务归属；即使有其它新题也可使用。超时后的迟到回答用此操作提交，回答会作为普通 Question Result 交给模型，原来的 `no_response` 终态仍保留在历史中。 |
 | `withdraw_requirement` / `replace_requirement` | 带 `user_text` 明确撤回要求 / 用同任务的 `replacement_id` 替代，不能由模型默默解除门禁。 |
 | `cancel_task` / `new_task` | 用 `user_text` 明确取消当前任务 / 创建独立任务范围。 |
 
-`user_required` 无限等待；`default_allowed` 仅显式有效单选默认项可采用；`optional` 可到期无回答关闭。客户端不能提交系统终态。Core 控制期限，客户端本地倒计时不决定成功。`defaulted` 不表示用户授权。暂停 Core 与客户端断连语义不同：只有前者暂停已启用计时。
+`user_required` 在回答入口可用后连续五分钟没有用户活动时，以终态 `no_response` 关闭；可上报活动的客户端会在用户操作后重置计时。传入 `supports_interaction: false` 的客户端无法报告活动，因此必要确认题从展示时固定计时五分钟。模型会收到超时原因，但这不构成同意或授权。迟到回答可用 `revise` 提交，作为普通 Question Result 交给模型，同时保留原 `no_response` 历史。`default_allowed` 仅显式有效单选默认项可采用；`optional` 按 `question_timeout` 可到期无回答关闭。客户端不能提交系统终态。Core 控制期限，客户端本地倒计时不决定成功。`defaulted` 不表示用户授权。暂停 Core 与客户端断连语义不同：只有前者暂停已启用计时。
 
 `status_response.pending_questions` 是当前开放题目数组，`questions` 包含历史题；每题有 `task_id`、`request_scope_id`、`version`、策略、默认项、计时和终态 `reason`。同 ID 只接受更高版本，切会话后重新建立投影。历史修正的 `question_updated.revision_result` 含独立 `result_id` 与新答案，原 `reason` 保持不变。
 

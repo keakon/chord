@@ -292,14 +292,14 @@ Operate on a stable question ID. Selections use IDs from `option_ids`; free text
 
 | action | Purpose |
 | --- | --- |
-| `presented` | Confirm that the answer entry and default notice are available; include current `version`, `binding_id`, and `supports_interaction`. Channels unable to detect interaction send `false` and wait for timer cancellation before opening their answer entry. |
-| `interact` | Permanently cancel this timer without answering. |
+| `presented` | Confirm that the answer entry and default notice are available; include current `version`, `binding_id`, and `supports_interaction`. Channels unable to detect interaction send `false`; required questions then use a fixed five-minute deadline from presentation because activity cannot extend it. The channel opens its answer entry after the receipt. |
+| `interact` | Record user activity without answering: for required questions it resets the five-minute inactivity timer; for default-allowed and optional questions it permanently cancels the timer. |
 | `answer` | Answer a pending question. A question that is not answered must be cancelled with `withdraw_requirement`; there is no "declined" state. |
-| `revise` | Append a historical revision, retaining the original outcome and task even when another question is pending. |
+| `revise` | Append a historical revision, retaining the original outcome and task even when another question is pending. Use it for a late answer to a timed-out question; the answer is delivered as a Question Result while the original `no_response` outcome remains in history. |
 | `withdraw_requirement` / `replace_requirement` | Explicitly withdraw using `user_text`, or replace with `replacement_id` in the same task. Models cannot silently remove requirements. |
 | `cancel_task` / `new_task` | Explicitly cancel the current task / start an independent task scope using `user_text`. |
 
-`user_required` never expires; `default_allowed` requires a valid explicit single-choice default; `optional` may close unanswered. Clients cannot submit system outcomes. Core owns deadlines; a local countdown does not establish success. `defaulted` never means user authorization. Core pause suspends timing; client disconnects do not.
+`user_required` closes with outcome `no_response` after five minutes without user activity once the answer entry is available; reported activity resets its timer. A client that sends `supports_interaction: false` cannot report activity, so its required questions use a fixed five-minute deadline from presentation. The model receives the timeout reason, not consent or authorization. A late answer can be submitted with `revise` and is delivered as a Question Result without rewriting the original timeout outcome. `default_allowed` requires a valid explicit single-choice default; `optional` may close unanswered according to `question_timeout`. Clients cannot submit system outcomes. Core owns deadlines; a local countdown does not establish success. `defaulted` never means user authorization. Core pause suspends timing; client disconnects do not.
 
 `status_response.pending_questions` lists open questions; `questions` also includes historical ones. Entries carry `task_id`, `request_scope_id`, `version`, policy, default, timer, and terminal `reason`. Accept only newer versions per ID and rebuild the projection after a session switch. A historical revision includes `revision_result` with a distinct `result_id` and new answer in `question_updated`; the original `reason` is retained.
 

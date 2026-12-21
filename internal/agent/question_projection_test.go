@@ -84,7 +84,7 @@ func TestQuestionProjectionUsesADeliveredRequestShape(t *testing.T) {
 		"pending_ids list questions unresolved when that wait ended",
 		"default_allowed may resolve to its explicit default when its timer expires",
 		"optional may close with no_response when its timer expires",
-		"Only an unresolved user_required question requires user input",
+		"Only a pending user_required question requires user input",
 		"Silence or a wait timeout is not an answer, consent, or authorization",
 	} {
 		if !strings.Contains(pending[0].Content, want) {

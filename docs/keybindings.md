@@ -159,7 +159,7 @@ Press `Enter`, `o`, or `Space` on a focused user or tool-result image card in No
 
 ### Questions and selectors
 
-Questions open automatically and share a queue with permission, completion, and Handoff dialogs. Automatic display keeps the timer running. Editing or navigating a question requests permanent timer cancellation; cancellation takes effect after acknowledgment.
+Questions open automatically and share a queue with permission, completion, and Handoff dialogs. Automatic display keeps the timer running. Editing or navigating a question records user activity: required questions reset their five-minute inactivity timer, while default-allowed and optional questions permanently cancel their timer; the change takes effect after acknowledgment.
 
 `Tab` switches between custom input and options and keeps the draft. `Enter` submits; `Shift+Enter` / `Ctrl+J` inserts a newline. Numbers submit single choices or toggle multiple choices; Space also toggles. `Esc` cancels the question from the option list; in the custom input of a question with options, `Esc` returns to the options and keeps the draft. The question stays on screen until you submit it or cancel it. A question can only be answered or cancelled — there is no "declined" state that leaves the required decision unresolved. Use `PgUp` / `PgDown` or the wheel for long questions; once the question cannot scroll further they move the conversation behind it, and the wheel follows the pointer.
 

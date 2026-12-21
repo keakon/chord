@@ -19,35 +19,37 @@ import (
 )
 
 const (
-	EventQuestionCommand        = "question_command"
-	EventQuestionCommitted      = "question_committed"
-	EventQuestionCommitRetry    = "question_commit_retry"
-	QuestionOpPresented         = "presented"
-	QuestionOpInteract          = "interact"
-	QuestionOpAnswer            = "answer"
-	QuestionOpRevise            = "revise"
-	QuestionOpWithdraw          = "withdraw_requirement"
-	QuestionOpReplace           = "replace_requirement"
-	questionOpCreate            = "create"
-	questionOpWait              = "wait"
-	questionOpUnwait            = "unwait"
-	questionOpWaitTimeout       = "wait_timeout"
-	questionOpExpire            = "expire"
-	questionOpSnapshot          = "snapshot"
-	questionOpPause             = "pause"
-	questionOpResume            = "resume"
-	QuestionTimerDisabled       = "disabled"
-	QuestionTimerAwaiting       = "awaiting_presentation"
-	QuestionTimerArmed          = "armed"
-	QuestionTimerCancelled      = "cancelled"
-	QuestionTimerSuspended      = "suspended"
-	QuestionDependencyPending   = "awaiting_decision"
-	QuestionDependencyReceived  = "decision_received"
-	QuestionDependencyWithdrawn = "withdrawn"
-	QuestionDependencyReplaced  = "replaced"
-	maxQuestionOperations       = 64
-	maxQuestionWaits            = maxQuestionOperations
-	questionCommitRetryDelay    = 10 * time.Millisecond
+	EventQuestionCommand            = "question_command"
+	EventQuestionCommitted          = "question_committed"
+	EventQuestionCommitRetry        = "question_commit_retry"
+	QuestionOpPresented             = "presented"
+	QuestionOpInteract              = "interact"
+	QuestionOpAnswer                = "answer"
+	QuestionOpRevise                = "revise"
+	QuestionOpWithdraw              = "withdraw_requirement"
+	QuestionOpReplace               = "replace_requirement"
+	questionOpCreate                = "create"
+	questionOpWait                  = "wait"
+	questionOpUnwait                = "unwait"
+	questionOpWaitTimeout           = "wait_timeout"
+	questionOpExpire                = "expire"
+	questionOpSnapshot              = "snapshot"
+	questionOpPause                 = "pause"
+	questionOpResume                = "resume"
+	QuestionTimerDisabled           = "disabled"
+	QuestionTimerAwaiting           = "awaiting_presentation"
+	QuestionTimerArmed              = "armed"
+	QuestionTimerCancelled          = "cancelled"
+	QuestionTimerSuspended          = "suspended"
+	QuestionDependencyPending       = "awaiting_decision"
+	QuestionDependencyReceived      = "decision_received"
+	QuestionDependencyTimedOut      = "timed_out"
+	QuestionDependencyWithdrawn     = "withdrawn"
+	QuestionDependencyReplaced      = "replaced"
+	QuestionReasonInactivityTimeout = "inactivity_timeout"
+	maxQuestionOperations           = 64
+	maxQuestionWaits                = maxQuestionOperations
+	questionCommitRetryDelay        = 10 * time.Millisecond
 )
 
 // QuestionSnapshot is an immutable projection of committed question facts.
@@ -83,8 +85,14 @@ type QuestionSnapshot struct {
 }
 
 func (q QuestionSnapshot) pending() bool { return q.Outcome == "" }
+func (q QuestionSnapshot) unresolvedRequired() bool {
+	return q.Dependency == QuestionDependencyPending || q.Dependency == QuestionDependencyTimedOut
+}
+func (q QuestionSnapshot) relevantToRequest() bool {
+	return q.pending() || q.Dependency == QuestionDependencyTimedOut
+}
 func (q QuestionSnapshot) answer() tools.QuestionAnswer {
-	return tools.QuestionAnswer{QuestionID: q.ID, ResultID: q.ResultID, Header: q.Item.Header, Outcome: q.Outcome, Selected: slices.Clone(q.Selected), SelectedIDs: slices.Clone(q.SelectedIDs)}
+	return tools.QuestionAnswer{QuestionID: q.ID, ResultID: q.ResultID, Header: q.Item.Header, Outcome: q.Outcome, Reason: q.Reason, Selected: slices.Clone(q.Selected), SelectedIDs: slices.Clone(q.SelectedIDs)}
 }
 
 // QuestionFact is stored on a transcript message, never in a separate answer log.
@@ -644,18 +652,20 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 			q := QuestionSnapshot{BindingID: r.binding, ID: makeRequestID(), BatchID: batch, AgentID: c.owner, TaskID: c.task, ScopeID: c.scope, CallID: c.call, TurnID: c.turn, Item: item, Index: i, Version: 1, Async: !c.args.Waits(), Visible: !c.args.Waits() || i == 0, Timer: QuestionTimerDisabled}
 			if item.ResponsePolicy == tools.QuestionPolicyUserRequired {
 				q.Dependency = QuestionDependencyPending
-			}
-			if cfg := a.globalConfig; cfg != nil {
+				q.Duration = int64(tools.QuestionRequiredTimeout)
+				q.Timer = QuestionTimerAwaiting
+				q.Remaining = q.Duration
+			} else if cfg := a.globalConfig; cfg != nil {
 				if item.ResponsePolicy == tools.QuestionPolicyDefaultAllowed {
 					q.Duration = int64(time.Duration(cfg.QuestionAutoSelectTimeout) * time.Second)
 				}
 				if item.ResponsePolicy == tools.QuestionPolicyOptional {
 					q.Duration = int64(time.Duration(cfg.QuestionTimeout) * time.Second)
 				}
-			}
-			if q.Duration > 0 {
-				q.Timer = QuestionTimerAwaiting
-				q.Remaining = q.Duration
+				if q.Duration > 0 {
+					q.Timer = QuestionTimerAwaiting
+					q.Remaining = q.Duration
+				}
 			}
 			fact.Updates = append(fact.Updates, q)
 			receipt.Result.QuestionIDs = append(receipt.Result.QuestionIDs, q.ID)
@@ -698,11 +708,39 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 				}
 				receipt.Version = q.Version
 				if !op.SupportsInteraction {
-					if q.Timer == QuestionTimerCancelled || q.Timer == QuestionTimerDisabled {
-						return fact, msg, receipt, nil
+					if q.Item.ResponsePolicy == tools.QuestionPolicyUserRequired {
+						if r.paused || q.Timer == QuestionTimerArmed {
+							return fact, msg, receipt, nil
+						}
+						switch q.Timer {
+						case QuestionTimerAwaiting, QuestionTimerSuspended:
+							if q.Remaining <= 0 {
+								a.defaultQuestion(&q)
+								break
+							}
+						case QuestionTimerCancelled, QuestionTimerDisabled:
+							duration := time.Duration(q.Remaining)
+							if duration <= 0 {
+								duration = time.Duration(q.Duration)
+							}
+							if duration <= 0 {
+								duration = tools.QuestionRequiredTimeout
+							}
+							q.Remaining = int64(duration)
+						default:
+							return fact, msg, receipt, nil
+						}
+						if q.pending() {
+							q.Timer = QuestionTimerArmed
+							q.Deadline = c.received.Add(time.Duration(q.Remaining))
+						}
+					} else {
+						if q.Timer == QuestionTimerCancelled || q.Timer == QuestionTimerDisabled {
+							return fact, msg, receipt, nil
+						}
+						q.Timer = QuestionTimerCancelled
+						q.Deadline = time.Time{}
 					}
-					q.Timer = QuestionTimerCancelled
-					q.Deadline = time.Time{}
 				} else {
 					if r.paused || (q.Timer != QuestionTimerAwaiting && q.Timer != QuestionTimerSuspended) {
 						return fact, msg, receipt, nil
@@ -718,8 +756,22 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 				if !q.pending() {
 					return fact, msg, receipt, fmt.Errorf("question is already %s", q.Outcome)
 				}
-				q.Timer = QuestionTimerCancelled
-				q.Deadline = time.Time{}
+				if q.Dependency == QuestionDependencyPending && q.Item.ResponsePolicy == tools.QuestionPolicyUserRequired {
+					if q.Timer != QuestionTimerArmed {
+						receipt.Version = q.Version
+						return fact, msg, receipt, nil
+					}
+					duration := q.Duration
+					if duration <= 0 {
+						duration = int64(tools.QuestionRequiredTimeout)
+					}
+					q.Timer = QuestionTimerArmed
+					q.Deadline = c.received.Add(time.Duration(duration))
+					q.Remaining = duration
+				} else {
+					q.Timer = QuestionTimerCancelled
+					q.Deadline = time.Time{}
+				}
 			case QuestionOpAnswer:
 				if !q.pending() {
 					return fact, msg, receipt, fmt.Errorf("question is already %s", q.Outcome)
@@ -747,7 +799,7 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 				}
 				revised := tools.QuestionAnswer{QuestionID: q.ID, ResultID: makeRequestID(), Header: q.Item.Header, Outcome: tools.QuestionOutcomeAnswered, Selected: answer, SelectedIDs: ids}
 				fact.Result = &revised
-				if q.Dependency == QuestionDependencyPending {
+				if q.Dependency == QuestionDependencyPending || q.Dependency == QuestionDependencyTimedOut {
 					q.Dependency = QuestionDependencyReceived
 				}
 			case QuestionOpWithdraw, QuestionOpReplace:
@@ -824,6 +876,8 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 				if (op.Operation == QuestionOpWithdraw || op.Operation == QuestionOpReplace) && next.Dependency == QuestionDependencyPending {
 					next.Dependency = QuestionDependencyWithdrawn
 					next.UserSourceID = fact.SourceID
+				} else if next.Dependency == QuestionDependencyPending && q.Outcome == tools.QuestionOutcomeNoResponse {
+					next.Dependency = QuestionDependencyWithdrawn
 				}
 				fact.Updates = append(fact.Updates, next)
 			}
@@ -931,6 +985,10 @@ func (a *MainAgent) defaultQuestion(q *QuestionSnapshot) {
 		}
 	} else {
 		q.Outcome = tools.QuestionOutcomeNoResponse
+		if q.Dependency == QuestionDependencyPending {
+			q.Dependency = QuestionDependencyTimedOut
+			q.Reason = QuestionReasonInactivityTimeout
+		}
 	}
 	q.ResultID = makeRequestID()
 	q.Timer = QuestionTimerDisabled
@@ -1174,7 +1232,7 @@ func (a *MainAgent) fireWaitQuestionHook(c *questionCommand, ids []string) {
 	questions := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
 		q := a.questions.records[id]
-		if !q.pending() {
+		if !q.pending() && q.Dependency != QuestionDependencyTimedOut {
 			continue
 		}
 		options := make([]string, 0, len(q.Item.Options))
@@ -1293,7 +1351,7 @@ func (QuestionOperationResultEvent) agentEvent() {}
 
 func (QuestionStateEvent) agentEvent() {}
 
-func (a *MainAgent) requiredQuestionIDs() []string {
+func (a *MainAgent) pendingRequiredQuestionIDs() []string {
 	if a.questions.records == nil {
 		return nil
 	}
@@ -1370,6 +1428,16 @@ func (a *MainAgent) restoreQuestions(msgs []message.Message) {
 		q.BindingID = a.questions.binding
 		if q.pending() {
 			q.Version++
+		}
+		if q.pending() && q.Dependency == QuestionDependencyPending &&
+			q.Item.ResponsePolicy == tools.QuestionPolicyUserRequired &&
+			(q.Timer == QuestionTimerDisabled || q.Timer == QuestionTimerCancelled) {
+			if q.Duration <= 0 {
+				q.Duration = int64(tools.QuestionRequiredTimeout)
+			}
+			q.Timer = QuestionTimerAwaiting
+			q.Deadline = time.Time{}
+			q.Remaining = q.Duration
 		}
 		if q.pending() && q.Timer == QuestionTimerArmed {
 			q.Timer = QuestionTimerSuspended

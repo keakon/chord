@@ -63,10 +63,11 @@ func (m *Model) renderQuestionDialog() string {
 	}
 
 	var lines []string
-	if m.question.interacting {
+	required := q.ResponsePolicy == tools.QuestionPolicyUserRequired
+	if !required && m.question.interacting {
 		lines = append(lines, "Cancelling automatic selection…")
 	}
-	if m.question.interacted {
+	if !required && m.question.interacted {
 		lines = append(lines, "Automatic selection cancelled; answer when ready")
 	}
 	if q.DefaultOptionID != "" {

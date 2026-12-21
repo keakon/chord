@@ -1813,7 +1813,7 @@ maintenance:
 | `skills`                | object                | 空                              | global / project         | `paths: [...]` —— 在默认目录外追加 skill 目录。                                                                     |
 | `confirm_timeout`       | int（秒）             | `0`（不超时）                   | global / project         | 确认等待的超时；`0` 表示永远等。                                                                                      |
 | `confirm_ask_policy` | string | `wait` | 全局 / 项目 | `wait` 请求批准；`deny` 立即拒绝适用工具的权限确认。见[无人值守权限处理](#无人值守权限处理)。 |
-| `question_timeout` | int（秒） | `0`（无限等待） | 全局 / 项目 | 仅 optional 问题获得入口后无回答关闭为 `no_response`；介入后永久停用。必要确认不受影响。 |
+| `question_timeout` | int（秒） | `0`（无限等待） | 全局 / 项目 | 仅 optional 问题获得入口后无回答关闭为 `no_response`；介入后永久停用。必要确认使用五分钟期限；已上报活动会重置计时，无法上报活动的客户端从展示时固定计时。此设置不影响必要确认。 |
 | `question_auto_select_timeout` | int（秒） | `0`（关闭） | 全局 / 项目 | 对明确允许默认方案的单选题启用自动采用；`60` 为一分钟。获得入口后开始，介入后永久停用。默认决策不表示用户授权。 |
 | `diff`                  | object                | `{inline_max_columns: 200}`     | global / project         | TUI diff 渲染。`inline_max_columns` 限制单行 inline diff 宽度。                                                    |
 | `desktop_notification`  | bool                  | `false`                         | global / project         | 启用本地 TUI 终端通知；Chord 按终端自动选择 OSC 9 或 OSC 777，并在每次通知时附一声终端铃声（BEL）（不支持的终端通常会忽略该序列；见[平台说明](./platforms_CN.md#desktop_notification终端通知)）。 |

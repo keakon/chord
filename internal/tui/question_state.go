@@ -37,9 +37,25 @@ type questionDialog struct {
 // active and a deadline is configured. It drives the countdown display only.
 type questionTimeoutTickMsg struct{ generation uint64 }
 
+// questionInteractTickMsg delivers the trailing-edge interaction that keeps a
+// required question's inactivity timer from resetting on every keystroke.
+type questionInteractTickMsg struct {
+	generation uint64
+	requestID  string
+}
+
+const (
+	questionInteractInterval       = 10 * time.Second
+	questionInteractDeadlineMargin = time.Second
+)
+
 // questionState holds the transient state for the active question dialog.
 type questionState struct {
 	interacted, interacting bool
+	lastInteract            time.Time
+	interactQueued          bool
+	interactTickScheduled   bool
+	timeoutTicking          bool
 	request                 *QuestionRequest // full request (nil when inactive)
 	requestID               string           // broker request this dialog answers
 	cursor                  int              // highlighted option (0-based)
@@ -73,5 +89,11 @@ type questionState struct {
 func questionTimeoutTick(generation uint64) tea.Cmd {
 	return tickCmd(time.Second, func(_ time.Time) tea.Msg {
 		return questionTimeoutTickMsg{generation: generation}
+	})
+}
+
+func questionInteractTick(generation uint64, requestID string, wait time.Duration) tea.Cmd {
+	return tickCmd(wait, func(time.Time) tea.Msg {
+		return questionInteractTickMsg{generation: generation, requestID: requestID}
 	})
 }

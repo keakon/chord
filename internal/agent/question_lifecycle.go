@@ -135,7 +135,7 @@ func (a *MainAgent) prepareQuestionLifecycle(c *questionCommand) (QuestionFact, 
 					q.UserSourceID = fact.TransactionID
 				}
 				fact.Updates = append(fact.Updates, q)
-			} else if c.operation.Operation == QuestionOpCancelTask && q.Dependency == QuestionDependencyPending {
+			} else if c.operation.Operation == QuestionOpCancelTask && q.unresolvedRequired() {
 				q.Dependency = QuestionDependencyWithdrawn
 				q.UserSourceID = fact.TransactionID
 				q.Version++
@@ -189,7 +189,7 @@ func (a *MainAgent) prepareQuestionLifecycle(c *questionCommand) (QuestionFact, 
 }
 
 func (a *MainAgent) parkForRequiredQuestions() bool {
-	ids := a.requiredQuestionIDs()
+	ids := a.pendingRequiredQuestionIDs()
 	if len(ids) == 0 {
 		return false
 	}
@@ -219,7 +219,7 @@ func (a *MainAgent) parkForRequiredQuestions() bool {
 func (a *MainAgent) resumeRequiredQuestionWork() {
 	r := &a.questions
 	if !r.waiting || r.paused || a.turn != nil || a.sessionExecutionPaused() ||
-		r.completed[r.scope] || len(a.requiredQuestionIDs()) != 0 {
+		r.completed[r.scope] || len(a.pendingRequiredQuestionIDs()) != 0 {
 		return
 	}
 	workID := a.delivery.currentWorkID
@@ -395,7 +395,7 @@ func (a *MainAgent) snapshotQuestionRequest() questionRequestProjection {
 	r := &a.questions
 	projection := questionRequestProjection{scope: r.scope, records: map[string]QuestionSnapshot{}, transactions: map[string]QuestionFact{}, unconsumed: map[string]bool{}}
 	for id, q := range r.records {
-		if q.ScopeID == r.scope && q.TaskID == identity.MainAgentID && (q.pending() || q.Dependency == QuestionDependencyPending) {
+		if q.ScopeID == r.scope && q.TaskID == identity.MainAgentID && q.relevantToRequest() {
 			projection.records[id] = q
 		}
 	}
@@ -425,6 +425,7 @@ func questionRequestContext(r questionRequestProjection, msgs []message.Message)
 		Header     string `json:"header"`
 		Text       string `json:"question"`
 		Outcome    string `json:"outcome,omitempty"`
+		Reason     string `json:"reason,omitempty"`
 		Dependency string `json:"dependency,omitempty"`
 	}
 	visible := make([]message.Message, 0, len(msgs))
@@ -459,13 +460,13 @@ func questionRequestContext(r questionRequestProjection, msgs []message.Message)
 	}
 	var questions []pending
 	for _, q := range r.records {
-		if q.ScopeID == r.scope && q.TaskID == identity.MainAgentID && (q.pending() || q.Dependency == QuestionDependencyPending) {
+		if q.ScopeID == r.scope && q.TaskID == identity.MainAgentID && q.relevantToRequest() {
 			// The question body is echoed whole. Its aggregate is already
 			// bounded where it is created (maxPendingQuestionBytes, shared by
 			// all pending questions), and the model needs the text to judge
 			// whether it has to wait for the decision at all — a header alone
 			// would force a wait to find out.
-			questions = append(questions, pending{q.ID, q.Item.Header, q.Item.Question, q.Outcome, q.Dependency})
+			questions = append(questions, pending{q.ID, q.Item.Header, q.Item.Question, q.Outcome, q.Reason, q.Dependency})
 		}
 	}
 	if len(questions) == 0 {
@@ -475,7 +476,7 @@ func questionRequestContext(r questionRequestProjection, msgs []message.Message)
 	data, _ := jsonx.Marshal(questions)
 	// The payload is embedded inside a <system-reminder> framing, so question
 	// text carrying literal tags must not close or reopen that boundary.
-	return append(visible, questionProjectionMessage(message.SystemReminderOverlayText("Current questions: "+string(jsonx.EscapeForPrompt(data))+". Continue independent work; use Question(wait_for) only when these decisions are needed. An unanswered user_required question remains a blocker unless the original request explicitly delegated that exact decision; never infer delegation from silence. "+tools.QuestionWaitTimeoutGuidance+" Never recreate pending questions."), nil))
+	return append(visible, questionProjectionMessage(message.SystemReminderOverlayText("Current questions: "+string(jsonx.EscapeForPrompt(data))+". Continue independent work; use Question(wait_for) only when these decisions are needed. A pending user_required question remains a blocker unless the original request explicitly delegated that exact decision; never infer delegation from silence. "+tools.QuestionWaitTimeoutGuidance+" Never recreate pending questions."), nil))
 }
 
 // questionProjectionMessage builds one request-scoped question projection row.
@@ -551,7 +552,7 @@ func (a *MainAgent) unconsumedQuestionResults() int {
 }
 
 func (a *MainAgent) updateQuestionCompletionGate() {
-	a.questionCompletionPending.Store(int64(len(a.requiredQuestionIDs()) + a.unconsumedQuestionResults()))
+	a.questionCompletionPending.Store(int64(len(a.pendingRequiredQuestionIDs()) + a.unconsumedQuestionResults()))
 }
 
 // Only a durably committed assistant response acknowledges decision consumption.

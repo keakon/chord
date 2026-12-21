@@ -28,6 +28,7 @@ type questionResolverAgent struct {
 	// interactCalls counts accepted QuestionOpInteract operations, which the
 	// calls slice deliberately skips.
 	interactCalls int
+	interacts     []agent.QuestionOperation
 }
 
 type questionResolveCall struct {
@@ -45,6 +46,7 @@ func (a *questionResolverAgent) ApplyQuestionOperation(_ context.Context, op age
 	}
 	if op.Operation == agent.QuestionOpInteract {
 		a.interactCalls++
+		a.interacts = append(a.interacts, op)
 		return agent.QuestionReceipt{Accepted: true}, nil
 	}
 	if op.Operation == agent.QuestionOpPresented {
@@ -268,8 +270,8 @@ func TestQuestionEscInCustomInputReturnsToOptions(t *testing.T) {
 	if len(backend.calls) != 0 {
 		t.Fatalf("Esc in the custom input must not resolve the question, calls = %+v", backend.calls)
 	}
-	if backend.interactCalls != 1 {
-		t.Fatalf("Esc back to the option list must count as user interaction, interactCalls = %d", backend.interactCalls)
+	if backend.interactCalls != 0 {
+		t.Fatalf("Esc back to the option list must not reset the answer deadline, interactCalls = %d", backend.interactCalls)
 	}
 	if m.question.request == nil {
 		t.Fatal("Esc in the custom input must leave the dialog open")

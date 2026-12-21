@@ -13,12 +13,49 @@ import (
 
 // handleQuestionKey processes key events while in ModeQuestion.
 func (m *Model) handleQuestionKey(msg tea.KeyMsg) tea.Cmd {
+	activity := m.questionKeyIsActivity(msg)
 	cmd := m.handleQuestionKeyInput(msg)
 	var interact tea.Cmd
-	if m.question.request != nil && !m.question.interacting {
+	if activity && m.question.request != nil {
 		interact = m.beginQuestionInteraction()
 	}
 	return tea.Batch(interact, cmd)
+}
+
+func (m *Model) questionKeyIsActivity(msg tea.KeyMsg) bool {
+	if m.question.request == nil {
+		return false
+	}
+	key := msg.Key()
+	q := m.question.request.Item
+	if m.question.custom || len(q.Options) == 0 {
+		if key.Text != "" {
+			return true
+		}
+		switch key.Code {
+		case tea.KeySpace, tea.KeyBackspace, tea.KeyDelete, tea.KeyEnter, tea.KeyTab,
+			tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
+			return true
+		}
+		if key.Mod&tea.ModCtrl != 0 {
+			switch key.Code {
+			case 'a', 'b', 'd', 'e', 'f', 'h', 'k', 'n', 'p', 'u', 'w', 'y':
+				return true
+			}
+		}
+		if key.Mod&tea.ModAlt != 0 && (key.Code == tea.KeyBackspace || key.Code == tea.KeyDelete) {
+			return true
+		}
+		return false
+	}
+	if key.Mod != 0 {
+		return false
+	}
+	switch key.Code {
+	case tea.KeyUp, tea.KeyDown, tea.KeySpace, tea.KeyEnter, tea.KeyTab, 'j', 'k':
+		return true
+	}
+	return key.Code >= '1' && key.Code <= '9'
 }
 
 func (m *Model) handleQuestionKeyInput(msg tea.KeyMsg) tea.Cmd {

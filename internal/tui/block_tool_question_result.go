@@ -54,6 +54,9 @@ func questionResultDisplayLines(result tools.QuestionResult, answersShown bool) 
 			if outcome != "" {
 				lines = append(lines, "Outcome: "+outcome)
 			}
+			if answer.Reason != "" {
+				lines = append(lines, "Reason: "+sanitizeToolDisplayText(answer.Reason))
+			}
 			for _, selected := range answer.Selected {
 				lines = append(lines, "Selected: "+selected)
 			}

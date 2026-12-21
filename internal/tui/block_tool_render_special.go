@@ -332,6 +332,9 @@ func (b *Block) renderQuestionCall(width int, spinnerFrame string) []string {
 			if label := questionOutcomeDisplay(answer.Outcome); label != "" {
 				result = append(result, currentStyles.DimStyle.Render("    Outcome: "+label))
 			}
+			if answer.Reason != "" {
+				result = append(result, currentStyles.DimStyle.Render("    Reason: "+sanitizeToolDisplayText(answer.Reason)))
+			}
 		}
 	}
 

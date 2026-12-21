@@ -111,17 +111,20 @@ func applyTestQuestion(t *testing.T, a *MainAgent, op QuestionOperation, at time
 	}
 	return runQuestionCommand(t, a, &questionCommand{operation: op, received: at})
 }
-func TestQuestionRequiredIgnoresConfiguredTimeouts(t *testing.T) {
+func TestQuestionRequiredUsesFixedInactivityTimeout(t *testing.T) {
 	t.Parallel()
 	a := newQuestionTestAgent(t)
 	a.globalConfig.QuestionTimeout = 60
 	a.globalConfig.QuestionAutoSelectTimeout = 60
 	r := createTestQuestions(t, a, questionItems("Choice"), false)
 	q := a.questions.records[r.Result.QuestionIDs[0]]
-	if q.Timer != QuestionTimerDisabled || !q.Deadline.IsZero() || q.Dependency != QuestionDependencyPending {
+	if q.Timer != QuestionTimerAwaiting || !q.Deadline.IsZero() || q.Dependency != QuestionDependencyPending {
 		t.Fatalf("required state: %+v", q)
 	}
-	if len(a.requiredQuestionIDs()) != 1 {
+	if q.Duration != int64(tools.QuestionRequiredTimeout) || q.Remaining != q.Duration {
+		t.Fatalf("required duration = %d/%d, want %d", q.Duration, q.Remaining, tools.QuestionRequiredTimeout)
+	}
+	if len(a.pendingRequiredQuestionIDs()) != 1 {
 		t.Fatal("missing completion gate")
 	}
 }
@@ -289,12 +292,12 @@ func TestQuestionSyncBatchRestoresOrderAndCancelsUnopenedItems(t *testing.T) {
 	if q := a.questions.records[ids[2]]; q.Outcome != tools.QuestionOutcomeCancelled || q.Reason != "batch_stopped" || q.Dependency != QuestionDependencyWithdrawn {
 		t.Fatalf("unopened item: %+v", q)
 	}
-	if ids := a.requiredQuestionIDs(); len(ids) != 0 {
+	if ids := a.pendingRequiredQuestionIDs(); len(ids) != 0 {
 		t.Fatalf("cancelled batch left requirements pending: %v", ids)
 	}
 	saved := a.ctxMgr.Snapshot()
 	a.restoreQuestions(saved)
-	if a.questions.records[ids[0]].Outcome != tools.QuestionOutcomeAnswered || a.questions.records[ids[2]].Outcome != tools.QuestionOutcomeCancelled || len(a.requiredQuestionIDs()) != 0 {
+	if a.questions.records[ids[0]].Outcome != tools.QuestionOutcomeAnswered || a.questions.records[ids[2]].Outcome != tools.QuestionOutcomeCancelled || len(a.pendingRequiredQuestionIDs()) != 0 {
 		t.Fatal("batch progress lost")
 	}
 }
@@ -320,7 +323,7 @@ func TestQuestionSyncBatchReplaceReleasesCompanionDependencies(t *testing.T) {
 	if q := a.questions.records[ids[2]]; q.Outcome != tools.QuestionOutcomeCancelled || q.Reason != "batch_stopped" || q.Dependency != QuestionDependencyWithdrawn {
 		t.Fatalf("unopened companion: %+v", q)
 	}
-	if req := a.requiredQuestionIDs(); len(req) != 1 || req[0] != ids[1] {
+	if req := a.pendingRequiredQuestionIDs(); len(req) != 1 || req[0] != ids[1] {
 		t.Fatalf("replace left the wrong requirement set: %v", req)
 	}
 	a.restoreQuestions(a.ctxMgr.Snapshot())
@@ -329,7 +332,7 @@ func TestQuestionSyncBatchReplaceReleasesCompanionDependencies(t *testing.T) {
 	}
 	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpPresented, QuestionID: ids[1], SupportsInteraction: true}, time.Now())
 	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpAnswer, QuestionID: ids[1], Answers: []string{"yes"}}, time.Time{})
-	if req := a.requiredQuestionIDs(); len(req) != 0 {
+	if req := a.pendingRequiredQuestionIDs(); len(req) != 0 {
 		t.Fatalf("replacement answer left requirements pending: %v", req)
 	}
 }
@@ -351,11 +354,11 @@ func TestQuestionCancelWakesWaitAndResolvesDependency(t *testing.T) {
 		t.Fatal("cancel did not wake waiter")
 	}
 	// Cancelling withdraws the requirement, so only the second one stays open.
-	if len(a.requiredQuestionIDs()) != 1 {
-		t.Fatalf("cancel left the wrong requirement count: %d", len(a.requiredQuestionIDs()))
+	if len(a.pendingRequiredQuestionIDs()) != 1 {
+		t.Fatalf("cancel left the wrong requirement count: %d", len(a.pendingRequiredQuestionIDs()))
 	}
 	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpAnswer, QuestionID: ids[1], Answers: []string{"no"}}, time.Time{})
-	if len(a.requiredQuestionIDs()) != 0 {
+	if len(a.pendingRequiredQuestionIDs()) != 0 {
 		t.Fatal("answer left an impossible completion gate")
 	}
 	if q := a.questions.records[ids[0]]; q.Outcome != tools.QuestionOutcomeCancelled || q.Dependency != QuestionDependencyWithdrawn {

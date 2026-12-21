@@ -50,7 +50,7 @@ func TestQuestionCompletionRequiresConsumption(t *testing.T) {
 	id := createTestQuestions(t, a, questionItems("Choice"), false).Result.QuestionIDs[0]
 	applyTestQuestion(t, a, QuestionOperation{Operation: QuestionOpAnswer, QuestionID: id, Answers: []string{"yes"}}, time.Time{})
 	result := a.questions.records[id].ResultID
-	if len(a.requiredQuestionIDs()) != 0 || a.questionCompletionPending.Load() == 0 {
+	if len(a.pendingRequiredQuestionIDs()) != 0 || a.questionCompletionPending.Load() == 0 {
 		t.Fatal("received decision bypassed the consumption gate")
 	}
 	_, err := a.executeToolCall(context.Background(), message.ToolCall{Name: tools.NameDone})

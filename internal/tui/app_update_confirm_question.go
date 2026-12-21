@@ -121,6 +121,7 @@ func (m *Model) presentQuestionRequest(dlg questionDialog, prevMode Mode) tea.Cm
 	var timeoutCmd tea.Cmd
 	if !dlg.request.Deadline.IsZero() {
 		m.question.deadline = dlg.request.Deadline
+		m.question.timeoutTicking = true
 		timeoutCmd = questionTimeoutTick(m.questionGeneration)
 	}
 	var focusCmd tea.Cmd
@@ -139,18 +140,20 @@ func (m *Model) handleQuestionTimeoutTick(tick questionTimeoutTickMsg) tea.Cmd {
 	if tick.generation != m.questionGeneration {
 		return nil
 	}
-	if m.question.request != nil && !m.question.deadline.IsZero() {
-		if time.Now().After(m.question.deadline) {
-			// The broker owns termination: it closes the request as
-			// no_response and pushes the resolved event that dismisses this
-			// dialog. The TUI only stops its countdown here.
-			m.recalcViewportSize()
-			return nil
-		}
-		m.recalcViewportSize()
-		return questionTimeoutTick(m.questionGeneration)
+	if m.question.request == nil || m.question.deadline.IsZero() {
+		m.question.timeoutTicking = false
+		return nil
 	}
-	return nil
+	if time.Now().After(m.question.deadline) {
+		// The broker owns termination: it closes the request as
+		// no_response and pushes the resolved event that dismisses this
+		// dialog. The TUI only stops its countdown here.
+		m.question.timeoutTicking = false
+		m.recalcViewportSize()
+		return nil
+	}
+	m.recalcViewportSize()
+	return questionTimeoutTick(m.questionGeneration)
 }
 
 // handleQuestionResolved drops the active or queued question dialog matching

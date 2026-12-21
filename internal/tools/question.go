@@ -25,6 +25,7 @@ const (
 	QuestionStatusWaitInterrupted = "wait_interrupted"
 	QuestionStatusWaitTimedOut    = "wait_timed_out"
 	QuestionWaitTimeout           = 5 * time.Minute
+	QuestionRequiredTimeout       = 5 * time.Minute
 	MaxQuestionBatch              = 4
 	MaxPendingQuestions           = 32
 	MaxQuestionTextBytes          = 8192
@@ -34,7 +35,7 @@ const (
 )
 
 // QuestionWaitTimeoutGuidance is shared by the tool description and pending-question prompt.
-const QuestionWaitTimeoutGuidance = "After wait_timed_out, pending_ids list questions unresolved when that wait ended; any answers returned with the result remain valid. This reports only the wait-end state, not what will happen next. The timeout does not show whether the user is away; do not infer their availability. Follow each question's response_policy and configured timer: default_allowed may resolve to its explicit default when its timer expires, and optional may close with no_response when its timer expires. Only an unresolved user_required question requires user input and blocks work that depends on that decision. A configured default or missing answer is not user consent or authorization. Do not repeat wait_for automatically. Wait again only if the user asks or a concrete reason makes another bounded wait useful. Otherwise continue independent work; if blocked by a user_required question, leave it open and report that user input is still needed. Silence or a wait timeout is not an answer, consent, or authorization. Do not decide a user_required question from silence. If the user's request already explicitly authorizes this decision, stay within that scope instead of asking or waiting."
+const QuestionWaitTimeoutGuidance = "After wait_timed_out, pending_ids list questions unresolved when that wait ended; any answers returned with the result remain valid. This reports only the wait-end state, not what will happen next. Follow each question's response_policy and configured timer: user_required closes with no_response after 5 minutes without reported user activity, and reported activity resets its timer; a channel that cannot report activity uses a fixed 5-minute deadline from presentation. default_allowed may resolve to its explicit default when its timer expires, and optional may close with no_response when its timer expires. Only a pending user_required question requires user input and blocks completion. A required question that timed out has no answer; once observed, it does not by itself block completion. After receiving that result, decide according to the original request whether to make an in-scope decision, defer, or ask again; ask again only if the decision is needed, as a new question with its own timeout. Silence or a wait timeout is not an answer, consent, or authorization. An inactivity timeout, a configured default, or a missing answer is also not user consent or authorization, and none of them bypasses separate approval requirements. Do not present your own decision as the user's answer. A late answer to a closed question is a Question Result, not evidence that the user answered before the timeout. The timeout does not show whether the user is away; do not infer their availability. A required timeout may mean the user stepped away or a channel was still preparing an answer. Do not repeat wait_for automatically. Wait again only if the user asks or a concrete reason makes another bounded wait useful. Otherwise continue independent work; if blocked by a pending user_required question, leave it open and report that user input is still needed; if a required question timed out, report that no decision was received. If the user's request already explicitly authorizes this decision, stay within that scope instead of asking or waiting."
 
 // questionPriorDecisionGuidance keeps an answered authorization from being
 // asked for again: checkpoints carry answered questions as User decisions in
@@ -63,6 +64,7 @@ type QuestionAnswer struct {
 	Selected    []string `json:"selected,omitempty"`
 	SelectedIDs []string `json:"selected_ids,omitempty"`
 	Outcome     string   `json:"outcome"`
+	Reason      string   `json:"reason,omitempty"`
 }
 
 type QuestionArgs struct {
@@ -96,8 +98,8 @@ func (QuestionTool) Name() string         { return NameQuestion }
 func (QuestionTool) IsReadOnly() bool     { return true }
 func (t *QuestionTool) IsAvailable() bool { return t.questionFn != nil }
 func (t *QuestionTool) Description() string {
-	s := fmt.Sprintf("Ask for user decisions in the user's language. Users can select options or enter text. user_required (default) questions never expire; each blocking wait lasts up to %s and may return wait_timed_out with pending_ids. A wait timeout ends only the wait; it does not answer or close the question. ", QuestionWaitTimeout)
-	s += QuestionWaitTimeoutGuidance + " default_allowed requires an explicit single-choice default; optional may close unanswered. A system default or missing answer is not user consent or authorization. " + questionPriorDecisionGuidance
+	s := fmt.Sprintf("Ask for user decisions in the user's language. Users can select options or enter text. user_required is the default policy. Each blocking wait lasts up to %s and may return wait_timed_out with pending_ids. A wait timeout ends only the wait; it does not answer or close the question. ", QuestionWaitTimeout)
+	s += QuestionWaitTimeoutGuidance + " default_allowed requires an explicit single-choice default; optional may close unanswered. " + questionPriorDecisionGuidance
 	if !t.synchronous {
 		// The wait contract has to be spelled out here: nothing else tells the
 		// model what a wait returns. A later wait reports only outcomes already

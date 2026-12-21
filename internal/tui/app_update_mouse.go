@@ -297,9 +297,9 @@ func (m *Model) handleModalMouseMsg(msg tea.MouseMsg) (tea.Cmd, bool) {
 			}
 			if m.questionWheelScrollsBody(mouse.X, mouse.Y, delta) {
 				m.scrollQuestion(delta)
-				return m.beginQuestionInteraction(), true
+				return nil, true
 			}
-			return tea.Batch(m.beginQuestionInteraction(), m.handleMouseWheel(mouse)), true
+			return m.handleMouseWheel(mouse), true
 		}
 		return nil, true
 	}

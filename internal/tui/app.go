@@ -1499,6 +1499,8 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		return m, m.handleQuestionOperation(msg)
 	case questionTimeoutTickMsg:
 		return m, m.handleQuestionTimeoutTick(msg)
+	case questionInteractTickMsg:
+		return m, m.handleQuestionInteractTick(msg)
 
 	// -- mouse (v2: MouseMsg has Mouse() for X,Y,Button; use type switch for action) --
 	case tea.MouseMsg:

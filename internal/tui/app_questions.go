@@ -14,6 +14,7 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 type questionOperationMsg struct {
@@ -67,16 +68,17 @@ func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 		return m.handleQuestionResolved(q.ID)
 	}
 	if m.question.requestID == q.ID && m.question.request != nil {
-		oldDeadline := m.question.deadline
 		req := questionRequestFromSnapshot(q)
 		m.question.request = &req
 		m.question.deadline = q.Deadline
-		m.question.interacted = q.Timer == agent.QuestionTimerCancelled
+		m.question.interacted = q.Timer == agent.QuestionTimerCancelled && q.Item.ResponsePolicy != tools.QuestionPolicyUserRequired
 		m.question.renderCacheText = ""
-		if oldDeadline.IsZero() && !q.Deadline.IsZero() {
-			return questionTimeoutTick(m.questionGeneration)
+		var tick tea.Cmd
+		if !q.Deadline.IsZero() && !m.question.timeoutTicking {
+			m.question.timeoutTicking = true
+			tick = questionTimeoutTick(m.questionGeneration)
 		}
-		return m.confirmQuestionPresentation()
+		return tea.Batch(tick, m.confirmQuestionPresentation())
 	}
 	if !m.questionShown[q.ID] {
 		m.questionShown[q.ID] = true
@@ -179,16 +181,78 @@ func (m *Model) restoreQuestionSubmissionDraft(submission questionSubmission) {
 }
 
 func (m *Model) beginQuestionInteraction() tea.Cmd {
-	if m.question.request == nil || m.question.interacted || m.question.interacting {
+	if m.question.request == nil {
 		return nil
 	}
 	q, ok := m.questionRecords[m.question.requestID]
 	if !ok || q.Outcome != "" || q.Timer == agent.QuestionTimerDisabled || q.Timer == agent.QuestionTimerCancelled {
 		return nil
 	}
+	if q.Item.ResponsePolicy == tools.QuestionPolicyUserRequired {
+		if q.Timer != agent.QuestionTimerArmed {
+			return nil
+		}
+		now := time.Now()
+		if !m.question.deadline.IsZero() && !now.Before(m.question.deadline) {
+			return nil
+		}
+		if m.question.interacting {
+			m.question.interactQueued = true
+			return nil
+		}
+		if !m.questionInteractionUrgent(now) {
+			if wait := m.questionInteractionWait(now); wait > 0 {
+				m.question.interactQueued = true
+				if m.question.interactTickScheduled {
+					return nil
+				}
+				m.question.interactTickScheduled = true
+				return questionInteractTick(m.questionGeneration, m.question.requestID, wait)
+			}
+		}
+		m.question.lastInteract = now
+		m.question.interactQueued = false
+	} else if m.question.interacted || m.question.interacting {
+		return nil
+	}
 	m.question.interacting = true
 	m.question.renderCacheText = ""
-	return m.questionOperation(agent.QuestionOperation{Operation: agent.QuestionOpInteract, OperationID: "tui:interact:" + q.ID, QuestionID: q.ID})
+	return m.questionOperation(agent.QuestionOperation{Operation: agent.QuestionOpInteract, OperationID: questionOperationID(q.ID, agent.QuestionOpInteract), QuestionID: q.ID})
+}
+
+func (m *Model) questionInteractionUrgent(now time.Time) bool {
+	if m.question.deadline.IsZero() {
+		return false
+	}
+	remaining := m.question.deadline.Sub(now)
+	return remaining > 0 && remaining <= questionInteractDeadlineMargin
+}
+
+func (m *Model) questionInteractionWait(now time.Time) time.Duration {
+	wait := time.Duration(0)
+	if !m.question.lastInteract.IsZero() {
+		if since := now.Sub(m.question.lastInteract); since < questionInteractInterval {
+			wait = questionInteractInterval - since
+		}
+	}
+	if !m.question.deadline.IsZero() {
+		remaining := m.question.deadline.Sub(now) - questionInteractDeadlineMargin
+		if remaining < wait {
+			wait = max(remaining, 0)
+		}
+	}
+	return wait
+}
+
+func (m *Model) handleQuestionInteractTick(msg questionInteractTickMsg) tea.Cmd {
+	if msg.generation != m.questionGeneration || m.question.request == nil || m.question.requestID != msg.requestID || !m.question.interactQueued {
+		return nil
+	}
+	m.question.interactTickScheduled = false
+	if m.question.interacting {
+		return nil
+	}
+	return m.beginQuestionInteraction()
 }
 
 func (m *Model) removeQueuedQuestion(id string) {
@@ -207,16 +271,25 @@ func (m *Model) handleQuestionOperation(msg questionOperationMsg) tea.Cmd {
 		}
 		if m.question.requestID == msg.id {
 			m.question.interacting = false
+			if msg.operation == agent.QuestionOpInteract {
+				m.question.lastInteract = time.Time{}
+				m.question.interactQueued = false
+			}
 		}
 		return m.enqueueToast("Question: "+reason, "warn")
 	}
 	if m.question.requestID == msg.id {
 		switch msg.operation {
 		case agent.QuestionOpInteract:
-			m.question.interacted = true
 			m.question.interacting = false
-			m.question.deadline = time.Time{}
+			if q, ok := m.questionRecords[msg.id]; ok && q.Item.ResponsePolicy != tools.QuestionPolicyUserRequired {
+				m.question.interacted = true
+				m.question.deadline = time.Time{}
+			}
 			m.question.renderCacheText = ""
+			if m.question.interactQueued {
+				return m.beginQuestionInteraction()
+			}
 		case agent.QuestionOpAnswer, agent.QuestionOpWithdraw:
 			return m.handleQuestionResolved(msg.id)
 		}

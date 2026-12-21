@@ -195,8 +195,12 @@ func TestQuestionSchemaUsesOneQuestionDefinition(t *testing.T) {
 	if err := ValidateToolArgs(tool, raw); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(tool.Description(), "questions never expire") || !strings.Contains(tool.Description(), "not user consent") {
+	if !strings.Contains(tool.Description(), "close with no_response") || !strings.Contains(tool.Description(), "not user consent") {
 		t.Fatal("missing required/default boundary")
+	}
+	if !strings.Contains(tool.Description(), "decide according to the original request") ||
+		strings.Contains(tool.Description(), "Do not decide a user_required question from silence") {
+		t.Fatal("required timeout guidance does not let the model judge its next step")
 	}
 	if !strings.Contains(tool.Description(), QuestionWaitTimeoutGuidance) {
 		t.Fatal("question tool description omits the wait-timeout guidance")
@@ -311,7 +315,7 @@ func TestQuestionDescriptionStatesTheWaitContract(t *testing.T) {
 		"Follow each question's response_policy and configured timer",
 		"default_allowed may resolve to its explicit default when its timer expires",
 		"optional may close with no_response when its timer expires",
-		"Only an unresolved user_required question requires user input",
+		"Only a pending user_required question requires user input",
 		"The timeout does not show whether the user is away; do not infer their availability",
 		"Do not repeat wait_for automatically",
 		"Silence or a wait timeout is not an answer, consent, or authorization",

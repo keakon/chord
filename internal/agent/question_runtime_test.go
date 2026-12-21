@@ -127,7 +127,7 @@ func TestQuestionTaskCompletionAndIndependentScope(t *testing.T) {
 	oldScope := a.questions.scope
 	c := &questionCommand{operation: QuestionOperation{Operation: QuestionOpNewTask, OperationID: "new-task", UserText: "Start another task"}}
 	r := runQuestionCommand(t, a, c)
-	if !r.Accepted || a.questions.scope == oldScope || len(a.requiredQuestionIDs()) != 0 {
+	if !r.Accepted || a.questions.scope == oldScope || len(a.pendingRequiredQuestionIDs()) != 0 {
 		t.Fatal("old requirement leaked into new task")
 	}
 	scope := a.questions.scope

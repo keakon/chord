@@ -61,7 +61,7 @@ func questionDecisionText(fact QuestionFact) string {
 		b.WriteString("\nFree-text answer:\n")
 		b.WriteString(strings.Join(result.Selected, "\n"))
 	}
-	if notice := QuestionDecisionNotice(result.Outcome); notice != "" {
+	if notice := QuestionDecisionNoticeForFact(fact); notice != "" {
 		b.WriteString("\n")
 		b.WriteString(notice)
 	}
@@ -89,4 +89,16 @@ func QuestionDecisionNotice(outcome string) string {
 	default:
 		return ""
 	}
+}
+
+// QuestionDecisionNoticeForFact adds the required-question timeout context
+// when the durable fact records a timeout rather than another no-response close.
+func QuestionDecisionNoticeForFact(fact QuestionFact) string {
+	if fact.Result == nil {
+		return ""
+	}
+	if fact.Result.Outcome == tools.QuestionOutcomeNoResponse && len(fact.Updates) > 0 && fact.Updates[0].Dependency == QuestionDependencyTimedOut {
+		return "No answer was recorded before the required question timeout; the user may be away or still preparing an answer. It is not user consent or authorization."
+	}
+	return QuestionDecisionNotice(fact.Result.Outcome)
 }
