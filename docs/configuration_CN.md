@@ -1344,9 +1344,13 @@ input:
 
 如果中断任务的角色定义已变更，任务无法续跑。恢复它开始时使用的角色定义，或用变更后的角色开始一次新的工作流运行。
 
+运行失败、部分失败或被取消后，修好原因可以在 `/status` 中按 `r` 选择要重跑的运行，也可以让主 agent 重跑，例如说「重跑工作流运行 wf-…」。列表按时间倒序显示当前会话的运行；某次运行重跑过后，列表改为提供那次重跑。主 agent 会调用 `workflow`，传 `action: "rerun"` 和该 `run_id`。重跑是一次新运行，有自己的 `run_id`，原运行的记录不变。它使用原运行启动时的定义和输入，即使已保存的 YAML 之后改过。Agent 会重新解析，所以修好的角色定义会生效。节点的输入、所用模型池和 Agent 定义都没变时，沿用原结果，不启动 worker；未设置 `model_pool` 的节点，比对的是重跑开始时角色的选池。`for_each` 的元素逐个比对。其余节点重新执行，包括上游新结果有变化的下游节点，以及定义有改动的 Agent 的所有节点。重跑可能重复失败 worker 已产生的副作用。`status` 用 `reused_from` 标出沿用的节点，`/status` 显示为 `(reused)`。仍在运行或取消中的运行、已成功的运行，以及已有未结束重跑的运行，都不能重跑。要换输入或修改工作流本身，请开始一次新运行。
+
+已结束的工作流节点不接受追加消息：它的结果已被运行使用。需要重做时请重跑整个运行。
+
 Headless 客户端可以订阅 `workflow_run_changed` 接收进度和完成事件，也可以从 `status` 响应的 `workflow_runs` 读取当前会话的工作流状态。
 
-[按模块审查的工作流示例](examples/workflows/module-review.yaml)使用同一个 `reviewer`，要求它有 `fast` 和 `deep` 两个模型池。节点的 `model_pool` 只对本次任务生效，不改变角色的 `/models` 设置；省略时沿用角色当前选池。外部 backend 不支持这个覆盖。
+[按模块审查的工作流示例](examples/workflows/module-review.yaml)使用同一个 `reviewer`，要求它有 `fast` 和 `deep` 两个模型池。节点的 `model_pool` 只对本次任务生效，不改变角色的 `/models` 设置；省略时沿用运行开始时角色的选池，运行期间角色改选池也不影响该节点。外部 backend 不支持这个覆盖。
 
 `for_each: {from: discover, path: /modules}` 为数组里的每一项创建一个任务，任务的结构化输入包含 `item`。用 `when: {from: $item, path: /needs_review}` 只派发字段为 `true` 的项。上游节点仍须列在 `depends_on` 中。组完成后，下游可从 `/items` 读取按输入顺序排列的成功结果；空数组产生 `{"items":[]}`，任一项失败则该组失败。展开前按整个数组检查 `max_nodes`，被条件过滤的项也计入上限。
 

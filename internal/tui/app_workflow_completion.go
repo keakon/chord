@@ -14,6 +14,7 @@ type workflowController interface {
 	RefreshWorkflowNames() error
 	SavedWorkflowCandidates() []workflow.Candidate
 	StartSavedWorkflow(string) (string, error)
+	RerunWorkflowFromUser() (string, error)
 }
 
 const (
@@ -22,6 +23,7 @@ const (
 	workflowToastNoneAvailable     = "No workflows are available"
 	workflowToastNotFoundFormat    = "Workflow not found: %s"
 	workflowToastStartedFormat     = "Workflow started: %s"
+	workflowToastRerunFormat       = "Workflow rerun started: %s"
 	workflowToastSavedFormat       = "Saved workflow %s · not run"
 	workflowToastCreatedFormat     = "Created workflow %s · not run"
 )

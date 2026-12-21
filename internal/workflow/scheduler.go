@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,16 +16,34 @@ import (
 	"github.com/keakon/chord/internal/schemaargs"
 )
 
-var ErrCancellationPending = errors.New("workflow cancellation pending")
+var (
+	ErrCancellationPending = errors.New("workflow cancellation pending")
+	ErrRunNotFound         = errors.New("workflow run not found")
+)
+
+// SemanticKeyPrefix marks the durable tasks a workflow admits. The full key is
+// prefix + run ID + ":" + node ID + ":" + node attempt + ":" + agent.
+const SemanticKeyPrefix = "chordwf:"
+
+// SemanticKeyRunID returns the run that admitted a workflow task.
+func SemanticKeyRunID(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, SemanticKeyPrefix)
+	if !ok {
+		return "", false
+	}
+	runID, _, ok := strings.Cut(rest, ":")
+	return runID, ok && runID != ""
+}
 
 // Executor is the narrow runtime surface the scheduler needs. MainAgent
 // implements it with the existing SubAgent admission, registry and settlement
 // paths; no workflow code reaches into agent internals.
 type Executor interface {
 	// ResolveAgentSnapshot resolves a name against the same agent definitions
-	// and delegation rules the Delegate tool uses, and fingerprints the
-	// definition so restore can detect a same-named replacement.
-	ResolveAgentSnapshot(name, pool string) (AgentCapture, error)
+	// and delegation rules the Delegate tool uses, fingerprints the definition
+	// so restore can detect a same-named replacement, and returns the effective
+	// model pool used when pool is not explicitly named.
+	ResolveAgentSnapshot(name, pool string) (AgentCapture, string, error)
 	// FindTaskBySemanticKey looks up a durable task admitted for this exact
 	// node attempt. It is the recovery half of the idempotency anchor.
 	FindTaskBySemanticKey(key string) (taskID string, found bool)
@@ -206,24 +225,133 @@ func (e *Engine) reconcileRun(stored *RunRecord, observe func(TaskRef) (TaskStat
 // CreateRun takes a structurally validated definition, rechecks agent
 // availability, and freezes the definition and inputs before dispatch.
 func (e *Engine) CreateRun(def *Definition, inputs map[string]json.RawMessage) (string, error) {
+	return e.createRun(def, inputs, "", nil)
+}
+
+// CreateRerun starts a new run of a finished, unsuccessful run. The rerun
+// keeps the source's frozen definition and inputs; only the agents are
+// resolved again, so a fixed role can take effect. Successful worker results
+// of the source are reused node by node when nothing they depend on changed.
+// The source record itself is never modified.
+func (e *Engine) CreateRerun(sourceID string) (string, error) {
+	e.mu.Lock()
+	source := e.runs[sourceID]
+	activeRerun := ""
+	for _, run := range e.active {
+		if run.SourceRunID == sourceID {
+			activeRerun = run.RunID
+			break
+		}
+	}
+	e.mu.Unlock()
+	if source == nil {
+		return "", fmt.Errorf("%w: %q", ErrRunNotFound, sourceID)
+	}
+	switch {
+	case rerunnable(source.Status):
+	case source.Status == RunStatusSucceeded:
+		return "", fmt.Errorf("workflow run %q succeeded; there is nothing to rerun", sourceID)
+	default:
+		return "", fmt.Errorf("workflow run %q is %s; wait for it to finish or cancel it before a rerun", sourceID, source.Status)
+	}
+	if activeRerun != "" {
+		return "", fmt.Errorf("workflow run %q already has an unfinished rerun %q", sourceID, activeRerun)
+	}
+	// Definition keeps the user-requested model_pool. NodeRun.ModelPool is the
+	// effective pool captured at admission and must not be fed back as an
+	// explicit pool here: an omitted pool must resolve against the current
+	// default for the new run.
+	definition := cloneDefinition(source.Definition)
+	return e.createRun(definition, source.Inputs, sourceID, reusableResults(source))
+}
+
+func rerunnable(status string) bool {
+	switch status {
+	case RunStatusFailed, RunStatusPartialFail, RunStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// RerunSources lists the runs worth offering for a rerun, most recently
+// updated first: finished without success and not already rerun. A run that
+// has a rerun is represented by the latest run of that chain.
+func (e *Engine) RerunSources() []RunProgress {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rerun := make(map[string]bool)
+	for _, run := range e.runs {
+		if run.SourceRunID != "" {
+			rerun[run.SourceRunID] = true
+		}
+	}
+	runs := make([]*RunRecord, 0, len(e.runs))
+	for _, run := range e.runs {
+		if rerunnable(run.Status) && !rerun[run.RunID] {
+			runs = append(runs, run)
+		}
+	}
+	slices.SortFunc(runs, func(a, b *RunRecord) int {
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(b.RunID, a.RunID)
+	})
+	out := make([]RunProgress, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, runProgress(run))
+	}
+	return out
+}
+
+// reusableResults collects the source's successful worker results. A fan-out
+// group has no worker of its own; it is collected again from its elements.
+func reusableResults(source *RunRecord) map[string]ReusableResult {
+	out := make(map[string]ReusableResult)
+	for id, node := range source.Nodes {
+		if node.Status != NodeStatusSucceeded {
+			continue
+		}
+		if def := templateFor(source, node); def == nil || (node.TemplateID == "" && def.ForEach != nil) {
+			continue
+		}
+		origin := NodeOrigin{RunID: source.RunID, NodeID: id, TaskID: node.TaskID}
+		if node.ReusedFrom != nil {
+			origin = *node.ReusedFrom
+		}
+		out[id] = ReusableResult{
+			Input:     slices.Clone(node.Input),
+			ModelPool: node.ModelPool,
+			Agent:     source.Agents[node.Agent],
+			Result:    slices.Clone(node.Result),
+			Origin:    origin,
+		}
+	}
+	return out
+}
+
+func (e *Engine) createRun(def *Definition, inputs map[string]json.RawMessage, sourceID string, reusable map[string]ReusableResult) (string, error) {
 	if def == nil {
 		return "", fmt.Errorf("workflow definition is nil")
 	}
 	runID := e.nextRunID()
 	run := &RunRecord{
-		RunID:      runID,
-		Name:       def.Name,
-		Definition: cloneDefinition(def),
-		Inputs:     cloneRawValues(inputs),
-		Agents:     map[string]AgentCapture{},
-		Status:     RunStatusRunning,
-		Nodes:      map[string]*NodeRun{},
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
+		RunID:       runID,
+		Name:        def.Name,
+		Definition:  cloneDefinition(def),
+		Inputs:      cloneRawValues(inputs),
+		Agents:      map[string]AgentCapture{},
+		Status:      RunStatusRunning,
+		Nodes:       map[string]*NodeRun{},
+		SourceRunID: sourceID,
+		Reusable:    reusable,
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
 	}
 	for i := range def.Nodes {
 		node := def.Nodes[i]
-		capture, err := e.exec.ResolveAgentSnapshot(node.Agent, node.ModelPool)
+		capture, effectivePool, err := e.exec.ResolveAgentSnapshot(node.Agent, node.ModelPool)
 		if err != nil {
 			return "", fmt.Errorf("node %q: %w", node.ID, err)
 		}
@@ -231,7 +359,7 @@ func (e *Engine) CreateRun(def *Definition, inputs map[string]json.RawMessage) (
 		run.Nodes[node.ID] = &NodeRun{
 			ID:        node.ID,
 			Agent:     node.Agent,
-			ModelPool: node.ModelPool,
+			ModelPool: effectivePool,
 			Status:    NodeStatusPending,
 		}
 	}
@@ -320,7 +448,12 @@ func (e *Engine) dispatchRun(ctx context.Context, stored *RunRecord) error {
 					n = run.Nodes[elementID(def.ID, i)]
 				}
 				resume := n.Status == NodeStatusDispatching
-				if !resume && (n.Status != NodeStatusPending || active >= limit) {
+				if !resume && n.Status != NodeStatusPending {
+					continue
+				}
+				_, reusable := run.Reusable[n.ID]
+				// A false condition or a reused result needs no worker slot.
+				if !resume && active >= limit && def.When == nil && !reusable {
 					continue
 				}
 				edit()
@@ -330,7 +463,15 @@ func (e *Engine) dispatchRun(ctx context.Context, stored *RunRecord) error {
 				if resume {
 					err = e.admitNode(ctx, run, def, n, false)
 				} else {
-					err = e.dispatchNode(ctx, run, def, n)
+					var input json.RawMessage
+					var settled bool
+					input, settled, err = e.settleWithoutWorker(run, def, n)
+					if err == nil && !settled {
+						if active >= limit {
+							continue
+						}
+						err = e.dispatchNode(ctx, run, def, n, input)
+					}
 				}
 				if err != nil {
 					return err
@@ -361,29 +502,82 @@ func (e *Engine) dispatchRun(ctx context.Context, stored *RunRecord) error {
 	return nil
 }
 
-// dispatchNode persists the intent before admission. If the process dies at
-// any point afterwards, reconciliation either finds the task by semantic key
-// or re-issues the same key, which the registry hard-dedupes.
-func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun) error {
+// settleWithoutWorker finishes a ready node that needs no worker: a false
+// condition, an input that cannot be built, or a rerun reusing the source
+// result for the same input, model pool and agent. Otherwise it returns the
+// encoded input for dispatch.
+func (e *Engine) settleWithoutWorker(run *RunRecord, def Node, node *NodeRun) (json.RawMessage, bool, error) {
 	if def.When != nil {
 		v, err := sourceValue(run, node, *def.When)
 		if err != nil {
-			return e.failNode(run, node, fmt.Errorf("when: %w", err))
+			discardReusable(run, node.ID)
+			return nil, true, e.failNode(run, node, fmt.Errorf("when: %w", err))
 		}
 		b, ok := v.(bool)
 		if !ok {
-			return e.failNode(run, node, fmt.Errorf("when requires a boolean"))
+			discardReusable(run, node.ID)
+			return nil, true, e.failNode(run, node, fmt.Errorf("when requires a boolean"))
 		}
 		if !b {
+			discardReusable(run, node.ID)
 			node.Status = NodeStatusSkipped
 			node.UpdatedAt = time.Now()
 			propagateSkips(run)
-			return e.persist(run)
+			return nil, true, e.persist(run)
 		}
 	}
+	input, err := buildNodeInput(run, def, node)
+	if err != nil {
+		discardReusable(run, node.ID)
+		return nil, true, e.failNode(run, node, err)
+	}
+	encoded, err := jsonx.Marshal(input)
+	if err != nil {
+		discardReusable(run, node.ID)
+		return nil, true, e.failNode(run, node, fmt.Errorf("encode node input: %w", err))
+	}
+	reuse, ok := run.Reusable[node.ID]
+	if !ok {
+		return encoded, false, nil
+	}
+	if reuse.ModelPool != node.ModelPool || reuse.Agent != run.Agents[node.Agent] || !bytes.Equal(reuse.Input, encoded) {
+		discardReusable(run, node.ID)
+		if err := e.persist(run); err != nil {
+			return nil, false, err
+		}
+		return encoded, false, nil
+	}
+	origin := reuse.Origin
+	discardReusable(run, node.ID)
+	node.Status = NodeStatusSucceeded
+	node.Input = encoded
+	node.Result = slices.Clone(reuse.Result)
+	node.ReusedFrom = &origin
+	node.UpdatedAt = time.Now()
+	return nil, true, e.persist(run)
+}
+
+func discardReusable(run *RunRecord, nodeID string) {
+	if run == nil || len(run.Reusable) == 0 {
+		return
+	}
+	delete(run.Reusable, nodeID)
+	prefix := nodeID + "["
+	for id := range run.Reusable {
+		if strings.HasPrefix(id, prefix) {
+			delete(run.Reusable, id)
+		}
+	}
+}
+
+// dispatchNode persists the intent before admission. If the process dies at
+// any point afterwards, reconciliation either finds the task by semantic key
+// or re-issues the same key, which the registry hard-dedupes.
+func (e *Engine) dispatchNode(ctx context.Context, run *RunRecord, def Node, node *NodeRun, input json.RawMessage) error {
 	node.Attempt++
-	node.SemanticKey = fmt.Sprintf("chordwf:%s:%s:%d:%s", run.RunID, node.ID, node.Attempt, node.Agent)
+	node.SemanticKey = fmt.Sprintf("%s%s:%s:%d:%s", SemanticKeyPrefix, run.RunID, node.ID, node.Attempt, node.Agent)
 	node.Status = NodeStatusDispatching
+	node.Input = input
 	node.UpdatedAt = time.Now()
 	return e.admitNode(ctx, run, def, node, true)
 }
@@ -395,7 +589,7 @@ func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *
 			return e.persist(run)
 		}
 	}
-	capture, err := e.exec.ResolveAgentSnapshot(def.Agent, node.ModelPool)
+	capture, _, err := e.exec.ResolveAgentSnapshot(def.Agent, node.ModelPool)
 	if err != nil {
 		return e.failNode(run, node, err)
 	}
@@ -403,15 +597,6 @@ func (e *Engine) admitNode(ctx context.Context, run *RunRecord, def Node, node *
 		return e.failNode(run, node, fmt.Errorf("agent %q changed since workflow start", def.Agent))
 	}
 	if newIntent {
-		input, err := buildNodeInput(run, def, node)
-		if err != nil {
-			return e.failNode(run, node, err)
-		}
-		encoded, err := jsonx.Marshal(input)
-		if err != nil {
-			return e.failNode(run, node, fmt.Errorf("encode node input: %w", err))
-		}
-		node.Input = encoded
 		if err := e.persist(run); err != nil {
 			return err
 		}
@@ -478,6 +663,38 @@ func (e *Engine) AgentCaptureForTask(ref TaskRef) (AgentCapture, bool, error) {
 		}
 	}
 	return AgentCapture{}, false, nil
+}
+
+// WorkflowTaskRunID returns the run that owns a task admitted under a workflow
+// semantic key. Only keys with SemanticKeyPrefix are looked up, so a failure
+// to load workflow runs never affects other tasks. Identity comes from the
+// run record: the key's run must hold a node bound to this task, or to this
+// key while its admission has no task yet, so a user supplied key with the
+// workflow prefix cannot impersonate a workflow task.
+func (e *Engine) WorkflowTaskRunID(ref TaskRef) (string, bool, error) {
+	runID, ok := SemanticKeyRunID(ref.SemanticKey)
+	if !ok {
+		return "", false, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.runsLoadErr != nil {
+		return "", false, fmt.Errorf("load workflow runs before resolving task identity: %w", e.runsLoadErr)
+	}
+	run := e.runs[runID]
+	if run == nil {
+		return "", false, nil
+	}
+	for _, node := range run.Nodes {
+		if node == nil {
+			continue
+		}
+		if ref.TaskID != "" && node.TaskID == ref.TaskID ||
+			node.TaskID == "" && node.Status == NodeStatusDispatching && node.SemanticKey == ref.SemanticKey {
+			return run.RunID, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func (e *Engine) TracksTask(ref TaskRef) bool {
@@ -573,6 +790,7 @@ func propagateSkips(run *RunRecord) {
 			for _, dep := range def.DependsOn {
 				parent := run.Nodes[dep]
 				if parent != nil && (parent.Status == NodeStatusFailed || parent.Status == NodeStatusCancelled || parent.Status == NodeStatusSkipped) {
+					discardReusable(run, def.ID)
 					node.Status = NodeStatusSkipped
 					node.Error = "dependency " + dep + " did not succeed"
 					node.UpdatedAt = time.Now()
@@ -638,6 +856,7 @@ func (e *Engine) Cancel(runID, reason string) error {
 			continue
 		}
 		node.Status = NodeStatusCancelled
+		discardReusable(run, node.ID)
 		node.Error = run.Reason
 		node.UpdatedAt = time.Now()
 		changed = true
@@ -679,6 +898,12 @@ func (e *Engine) Snapshot(runID string) *RunRecord {
 func (e *Engine) persist(run *RunRecord) error {
 	if run.Status == RunStatusRunning {
 		recomputeRunStatus(run)
+	}
+	if runTerminal(run.Status) {
+		// A terminal rerun can no longer make a reuse decision. Clear any
+		// candidates that became unreachable (for example after a changed
+		// for_each expansion) in the same atomic write as the terminal state.
+		run.Reusable = nil
 	}
 	run.UpdatedAt = time.Now()
 	if e.runsLoadErr != nil {
@@ -771,7 +996,7 @@ func depsSucceeded(run *RunRecord, deps []string) bool {
 
 func nodeTerminal(status string) bool {
 	switch status {
-	case NodeStatusSucceeded, NodeStatusFailed, NodeStatusSkipped, NodeStatusCancelled, NodeStatusUnknown:
+	case NodeStatusSucceeded, NodeStatusFailed, NodeStatusSkipped, NodeStatusCancelled:
 		return true
 	default:
 		return false
@@ -780,7 +1005,7 @@ func nodeTerminal(status string) bool {
 
 func runTerminal(status string) bool {
 	switch status {
-	case RunStatusSucceeded, RunStatusPartialFail, RunStatusFailed, RunStatusCancelled, RunStatusUnknown:
+	case RunStatusSucceeded, RunStatusPartialFail, RunStatusFailed, RunStatusCancelled:
 		return true
 	default:
 		return false
@@ -806,7 +1031,7 @@ func recomputeRunStatus(run *RunRecord) {
 		switch node.Status {
 		case NodeStatusSucceeded:
 			anySucceeded = true
-		case NodeStatusFailed, NodeStatusCancelled, NodeStatusUnknown:
+		case NodeStatusFailed, NodeStatusCancelled:
 			anyFailed = true
 		}
 	}

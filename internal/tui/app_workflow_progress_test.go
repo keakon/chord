@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/keakon/bubbletea/v2"
+
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 	"github.com/keakon/chord/internal/workflow"
@@ -113,5 +115,46 @@ func TestWorkflowProgressScopesTerminalNoticeToSession(t *testing.T) {
 	m.handleAgentEvent(agentEventMsg{event: restored})
 	if len(m.workflowProgress.runs) != 1 || len(m.toastQueue) != 0 {
 		t.Fatal("restored run was not recorded silently")
+	}
+}
+
+func TestStatusPanelRerunKeyStartsPickerAfterClosing(t *testing.T) {
+	a := &workflowTestAgent{}
+	m := NewModelWithSize(a, 120, 34)
+	m.syncWorkflowCompletionCapability()
+	m.mode = ModeNormal
+	m.openStatusPanel()
+	cmd := m.handleStatusPanelKey(tea.KeyPressMsg(tea.Key{Code: 'r', Text: "r"}))
+	if m.mode == ModeStatus {
+		t.Fatal("status panel stayed open over the rerun picker")
+	}
+	if cmd == nil {
+		t.Fatal("r did not start a rerun")
+	}
+	var notices []workflowNotice
+	var collect func(tea.Cmd)
+	collect = func(c tea.Cmd) {
+		switch msg := c().(type) {
+		case tea.BatchMsg:
+			for _, inner := range msg {
+				if inner != nil {
+					collect(inner)
+				}
+			}
+		case workflowNotice:
+			notices = append(notices, msg)
+		}
+	}
+	collect(cmd)
+	if a.reruns != 1 || len(notices) != 1 || !strings.Contains(notices[0].text, "wf-2") {
+		t.Fatalf("reruns=%d notices=%+v", a.reruns, notices)
+	}
+
+	a.disabled = true
+	m.syncWorkflowCompletionCapability()
+	m.openStatusPanel()
+	m.handleStatusPanelKey(tea.KeyPressMsg(tea.Key{Code: 'r', Text: "r"}))
+	if a.reruns != 1 || m.mode != ModeStatus {
+		t.Fatalf("r with workflows unavailable: reruns=%d mode=%v", a.reruns, m.mode)
 	}
 }

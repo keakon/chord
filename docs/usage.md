@@ -112,7 +112,7 @@ Collapsible sections start folded and open on their own once they hold something
 
 Clicking a row can also open the view behind it: the `Pool` row in `MODEL` opens the model pool selector (`/models`), the `MCP` and `SKILLS` headers outside their fold marker open the MCP list (`/mcp`) and the skill selector (`/skill`), the `TOKENS` rows in `USAGE` open `/stats`, and a skill row in `SKILLS` opens the skill selector with that skill selected.
 
-Enter `/status` to open the same live information across the full conversation area, including in narrow terminals. Use `j` / `k` or the arrow keys to scroll, `PgUp` / `PgDn` to page, and `g` / `G` to jump to the top or bottom. `Tab` / `Shift+Tab` selects a section; `Enter` or `Space` folds or expands it. Mouse scrolling and clicks work as in the right panel. `Esc` or `q` returns to the conversation.
+Enter `/status` to open the same live information across the full conversation area, including in narrow terminals. Use `j` / `k` or the arrow keys to scroll, `PgUp` / `PgDn` to page, and `g` / `G` to jump to the top or bottom. `Tab` / `Shift+Tab` selects a section; `Enter` or `Space` folds or expands it. When workflows are enabled, `r` chooses a failed or cancelled workflow run to rerun. Mouse scrolling and clicks work as in the right panel. `Esc` or `q` returns to the conversation.
 
 Enter `/context` to inspect the focused task’s latest request: input composition, request-level reduction, and local cache-prefix changes with service-reported cache usage. See [Explain the latest request](context-management.md#explain-the-latest-request).
 

@@ -11,7 +11,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - `/stats` adds per-model throughput and first-output latency metrics, plus a session-scope Tasks view for per-task usage.
 - `/stats` adds a Global scope with the same time filters as Project scope. It sums readable usage across all projects and reports how many sessions or projects it skips.
 - A read-only compaction history browser opens pre-compaction snapshots with `Alt+←`.
-- An opt-in declarative workflow tool runs repeatable multi-stage SubAgent tasks from a validated DAG with dependencies, structured inputs and result schemas. Set `workflow: {enabled: true}` in the global config; project config cannot enable it. Node results are checked before dependents start, failed branches skip their descendants, and runs survive restarts by reconciling with durable task settlements. Saved workflows under `.chord/workflows/` load from the copy discovered at startup; restart Chord to run one added or edited afterwards.
+- An opt-in declarative workflow tool runs repeatable multi-stage SubAgent tasks from a validated DAG with dependencies, structured inputs and result schemas. Set `workflow: {enabled: true}` in the global config; project config cannot enable it. Node results are checked before dependents start, failed branches skip their descendants, and runs survive restarts by reconciling with durable task settlements. Saved workflows under `.chord/workflows/` load from the copy discovered at startup; restart Chord to run one added or edited afterwards. A failed, partially failed, or cancelled run can be rerun as a new run: nodes whose input, model pool, and agent definition are unchanged keep their earlier results, and the rest run again.
 
 ### Breaking Changes
 

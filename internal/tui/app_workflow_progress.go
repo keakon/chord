@@ -72,7 +72,7 @@ func (m *Model) applyWorkflowProgress(event agent.WorkflowRunChangedEvent) tea.C
 	level := "info"
 	if p.Status == workflow.RunStatusFailed {
 		level = "error"
-	} else if p.Status == workflow.RunStatusPartialFail || p.Status == workflow.RunStatusUnknown {
+	} else if p.Status == workflow.RunStatusPartialFail {
 		level = "warn"
 	}
 	return m.enqueueToast(fmt.Sprintf("Workflow %s: %s (%s)", workflowDisplayName(p), workflowProgressStatus(p.Status), p.RunID), level)
@@ -155,6 +155,9 @@ func (m *Model) buildInfoPanelWorkflowsBlock(lineW int) string {
 			appendRow(infoPanelCollapsibleContentInset, title, true)
 			for _, node := range p.Nodes {
 				row := node.ID + " · " + strings.ReplaceAll(node.Status, "_", " ")
+				if node.Reused {
+					row += " (reused)"
+				}
 				if len(node.WaitingFor) != 0 {
 					row += " · waiting for " + strings.Join(node.WaitingFor, ", ")
 				} else if len(node.DependsOn) != 0 {

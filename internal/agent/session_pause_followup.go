@@ -39,6 +39,10 @@ func (a *MainAgent) queuePausedFollowup(payload *SubAgentSendMessagePayload) {
 		return
 	}
 	sub := a.subAgentByTaskID(taskID)
+	if err := a.settledWorkflowTaskFollowupError(record, sub); err != nil {
+		a.respondPausedFollowup(payload, tools.TaskHandle{}, err)
+		return
+	}
 	if (sub == nil || taskAlreadySettled(record, sub)) && !record.allowsRehydrate(taskResumeByTargetedNotify) {
 		a.respondPausedFollowup(payload, tools.TaskHandle{}, fmt.Errorf("task %s cannot accept a follow-up in state %s", taskID, record.State))
 		return

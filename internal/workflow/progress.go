@@ -22,6 +22,7 @@ type RunProgress struct {
 type NodeProgress struct {
 	ID         string   `json:"id"`
 	Status     string   `json:"status"`
+	Reused     bool     `json:"reused,omitzero"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	WaitingFor []string `json:"waiting_for,omitempty"`
 }
@@ -44,7 +45,7 @@ func runProgress(run *RunRecord) RunProgress {
 	}
 	for _, id := range slices.Sorted(maps.Keys(run.Nodes)) {
 		node := run.Nodes[id]
-		detail := NodeProgress{ID: id, Status: node.Status, DependsOn: upstream[id]}
+		detail := NodeProgress{ID: id, Status: node.Status, Reused: node.ReusedFrom != nil, DependsOn: upstream[id]}
 		if node.TemplateID != "" {
 			detail.DependsOn = upstream[node.TemplateID]
 		} else if node.Count > 0 {

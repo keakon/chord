@@ -50,30 +50,34 @@ type workflowApprovalResult struct {
 
 func (e *workflowExecutor) forgetApprovals(runID string) {
 	for key, entry := range e.approvals {
-		if runID == "" || strings.HasPrefix(key, "chordwf:"+runID+":") {
+		if runID == "" || strings.HasPrefix(key, workflow.SemanticKeyPrefix+runID+":") {
 			entry.cancel()
 			delete(e.approvals, key)
 		}
 	}
 }
 
-func (e *workflowExecutor) ResolveAgentSnapshot(name, pool string) (workflow.AgentCapture, error) {
+func (e *workflowExecutor) ResolveAgentSnapshot(name, pool string) (workflow.AgentCapture, string, error) {
 	name = strings.TrimSpace(name)
 	cfg, err := e.agent.resolveAgentDef(name)
 	if err != nil {
-		return workflow.AgentCapture{}, err
+		return workflow.AgentCapture{}, "", err
 	}
 	if !delegateAgentAvailable(e.agent.effectiveRuleset(), name) {
-		return workflow.AgentCapture{}, fmt.Errorf("agent %q is denied by the delegate permission policy", name)
+		return workflow.AgentCapture{}, "", fmt.Errorf("agent %q is denied by the delegate permission policy", name)
 	}
-	if pool != "" {
-		if _, poolErr := workflowPoolModels(cfg, pool); poolErr != nil {
-			return workflow.AgentCapture{}, poolErr
+	effectivePool := strings.TrimSpace(pool)
+	if effectivePool == "" {
+		effectivePool = e.agent.effectiveSubAgentPool(cfg)
+	}
+	if effectivePool != "" {
+		if _, poolErr := workflowPoolModels(cfg, effectivePool); poolErr != nil {
+			return workflow.AgentCapture{}, "", poolErr
 		}
 	}
 	available := e.agent.availableSubAgentsForRuleset(e.agent.effectiveRuleset(), "")
 	if !slices.ContainsFunc(available, func(ac *config.AgentConfig) bool { return ac.Name == name }) {
-		return workflow.AgentCapture{}, fmt.Errorf("agent %q is not currently delegable", name)
+		return workflow.AgentCapture{}, "", fmt.Errorf("agent %q is not currently delegable", name)
 	}
 	source := "configured"
 	if _, builtin := config.BuiltinAgentConfigs()[name]; builtin {
@@ -84,14 +88,14 @@ func (e *workflowExecutor) ResolveAgentSnapshot(name, pool string) (workflow.Age
 	// different role and must not be swapped in silently.
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
-		return workflow.AgentCapture{}, err
+		return workflow.AgentCapture{}, "", err
 	}
 	sum := sha256.Sum256(append(append(data, 0), cfg.SystemPrompt...))
 	return workflow.AgentCapture{
 		Name:        name,
 		Fingerprint: hex.EncodeToString(sum[:]),
 		Source:      source,
-	}, nil
+	}, effectivePool, nil
 }
 
 func (e *workflowExecutor) FindTaskBySemanticKey(key string) (string, bool) {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"image"
 	"strings"
 
@@ -66,8 +67,26 @@ func (m *Model) handleStatusPanelKey(msg tea.KeyMsg) tea.Cmd {
 		if m.statusPanel.section != "" {
 			m.toggleInfoPanelSection(m.statusPanel.section)
 		}
+	case "r":
+		return m.rerunWorkflowFromStatus()
 	}
 	return nil
+}
+
+// rerunWorkflowFromStatus closes the panel so the run picker the agent asks
+// next is not hidden behind it, then starts the rerun in the background.
+func (m *Model) rerunWorkflowFromStatus() tea.Cmd {
+	w, ok := m.agent.(workflowController)
+	if !ok || !m.workflowCompletionAvailable() {
+		return m.enqueueToast(workflowToastCannotRun, "warn")
+	}
+	return tea.Batch(m.closeStatusPanel(), func() tea.Msg {
+		id, err := w.RerunWorkflowFromUser()
+		if err != nil {
+			return workflowNotice{err.Error(), "warn"}
+		}
+		return workflowNotice{fmt.Sprintf(workflowToastRerunFormat, id), "info"}
+	})
 }
 
 func (m *Model) cycleStatusPanelSection(backward bool) {
@@ -101,7 +120,11 @@ func (m *Model) cycleStatusPanelSection(backward bool) {
 func (m *Model) drawStatusPanel(scr uv.Screen, layout tuiLayout) {
 	body := m.renderInfoPanel(layout.infoPanel.Dx(), layout.infoPanel.Dy())
 	m.renderOverlayCached(scr, layout.infoPanel, &m.cachedStatusPanelBody, body)
-	hint := hintLine(hint("j/k", "scroll"), hint("Tab", "section"), hint("Enter", "fold"), hint("Esc", "close"))
+	hints := []hintChip{hint("j/k", "scroll"), hint("Tab", "section"), hint("Enter", "fold")}
+	if m.workflowCompletionAvailable() {
+		hints = append(hints, hint("r", "rerun workflow"))
+	}
+	hint := hintLine(append(hints, hint("Esc", "close"))...)
 	hint = appendHintText(hint, "/context · input and cache")
 	if m.infoPanelContentHeight > m.infoPanelViewportHeight {
 		hint = appendHintText(hint, formatTokens(m.infoPanelScrollOffset+m.infoPanelViewportHeight)+"/"+formatTokens(m.infoPanelContentHeight))

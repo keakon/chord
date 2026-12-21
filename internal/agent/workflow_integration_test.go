@@ -679,7 +679,7 @@ func TestWorkflowRestoredParkedTaskResumesOriginalAttempt(t *testing.T) {
 	configureNestedDelegationTestRuntime(a, 1)
 	a.rebuildCachedSubAgents()
 	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
-	capture, captureErr := a.workflowAdapter.ResolveAgentSnapshot("worker", "")
+	capture, _, captureErr := a.workflowAdapter.ResolveAgentSnapshot("worker", "")
 	if captureErr != nil {
 		t.Fatal(captureErr)
 	}
@@ -750,7 +750,7 @@ func TestWorkflowRestoredParkedTaskRejectsChangedAgentRole(t *testing.T) {
 	configureNestedDelegationTestRuntime(a, 1)
 	a.rebuildCachedSubAgents()
 	a.SetWorkflowCatalog(&workflow.Catalog{GlobalDir: t.TempDir()})
-	capture, captureErr := a.workflowAdapter.ResolveAgentSnapshot("worker", "")
+	capture, _, captureErr := a.workflowAdapter.ResolveAgentSnapshot("worker", "")
 	if captureErr != nil {
 		t.Fatal(captureErr)
 	}
@@ -1032,7 +1032,7 @@ func TestWorkflowCancelStopsPublishedNotifyRehydrateBeforeActivationCleanup(t *t
 	}
 }
 
-func TestWorkflowCancelStopsCurrentAttemptAfterRehydrate(t *testing.T) {
+func TestWorkflowCancelRejectsFollowupToSettledTask(t *testing.T) {
 	a, record := newRevivalRaceTestMainAgent(t)
 	record.Attempt = workflowTaskAttempt
 	record.SemanticTaskKey = "chordwf:cancel-race:inspect:1:restorer"
@@ -1095,18 +1095,10 @@ func TestWorkflowCancelStopsCurrentAttemptAfterRehydrate(t *testing.T) {
 		t.Fatal("workflow cancellation did not read the initial task snapshot")
 	}
 
-	handle, err := a.sendMessageToSubAgentWithTrigger("", "", record.TaskID, "continue the work", "follow_up", taskResumeByTargetedNotify)
-	if err != nil || !handle.Rehydrated {
-		t.Fatalf("targeted notification did not rehydrate a new attempt: handle=%+v err=%v", handle, err)
-	}
-	current := a.taskRecordByTaskID(record.TaskID)
-	if current == nil || current.Attempt != workflowTaskAttempt+1 {
-		t.Fatalf("targeted notification attempt = %+v, want attempt %d", current, workflowTaskAttempt+1)
-	}
-	select {
-	case <-providerStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("rehydrated task did not start its blocked LLM request")
+	// A settled workflow task cannot open a new attempt: the run would never
+	// observe it, and the cancellation must settle the attempt it saw.
+	if _, err := a.sendMessageToSubAgentWithTrigger("", "", record.TaskID, "continue the work", "follow_up", taskResumeByTargetedNotify); err == nil || !strings.Contains(err.Error(), "workflow run cancel-race") {
+		t.Fatalf("follow-up to a settled workflow task during cancellation: %v", err)
 	}
 	close(releaseCancel)
 	select {
@@ -1117,19 +1109,16 @@ func TestWorkflowCancelStopsCurrentAttemptAfterRehydrate(t *testing.T) {
 	if err := <-cancelResult; err != nil {
 		t.Fatalf("workflow Cancel: %v", err)
 	}
-	run := a.workflowEngine.Snapshot("cancel-race")
-	if run == nil || run.Status != workflow.RunStatusCancelled {
-		t.Fatalf("workflow run after repeated cancellation = %+v, want cancelled", run)
+	if run := a.workflowEngine.Snapshot("cancel-race"); run == nil || run.Status != workflow.RunStatusCancelled {
+		t.Fatalf("workflow run after cancellation = %+v, want cancelled", run)
 	}
-	if node := run.Nodes["inspect"]; node == nil || node.Status != workflow.NodeStatusCancelled {
-		t.Fatalf("workflow node after cancellation = %+v, want cancelled from the current attempt", node)
+	select {
+	case <-providerStarted:
+		t.Fatal("a rejected follow-up started a worker request")
+	default:
 	}
-	current = a.taskRecordByTaskID(record.TaskID)
-	if current == nil || current.State != string(SubAgentStateCancelled) ||
-		current.Attempt != workflowTaskAttempt+1 || !current.SettlementDurable ||
-		current.LatestSettlement == nil || current.LatestSettlement.Attempt != workflowTaskAttempt+1 ||
-		current.LatestSettlement.Outcome != string(SubAgentStateCancelled) {
-		t.Fatalf("current workflow task attempt after cancellation = %+v, want durable cancelled attempt %d", current, workflowTaskAttempt+1)
+	if current := a.taskRecordByTaskID(record.TaskID); current == nil || current.Attempt != workflowTaskAttempt {
+		t.Fatalf("workflow task attempt after a rejected follow-up = %+v, want %d", current, workflowTaskAttempt)
 	}
 	if live := a.subAgentByTaskID(record.TaskID); live != nil {
 		t.Fatalf("workflow cancellation retained live runtime %q", live.instanceID)
@@ -1138,7 +1127,7 @@ func TestWorkflowCancelStopsCurrentAttemptAfterRehydrate(t *testing.T) {
 
 func restoreWorkflowCancelRun(t *testing.T, a *MainAgent, record *DurableTaskRecord) {
 	t.Helper()
-	capture, err := a.workflowAdapter.ResolveAgentSnapshot(record.AgentDefName, "")
+	capture, _, err := a.workflowAdapter.ResolveAgentSnapshot(record.AgentDefName, "")
 	if err != nil {
 		t.Fatalf("ResolveAgentSnapshot: %v", err)
 	}

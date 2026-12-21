@@ -74,7 +74,7 @@ func (a *MainAgent) mainSessionToolCapabilities(visible []tools.Tool) mainSessio
 // live runtime is decided from its record alone; a task with one is decided by
 // the runtime-aware predicates.
 func (a *MainAgent) applyMainSessionTaskCapabilities(capabilities *mainSessionToolCapabilities) {
-	archived := a.capabilityCaches.archived.load(a.SessionDir())
+	archived := a.capabilityCaches.archived.load(a, a.SessionDir())
 	var runtimeTaskIDs []string
 	var superseded []int
 	var runtimeFacts []mainSessionTaskFacts
@@ -101,7 +101,7 @@ func (a *MainAgent) applyMainSessionTaskCapabilities(capabilities *mainSessionTo
 		if !mainAgentOwnsTaskRecord(record) {
 			continue
 		}
-		facts := mainSessionTaskFactsFromRecord(record)
+		facts := a.mainSessionTaskFactsFromRecord(record)
 		if _, running := slices.BinarySearch(runtimeTaskIDs, taskID); running {
 			runtimeFacts = append(runtimeFacts, facts)
 			continue
@@ -153,7 +153,7 @@ type mainSessionTaskFacts struct {
 	followup      bool // the external session accepts a follow-up input
 }
 
-func mainSessionTaskFactsFromRecord(record *DurableTaskRecord) mainSessionTaskFacts {
+func (a *MainAgent) mainSessionTaskFactsFromRecord(record *DurableTaskRecord) mainSessionTaskFacts {
 	state := SubAgentState(strings.TrimSpace(record.State))
 	facts := mainSessionTaskFacts{
 		taskID:        strings.TrimSpace(record.TaskID),
@@ -161,7 +161,7 @@ func mainSessionTaskFactsFromRecord(record *DurableTaskRecord) mainSessionTaskFa
 		runtimeParked: record.RuntimeParked,
 		waitingJob:    state == SubAgentStateWaitingJob,
 		terminal:      isTerminalSubAgentState(state),
-		rehydratable:  record.allowsRehydrate(taskResumeByTargetedNotify),
+		rehydratable:  record.allowsRehydrate(taskResumeByTargetedNotify) && a.settledWorkflowTaskFollowupError(record, nil) == nil,
 	}
 	if record.LastCompletion != nil && record.LastCompletion.ResultRef != nil {
 		resultRef := *record.LastCompletion.ResultRef
@@ -237,7 +237,7 @@ type archivedTaskFactsMemo struct {
 // load returns the memoized facts of sessionDir's task archive. The archive
 // only grows by append, so its size identifies its content; nil is returned
 // while it cannot be read.
-func (m *archivedTaskFactsMemo) load(sessionDir string) []mainSessionTaskFacts {
+func (m *archivedTaskFactsMemo) load(a *MainAgent, sessionDir string) []mainSessionTaskFacts {
 	size, err := archivedTaskArchiveSize(sessionDir)
 	if err == nil {
 		m.mu.Lock()
@@ -249,7 +249,7 @@ func (m *archivedTaskFactsMemo) load(sessionDir string) []mainSessionTaskFacts {
 		var records []*DurableTaskRecord
 		records, err = loadArchivedTaskRecords(sessionDir)
 		if err == nil {
-			m.facts = archivedTaskFacts(records)
+			m.facts = a.archivedTaskFacts(records)
 			m.sessionDir, m.archiveSize = sessionDir, size
 			facts := m.facts
 			m.mu.Unlock()
@@ -261,7 +261,7 @@ func (m *archivedTaskFactsMemo) load(sessionDir string) []mainSessionTaskFacts {
 	return nil
 }
 
-func archivedTaskFacts(records []*DurableTaskRecord) []mainSessionTaskFacts {
+func (a *MainAgent) archivedTaskFacts(records []*DurableTaskRecord) []mainSessionTaskFacts {
 	latest := make(map[string]*DurableTaskRecord, len(records))
 	for _, record := range records {
 		if record != nil && record.TaskID != "" {
@@ -271,7 +271,7 @@ func archivedTaskFacts(records []*DurableTaskRecord) []mainSessionTaskFacts {
 	facts := make([]mainSessionTaskFacts, 0, len(latest))
 	for _, record := range latest {
 		if mainAgentOwnsTaskRecord(record) {
-			facts = append(facts, mainSessionTaskFactsFromRecord(record))
+			facts = append(facts, a.mainSessionTaskFactsFromRecord(record))
 		}
 	}
 	slices.SortFunc(facts, func(left, right mainSessionTaskFacts) int {
@@ -373,10 +373,10 @@ func (a *MainAgent) currentMainSessionTaskFacts(taskID string) (mainSessionTaskF
 		if !mainAgentOwnsTaskRecord(record) {
 			return mainSessionTaskFacts{}, false
 		}
-		return mainSessionTaskFactsFromRecord(record), true
+		return a.mainSessionTaskFactsFromRecord(record), true
 	}
 	a.subs.mu.RUnlock()
-	archived := a.capabilityCaches.archived.load(a.SessionDir())
+	archived := a.capabilityCaches.archived.load(a, a.SessionDir())
 	index, ok := archivedTaskIndex(archived, taskID)
 	if !ok {
 		return mainSessionTaskFacts{}, false

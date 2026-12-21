@@ -234,6 +234,10 @@ func (a *MainAgent) SendUserMessageWithPartsToTarget(conversation ConversationTa
 		a.rejectTargetedUserMessage(conversation, requestID, "Conversation is no longer available; retry the message")
 		return
 	}
+	if err := a.settledWorkflowTaskFollowupError(target.task, target.sub); err != nil {
+		a.rejectTargetedUserMessage(conversation, requestID, err.Error())
+		return
+	}
 	if target.external != nil || target.task != nil && target.task.ExternalSession != nil {
 		for _, part := range parts {
 			if part.Type != message.ContentPartText {

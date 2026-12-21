@@ -33,8 +33,11 @@ func newRecordingExecutor() *recordingExecutor {
 	}
 }
 
-func (e *recordingExecutor) ResolveAgentSnapshot(name, pool string) (AgentCapture, error) {
-	return AgentCapture{Name: name, Fingerprint: "fp:" + name}, nil
+func (e *recordingExecutor) ResolveAgentSnapshot(name, pool string) (AgentCapture, string, error) {
+	if pool == "" {
+		pool = "default"
+	}
+	return AgentCapture{Name: name, Fingerprint: "fp:" + name}, pool, nil
 }
 
 func (e *recordingExecutor) FindTaskBySemanticKey(key string) (string, bool) {
@@ -142,6 +145,47 @@ func TestCreateRunDoesNotWriteAfterLoadFailure(t *testing.T) {
 	}
 }
 
+func TestWorkflowTaskRunIDRequiresBoundNode(t *testing.T) {
+	e := newTestEngine(t, newRecordingExecutor())
+	const runID = "wf-bound"
+	admittedKey := SemanticKeyPrefix + runID + ":inspect:1:reviewer"
+	pendingKey := SemanticKeyPrefix + runID + ":verify:1:reviewer"
+	runs := map[string]*RunRecord{runID: {RunID: runID, Status: RunStatusFailed, Nodes: map[string]*NodeRun{
+		"inspect": {ID: "inspect", Status: NodeStatusSucceeded, TaskID: "task-inspect", SemanticKey: admittedKey},
+		"verify":  {ID: "verify", Status: NodeStatusDispatching, SemanticKey: pendingKey},
+	}}}
+	if err := e.RestoreRuns(runs, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		ref  TaskRef
+		want bool
+	}{
+		{"admitted task", TaskRef{TaskID: "task-inspect", SemanticKey: admittedKey}, true},
+		{"admission without a task", TaskRef{SemanticKey: pendingKey}, true},
+		{"other task with an admitted key", TaskRef{TaskID: "task-other", SemanticKey: admittedKey}, false},
+		{"admitted task under another run", TaskRef{TaskID: "task-inspect", SemanticKey: SemanticKeyPrefix + "wf-other:inspect:1:reviewer"}, false},
+		{"task without a workflow key", TaskRef{TaskID: "task-inspect"}, false},
+	} {
+		got, bound, err := e.WorkflowTaskRunID(test.ref)
+		if err != nil || bound != test.want || bound && got != runID {
+			t.Fatalf("%s: WorkflowTaskRunID = %q, %v, %v; want bound %v", test.name, got, bound, err, test.want)
+		}
+	}
+
+	loadErr := errors.New("sample load failure")
+	if err := e.RestoreRuns(nil, loadErr); !errors.Is(err, loadErr) {
+		t.Fatalf("RestoreRuns = %v", err)
+	}
+	if _, bound, err := e.WorkflowTaskRunID(TaskRef{TaskID: "task-inspect"}); err != nil || bound {
+		t.Fatalf("task without a workflow key after load failure = %v, %v; want unbound without error", bound, err)
+	}
+	if _, _, err := e.WorkflowTaskRunID(TaskRef{TaskID: "task-inspect", SemanticKey: admittedKey}); !errors.Is(err, loadErr) {
+		t.Fatalf("workflow task after load failure = %v, want load error", err)
+	}
+}
+
 func createAndDispatch(ctx context.Context, e *Engine, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error) {
 	if err := Validate(def, ValidateOptions{}); err != nil {
 		return nil, err
@@ -180,7 +224,12 @@ func reconcileAndDispatch(ctx context.Context, e *Engine, exec *recordingExecuto
 func startTwoNodeRun(t *testing.T, e *Engine) (*RunRecord, *recordingExecutor) {
 	t.Helper()
 	exec := newRecordingExecutor()
-	e.exec = exec
+	return startTwoNodeRunWithExecutor(t, e, exec, exec)
+}
+
+func startTwoNodeRunWithExecutor(t *testing.T, e *Engine, executor Executor, recording *recordingExecutor) (*RunRecord, *recordingExecutor) {
+	t.Helper()
+	e.exec = executor
 	def := validDefinition(t)
 	inputs := map[string]json.RawMessage{
 		"files": json.RawMessage(`["a.go","b.go"]`),
@@ -189,7 +238,7 @@ func startTwoNodeRun(t *testing.T, e *Engine) (*RunRecord, *recordingExecutor) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	return run, exec
+	return run, recording
 }
 
 func TestSchedulerStartsOnlyReadyNodes(t *testing.T) {

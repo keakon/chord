@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,9 +16,13 @@ import (
 )
 
 const (
-	workflowSaveQuestionHeader = "Save workflow"
-	workflowSaveQuestionPrompt = "Choose where to save the workflow"
+	workflowSaveQuestionHeader  = "Save workflow"
+	workflowSaveQuestionPrompt  = "Choose where to save the workflow"
+	workflowRerunQuestionHeader = "Rerun workflow"
+	workflowRerunQuestionPrompt = "Choose a run to rerun. Nodes whose input, model pool and agent are unchanged keep their results; the rest run again"
 )
+
+var errNoWorkflowRerunSource = errors.New("no failed or cancelled workflow run to rerun")
 
 func (a *MainAgent) WorkflowAllowsCaller(ctx context.Context) bool {
 	return tools.AgentIDFromContext(ctx) == a.instanceID
@@ -84,6 +89,84 @@ func (a *MainAgent) StartSavedWorkflow(name string) (string, error) {
 	}
 	r, err := a.callWorkflow(ctx, &workflowControlPayload{
 		SessionDir: session, Epoch: epoch, Action: "start", UserStart: true, Definition: def, Inputs: inputs,
+	})
+	if err != nil {
+		return "", err
+	}
+	return r.RunID, nil
+}
+
+// RerunWorkflow queues a rerun of a finished, unsuccessful run on the main
+// event loop, where the source state and its unfinished reruns are checked.
+func (a *MainAgent) RerunWorkflow(ctx context.Context, runID string) (*workflow.RunRecord, error) {
+	return a.callWorkflow(ctx, &workflowControlPayload{
+		Action: workflowActionRerun,
+		RunID:  strings.TrimSpace(runID),
+	})
+}
+
+// RerunWorkflowFromUser asks the user which finished, unsuccessful run to
+// rerun and starts it. It is the TUI entry; the model uses the workflow tool.
+func (a *MainAgent) RerunWorkflowFromUser() (string, error) {
+	ctx := a.parentCtx
+	session, epoch := a.SessionDir(), a.SessionEpoch()
+	if !a.CanRunWorkflow() {
+		return "", fmt.Errorf("workflows unavailable for current role")
+	}
+	question, ok := workflowRerunQuestion(a.workflowEngine.RerunSources())
+	if !ok {
+		return "", errNoWorkflowRerunSource
+	}
+	res, err := a.executeQuestion(ctx, question, false)
+	if err != nil {
+		return "", err
+	}
+	if len(res.Answers) != 1 || res.Answers[0].Outcome != tools.QuestionOutcomeAnswered || len(res.Answers[0].SelectedIDs) != 1 {
+		return "", fmt.Errorf("no workflow run selected")
+	}
+	return a.startUserWorkflowRerun(ctx, session, epoch, res.Answers[0].SelectedIDs[0])
+}
+
+// workflowRerunQuestion offers the newest rerun sources as choices.
+func workflowRerunQuestion(sources []workflow.RunProgress) (tools.QuestionArgs, bool) {
+	if len(sources) == 0 {
+		return tools.QuestionArgs{}, false
+	}
+	sources = sources[:min(len(sources), tools.MaxQuestionOptions)]
+	options := make([]tools.QuestionOption, 0, len(sources))
+	for _, p := range sources {
+		name := p.Name
+		if name == "" {
+			name = p.RunID
+		}
+		options = append(options, tools.QuestionOption{
+			ID:          p.RunID,
+			Label:       fmt.Sprintf("%s · %s · %d/%d", name, strings.ReplaceAll(p.Status, "_", " "), p.Done, p.Total),
+			Description: p.RunID,
+		})
+	}
+	return tools.QuestionArgs{Questions: []tools.QuestionItem{{
+		Header: workflowRerunQuestionHeader, Question: workflowRerunQuestionPrompt, Options: options,
+	}}}, true
+}
+
+// startUserWorkflowRerun starts a rerun the user chose. The session must be
+// the one the choice was offered in, and an ask rule still confirms it.
+func (a *MainAgent) startUserWorkflowRerun(ctx context.Context, session string, epoch uint64, runID string) (string, error) {
+	if session != a.SessionDir() || epoch != a.SessionEpoch() {
+		return "", fmt.Errorf("workflow session changed")
+	}
+	if workflowPermissionAction(a.effectiveRuleset()) == permission.ActionAsk {
+		data, err := jsonx.Marshal(map[string]any{"action": workflowActionRerun, "run_id": runID})
+		if err != nil {
+			return "", err
+		}
+		if err := a.confirmWorkflowAction(ctx, tools.NameWorkflow, data, runID); err != nil {
+			return "", err
+		}
+	}
+	r, err := a.callWorkflow(ctx, &workflowControlPayload{
+		SessionDir: session, Epoch: epoch, Action: workflowActionRerun, UserStart: true, RunID: runID,
 	})
 	if err != nil {
 		return "", err
@@ -168,7 +251,7 @@ func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *w
 		if n.ModelPool == "" {
 			continue
 		}
-		if _, err := a.workflowAdapter.ResolveAgentSnapshot(n.Agent, n.ModelPool); err != nil {
+		if _, _, err := a.workflowAdapter.ResolveAgentSnapshot(n.Agent, n.ModelPool); err != nil {
 			return fmt.Errorf("node %q: %w", n.ID, err)
 		}
 	}

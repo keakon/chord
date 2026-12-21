@@ -24,7 +24,6 @@ const (
 	RunStatusPartialFail = "partial_failure"
 	RunStatusFailed      = "failed"
 	RunStatusCancelled   = "cancelled"
-	RunStatusUnknown     = "unknown"
 )
 
 // Node status values describe scheduling decisions only. "running" means the
@@ -39,7 +38,6 @@ const (
 	NodeStatusFailed      = "failed"
 	NodeStatusSkipped     = "skipped"
 	NodeStatusCancelled   = "cancelled"
-	NodeStatusUnknown     = "unknown"
 )
 
 // AgentCapture records the definition a node resolved to when the run
@@ -67,7 +65,29 @@ type NodeRun struct {
 	Input       json.RawMessage `json:"input,omitzero"`
 	Result      json.RawMessage `json:"result,omitzero"`
 	Error       string          `json:"error,omitempty"`
-	UpdatedAt   time.Time       `json:"updated_at"`
+	// ReusedFrom is set when the node adopted a source run's result instead
+	// of starting a worker.
+	ReusedFrom *NodeOrigin `json:"reused_from,omitzero"`
+	UpdatedAt  time.Time   `json:"updated_at"`
+}
+
+// NodeOrigin names the worker that originally produced a reused result. A
+// chain of reruns keeps pointing at the first producer.
+type NodeOrigin struct {
+	RunID  string `json:"run_id"`
+	NodeID string `json:"node_id"`
+	TaskID string `json:"task_id,omitempty"`
+}
+
+// ReusableResult is a successful worker result of the source run. A rerun
+// adopts it only when the node's input, model pool and agent fingerprint are
+// all unchanged, so a changed upstream result or role always runs again.
+type ReusableResult struct {
+	Input     json.RawMessage `json:"input,omitzero"`
+	ModelPool string          `json:"model_pool,omitempty"`
+	Agent     AgentCapture    `json:"agent"`
+	Result    json.RawMessage `json:"result,omitzero"`
+	Origin    NodeOrigin      `json:"origin"`
 }
 
 // RunRecord is the durable scheduling state for one workflow invocation. It
@@ -80,9 +100,13 @@ type RunRecord struct {
 	Agents     map[string]AgentCapture    `json:"agents,omitempty"`
 	Status     string                     `json:"status"`
 	Nodes      map[string]*NodeRun        `json:"nodes"`
-	Reason     string                     `json:"reason,omitempty"`
-	CreatedAt  time.Time                  `json:"created_at"`
-	UpdatedAt  time.Time                  `json:"updated_at"`
+	// SourceRunID and Reusable are set on a rerun. Reusable is copied from the
+	// source when the rerun is created, so restore never reads the source.
+	SourceRunID string                    `json:"source_run_id,omitempty"`
+	Reusable    map[string]ReusableResult `json:"reusable,omitempty"`
+	Reason      string                    `json:"reason,omitempty"`
+	CreatedAt   time.Time                 `json:"created_at"`
+	UpdatedAt   time.Time                 `json:"updated_at"`
 }
 
 const workflowRunsDir = "workflows/runs"
@@ -169,6 +193,17 @@ func validateRestoredRun(id string, run *RunRecord) error {
 			}
 		}
 	}
+	for nodeID, reuse := range run.Reusable {
+		// Reuse compares encoded inputs byte for byte.
+		if len(reuse.Input) > 0 {
+			input, err := jsonx.Marshal(reuse.Input)
+			if err != nil {
+				return fmt.Errorf("restore reusable input for node %q: %w", nodeID, err)
+			}
+			reuse.Input = input
+			run.Reusable[nodeID] = reuse
+		}
+	}
 	for i := range run.Definition.Nodes {
 		node := &run.Definition.Nodes[i]
 		if run.Nodes[node.ID] == nil {
@@ -209,16 +244,26 @@ func cloneRun(in *RunRecord) *RunRecord {
 	out.Definition = cloneDefinition(in.Definition)
 	out.Inputs = cloneRawValues(in.Inputs)
 	out.Agents = maps.Clone(in.Agents)
+	for id, reuse := range out.Reusable {
+		reuse.Input = slices.Clone(reuse.Input)
+		reuse.Result = slices.Clone(reuse.Result)
+		out.Reusable[id] = reuse
+	}
 	for _, node := range out.Nodes {
 		node.Item = slices.Clone(node.Item)
 		node.Input = slices.Clone(node.Input)
 		node.Result = slices.Clone(node.Result)
+		if node.ReusedFrom != nil {
+			origin := *node.ReusedFrom
+			node.ReusedFrom = &origin
+		}
 	}
 	return out
 }
 
 // Internal edits replace byte values rather than mutating their buffers.
-// The frozen definition, inputs, and agent captures never change.
+// The frozen definition, inputs and agent captures never change. Reuse
+// candidates are copy-on-write because scheduling consumes them.
 func editRun(in *RunRecord) *RunRecord {
 	out := *in
 	out.Nodes = make(map[string]*NodeRun, len(in.Nodes))
@@ -226,6 +271,7 @@ func editRun(in *RunRecord) *RunRecord {
 		node := *v
 		out.Nodes[k] = &node
 	}
+	out.Reusable = maps.Clone(in.Reusable)
 	return &out
 }
 

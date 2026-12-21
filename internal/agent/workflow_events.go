@@ -19,12 +19,10 @@ const (
 	workflowDispatchRetryNotice   = "Workflow dispatch pending retry: "
 )
 
-var (
-	ErrWorkflowRunNotFound   = errors.New("workflow run not found")
-	ErrWorkflowUnknownAction = errors.New("unknown workflow action")
-)
+var ErrWorkflowUnknownAction = errors.New("unknown workflow action")
 
 const (
+	workflowActionRerun        = "rerun"
 	eventWorkflowTaskChanged   = "workflow_task_changed"
 	eventWorkflowControl       = "workflow_control"
 	eventWorkflowApproval      = "workflow_approval"
@@ -211,6 +209,33 @@ func (a *MainAgent) handleWorkflowDispatchRetry(retry workflowDispatchRetry) {
 	}
 }
 
+// startWorkflowRun creates a run on the event loop and advances it at once.
+// A fresh start and a rerun share admission gating and post-start effects.
+func (a *MainAgent) startWorkflowRun(payload *workflowControlPayload, create func() (string, error)) workflowControlResult {
+	var result workflowControlResult
+	if !a.CanRunWorkflow() || a.admissionPaused.Load() || a.sessionExecutionPaused() {
+		result.Err = errors.New("workflow cannot start in current session")
+		return result
+	}
+	if err := payload.Definition.Limits.CheckRuntimeCapacity(cap(a.sem)); err != nil {
+		result.Err = err
+		return result
+	}
+	runID, err := create()
+	if err != nil {
+		result.Err = err
+		return result
+	}
+	if payload.UserStart {
+		a.releaseMailboxRestoreHold()
+	}
+	a.setInitialWorkflowSessionTitle(payload.Definition.Name)
+	a.publishWorkflowProgress(false)
+	a.dispatchWorkflowRuns()
+	result.Run = a.workflowEngine.Snapshot(runID)
+	return result
+}
+
 func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 	payload, ok := evt.Payload.(*workflowControlPayload)
 	if !ok || payload == nil || payload.Reply == nil {
@@ -228,23 +253,25 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 	} else {
 		switch payload.Action {
 		case "start":
-			if !a.CanRunWorkflow() || a.admissionPaused.Load() || a.sessionExecutionPaused() {
-				result.Err = errors.New("workflow cannot start in current session")
-			} else if err := payload.Definition.Limits.CheckRuntimeCapacity(cap(a.sem)); err != nil {
-				result.Err = err
-			} else {
-				var runID string
-				runID, result.Err = a.workflowEngine.CreateRun(payload.Definition, payload.Inputs)
-				if result.Err == nil {
-					if payload.UserStart {
-						a.releaseMailboxRestoreHold()
-					}
-					a.setInitialWorkflowSessionTitle(payload.Definition.Name)
-					a.publishWorkflowProgress(false)
-					a.dispatchWorkflowRuns()
-					result.Run = a.workflowEngine.Snapshot(runID)
-				}
+			result = a.startWorkflowRun(payload, func() (string, error) {
+				return a.workflowEngine.CreateRun(payload.Definition, payload.Inputs)
+			})
+		case workflowActionRerun:
+			source := a.workflowEngine.Snapshot(payload.RunID)
+			if source == nil {
+				result.Err = fmt.Errorf("%w: %q", workflow.ErrRunNotFound, payload.RunID)
+				break
 			}
+			// The frozen definition is validated again against the agents
+			// that are available now; CreateRerun checks the source state.
+			if err := workflow.Validate(source.Definition, workflow.ValidateOptions{AvailableAgents: a.WorkflowAgents(), GlobalMaxParallel: cap(a.sem)}); err != nil {
+				result.Err = err
+				break
+			}
+			payload.Definition = source.Definition
+			result = a.startWorkflowRun(payload, func() (string, error) {
+				return a.workflowEngine.CreateRerun(payload.RunID)
+			})
 		case workflow.ActionCancel:
 			result.Err = a.workflowEngine.Cancel(payload.RunID, payload.Reason)
 			a.publishWorkflowProgress(false)
@@ -264,7 +291,7 @@ func (a *MainAgent) handleWorkflowControlEvent(evt Event) {
 		case "status":
 			result.Run = a.workflowEngine.Snapshot(payload.RunID)
 			if result.Run == nil {
-				result.Err = ErrWorkflowRunNotFound
+				result.Err = workflow.ErrRunNotFound
 			}
 		default:
 			result.Err = ErrWorkflowUnknownAction
@@ -350,9 +377,34 @@ func (a *MainAgent) workflowExternalTerminationPending(record *DurableTaskRecord
 	return record.ExternalSession != nil && !record.ExternalSession.ProcessEnded && !a.externalSessionReceiptProvesEnded(record)
 }
 
+// settledWorkflowTaskFollowupError rejects a follow-up that would start a new
+// attempt on a settled workflow task. The run consumed that settlement and
+// observes only the first attempt, so a new attempt's result would be dropped
+// while the run stays unchanged. Ending a workflow node is final; a rerun is
+// the way to run it again.
+func (a *MainAgent) settledWorkflowTaskFollowupError(record *DurableTaskRecord, sub *SubAgent) error {
+	if record == nil || record.OwnerAgentID != "" || record.OwnerTaskID != "" || !taskAlreadySettled(record, sub) {
+		return nil
+	}
+	if a == nil || a.workflowEngine == nil {
+		return nil
+	}
+	runID, bound, err := a.workflowEngine.WorkflowTaskRunID(workflow.TaskRef{
+		TaskID:      record.TaskID,
+		SemanticKey: record.SemanticTaskKey,
+	})
+	if err != nil {
+		return fmt.Errorf("cannot verify workflow task identity: %w", err)
+	}
+	if !bound {
+		return nil
+	}
+	return fmt.Errorf("task %s is a finished node of workflow run %s; a follow-up would not change the run. Rerun workflow run %s to run its unfinished part again", record.TaskID, runID, runID)
+}
+
 func (a *MainAgent) validateWorkflowTaskRole(record *DurableTaskRecord) error {
 	if record.OwnerTaskID != "" || record.OwnerAgentID != "" ||
-		!strings.HasPrefix(record.SemanticTaskKey, "chordwf:") {
+		!strings.HasPrefix(record.SemanticTaskKey, workflow.SemanticKeyPrefix) {
 		return nil
 	}
 	captured, bound, err := a.workflowEngine.AgentCaptureForTask(workflow.TaskRef{
@@ -365,7 +417,7 @@ func (a *MainAgent) validateWorkflowTaskRole(record *DurableTaskRecord) error {
 	if captured.Fingerprint == "" {
 		return fmt.Errorf("workflow task %q has no saved role snapshot", record.TaskID)
 	}
-	current, err := a.workflowAdapter.ResolveAgentSnapshot(record.AgentDefName, record.ModelPool)
+	current, _, err := a.workflowAdapter.ResolveAgentSnapshot(record.AgentDefName, record.ModelPool)
 	if err != nil {
 		return fmt.Errorf("resolve workflow task role %q: %w", record.AgentDefName, err)
 	}

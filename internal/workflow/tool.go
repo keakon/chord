@@ -15,26 +15,31 @@ import (
 // background like a Delegate; the handle is the durable identity for status,
 // cancel and follow-up.
 type WorkflowHandle struct {
-	Status  string `json:"status"`
-	RunID   string `json:"run_id"`
-	Name    string `json:"name"`
-	Message string `json:"message"`
+	Status      string `json:"status"`
+	RunID       string `json:"run_id"`
+	SourceRunID string `json:"source_run_id,omitempty"`
+	Name        string `json:"name"`
+	Message     string `json:"message"`
 	// Nodes mirrors the current scheduling projection so the model can see
 	// progress without polling a second state surface.
 	Nodes map[string]NodeStatusSnapshot `json:"nodes,omitempty"`
 }
 
 type NodeStatusSnapshot struct {
-	Agent  string `json:"agent"`
-	Status string `json:"status"`
-	TaskID string `json:"task_id,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Agent      string      `json:"agent"`
+	Status     string      `json:"status"`
+	TaskID     string      `json:"task_id,omitempty"`
+	Error      string      `json:"error,omitempty"`
+	ReusedFrom *NodeOrigin `json:"reused_from,omitzero"`
 }
 
 // Runner validates definitions before queuing run mutation on the main loop.
 type Runner interface {
 	WorkflowAllowsCaller(ctx context.Context) bool
 	RunWorkflow(ctx context.Context, def *Definition, inputs map[string]json.RawMessage) (*RunRecord, error)
+	// RerunWorkflow starts a new run of a finished, unsuccessful run, reusing
+	// its successful results whose input, model pool and agent are unchanged.
+	RerunWorkflow(ctx context.Context, runID string) (*RunRecord, error)
 	CancelWorkflow(ctx context.Context, runID, reason string) (*RunRecord, error)
 	WorkflowStatus(ctx context.Context, runID string) (*RunRecord, error)
 	WorkflowAgents() []tools.AgentInfo
@@ -65,6 +70,7 @@ const (
 	actionStatus = "status"
 	ActionCancel = "cancel"
 	actionSave   = "save"
+	actionRerun  = "rerun"
 )
 
 func (WorkflowTool) Description() string {
@@ -74,7 +80,8 @@ func (WorkflowTool) Description() string {
 		"Start supplies a JSON plan (version, name, inputs, limits, nodes) and the matching inputs. " +
 		"Each node names an existing SubAgent and returns a result checked against result_schema. depends_on controls execution order; it does not pass results. Map the fields a worker needs in its input, e.g. input: {findings: {from: inspect, path: /findings}}. " +
 		"Optional model_pool selects one of that agent's configured pools. for_each takes {from,path} selecting an array; each worker receives input.item, and the group returns {items:[...]} in input order. when selects a boolean; use from:$item to filter elements without launching workers. Declare upstream sources in depends_on. The expanded work must fit limits.max_nodes. " +
-		"The tool returns a durable run_id immediately; background workers report through the normal task/mailbox path. Use status to read progress and cancel to stop outstanding workers."
+		"The tool returns a durable run_id immediately; background workers report through the normal task/mailbox path. Use status to read progress and cancel to stop outstanding workers. " +
+		"Use rerun with the run_id of a failed, partially failed or cancelled run only when the user asks to rerun it: it runs the same definition and inputs as a new run, reuses each successful result whose input, model pool and agent are unchanged, and runs everything else again."
 }
 
 func (t *WorkflowTool) Parameters() map[string]any {
@@ -91,8 +98,8 @@ func (t *WorkflowTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{actionStart, actionStatus, ActionCancel, actionSave},
-				"description": "start creates and advances a run; status reads a run projection; cancel stops outstanding workers; save writes a definition to the selected scope after user confirmation. Defaults to start.",
+				"enum":        []string{actionStart, actionStatus, ActionCancel, actionSave, actionRerun},
+				"description": "start creates and advances a run; status reads a run projection; cancel stops outstanding workers; save writes a definition to the selected scope after user confirmation; rerun starts a new run of a finished, unsuccessful run. Defaults to start.",
 			},
 			"plan": map[string]any{
 				"type":        "object",
@@ -108,7 +115,7 @@ func (t *WorkflowTool) Parameters() map[string]any {
 			},
 			"run_id": map[string]any{
 				"type":        "string",
-				"description": "Durable run identity returned by start; required for status and cancel.",
+				"description": "Durable run identity returned by start or rerun; required for status, cancel and rerun.",
 			},
 			"reason": map[string]any{
 				"type":        "string",
@@ -205,6 +212,14 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 			}
 		}
 		run, err = t.runner.RunWorkflow(ctx, def, args.Inputs)
+	case actionRerun:
+		if strings.TrimSpace(args.RunID) == "" {
+			return "", fmt.Errorf("run_id is required for action=rerun")
+		}
+		if len(args.Plan) > 0 || strings.TrimSpace(args.WorkflowName) != "" || len(args.Inputs) > 0 {
+			return "", fmt.Errorf("action=rerun reuses the source run's definition and inputs; plan, workflow_name and inputs are not accepted")
+		}
+		run, err = t.runner.RerunWorkflow(ctx, args.RunID)
 	case actionStatus:
 		if strings.TrimSpace(args.RunID) == "" {
 			return "", fmt.Errorf("run_id is required for action=status")
@@ -249,7 +264,7 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 		}
 		return string(result), nil
 	default:
-		return "", fmt.Errorf("unknown action %q; use start, status, cancel or save", action)
+		return "", fmt.Errorf("unknown action %q; use start, status, cancel, save or rerun", action)
 	}
 	if err != nil {
 		return "", err
@@ -258,18 +273,19 @@ func (t *WorkflowTool) Execute(ctx context.Context, raw json.RawMessage) (string
 		return "", fmt.Errorf("workflow returned no run record")
 	}
 	handle := WorkflowHandle{
-		Status:  run.Status,
-		RunID:   run.RunID,
-		Name:    run.Name,
-		Message: workflowHandleMessage(run),
-		Nodes:   make(map[string]NodeStatusSnapshot, len(run.Nodes)),
+		Status:      run.Status,
+		RunID:       run.RunID,
+		SourceRunID: run.SourceRunID,
+		Name:        run.Name,
+		Message:     workflowHandleMessage(run),
+		Nodes:       make(map[string]NodeStatusSnapshot, len(run.Nodes)),
 	}
 	for id, node := range run.Nodes {
 		if node == nil {
 			continue
 		}
 		handle.Nodes[id] = NodeStatusSnapshot{
-			Agent: node.Agent, Status: node.Status, TaskID: node.TaskID, Error: node.Error,
+			Agent: node.Agent, Status: node.Status, TaskID: node.TaskID, Error: node.Error, ReusedFrom: node.ReusedFrom,
 		}
 	}
 	out, err := jsonx.Marshal(handle)
@@ -291,8 +307,6 @@ func workflowHandleMessage(run *RunRecord) string {
 		return "workflow cancellation requested; waiting for workers to stop"
 	case RunStatusCancelled:
 		return "workflow cancelled: " + run.Reason
-	case RunStatusUnknown:
-		return "workflow state is unknown; do not assume success"
 	default:
 		return "workflow is running in the background; results arrive through the normal task path"
 	}

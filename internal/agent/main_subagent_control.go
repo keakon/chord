@@ -257,6 +257,9 @@ func (a *MainAgent) sendMessageToSubAgentWithTrigger(callerAgentID, callerTaskID
 	if err != nil {
 		return tools.TaskHandle{}, err
 	}
+	if err := a.settledWorkflowTaskFollowupError(record, a.subAgentByTaskID(taskID)); err != nil {
+		return tools.TaskHandle{}, err
+	}
 	if record.ExternalSession != nil {
 		return a.sendMessageToExternalTask(record, callerAgentID, callerTaskID, messageText, kind, trigger)
 	}

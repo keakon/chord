@@ -47,6 +47,7 @@ type workflowTestAgent struct {
 	snapshotCalls int
 	refreshed     []workflow.Candidate
 	disabled      bool
+	reruns        int
 }
 
 func (a *workflowTestAgent) CanRunWorkflow() bool { return !a.disabled }
@@ -66,6 +67,10 @@ func (*workflowTestAgent) WorkflowFileRef(path string) string {
 		return "project:review"
 	}
 	return ""
+}
+func (a *workflowTestAgent) RerunWorkflowFromUser() (string, error) {
+	a.reruns++
+	return "wf-2", nil
 }
 func (a *workflowTestAgent) StartSavedWorkflow(ref string) (string, error) {
 	a.started = append(a.started, ref)

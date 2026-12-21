@@ -15,6 +15,7 @@ type fakeRunner struct {
 	saved     bool
 	overwrote bool
 	loaded    bool
+	rerunOf   string
 }
 
 const testWorkflowCaller = "main-1"
@@ -28,6 +29,11 @@ func (f *fakeRunner) RunWorkflow(_ context.Context, def *Definition, _ map[strin
 		return nil, err
 	}
 	f.def = def
+	return f.run, nil
+}
+
+func (f *fakeRunner) RerunWorkflow(_ context.Context, runID string) (*RunRecord, error) {
+	f.rerunOf = runID
 	return f.run, nil
 }
 
@@ -159,10 +165,45 @@ func TestWorkflowToolStatusRequiresRunID(t *testing.T) {
 	}
 }
 
+func TestWorkflowToolRerun(t *testing.T) {
+	record := testRunRecord()
+	record.SourceRunID = "wf-source"
+	record.Nodes["inspect"].ReusedFrom = &NodeOrigin{RunID: "wf-source", NodeID: "inspect", TaskID: "task-0"}
+	runner := &fakeRunner{run: record}
+	tool := NewWorkflowTool(runner)
+	ctx := tools.WithAgentID(t.Context(), testWorkflowCaller)
+	for _, args := range []string{
+		`{"action":"rerun"}`,
+		`{"action":"rerun","run_id":"wf-source","inputs":{"files":["b.go"]}}`,
+		`{"action":"rerun","run_id":"wf-source","workflow_name":"review"}`,
+	} {
+		if _, err := tool.Execute(ctx, json.RawMessage(args)); err == nil {
+			t.Fatalf("Execute(%s) succeeded", args)
+		}
+	}
+	if runner.rerunOf != "" {
+		t.Fatalf("invalid arguments reached the runner: %q", runner.rerunOf)
+	}
+	out, err := tool.Execute(ctx, json.RawMessage(`{"action":"rerun","run_id":"wf-source"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if runner.rerunOf != "wf-source" {
+		t.Fatalf("rerun source = %q", runner.rerunOf)
+	}
+	var handle WorkflowHandle
+	if err := json.Unmarshal([]byte(out), &handle); err != nil {
+		t.Fatal(err)
+	}
+	if handle.SourceRunID != "wf-source" || handle.Nodes["inspect"].ReusedFrom == nil || handle.Nodes["inspect"].ReusedFrom.TaskID != "task-0" {
+		t.Fatalf("rerun handle = %s", out)
+	}
+}
+
 func TestWorkflowToolRejectsWorkerAndUnboundCallers(t *testing.T) {
 	tool := NewWorkflowTool(&fakeRunner{run: testRunRecord()})
 	for _, caller := range []string{"worker-2", ""} {
-		for _, action := range []string{"start", "status", "cancel", "save"} {
+		for _, action := range []string{"start", "status", "cancel", "save", "rerun"} {
 			args := json.RawMessage(`{"action":"` + action + `","run_id":"wf-test"}`)
 			_, err := tool.Execute(tools.WithAgentID(t.Context(), caller), args)
 			if err == nil || !strings.Contains(err.Error(), "only available to the main agent") {
