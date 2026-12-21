@@ -240,22 +240,28 @@ On Unix, managed build and test commands create a
 `chord-test-runs/run-<id>` directory for each command. The runner keeps that
 run's supervision receipts and locks there. It normally sets `TMPDIR`, `TMP`, `TEMP`,
 and `GOTMPDIR` to the stable shared work root `chord-test-runs/work`, so Go
-test-result caching can reuse unchanged packages. `make test-fast` selects the
-memory-backed test temp tree as the base; the other managed commands, including
-`make build`, `make build-fast`, and `make race-fast`, let the runner's
-`os.TempDir()` choose the base from the caller's environment (explicit
-`TMPDIR` when set, otherwise the platform default) and never invoke the RAM
-resolver. No command inspects physical media, so that base may itself be
-RAM-backed. The Go build cache stays separate.
+test-result caching can reuse unchanged packages. If earlier runs cannot be
+reaped, it uses a separate `work-isolated-<digest>` path derived from their run
+IDs. That path stays stable while the unresolved set stays the same, and
+changes if another run becomes unresolved; this preserves result caching
+without sharing scratch with a possibly live old process. `make test-fast`
+selects the memory-backed test temp tree as the base; the other managed
+commands, including `make build`, `make build-fast`, and `make race-fast`, let
+the runner's `os.TempDir()` choose the base from the caller's environment
+(explicit `TMPDIR` when set, otherwise the platform default) and never invoke
+the RAM resolver. No command inspects physical media, so that base may itself
+be RAM-backed. The Go build cache stays separate.
 
 Concurrent runs normally share the work root while keeping their own run
 directories. The last run to exit removes the shared work root
-when no other run directory remains. A later run recreates it at the same
-path. If the runner is killed, its supervisor attempts to remove the run's
-records as soon as it proves the process group exited and both output streams
-reached EOF. A busy lock or failed cleanup leaves the records for a later
-startup or an explicit reclamation command to retry. The shared work root
-remains until every run is recorded as exited or reclaimed.
+when no other run directory remains. The isolated work roots are also swept
+once no run directory remains. A later run recreates the shared root or
+reuses the isolated path for the same unresolved run IDs. If the runner is
+killed, its supervisor attempts to remove the run's records as soon as it
+proves the process group exited and both output streams reached EOF. A busy
+lock or failed cleanup leaves the records for a later startup or an explicit
+reclamation command to retry. Work roots remain until every run is recorded
+as exited or reclaimed.
 
 On Windows, managed commands run directly. `--default-temp` preserves the
 inherited `TMP`, `TEMP`, and `GOTMPDIR`. `make test-fast` sets `TMPDIR`, `TMP`,
@@ -383,9 +389,11 @@ SIGTERM. A separate supervisor continues teardown if the runner is killed.
 Missing evidence or open output pipes leave the run directory in place with
 a diagnostic. If the runner encounters an error reclaiming a previous run
 at startup, it leaves the shared work root alone and sets all four temporary
-directory variables to `chord-test-runs/run-<id>/work` for the new command.
-The runner can then remove the new command's files with its own run directory
-once cleanup is proven. A busy lock alone leaves concurrent runs on the
+directory variables to the `chord-test-runs/work-isolated-<digest>` path for
+those unresolved runs. An existing work path that is not a private directory
+owned by the current user stops the command before it starts. If removing the
+work roots fails, the last run directory stays with its removal proof so a
+later startup or `--reclaim-work` can retry. A busy lock alone leaves concurrent runs on the
 shared path. A failure to clean up the current command makes an otherwise
 successful command fail.
 

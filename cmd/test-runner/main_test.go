@@ -1097,7 +1097,8 @@ func TestStartupBrokenStderrRetainsPreviousRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == registryLock || entry.Name() == workDirectory || entry.Name() == filepath.Base(stale.dir) {
+		if entry.Name() == registryLock || entry.Name() == workDirectory ||
+			strings.HasPrefix(entry.Name(), isolatedWorkPrefix) || entry.Name() == filepath.Base(stale.dir) {
 			continue
 		}
 		t.Errorf("leftover after startup failure: %s", entry.Name())
@@ -1339,7 +1340,8 @@ func TestEscapedWriterRetainsDirectory(t *testing.T) {
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("unproven run removed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(base, runsDirectory, workDirectory, "payload")); err != nil {
+	work := filepath.Join(base, runsDirectory, isolatedWorkName([]string{strings.TrimPrefix(filepath.Base(dir), "run-")}))
+	if _, err := os.Stat(filepath.Join(work, "payload")); err != nil {
 		t.Fatalf("unproven writer lost its work: %v", err)
 	}
 	assertCacheUsers(t, base, 1)
@@ -1730,16 +1732,16 @@ func TestMissingReceiptRunRetainedAcrossCommandResults(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(stale.work, "payload")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("new command left its payload in the retained workspace: %v", err)
 			}
-			// The current command kept its own cleanup rules: only the stale
-			// run directory and the shared work root remain beside the
-			// registry lock.
+			// The current command kept its own cleanup rules: the stale run
+			// and its stable isolated work root remain beside the registry lock.
 			assertCacheUsers(t, base, 0)
 			entries, err := os.ReadDir(filepath.Join(base, runsDirectory))
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, entry := range entries {
-				if entry.Name() == registryLock || entry.Name() == workDirectory || entry.Name() == filepath.Base(stale.dir) {
+				if entry.Name() == registryLock || entry.Name() == workDirectory ||
+					strings.HasPrefix(entry.Name(), isolatedWorkPrefix) || entry.Name() == filepath.Base(stale.dir) {
 					continue
 				}
 				t.Errorf("leftover: %s", entry.Name())

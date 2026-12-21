@@ -3,11 +3,13 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -15,11 +17,13 @@ import (
 )
 
 const (
-	runsDirectory = "chord-test-runs"
-	workDirectory = "work"
-	registryLock  = ".lock"
-	activeLock    = "active.lock"
-	readyFile     = "reclaimable"
+	runsDirectory      = "chord-test-runs"
+	workDirectory      = "work"
+	isolatedWorkPrefix = "work-isolated-"
+	registryLock       = ".lock"
+	activeLock         = "active.lock"
+	readyFile          = "reclaimable"
+	removeReadyFile    = "remove-ready"
 )
 
 // retainedRunDiagnostic reports a previous run directory kept in place while
@@ -67,17 +71,22 @@ func newRun(base string, diagnostics io.Writer) (*testRun, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	// A failed reap can pin shared scratch indefinitely. Keep new scratch
-	// under this run's cleanup proof until the shared root can be swept.
-	parent := root
-	if result.reapFailed {
-		parent = dir
+	work := filepath.Join(root, workDirectory)
+	if len(result.unreapedRunIDs) > 0 {
+		// Keep scratch separate from unresolved runs, while reusing the same
+		// path until another run also becomes unresolved.
+		work = filepath.Join(root, isolatedWorkName(result.unreapedRunIDs))
 	}
-	run := &testRun{dir: dir, id: id, lock: lock, work: filepath.Join(parent, workDirectory)}
+	run := &testRun{dir: dir, id: id, lock: lock, work: work}
 	if err := os.Mkdir(run.work, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		_ = lock.Close()
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("create test work directory: %w", err)
+	}
+	if err := privateDirectory(run.work); err != nil {
+		_ = lock.Close()
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("validate test work directory: %w", err)
 	}
 	return run, nil
 }
@@ -108,36 +117,50 @@ func reclaimExistingWork(base string, stdout, diagnostics io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "test-runner: reclaimed %d completed run(s) under %s\n", result.reaped, root)
 	if result.retained {
-		fmt.Fprintln(stdout, "test-runner: shared test work retained because some runs are active or could not be reclaimed")
+		fmt.Fprintln(stdout, "test-runner: test work retained because some runs are active or could not be reclaimed")
 	} else {
-		fmt.Fprintln(stdout, "test-runner: shared test work is clear")
+		fmt.Fprintln(stdout, "test-runner: test work is clear")
 	}
 	return nil
 }
 
 type reclamation struct {
-	reaped     int
-	retained   bool
-	reapFailed bool
+	reaped         int
+	retained       bool
+	unreapedRunIDs []string
 }
 
-// sweepWorkRoot reclaims the shared work root when no run directory survives:
+// sweepWorkRoot reclaims all work roots when no other run directory survives:
 // run directories cover both live commands (held active locks) and unproven
-// cleanups, whose processes may still write into the root. A skipped sweep
-// only delays space reclaim; correctness never depends on it.
-func sweepWorkRoot(root string) (retained bool, err error) {
+// cleanups, whose processes may still write into a root. A skipped sweep only
+// delays space reclaim; correctness never depends on it.
+func sweepWorkRoot(root, removingRunID string) (retained bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, fmt.Errorf("read test runs: %w", err)
 	}
 	for _, entry := range entries {
 		id := strings.TrimPrefix(entry.Name(), "run-")
-		if strings.HasPrefix(entry.Name(), "run-") && externalsupervisor.ValidRunID(id) {
+		if strings.HasPrefix(entry.Name(), "run-") && externalsupervisor.ValidRunID(id) && id != removingRunID {
 			return true, nil
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(root, workDirectory)); err != nil {
 		return false, fmt.Errorf("sweep test work root: %w", err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), isolatedWorkPrefix) {
+			continue
+		}
+		path := filepath.Join(root, entry.Name())
+		if err := privateDirectory(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return false, fmt.Errorf("sweep isolated test work root: %w", err)
+		}
 	}
 	return false, nil
 }
@@ -155,14 +178,27 @@ func reclaimIdleWork(root string, diagnostics io.Writer) (reclamation, error) {
 		}
 		run := testRun{dir: filepath.Join(root, entry.Name()), id: id}
 		if removed, err := run.reap(); err != nil {
-			result.reapFailed = true
+			result.unreapedRunIDs = append(result.unreapedRunIDs, run.id)
+			result.retained = true
 			fmt.Fprintf(diagnostics, retainedRunDiagnostic, run.dir, err)
 		} else if removed {
 			result.reaped++
+		} else {
+			result.retained = true
 		}
 	}
-	result.retained, err = sweepWorkRoot(root)
+	if result.retained {
+		return result, nil
+	}
+	result.retained, err = sweepWorkRoot(root, "")
 	return result, err
+}
+
+func isolatedWorkName(runIDs []string) string {
+	ids := append([]string(nil), runIDs...)
+	slices.Sort(ids)
+	digest := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+	return fmt.Sprintf("%s%x", isolatedWorkPrefix, digest)
 }
 
 // reap requires the workspace registry lock. An unlocked run alone does not
@@ -182,6 +218,11 @@ func (r *testRun) reap() (bool, error) {
 	}
 	defer lock.Close()
 	if err := r.ready(); err != nil {
+		if removalErr := r.removalReady(); removalErr != nil {
+			return false, errors.Join(err, removalErr)
+		}
+	}
+	if _, err := sweepWorkRoot(filepath.Dir(r.dir), r.id); err != nil {
 		return false, err
 	}
 	if err := r.removeFiles(); err != nil {
@@ -205,8 +246,7 @@ func (r *testRun) reclaimOrphan() error {
 	if removed, err := r.reap(); err != nil || !removed {
 		return err
 	}
-	_, err = sweepWorkRoot(root)
-	return err
+	return nil
 }
 
 func (r *testRun) ready() error {
@@ -237,11 +277,45 @@ func (r *testRun) remove() error {
 		return err
 	}
 	defer registry.Close()
+	if err := privateDirectory(r.dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := r.markRemovalReady(); err != nil {
+		return err
+	}
+	if _, err := sweepWorkRoot(root, r.id); err != nil {
+		return err
+	}
 	if err := r.removeFiles(); err != nil {
 		return err
 	}
-	_, err = sweepWorkRoot(root)
-	return err
+	return nil
+}
+
+// markRemovalReady preserves the caller's cleanup proof if a work-root sweep
+// fails before the run directory can be removed.
+func (r *testRun) markRemovalReady() error {
+	tmp := filepath.Join(r.dir, removeReadyFile+".tmp")
+	if err := os.WriteFile(tmp, []byte(r.id), 0o600); err != nil {
+		return fmt.Errorf("write test run removal proof: %w", err)
+	}
+	if err := os.Rename(tmp, filepath.Join(r.dir, removeReadyFile)); err != nil {
+		return fmt.Errorf("publish test run removal proof: %w", err)
+	}
+	return nil
+}
+
+func (r *testRun) removalReady() error {
+	data, err := os.ReadFile(filepath.Join(r.dir, removeReadyFile))
+	if err != nil {
+		return fmt.Errorf("read test run removal proof: %w", err)
+	}
+	if string(data) != r.id {
+		return errors.New("test run removal proof belongs to another run")
+	}
+	return nil
 }
 
 func (r *testRun) removeFiles() error {
@@ -254,24 +328,6 @@ func (r *testRun) removeFiles() error {
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("refusing non-directory test run %s", r.dir)
-	}
-	// Clear private work before the run's cleanup proof. OpenRoot itself may
-	// follow a symlink; SameFile ties the opened handle to the Lstat result so
-	// Root.RemoveAll stays inside that directory.
-	root, err := os.OpenRoot(r.dir)
-	if err != nil {
-		return fmt.Errorf("open test run: %w", err)
-	}
-	defer root.Close()
-	opened, err := root.Stat(".")
-	if err != nil {
-		return fmt.Errorf("inspect test run: %w", err)
-	}
-	if !os.SameFile(info, opened) {
-		return fmt.Errorf("test run %s changed while opening", r.dir)
-	}
-	if err := root.RemoveAll(workDirectory); err != nil {
-		return fmt.Errorf("remove test work: %w", err)
 	}
 	if err := os.RemoveAll(r.dir); err != nil {
 		return fmt.Errorf("remove test run: %w", err)

@@ -125,11 +125,74 @@ func TestWorkRootStableAcrossRunsAndShared(t *testing.T) {
 	}
 }
 
+func TestNewRunRejectsUnsafeExistingIsolatedWork(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{
+			name: "symlink",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.Symlink(t.TempDir(), path); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "non-directory",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte("sample"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "permissive-directory",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			base := t.TempDir()
+			stale, err := newRun(base, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stale.lock.Close(); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(base, runsDirectory)
+			work := filepath.Join(root, isolatedWorkName([]string{stale.id}))
+			test.setup(t, work)
+			if _, err := newRun(base, io.Discard); err == nil || !strings.Contains(err.Error(), "non-private directory") {
+				t.Fatalf("newRun with unsafe existing work root = %v, want private-directory refusal", err)
+			}
+			if _, err := os.Lstat(work); err != nil {
+				t.Fatalf("unsafe work root was removed: %v", err)
+			}
+		})
+	}
+}
+
 func TestSweepRemovesWorkRootWhenNoRunsRemain(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, runsDirectory)
 	work := filepath.Join(root, workDirectory)
+	isolatedWork := filepath.Join(root, isolatedWorkName([]string{strings.Repeat("a", 32)}))
 	if err := os.MkdirAll(filepath.Join(work, "go-build123"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(isolatedWork, "go-build456"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var diagnostics bytes.Buffer
@@ -143,6 +206,9 @@ func TestSweepRemovesWorkRootWhenNoRunsRemain(t *testing.T) {
 	}
 	if _, err := os.Stat(work); err != nil {
 		t.Fatalf("work root missing after sweep: %v", err)
+	}
+	if _, err := os.Stat(isolatedWork); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("isolated work root survived the sweep: %v", err)
 	}
 }
 
@@ -230,7 +296,7 @@ func TestReclaimWorkPreservesActiveAndUnprovenRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if output := stdout.String(); !strings.Contains(output, "reclaimed 1 completed run") ||
-		!strings.Contains(output, "shared test work retained") {
+		!strings.Contains(output, "test work retained") {
 		t.Fatalf("unexpected reclamation summary: %s", output)
 	}
 	assertRetainedPreviousRun(t, diagnostics.String(), unknown.dir, "read process cleanup receipt")
@@ -263,8 +329,10 @@ func TestSweepSkippedWhileUnprovenRunRemains(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.lock.Close()
-	if next.work != filepath.Join(next.dir, workDirectory) {
-		t.Fatalf("new work %s is not isolated under %s", next.work, next.dir)
+	root := filepath.Join(base, runsDirectory)
+	want := filepath.Join(root, isolatedWorkName([]string{stale.id}))
+	if next.work != want {
+		t.Fatalf("new work %s does not use the stable isolated root %s", next.work, want)
 	}
 	if err := os.WriteFile(filepath.Join(next.work, "payload"), []byte("sample"), 0o600); err != nil {
 		t.Fatal(err)
@@ -275,88 +343,178 @@ func TestSweepSkippedWhileUnprovenRunRemains(t *testing.T) {
 	if err := next.remove(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(next.work); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("private work survived cleanup: %v", err)
+	if _, err := os.Stat(next.work); err != nil {
+		t.Fatalf("isolated work was removed while an unproven run remained: %v", err)
 	}
 	if _, err := os.Stat(leftover); err != nil {
 		t.Fatalf("exit swept work while an unproven run remained: %v", err)
 	}
-}
 
-func TestPrivateWorkRemovalFailureKeepsCleanupProof(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root bypasses directory write permissions")
-	}
-	base := t.TempDir()
-	// A previous run without a receipt is never reclaimed and keeps the shared
-	// work root, forcing this run's work under its own directory.
-	stale, err := newRun(base, io.Discard)
+	retry, err := newRun(base, &diagnostics)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stale.lock.Close(); err != nil {
+	defer retry.lock.Close()
+	if retry.work != next.work {
+		t.Fatalf("work root changed with the same unproven runs: %s vs %s", retry.work, next.work)
+	}
+	if err := retry.remove(); err != nil {
 		t.Fatal(err)
 	}
-	shared := filepath.Join(stale.work, "shared-payload")
-	if err := os.WriteFile(shared, []byte("sample"), 0o600); err != nil {
+
+	failed, err := newRun(base, &diagnostics)
+	if err != nil {
 		t.Fatal(err)
 	}
+	failedWork := failed.work
+	if failedWork != next.work {
+		t.Fatalf("new run work root = %s, want %s", failedWork, next.work)
+	}
+	if err := failed.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := newRun(base, &diagnostics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rotated.lock.Close()
+	if rotated.work == failedWork {
+		t.Fatalf("work root reused after its owner became unproven: %s", rotated.work)
+	}
+	if err := rotated.remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(failedWork); err != nil {
+		t.Fatalf("previous isolated work root was swept while its run remained: %v", err)
+	}
+}
+
+func TestReapRetriesAfterIsolatedWorkSweepFailure(t *testing.T) {
+	base := t.TempDir()
 	run, err := newRun(base, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(run.dir, workDirectory); run.work != want {
-		t.Fatalf("work %s is not private under %s", run.work, run.dir)
-	}
 	completeCleanupProof(t, run)
-	payload := filepath.Join(run.work, "payload")
-	if err := os.WriteFile(payload, []byte("sample"), 0o600); err != nil {
+	if err := run.lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The run root stays writable; only work cannot release its contents.
-	if err := os.Chmod(run.work, 0o500); err != nil {
+	root := filepath.Join(base, runsDirectory)
+	isolated := filepath.Join(root, isolatedWorkName([]string{strings.Repeat("a", 32)}))
+	if err := os.Symlink(t.TempDir(), isolated); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(run.work, 0o700) })
-	removeErr := run.remove()
-	if !errors.Is(removeErr, os.ErrPermission) {
-		t.Fatalf("remove() = %v, want the private work permission failure", removeErr)
+
+	var stdout, diagnostics bytes.Buffer
+	if err := reclaimExistingWork(base, &stdout, &diagnostics); err != nil {
+		t.Fatal(err)
 	}
-	if err := run.ready(); err != nil {
-		t.Errorf("failed cleanup lost the cleanup proof after %v: %v", removeErr, err)
+	if _, err := os.Stat(run.dir); err != nil {
+		t.Fatalf("run record was removed after a failed sweep: %v", err)
 	}
-	for _, path := range []string{filepath.Join(run.dir, activeLock), payload} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("failed cleanup dropped %s after %v: %v", filepath.Base(path), removeErr, err)
-		}
+	assertRetainedPreviousRun(t, diagnostics.String(), run.dir, "refusing non-private directory")
+
+	if err := os.Remove(isolated); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(stale.dir); err != nil {
-		t.Fatalf("failed cleanup removed the no-receipt run: %v", err)
+	if err := os.Mkdir(isolated, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(shared); err != nil {
-		t.Fatalf("failed cleanup touched shared work: %v", err)
+	if err := reclaimExistingWork(base, &stdout, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(run.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("run record survived the successful retry: %v", err)
+	}
+	if _, err := os.Lstat(isolated); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("isolated work root survived the successful retry: %v", err)
+	}
+}
+
+func TestRemovePreservesRetryProofWhenSweepFails(t *testing.T) {
+	base := t.TempDir()
+	run, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, runsDirectory)
+	isolated := filepath.Join(root, isolatedWorkName([]string{strings.Repeat("b", 32)}))
+	if err := os.Symlink(t.TempDir(), isolated); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.remove(); err == nil || !strings.Contains(err.Error(), "refusing non-private directory") {
+		t.Fatalf("remove with an unsafe isolated root = %v, want sweep failure", err)
+	}
+	if _, err := os.Stat(run.dir); err != nil {
+		t.Fatalf("run record was removed after a failed sweep: %v", err)
 	}
 	if err := run.lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(run.work, 0o700); err != nil {
+	if err := os.Remove(isolated); err != nil {
 		t.Fatal(err)
 	}
-	if err := reclaimExistingWork(base, io.Discard, io.Discard); err != nil {
+	if err := os.Mkdir(isolated, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(run.dir); err == nil {
-		t.Error("reclaim did not retry the restored run")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("reclaim left the restored run in an unexpected state: %v", err)
+
+	var stdout, diagnostics bytes.Buffer
+	if err := reclaimExistingWork(base, &stdout, &diagnostics); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(stale.dir); err != nil {
-		t.Fatalf("reclaim removed the no-receipt run: %v", err)
+	if _, err := os.Lstat(run.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("run record survived the successful retry: %v", err)
 	}
-	for _, path := range []string{shared, stale.work} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("reclaim touched shared work: %v", err)
-		}
+	if _, err := os.Lstat(isolated); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("isolated work root survived the successful retry: %v", err)
+	}
+}
+
+func TestRemoveRetriesAfterReadOnlyIsolatedWorkFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove entries from a read-only directory")
+	}
+	base := t.TempDir()
+	run, err := newRun(base, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, runsDirectory)
+	isolated := filepath.Join(root, isolatedWorkName([]string{strings.Repeat("c", 32)}))
+	if err := os.Mkdir(isolated, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(isolated, "payload"), []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(isolated, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.remove(); err == nil {
+		t.Fatal("remove succeeded with a read-only isolated work root")
+	}
+	if _, err := os.Stat(run.dir); err != nil {
+		t.Fatalf("run record was removed after a failed sweep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(run.dir, removeReadyFile)); err != nil {
+		t.Fatalf("removal proof was lost after a failed sweep: %v", err)
+	}
+	if err := run.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(isolated, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, diagnostics bytes.Buffer
+	if err := reclaimExistingWork(base, &stdout, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(run.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("run record survived the successful retry: %v", err)
+	}
+	if _, err := os.Lstat(isolated); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("isolated work root survived the successful retry: %v", err)
 	}
 }
 
@@ -370,10 +528,7 @@ func TestRemoveFilesMissingRunIsNoop(t *testing.T) {
 func TestRemoveFilesRejectsRunDirectorySymlink(t *testing.T) {
 	base := t.TempDir()
 	external := t.TempDir()
-	sentinel := filepath.Join(external, workDirectory, "sentinel")
-	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	sentinel := filepath.Join(external, "sentinel")
 	if err := os.WriteFile(sentinel, []byte("sample"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +541,7 @@ func TestRemoveFilesRejectsRunDirectorySymlink(t *testing.T) {
 		t.Fatal("removeFiles followed a run directory symlink")
 	}
 	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatalf("external work removed through run directory symlink: %v", err)
+		t.Fatalf("external file removed through run directory symlink: %v", err)
 	}
 	if _, err := os.Lstat(link); err != nil {
 		t.Fatalf("run directory symlink removed: %v", err)
