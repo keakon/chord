@@ -1,8 +1,8 @@
 {
-  "version": "2026-12-20.1",
+  "version": "2026-12-22.1",
   "source": {
     "repository": "https://github.com/keakon/chord-models",
-    "revision": "v2026-12-20.1"
+    "revision": "v2026-12-22.1"
   },
   "endpoints": [
     {
@@ -669,6 +669,91 @@
       }
     },
     {
+      "id": "anthropic/claude-opus-5-6",
+      "released": "2026-12-21",
+      "coding_sources": [
+        {
+          "url": "https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6",
+          "checked": "2026-12-22"
+        }
+      ],
+      "context": 1000000,
+      "output": 128000,
+      "input_modalities": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "reasoning_options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 4,
+        "output_per_million": 20,
+        "currency": "USD",
+        "checked": "2026-12-22",
+        "source": {
+          "url": "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+          "checked": "2026-12-22"
+        },
+        "notes": "Standard USD API rates. Cache reads are $0.20/MTok (0.05x base input); cache writes are $5/MTok (5m) and $8/MTok (1h). The full 1M context is included at standard pricing; Batch API is 50% off input and output, and US-only inference adds a 1.1x multiplier. Opus 5.6 requires 30-day data retention unless the organization is eligible for ZDR; fast mode ($8/$40 per MTok) is available on Claude Models on Google Cloud (Anthropic managed) and is not covered by the standard rate."
+      },
+      "sources": [
+        {
+          "url": "https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/build-with-claude/effort",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/build-with-claude/pdf-support",
+          "checked": "2026-12-22"
+        }
+      ],
+      "config_profile": {
+        "model": {
+          "prompt_cache": {
+            "cache_tools": true,
+            "mode": "explicit",
+            "ttl": "5m"
+          },
+          "thinking": {
+            "effort": "medium",
+            "type": "adaptive"
+          }
+        },
+        "compaction": {
+          "threshold": 0.7,
+          "reminder": 0.6,
+          "notes": "Inherits Opus 5.5's ~610K trigger line on the unchanged 872K compaction budget (1M context, 128K output, flat pricing across the full window); no Opus-5.6-specific reliability window is documented. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
+        },
+        "sources": [
+          {
+            "url": "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+            "checked": "2026-12-22"
+          },
+          {
+            "url": "https://platform.claude.com/docs/en/build-with-claude/effort",
+            "checked": "2026-12-22"
+          }
+        ]
+      }
+    },
+    {
       "id": "anthropic/claude-sonnet-5",
       "coding_sources": [
         {
@@ -817,6 +902,91 @@
           {
             "url": "https://platform.claude.com/docs/en/models/overview",
             "checked": "2026-10-05"
+          }
+        ]
+      }
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-6",
+      "released": "2026-12-21",
+      "coding_sources": [
+        {
+          "url": "https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6",
+          "checked": "2026-12-22"
+        }
+      ],
+      "context": 1000000,
+      "output": 128000,
+      "input_modalities": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "reasoning_options": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "cost": {
+        "input_per_million": 2,
+        "output_per_million": 10,
+        "currency": "USD",
+        "checked": "2026-12-22",
+        "source": {
+          "url": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+          "checked": "2026-12-22"
+        },
+        "notes": "Standard USD API rates. Cache reads are $0.10/MTok (0.05x base input); cache writes are $2.50/MTok (5m) and $4/MTok (1h). The full 1M context is included at standard pricing; Batch API is 50% off input and output, and US-only inference adds a 1.1x multiplier. Because Sonnet 5.6 pulls more tools into context, Anthropic estimates roughly 10% higher cost than Sonnet 5.5 at default Claude Code effort; Low effort reduces cost."
+      },
+      "sources": [
+        {
+          "url": "https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/build-with-claude/effort",
+          "checked": "2026-12-22"
+        },
+        {
+          "url": "https://platform.claude.com/docs/en/build-with-claude/pdf-support",
+          "checked": "2026-12-22"
+        }
+      ],
+      "config_profile": {
+        "model": {
+          "prompt_cache": {
+            "cache_tools": true,
+            "mode": "explicit",
+            "ttl": "5m"
+          },
+          "thinking": {
+            "effort": "medium",
+            "type": "adaptive"
+          }
+        },
+        "compaction": {
+          "threshold": 0.7,
+          "reminder": 0.6,
+          "notes": "Inherits Sonnet 5.5's ~610K trigger line on the unchanged 872K compaction budget (1M context, 128K output, flat pricing across the full window); no Sonnet-5.6-specific reliability window is documented. Unvalidated family inheritance, not a measured optimum. Tune for task quality, latency and cache reuse."
+        },
+        "sources": [
+          {
+            "url": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+            "checked": "2026-12-22"
+          },
+          {
+            "url": "https://platform.claude.com/docs/en/build-with-claude/effort",
+            "checked": "2026-12-22"
           }
         ]
       }
@@ -4096,6 +4266,11 @@
     },
     {
       "endpoint": "anthropic",
+      "wire_model_id": "claude-opus-5-6",
+      "model_id": "anthropic/claude-opus-5-6"
+    },
+    {
+      "endpoint": "anthropic",
       "wire_model_id": "claude-sonnet-5",
       "model_id": "anthropic/claude-sonnet-5"
     },
@@ -4103,6 +4278,11 @@
       "endpoint": "anthropic",
       "wire_model_id": "claude-sonnet-5-5",
       "model_id": "anthropic/claude-sonnet-5-5"
+    },
+    {
+      "endpoint": "anthropic",
+      "wire_model_id": "claude-sonnet-5-6",
+      "model_id": "anthropic/claude-sonnet-5-6"
     },
     {
       "endpoint": "codex",
