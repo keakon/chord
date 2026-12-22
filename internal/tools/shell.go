@@ -324,12 +324,30 @@ func shellToolDescription(visible map[string]struct{}, shellType string) string 
 		parts = append(parts, line)
 	}
 	parts = append(parts,
-		"This tool also runs background jobs. Set run_in_background:true for services or work you do not need to wait for; the call returns a job id immediately and job_output/job_list/job_kill manage it.",
+		shellBackgroundJobDescription(visible),
 		fmt.Sprintf("Long one-shot commands (builds, test suites) are promoted to a background job after the yield budget (default %s), or when the command exits while its process group still runs, and keep running; you will be notified when they finish. Do not sleep-wait or busy-poll: first do any independent work that does not need the result, and end your turn to wait for the notification only when none remains.", durationLabel(ShellDefaultYieldMs)),
 		"Dependent commands must run in order: chain them in one call with `&&` or `;`, or wait for the previous result. A background job runs concurrently with other tool calls, so never start a command that depends on a job's output before that job finishes.",
 		"Set timeout_ms or yield_time_ms only when you need a deadline or foreground budget other than the defaults their parameters describe.",
 	)
 	return strings.Join(parts, "\n")
+}
+
+func shellBackgroundJobDescription(visible map[string]struct{}) string {
+	line := "This tool also runs background jobs. Set run_in_background:true for services or work you do not need to wait for; the call returns a job id immediately."
+	var controls []string
+	if jobToolVisible(visible, NameJobOutput) {
+		controls = append(controls, "`job_output` to read its output")
+	}
+	if jobToolVisible(visible, NameJobList) {
+		controls = append(controls, "`job_list` to list jobs")
+	}
+	if jobToolVisible(visible, NameJobKill) {
+		controls = append(controls, "`job_kill` to stop a job")
+	}
+	if len(controls) > 0 {
+		line += " Available controls: " + strings.Join(controls, ", ") + "."
+	}
+	return line
 }
 
 // durationLabel renders a whole-second millisecond budget as a compact human
@@ -484,7 +502,7 @@ func (t ShellTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	}
 	started := time.Now()
 	if a.RunInBackground {
-		return backgroundJobHandle(job, "started in the background"), nil
+		return backgroundJobHandle(job, "started in the background", VisibleToolNamesFromContext(ctx)), nil
 	}
 
 	if yieldBudget > 0 {
@@ -504,13 +522,13 @@ func (t ShellTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 				<-job.done
 				return t.foregroundResult(job, started)
 			}
-			return backgroundJobHandle(job, groupPendingReason), nil
+			return backgroundJobHandle(job, groupPendingReason, VisibleToolNamesFromContext(ctx)), nil
 		case <-timer.C:
 			if !job.detach() {
 				<-job.done
 				return t.foregroundResult(job, started)
 			}
-			return backgroundJobHandle(job, fmt.Sprintf("exceeded the %ds foreground budget", int(yieldBudget/time.Second))), nil
+			return backgroundJobHandle(job, fmt.Sprintf("exceeded the %ds foreground budget", int(yieldBudget/time.Second)), VisibleToolNamesFromContext(ctx)), nil
 		}
 	}
 	// Promotion does not depend on the yield budget: an explicit yield_time_ms: 0
@@ -528,7 +546,7 @@ func (t ShellTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 			<-job.done
 			return t.foregroundResult(job, started)
 		}
-		return backgroundJobHandle(job, groupPendingReason), nil
+		return backgroundJobHandle(job, groupPendingReason, VisibleToolNamesFromContext(ctx)), nil
 	}
 }
 
@@ -584,7 +602,7 @@ const groupPendingReason = "the command exited but its process group is still ru
 // running — either past the foreground budget or after its own exit left
 // descendants in its process group. It names the job, tells the model not to
 // wait or poll, and warns that the job now runs concurrently.
-func backgroundJobHandle(j *job, reason string) string {
+func backgroundJobHandle(j *job, reason string, visible map[string]struct{}) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[background job %s] %s\n", j.ID, reason)
 	fmt.Fprintf(&sb, "status: %s\n", j.statusText())
@@ -599,7 +617,10 @@ func backgroundJobHandle(j *job, reason string) string {
 	}
 	sb.WriteString("The command keeps running and its output will not be lost. You will be notified when it finishes; do not sleep-wait or busy-poll. If this worker is released (parked) before it finishes, the completion is reported to the main transcript instead.\n")
 	sb.WriteString("It may run concurrently with other tool calls: do not start a command that depends on its output before it completes.\n")
-	fmt.Fprintf(&sb, "Do independent work that does not need this result first; end your turn only when none remains. Read incremental output with job_output(%s).", j.ID)
+	sb.WriteString("Do independent work that does not need this result first; end your turn only when none remains.")
+	if jobToolVisible(visible, NameJobOutput) {
+		fmt.Fprintf(&sb, " Read incremental output with job_output(%s).", j.ID)
+	}
 	return sb.String()
 }
 

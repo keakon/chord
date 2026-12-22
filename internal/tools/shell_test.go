@@ -403,6 +403,50 @@ func TestBashDescriptionIncludesToolSpecificHintsOnlyWhenVisible(t *testing.T) {
 	}
 }
 
+func TestShellDescriptionMentionsOnlyVisibleJobTools(t *testing.T) {
+	tool := ShellTool{}
+	for _, tc := range []struct {
+		name    string
+		visible map[string]struct{}
+		present []string
+		hidden  []string
+	}{
+		{
+			name:    "no job tools",
+			visible: map[string]struct{}{},
+			hidden:  []string{"job_output", "job_list", "job_kill"},
+		},
+		{
+			name:    "output only",
+			visible: map[string]struct{}{NameJobOutput: {}},
+			present: []string{"job_output"},
+			hidden:  []string{"job_list", "job_kill"},
+		},
+		{
+			name:    "all job tools",
+			visible: map[string]struct{}{NameJobOutput: {}, NameJobList: {}, NameJobKill: {}},
+			present: []string{"job_output", "job_list", "job_kill"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desc := tool.DescriptionForTools(tc.visible)
+			for _, want := range tc.present {
+				if !strings.Contains(desc, want) {
+					t.Fatalf("description = %q, want %q", desc, want)
+				}
+			}
+			for _, unwanted := range tc.hidden {
+				if strings.Contains(desc, unwanted) {
+					t.Fatalf("description = %q, must not mention hidden tool %q", desc, unwanted)
+				}
+			}
+		})
+	}
+	if desc := tool.DescriptionForTools(nil); !strings.Contains(desc, "job_output") || !strings.Contains(desc, "job_list") || !strings.Contains(desc, "job_kill") {
+		t.Fatalf("static description = %q, want all job controls when visibility is unknown", desc)
+	}
+}
+
 func TestShellParametersExposeYieldAndBackgroundControls(t *testing.T) {
 	params := ShellTool{}.Parameters()
 	props, ok := params["properties"].(map[string]any)
@@ -878,12 +922,24 @@ func TestBackgroundJobHandleNamesSavedLog(t *testing.T) {
 		Command: "producer",
 		LogFile: "/tmp/session/jobs/job-9.log",
 	}
-	handle := backgroundJobHandle(j, groupPendingReason)
+	handle := backgroundJobHandle(j, groupPendingReason, nil)
 	if !strings.Contains(handle, "log_file: /tmp/session/jobs/job-9.log") {
 		t.Fatalf("handle does not name the job log: %q", handle)
 	}
 	if !strings.Contains(handle, "Do independent work that does not need this result first; end your turn only when none remains.") {
 		t.Fatalf("handle must ask for independent work before ending the turn: %q", handle)
+	}
+}
+
+func TestBackgroundJobHandleMentionsOutputOnlyWhenVisible(t *testing.T) {
+	j := &job{ID: "job-10", Command: "producer"}
+	withoutOutput := backgroundJobHandle(j, groupPendingReason, map[string]struct{}{})
+	if strings.Contains(withoutOutput, "job_output") {
+		t.Fatalf("handle = %q, must not mention hidden job_output", withoutOutput)
+	}
+	withOutput := backgroundJobHandle(j, groupPendingReason, map[string]struct{}{NameJobOutput: {}})
+	if !strings.Contains(withOutput, "job_output(job-10)") {
+		t.Fatalf("handle = %q, want visible job_output guidance", withOutput)
 	}
 }
 

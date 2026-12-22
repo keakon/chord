@@ -906,15 +906,15 @@ func TestReadersDoNotConsumeEachOthersOutputOrStreak(t *testing.T) {
 		t.Fatalf("main read %q, want the new output the owner already consumed", chunk)
 	}
 
-	// Streaks are per reader: main polling itself into a refusal leaves the
+	// Streaks are per reader: main reaching the advisory threshold leaves the
 	// owner's first read at streak 1.
-	for i := 1; i <= jobOutputPollRefuseStreak; i++ {
+	for i := 1; i <= jobOutputPollWarnStreak; i++ {
 		if got := j.noteReadOutcome("main", true); got != i {
 			t.Fatalf("main streak = %d, want %d", got, i)
 		}
 	}
 	if got := j.noteReadOutcome("owner", true); got != 1 {
-		t.Fatalf("owner streak = %d, want 1 — main's polling must not refuse the owner", got)
+		t.Fatalf("owner streak = %d, want 1 — main's polling must not affect the owner", got)
 	}
 	if got := j.noteReadOutcome("main", false); got != 0 {
 		t.Fatalf("main streak after new bytes = %d, want 0", got)

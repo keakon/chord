@@ -66,7 +66,7 @@ func TestJobOutputDescriptionOwnsWaitBehavior(t *testing.T) {
 		"timeout leaves the job running",
 		"Renew `output` only if each chunk advances the next step",
 		"Do not poll.",
-		"Repeated empty non-blocking reads trigger a warning, then rejection",
+		"Repeated empty non-blocking reads trigger a warning; calls are never rejected automatically",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("job_output description missing wait behavior %q: %q", want, desc)
@@ -76,6 +76,27 @@ func TestJobOutputDescriptionOwnsWaitBehavior(t *testing.T) {
 	waitDesc := params["properties"].(map[string]any)["wait"].(map[string]any)["description"].(string)
 	if !strings.Contains(waitDesc, "Optional wait mode") || !strings.Contains(waitDesc, "`none` (default)") {
 		t.Fatalf("wait parameter should keep only its purpose and optional modes, got %q", waitDesc)
+	}
+}
+
+func TestJobIDParametersUseSurfaceNeutralDescriptions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{name: "job_output", params: (JobOutputTool{}).Parameters()},
+		{name: "job_kill", params: (JobKillTool{}).Parameters()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			props := tc.params["properties"].(map[string]any)
+			desc := props["job_id"].(map[string]any)["description"].(string)
+			if !strings.Contains(desc, "background job id") {
+				t.Fatalf("job_id description = %q, want surface-neutral job wording", desc)
+			}
+			if strings.Contains(desc, "job_list") || strings.Contains(desc, "shell") {
+				t.Fatalf("job_id description = %q, must not name another tool", desc)
+			}
+		})
 	}
 }
 
@@ -774,14 +795,11 @@ func TestJobOutputEscalatesRepeatedNonBlockingEmptyReads(t *testing.T) {
 	if !strings.Contains(second, "[notice] No new output across 2 consecutive non-blocking reads.") {
 		t.Fatalf("second empty read = %q, want the polling notice", second)
 	}
-	third, err := (JobOutputTool{}).Execute(jobTestCtx(), mustMarshal(t, map[string]any{"job_id": id, "wait": "none"}))
-	if err == nil {
-		t.Fatalf("third empty read = %q, want a rejection error", third)
+	third := runJobOutput(t, map[string]any{"job_id": id, "wait": "none"})
+	if strings.Contains(third, "rejected automatically") {
+		t.Fatalf("third empty read = %q, want an advisory result, not a refusal", third)
 	}
-	if !strings.Contains(err.Error(), "rejected automatically") {
-		t.Fatalf("third empty read error = %q, want a refusal", err)
-	}
-	for _, msg := range []string{second, err.Error()} {
+	for _, msg := range []string{second, third} {
 		requireJobOutputStopPolling(t, msg)
 		if !strings.Contains(msg, "Do other work or end the turn if none remains.") || !strings.Contains(msg, "[status: running]") {
 			t.Fatalf("missing next action or job status: %q", msg)
@@ -808,11 +826,8 @@ func TestJobOutputPollingFinishedJobDoesNotSuggestWaiting(t *testing.T) {
 	args := map[string]any{"job_id": j.ID, "wait": jobWaitExit}
 	_ = runJobOutput(t, args)
 	warning := runJobOutput(t, args)
-	_, err := (JobOutputTool{}).Execute(jobTestCtx(), mustMarshal(t, args))
-	if err == nil {
-		t.Fatal("expected a refusal on the third empty read")
-	}
-	for _, msg := range []string{warning, err.Error()} {
+	third := runJobOutput(t, args)
+	for _, msg := range []string{warning, third} {
 		requireJobOutputStopPolling(t, msg)
 		if !strings.Contains(msg, "[status: completed (exit code 0)]") || strings.Contains(msg, "pending") || strings.Contains(msg, "end the turn") {
 			t.Errorf("polling a finished job must report completion without pending advice: %q", msg)
@@ -1074,6 +1089,23 @@ func TestJobListDescriptionPointsPollingToMailboxAndJobOutput(t *testing.T) {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("job_list description missing %q: %q", want, desc)
 		}
+	}
+}
+
+func TestJobListDescriptionMentionsOutputOnlyWhenVisible(t *testing.T) {
+	static := (JobListTool{}).DescriptionForTools(nil)
+	if !strings.Contains(static, "job_output") {
+		t.Fatalf("static job_list description = %q, want output guidance", static)
+	}
+
+	withoutOutput := (JobListTool{}).DescriptionForTools(map[string]struct{}{NameJobList: {}})
+	if strings.Contains(withoutOutput, "job_output") {
+		t.Fatalf("job_list description = %q, must not mention hidden job_output", withoutOutput)
+	}
+
+	withOutput := (JobListTool{}).DescriptionForTools(map[string]struct{}{NameJobList: {}, NameJobOutput: {}})
+	if !strings.Contains(withOutput, "job_output") {
+		t.Fatalf("job_list description = %q, want visible output guidance", withOutput)
 	}
 }
 

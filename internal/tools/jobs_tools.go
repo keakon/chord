@@ -17,6 +17,14 @@ import (
 // tests can shrink it instead of waiting out the real budget.
 var jobOutputWaitMs = 30_000
 
+func jobToolVisible(visible map[string]struct{}, name string) bool {
+	if visible == nil {
+		return true
+	}
+	_, ok := visible[name]
+	return ok
+}
+
 // jobOutputWaitSeconds is the second-granularity wait cap shown in the tool
 // description, derived from jobOutputWaitMs so the two cannot drift.
 func jobOutputWaitSeconds() int { return jobOutputWaitMs / 1000 }
@@ -68,7 +76,7 @@ func (JobOutputTool) ConcurrencyPolicy(args json.RawMessage) ConcurrencyPolicy {
 
 func (JobOutputTool) Description() string {
 	return "Read a background shell job's output since your last read, followed by `[status: ...]`.\n" +
-		"`wait` defaults to `none` (snapshot). Do not poll. Repeated empty non-blocking reads trigger a warning, then rejection.\n" +
+		"`wait` defaults to `none` (snapshot). Do not poll. Repeated empty non-blocking reads trigger a warning; calls are never rejected automatically.\n" +
 		fmt.Sprintf("Wait up to %ds for new output (`output`) or completion (`exit`) only if the next step needs it within that time. `output` returns once new output pauses for %ds, or when the job exits. A timeout leaves the job running. Renew `output` only if each chunk advances the next step.\n", jobOutputWaitSeconds(), int(jobOutputQuietWindow/time.Second)) +
 		"Completion notifications wake the idle owner and deliver the result on its next request. A session switch or agent stop can suppress them."
 }
@@ -79,7 +87,7 @@ func (JobOutputTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"job_id": map[string]any{
 				"type":        "string",
-				"description": "The job id returned by shell or job_list.",
+				"description": "The background job id to read.",
 			},
 			"wait": map[string]any{
 				"type":        "string",
@@ -166,12 +174,6 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 	j.mu.Unlock()
 	status, notice := j.statusLineWithSearchNotice()
 	active := state.Active()
-	if streak >= jobOutputPollRefuseStreak {
-		// Returning this as a tool error (not a successful result) makes the
-		// refusal visible as an error terminal state instead of a card that
-		// looks like an ordinary successful read.
-		return "", fmt.Errorf("Tool call rejected automatically: job %s. %s\n[status: %s]", state.ID, jobOutputPollNotice(streak, active), status)
-	}
 	if ownerAttempt && !active && !waitAborted && waitOutcome != jobWaitTimeout && waitOutcome != jobWaitCancelled {
 		// The owner has seen the terminal result, so its completion
 		// notification would be a duplicate. Claim it through the same one-shot
@@ -181,8 +183,8 @@ func (JobOutputTool) Execute(ctx context.Context, raw json.RawMessage) (string, 
 		// Only the exact job owner attempt may claim. Access extends to the main
 		// agent and to the caller's owner, so other readers must not consume an
 		// owner's notification or a result from another task attempt.
-		key, claimed, eligible := globalJobRegistry.claimJobOutputLocked(ctx, j)
-		if claimed && eligible {
+		key, canReceipt, eligible := globalJobRegistry.claimJobOutputLocked(ctx, j)
+		if canReceipt && eligible {
 			if sink := jobOutputReceiptSinkFromContext(ctx); sink != nil && ToolCallIDFromContext(ctx) != "" {
 				sink(key)
 			}
@@ -318,13 +320,12 @@ func formatWaitDuration(d time.Duration) string {
 }
 
 // jobOutputPollWarnStreak is how many consecutive non-blocking reads with no
-// new output earn a "stop polling" notice, and jobOutputPollRefuseStreak is
-// where the call is refused outright. A blocking wait resets the streak, so
-// repeated wait:output / wait:exit renewals are never mistaken for polling.
-const (
-	jobOutputPollWarnStreak   = 2
-	jobOutputPollRefuseStreak = 3
-)
+// new output earn a "stop polling" notice. The notice is advisory: the tool
+// still returns the requested snapshot, because rejecting an already-issued
+// tool call does not recover the model round that issued it. A blocking wait
+// resets the streak, so repeated wait:output / wait:exit renewals are never
+// mistaken for polling.
+const jobOutputPollWarnStreak = 2
 
 func jobOutputPollNotice(streak int, active bool) string {
 	msg := fmt.Sprintf("No new output across %d consecutive non-blocking reads. Stop polling.", streak)
@@ -380,7 +381,15 @@ func (JobListTool) ConcurrencyPolicy(json.RawMessage) ConcurrencyPolicy {
 }
 
 func (JobListTool) Description() string {
-	return "Show a snapshot of the background shell jobs you can read or stop (id, status, elapsed, quiet duration, label): the main agent sees every job; a delegated worker sees its own jobs plus those of the main agent and of its direct owner. Do not use it to poll or wait for delegated tasks: subagent results are delivered through the mailbox automatically. For a known shell job, use job_output to read its output or wait for it. Only active jobs are listed by default; set include_finished:true to also list the retained terminal ones. A job row with a deadline shows how much of it is left."
+	return (JobListTool{}).DescriptionForTools(nil)
+}
+
+func (JobListTool) DescriptionForTools(visible map[string]struct{}) string {
+	desc := "Show a snapshot of the background shell jobs you can read or stop (id, status, elapsed, quiet duration, label): the main agent sees every job; a delegated worker sees its own jobs plus those of the main agent and of its direct owner. Do not use it to poll or wait for delegated tasks: subagent results are delivered through the mailbox automatically."
+	if jobToolVisible(visible, NameJobOutput) {
+		desc += " For a known shell job, use job_output to read its output or wait for it."
+	}
+	return desc + " Only active jobs are listed by default; set include_finished:true to also list the retained terminal ones. A job row with a deadline shows how much of it is left."
 }
 
 type jobListArgs struct {
@@ -519,7 +528,7 @@ func (JobKillTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"job_id": map[string]any{
 				"type":        "string",
-				"description": "The job id returned by shell or job_list.",
+				"description": "The background job id to stop.",
 			},
 			"reason": map[string]any{
 				"type":        "string",
