@@ -125,7 +125,9 @@ Notes:
 
 ### Pyright venv auto-discovery
 
-When no Python interpreter is configured for Pyright, Chord first searches upward from the LSP root for a local venv, stopping at the checkout or workspace boundary. At each directory it checks these paths in order:
+Pyright's workspace root is discovered by walking upward from the edited file to the checkout or workspace boundary. At each directory Chord checks `pyrightconfig.json`, `pyproject.toml`, and `requirements.txt`, and also treats a directory containing a valid Python virtual environment (`.venv`, `venv`, or `env` with a `bin/python` on Unix-like systems or `Scripts\python.exe` on Windows) as a root signal. Markers are checked before the environment signal in the same directory, and the nearest directory with either wins. An explicit `root_markers` list replaces all of these default signals, including the environment signal. This lets a nested Python project without its own project metadata start Pyright at the directory holding its environment instead of the repository root.
+
+When no Python interpreter is configured for Pyright, Chord then searches upward from that LSP root for a local venv, stopping at the checkout or workspace boundary. At each directory it checks these paths in order:
 
 - Unix-like (macOS, Linux, WSL): `.venv/bin/python` → `venv/bin/python` → `env/bin/python`
 - Windows: `.venv\Scripts\python.exe` → `venv\Scripts\python.exe` → `env\Scripts\python.exe`

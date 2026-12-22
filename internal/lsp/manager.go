@@ -695,8 +695,10 @@ func (m *Manager) admitStartedClientLocked(key clientKey, entry *startEntry, cli
 }
 
 // discoverWorkspaceRoot walks toward the containing checkout or an explicitly
-// bound default directory. It picks the nearest language marker and otherwise
-// uses that boundary. External non-Git projects require a language marker.
+// bound default directory. It picks the nearest language marker (or, for
+// Pyright without explicit root_markers, a directory holding a valid Python
+// virtual environment) and otherwise uses that boundary. External non-Git
+// projects require a language marker.
 //
 // This is the single ancestor walk behind both "does this server cover the
 // file" and "where must its client be rooted"; the two questions used to be
@@ -704,11 +706,12 @@ func (m *Manager) admitStartedClientLocked(key clientKey, entry *startEntry, cli
 func (m *Manager) discoverWorkspaceRoot(name string, srvCfg config.LSPServerConfig, path string) (root string, markerMatched, ok bool) {
 	absPath := normalizeWaiterPath(path)
 	markers := effectiveRootMarkers(name, srvCfg)
-	if len(markers) == 0 {
+	venvSignal := usesPythonVenvRootSignal(name, srvCfg)
+	if len(markers) == 0 && !venvSignal {
 		projectRoot := m.workspaceBoundary(absPath)
 		return projectRoot, false, projectRoot != ""
 	}
-	cacheKey := rootCacheKey{name: name, path: absPath, markers: strings.Join(markers, "\x00")}
+	cacheKey := rootCacheKey{name: name, path: absPath, markers: strings.Join(markers, "\x00"), venvSignal: venvSignal}
 	now := time.Now()
 	m.rootCacheMu.Lock()
 	if entry, hit := m.rootCache[cacheKey]; hit && now.Before(entry.expires) {
@@ -733,6 +736,10 @@ func (m *Manager) discoverWorkspaceRoot(name string, srvCfg config.LSPServerConf
 				m.storeRootCache(cacheKey, dir, true, true)
 				return dir, true, true
 			}
+		}
+		if venvSignal && discoverPythonVirtualenvAt(dir) {
+			m.storeRootCache(cacheKey, dir, true, true)
+			return dir, true, true
 		}
 		parent := filepath.Dir(dir)
 		if dir == projectRoot || parent == dir {

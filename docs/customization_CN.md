@@ -279,7 +279,7 @@ lsp:
 
 这种 LSP 反馈是编辑后的增量检查，不能替代 CI 中的全仓门禁。若项目要在 CI 中采用独立的 `modernize` 命令，应先清理并审查现有发现，再固定命令版本，而不是使用 `@latest`；部分建议修复（例如把 `omitempty` 改为 `omitzero`）会有意改变序列化行为，必须人工审查。
 
-需要先在本机安装对应语言服务器才能使用。对于 Pyright，未配置 Python 解释器时，Chord 从 LSP 工作区根向上查找最近的 `.venv`、`venv` 或 `env`，到文件所属的 checkout 或工作区边界为止。类 Unix 系统检查 `bin/python`，Windows 检查 `Scripts\python.exe`。
+需要先在本机安装对应语言服务器才能使用。Chord 自动发现嵌套的 TypeScript/JavaScript 项目和 Python 环境，无需逐项目配置。对于 Pyright，工作区根发现也会把包含有效虚拟环境（`.venv`、`venv` 或 `env`）的目录视为项目根，因此没有自身项目元数据的嵌套 Python 项目会以环境所在目录为根。未配置 Python 解释器时，Chord 再从该 LSP 工作区根向上查找最近的 `.venv`、`venv` 或 `env`，到文件所属的 checkout 或工作区边界为止。类 Unix 系统检查 `bin/python`，Windows 检查 `Scripts\python.exe`。
 
 如果本地没有找到，Chord 会到同一 Git 仓库的主工作树和其他关联工作树中查找同一相对项目目录，优先用主工作树。候选环境须有 `pyvenv.cfg`，且未被 Git 跟踪。项目的依赖清单、锁文件及 Python 版本文件（如存在）须逐字节一致；requirements 文件通过 `-r` 或 `-c` 递归引用的本地文件也必须一致。不支持或不安全的 include 会阻止跨工作树复用。手工创建的虚拟环境也可以复用，无需运行 uv。解释器在 Pyright 实例启动时选定；Chord 不会执行 `uv sync`，也不会校验已安装的包。如果复用的环境没有同步，或可编辑安装指向另一工作树，请改用本地环境。
 
@@ -302,9 +302,9 @@ lsp:
 
 TypeScript 7 不再随包提供 `lib/tsserver.js`（语言服务并入了原生编译器），锁定 TypeScript 7 的工作区要把 `fallbackPath` 指向仍提供该文件的版本（6.x 及更早），代价是诊断来自旧版编译器。每个 TypeScript 服务器实际加载的版本、以及服务器对此发出的警告，Chord 都会写进日志。
 
-`file_types` 决定语言服务器处理哪些文件，`root_markers` 决定工作区根目录。省略 `root_markers` 时，gopls 使用 `go.work`、`go.mod`，TypeScript/JavaScript 使用 `tsconfig.json`、`jsconfig.json`、`package.json`，Pyright 使用 `pyrightconfig.json`、`pyproject.toml`、`requirements.txt`。显式配置会覆盖这些默认标记。
+`file_types` 决定语言服务器处理哪些文件，`root_markers` 决定工作区根目录。省略 `root_markers` 时，gopls 使用 `go.work`、`go.mod`，TypeScript/JavaScript 使用 `tsconfig.json`、`jsconfig.json`、`package.json`，Pyright 使用 `pyrightconfig.json`、`pyproject.toml`、`requirements.txt`。Pyright 还会把包含有效 `.venv`、`venv` 或 `env` 环境的目录视为根信号；显式配置 `root_markers` 会覆盖这些默认信号，包括虚拟环境信号。
 
-Chord 从被编辑文件所在目录向上查找最近的匹配标记，以该目录作为语言服务器的工作区根。查找不会越过文件所属的 Git 仓库、worktree 或会话已绑定的工作目录；没有匹配标记时使用这个边界。外部非 Git 项目需要能匹配 `root_markers`，否则跳过 LSP。
+Chord 从被编辑文件所在目录向上查找最近的匹配标记；Pyright 未显式配置 `root_markers` 时，也会查找最近的包含有效虚拟环境的目录。命中目录作为语言服务器的工作区根。查找不会越过文件所属的 Git 仓库、worktree 或会话已绑定的工作目录；都没有命中时使用这个边界。外部非 Git 项目需要能匹配 `root_markers`（Pyright 也可以有虚拟环境），否则跳过 LSP。
 
 编辑独立 worktree 或其他仓库（例如 `../companion`）中的文件时，也会按目标项目启动语言服务器，无需切换当前工作目录。所有实例沿用当前会话的 LSP 配置，不自动加载外部项目的 Chord 配置。不同根目录使用独立实例，工具结果只附带本次编辑所用实例的诊断；侧栏每个服务器只占一行，各根目录的计数相加，跨 checkout 工作不会多出行。
 

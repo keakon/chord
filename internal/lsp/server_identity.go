@@ -44,3 +44,11 @@ func effectiveRootMarkers(name string, cfg config.LSPServerConfig) []string {
 	}
 	return nil
 }
+
+// usesPythonVenvRootSignal reports whether default Pyright workspace-root
+// discovery should also treat a directory holding a valid virtual environment
+// as a project root. An explicit root_markers list replaces every automatic
+// root signal, including this one.
+func usesPythonVenvRootSignal(name string, cfg config.LSPServerConfig) bool {
+	return len(cfg.RootMarkers) == 0 && isPyrightServer(name, cfg)
+}

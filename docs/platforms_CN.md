@@ -125,7 +125,9 @@ Chord 当前自动检测并启用：
 
 ### Pyright venv 自动探测
 
-未手动指定 Pyright 解释器时，Chord 先从 LSP 工作区根向上查找本地 venv，到 checkout 或工作区边界为止。每层依次检查：
+Pyright 的工作区根从被编辑文件所在目录向上查找，到 checkout 或工作区边界为止。每层依次检查 `pyrightconfig.json`、`pyproject.toml`、`requirements.txt`，并把包含有效 Python 虚拟环境（类 Unix 系统含 `bin/python`、Windows 含 `Scripts\python.exe` 的 `.venv`、`venv` 或 `env`）的目录也视为根信号。同一目录内先检查标记再检查环境信号，最近命中的目录作为工作区根。显式配置 `root_markers` 会覆盖这些默认信号，包括虚拟环境信号。这样，嵌套在仓库中、没有自身项目元数据的 Python 项目会以虚拟环境所在目录启动 Pyright，而不是回落到仓库根。
+
+未手动指定 Pyright 解释器时，Chord 随后从该 LSP 工作区根向上查找本地 venv，到 checkout 或工作区边界为止。每层依次检查：
 
 - 类 Unix（macOS、Linux、WSL）：`.venv/bin/python` → `venv/bin/python` → `env/bin/python`
 - Windows：`.venv\Scripts\python.exe` → `venv\Scripts\python.exe` → `env\Scripts\python.exe`

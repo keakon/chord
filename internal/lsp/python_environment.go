@@ -16,6 +16,14 @@ import (
 	"github.com/keakon/chord/internal/worktree"
 )
 
+// discoverPythonVirtualenvAt reports whether root holds a virtual environment
+// that interpreter discovery accepts. Reusing discoverPythonInterpreterAt keeps
+// the workspace-root signal and interpreter selection in agreement: a
+// directory chosen as a Pyright root this way always resolves an interpreter.
+func discoverPythonVirtualenvAt(root string) bool {
+	return discoverPythonInterpreterAt(root, runtime.GOOS, nil) != ""
+}
+
 func discoverPythonInterpreterInLinkedWorktrees(ctx context.Context, workspaceRoot string) string {
 	if workspaceRoot == "" || ctx.Err() != nil {
 		return ""

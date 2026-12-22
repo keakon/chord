@@ -214,6 +214,173 @@ func TestLinkedWorktreeVirtualenvPrefersMainThenMatchingCheckout(t *testing.T) {
 	check(lastPython)
 }
 
+func TestDiscoverWorkspaceRootUsesNearestPythonVirtualenv(t *testing.T) {
+	root := resolvedTempDir(t)
+	project := filepath.Join(root, "project")
+	inner := filepath.Join(project, "inner")
+	src := filepath.Join(inner, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectPython := writeTestVirtualenv(t, project, ".venv")
+	innerPython := writeTestVirtualenv(t, inner, "venv")
+	manager := newTestManagerWithRoot(root)
+	server := config.LSPServerConfig{Command: "pyright-langserver"}
+
+	got, matched, ok := manager.discoverWorkspaceRoot("pyright", server, filepath.Join(src, "app.py"))
+	if !ok || !matched || got != inner {
+		t.Fatalf("inner root = (%q, %t, %t), want (%q, true, true)", got, matched, ok, inner)
+	}
+	settings := prepareWorkspaceSettings(t.Context(), "pyright", server, got, manager.settingsBoundary(got))
+	if python := settingsForSection(settings, "python.pythonPath"); python != innerPython {
+		t.Fatalf("inner interpreter = %q, want %q", python, innerPython)
+	}
+
+	got, matched, ok = manager.discoverWorkspaceRoot("pyright", server, filepath.Join(project, "tool.py"))
+	if !ok || !matched || got != project {
+		t.Fatalf("project root = (%q, %t, %t), want (%q, true, true)", got, matched, ok, project)
+	}
+	settings = prepareWorkspaceSettings(t.Context(), "pyright", server, got, manager.settingsBoundary(got))
+	if python := settingsForSection(settings, "python.pythonPath"); python != projectPython {
+		t.Fatalf("project interpreter = %q, want %q", python, projectPython)
+	}
+}
+
+func TestDiscoverWorkspaceRootRejectsInvalidPythonVirtualenv(t *testing.T) {
+	root := resolvedTempDir(t)
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(filepath.Join(project, ".venv", "bin", "python"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManagerWithRoot(root)
+	got, matched, ok := manager.discoverWorkspaceRoot("pyright", config.LSPServerConfig{Command: "pyright-langserver"}, filepath.Join(project, "app.py"))
+	if !ok || matched || got != root {
+		t.Fatalf("discovery = (%q, %t, %t), want fallback (%q, false, true)", got, matched, ok, root)
+	}
+}
+
+func TestDiscoverWorkspaceRootPythonVirtualenvSignals(t *testing.T) {
+	t.Run("marker in child beats venv in parent", func(t *testing.T) {
+		root := resolvedTempDir(t)
+		project := filepath.Join(root, "project")
+		child := filepath.Join(project, "child")
+		if err := os.MkdirAll(filepath.Join(child, "src"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestVirtualenv(t, project, ".venv")
+		writePythonEnvironmentFixture(t, filepath.Join(child, "pyproject.toml"), "[project]\nname = 'sample'\n", 0o600)
+		manager := newTestManagerWithRoot(root)
+		got, matched, ok := manager.discoverWorkspaceRoot("pyright", config.LSPServerConfig{Command: "basedpyright-langserver"}, filepath.Join(child, "src", "app.py"))
+		if !ok || !matched || got != child {
+			t.Fatalf("root = (%q, %t, %t), want (%q, true, true)", got, matched, ok, child)
+		}
+	})
+
+	t.Run("venv in child beats marker in parent", func(t *testing.T) {
+		root := resolvedTempDir(t)
+		project := filepath.Join(root, "project")
+		child := filepath.Join(project, "child")
+		if err := os.MkdirAll(filepath.Join(child, "src"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writePythonEnvironmentFixture(t, filepath.Join(project, "pyproject.toml"), "[project]\nname = 'sample'\n", 0o600)
+		writeTestVirtualenv(t, child, ".venv")
+		manager := newTestManagerWithRoot(root)
+		got, matched, ok := manager.discoverWorkspaceRoot("pyright", config.LSPServerConfig{Command: "pyright-langserver"}, filepath.Join(child, "src", "app.py"))
+		if !ok || !matched || got != child {
+			t.Fatalf("root = (%q, %t, %t), want (%q, true, true)", got, matched, ok, child)
+		}
+	})
+
+	t.Run("explicit root_markers disables venv signal", func(t *testing.T) {
+		root := resolvedTempDir(t)
+		project := filepath.Join(root, "project")
+		writeTestVirtualenv(t, project, ".venv")
+		manager := newTestManagerWithRoot(root)
+		cfg := config.LSPServerConfig{Command: "pyright-langserver", RootMarkers: []string{"pyrightconfig.json"}}
+		got, matched, ok := manager.discoverWorkspaceRoot("pyright", cfg, filepath.Join(project, "app.py"))
+		if !ok || matched || got != root {
+			t.Fatalf("root = (%q, %t, %t), want fallback (%q, false, true)", got, matched, ok, root)
+		}
+	})
+
+	t.Run("other servers ignore venv signal", func(t *testing.T) {
+		root := resolvedTempDir(t)
+		project := filepath.Join(root, "project")
+		writeTestVirtualenv(t, project, ".venv")
+		manager := newTestManagerWithRoot(root)
+		got, matched, ok := manager.discoverWorkspaceRoot("typescript", config.LSPServerConfig{Command: "typescript-language-server"}, filepath.Join(project, "app.ts"))
+		if !ok || matched || got != root {
+			t.Fatalf("root = (%q, %t, %t), want fallback (%q, false, true)", got, matched, ok, root)
+		}
+	})
+}
+
+func TestDiscoverWorkspaceRootCacheSeparatesPythonVirtualenvSignal(t *testing.T) {
+	root := resolvedTempDir(t)
+	project := filepath.Join(root, "project")
+	writeTestVirtualenv(t, project, ".venv")
+	target := filepath.Join(project, "app.py")
+	manager := newTestManagerWithRoot(root)
+	defaultCfg := config.LSPServerConfig{Command: "pyright-langserver"}
+	explicitCfg := config.LSPServerConfig{
+		Command:     "pyright-langserver",
+		RootMarkers: []string{"pyrightconfig.json", "pyproject.toml", "requirements.txt"},
+	}
+
+	got, matched, ok := manager.discoverWorkspaceRoot("pyright", defaultCfg, target)
+	if !ok || !matched || got != project {
+		t.Fatalf("default discovery = (%q, %t, %t), want (%q, true, true)", got, matched, ok, project)
+	}
+	got, matched, ok = manager.discoverWorkspaceRoot("pyright", explicitCfg, target)
+	if !ok || matched || got != root {
+		t.Fatalf("explicit discovery reused cached venv root: (%q, %t, %t), want (%q, false, true)", got, matched, ok, root)
+	}
+
+	manager.clearRootCache()
+	got, matched, ok = manager.discoverWorkspaceRoot("pyright", explicitCfg, target)
+	if !ok || matched || got != root {
+		t.Fatalf("explicit discovery = (%q, %t, %t), want (%q, false, true)", got, matched, ok, root)
+	}
+	got, matched, ok = manager.discoverWorkspaceRoot("pyright", defaultCfg, target)
+	if !ok || !matched || got != project {
+		t.Fatalf("default discovery = (%q, %t, %t), want (%q, true, true)", got, matched, ok, project)
+	}
+}
+
+func TestDiscoverWorkspaceRootPythonVirtualenvCacheRefreshes(t *testing.T) {
+	root := resolvedTempDir(t)
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(project, "app.py")
+	manager := newTestManagerWithRoot(root)
+	cfg := config.LSPServerConfig{Command: "pyright-langserver"}
+
+	got, matched, ok := manager.discoverWorkspaceRoot("pyright", cfg, target)
+	if !ok || matched || got != root {
+		t.Fatalf("initial discovery = (%q, %t, %t), want fallback (%q, false, true)", got, matched, ok, root)
+	}
+	writeTestVirtualenv(t, project, ".venv")
+	got, matched, ok = manager.discoverWorkspaceRoot("pyright", cfg, target)
+	if !ok || matched || got != root {
+		t.Fatalf("cached discovery = (%q, %t, %t), want cached fallback (%q, false, true)", got, matched, ok, root)
+	}
+
+	manager.rootCacheMu.Lock()
+	for key, entry := range manager.rootCache {
+		entry.expires = time.Time{}
+		manager.rootCache[key] = entry
+	}
+	manager.rootCacheMu.Unlock()
+
+	got, matched, ok = manager.discoverWorkspaceRoot("pyright", cfg, target)
+	if !ok || !matched || got != project {
+		t.Fatalf("refreshed discovery = (%q, %t, %t), want (%q, true, true)", got, matched, ok, project)
+	}
+}
+
 func pythonEnvironmentWorktrees(t *testing.T) (main, linked string) {
 	t.Helper()
 	main = normalizeWaiterPath(testgit.NewRepository(t, map[string]string{

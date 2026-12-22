@@ -17,13 +17,15 @@ type boundaryEntry struct {
 	expires time.Time
 }
 
-// rootCacheKey identifies one ancestor marker walk. Markers are part of the
-// key because callers may pass an explicit server config that differs from
-// the manager's configuration.
+// rootCacheKey identifies one ancestor root-signal walk. Markers and the
+// Pyright virtual-environment signal are part of the key because callers may
+// pass an explicit server config that differs from the manager's
+// configuration.
 type rootCacheKey struct {
-	name    string
-	path    string
-	markers string
+	name       string
+	path       string
+	markers    string
+	venvSignal bool
 }
 
 type rootCacheEntry struct {
