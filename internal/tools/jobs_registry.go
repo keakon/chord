@@ -1819,7 +1819,7 @@ func (r *JobRegistry) claimJobOutputLocked(ctx context.Context, j *job) (JobResu
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.finished || j.reported || j.resultConsumed || j.outboxPending {
+	if !j.finished || j.resultConsumed || j.outboxPending {
 		return JobResultOutboxKey{}, false, false
 	}
 	j.reported = true

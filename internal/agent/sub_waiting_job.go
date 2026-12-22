@@ -440,16 +440,18 @@ func (a *MainAgent) deliverWaitingJobResult(payload *tools.JobFinishedPayload, b
 		return false
 	}
 	mailbox := SubAgentMailboxMessage{
-		MessageID:    tools.JobResultMessageID(backgroundID),
-		Kind:         SubAgentMailboxKindBackgroundResult,
-		Priority:     SubAgentMailboxPriorityNotify,
-		MessageType:  AgentMessageTypeNotice,
-		Summary:      backgroundResultContent(payload),
-		TaskID:       waitRecord.TaskID,
-		Attempt:      waitRecord.Attempt,
-		BackgroundID: backgroundID,
-		OwnerAgentID: strings.TrimSpace(waitRecord.LatestInstanceID),
-		OwnerTaskID:  waitRecord.TaskID,
+		MessageID:     tools.JobResultMessageID(backgroundID),
+		Kind:          SubAgentMailboxKindBackgroundResult,
+		Priority:      SubAgentMailboxPriorityNotify,
+		MessageType:   AgentMessageTypeNotice,
+		Summary:       backgroundResultContent(payload),
+		TaskID:        waitRecord.TaskID,
+		Attempt:       waitRecord.Attempt,
+		BackgroundID:  backgroundID,
+		OwnerAgentID:  strings.TrimSpace(waitRecord.LatestInstanceID),
+		OwnerTaskID:   waitRecord.TaskID,
+		SourceTaskID:  strings.TrimSpace(payload.TaskID),
+		SourceAttempt: payload.TaskAttempt,
 	}
 	if err := a.prepareWaitingJobResultMailbox(&mailbox); err != nil {
 		log.Warnf("failed to persist SubAgent mailbox message message_id=%v task_id=%v kind=%v error=%v", mailbox.MessageID, mailbox.TaskID, mailbox.Kind, err)

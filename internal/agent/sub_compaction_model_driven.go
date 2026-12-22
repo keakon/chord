@@ -155,12 +155,13 @@ func (s *SubAgent) discardPendingModelDrivenCompactionOnTurn(turn *Turn) {
 // success leaves verification guidance for the next request.
 func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 	messages := s.ctxMgr.Snapshot()
-	if len(messages) <= 2 {
+	visibleMessages := collectConsumedBackgroundResults(messages, s.taskID).project(messages)
+	if len(visibleMessages) <= 2 {
 		s.settleModelDrivenSkip(subModelDrivenSkipShortHistory)
 		return
 	}
-	compactionMessages := removeSubAgentToolCall(messages, req.CallID)
-	estimated := message.EstimateMessagesTokens(messages)
+	compactionMessages := removeSubAgentToolCall(visibleMessages, req.CallID)
+	estimated := message.EstimateMessagesTokens(visibleMessages)
 	checkpoint := newSubModelDrivenCheckpointContent(s, compactionMessages, req.Args, subModelDrivenApplyReason)
 	checkpointTokens := message.EstimateMessageTokens(message.Message{
 		Role:    message.RoleUser,

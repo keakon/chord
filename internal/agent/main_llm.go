@@ -716,6 +716,7 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	// A first declaration retains its transient user tail for subsequent
 	// replay, so those hints no longer count as a disposable suffix.
 	messages = a.mountPendingRuntimeMCPDeclarations(messages, mountMode)
+	messages = projectConsumedBackgroundResults(messages, "")
 	tailOverlayCount = trailingTurnOverlayCount(messages)
 
 	// Propagate prompt-cache placement as one-shot Anthropic hints. The stable

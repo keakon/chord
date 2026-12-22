@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/keakon/golog/log"
 
@@ -53,6 +54,125 @@ func jobOutputReceiptAfterPersistence(msg message.Message, key *tools.JobResultO
 			log.Warnf("job output receipt outbox cleanup failed job_id=%v error=%v", receiptKey.JobID, err)
 		}
 	}
+}
+
+type consumedBackgroundResults struct {
+	taskID string
+	keys   map[tools.JobResultOutboxKey]struct{}
+}
+
+func collectConsumedBackgroundResults(messages []message.Message, taskID string) consumedBackgroundResults {
+	taskID = strings.TrimSpace(taskID)
+	consumed := consumedBackgroundResults{taskID: taskID}
+	for _, msg := range messages {
+		if key, ok := jobOutputReceiptKeyFromMessage(msg); ok && key.TaskID == taskID {
+			if consumed.keys == nil {
+				consumed.keys = make(map[tools.JobResultOutboxKey]struct{})
+			}
+			consumed.keys[key] = struct{}{}
+		}
+	}
+	return consumed
+}
+
+func projectConsumedBackgroundResults(messages []message.Message, taskID string) []message.Message {
+	return collectConsumedBackgroundResults(messages, taskID).project(messages)
+}
+
+func (c consumedBackgroundResults) project(messages []message.Message) []message.Message {
+	if len(c.keys) == 0 || len(messages) == 0 {
+		return messages
+	}
+	first := -1
+	for i, msg := range messages {
+		if c.matches(msg) {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return messages
+	}
+	projected := make([]message.Message, 0, len(messages)-1)
+	projected = append(projected, messages[:first]...)
+	for _, msg := range messages[first+1:] {
+		if c.matches(msg) {
+			continue
+		}
+		projected = append(projected, msg)
+	}
+	return projected
+}
+
+func (c consumedBackgroundResults) matches(msg message.Message) bool {
+	if len(c.keys) == 0 || msg.Kind != message.KindBackgroundResult {
+		return false
+	}
+	key, ok := backgroundResultReceiptKey(msg)
+	if !ok || key.TaskID != c.taskID {
+		return false
+	}
+	_, ok = c.keys[key]
+	return ok
+}
+
+func jobOutputReceiptKeyFromMessage(msg message.Message) (tools.JobResultOutboxKey, bool) {
+	if msg.Role != message.RoleTool || msg.ToolStatus != string(message.ToolStatusSuccess) ||
+		msg.ToolRecoveryState != "" || strings.TrimSpace(msg.ToolCallID) == "" ||
+		msg.JobOutputReceipt == nil {
+		return tools.JobResultOutboxKey{}, false
+	}
+	receipt := msg.JobOutputReceipt
+	taskID := strings.TrimSpace(receipt.TaskID)
+	jobID := strings.TrimSpace(receipt.JobID)
+	if jobID == "" || (taskID == "" && receipt.Attempt != 0) || (taskID != "" && receipt.Attempt == 0) {
+		return tools.JobResultOutboxKey{}, false
+	}
+	return tools.JobResultOutboxKey{TaskID: taskID, Attempt: receipt.Attempt, JobID: jobID}, true
+}
+
+func backgroundResultReceiptKey(msg message.Message) (tools.JobResultOutboxKey, bool) {
+	if msg.Kind != message.KindBackgroundResult {
+		return tools.JobResultOutboxKey{}, false
+	}
+	jobID := ""
+	taskID, attempt := "", uint64(0)
+	if msg.Mailbox != nil {
+		messageID := strings.TrimSpace(msg.Mailbox.MessageID)
+		if id, ok := strings.CutPrefix(messageID, tools.JobResultMessageIDPrefix); ok {
+			jobID = strings.TrimSpace(id)
+		}
+		if msg.Mailbox.SourceTaskID != "" || msg.Mailbox.SourceAttempt != 0 {
+			taskID = strings.TrimSpace(msg.Mailbox.SourceTaskID)
+			attempt = msg.Mailbox.SourceAttempt
+		} else if msg.Mailbox.TaskID != "" {
+			taskID = strings.TrimSpace(msg.Mailbox.TaskID)
+			attempt = msg.Mailbox.TargetAttempt
+		}
+	}
+	if jobID == "" {
+		jobID = backgroundResultJobID(msg.Content)
+	}
+	if jobID == "" || (taskID == "" && attempt != 0) || (taskID != "" && attempt == 0) {
+		return tools.JobResultOutboxKey{}, false
+	}
+	return tools.JobResultOutboxKey{TaskID: taskID, Attempt: attempt, JobID: jobID}, true
+}
+
+func backgroundResultJobID(content string) string {
+	content = strings.TrimSpace(message.StripSystemReminderOverlay(content))
+	header, _, _ := strings.Cut(content, "\n")
+	header = strings.TrimSpace(header)
+	id, ok := strings.CutPrefix(header, "[Background job ")
+	if !ok {
+		return ""
+	}
+	id, ok = strings.CutSuffix(id, " finished]")
+	id = strings.TrimSpace(id)
+	if !ok || id == "" || strings.ContainsFunc(id, unicode.IsSpace) {
+		return ""
+	}
+	return id
 }
 
 func collectJobOutputReceipts(sessionDir string, mainMessages []message.Message, subAgents []loadedSubAgentState) []tools.JobResultOutboxKey {

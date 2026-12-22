@@ -1176,6 +1176,7 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 			panic(recoverValue)
 		}
 	}()
+	messages = projectConsumedBackgroundResults(messages, s.taskID)
 	var projectionErr error
 	messages, projectionErr = projectDirectoryInstructionHistory(messages, s.directoryInstructions.Load())
 	if projectionErr != nil {
@@ -1204,6 +1205,7 @@ func (s *SubAgent) asyncCallLLMWithFlightMarked(turn *Turn) {
 	if invalidPrompt != "" {
 		messages = append(messages, message.Message{Role: message.RoleUser, Kind: message.KindTurnOverlay, Content: message.SystemReminderOverlayText(invalidPrompt)})
 	}
+	messages = projectConsumedBackgroundResults(messages, s.taskID)
 	if llmClient == nil {
 		select {
 		case s.llmCh <- &llmResult{err: fmt.Errorf("SubAgent %s has no LLM client", s.instanceID), turnID: turn.ID}:

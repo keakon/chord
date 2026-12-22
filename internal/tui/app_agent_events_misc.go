@@ -303,6 +303,19 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		if evt.Message.Mailbox != nil {
 			m.removeQueuedMailbox(evt.Message.Mailbox.MessageID)
 		}
+		if key, ok := backgroundResultReceiptIdentity(evt.Message); ok {
+			messageID := strings.TrimSpace(evt.Message.Mailbox.MessageID)
+			if _, consumed := m.jobOutputReceipts[key]; consumed {
+				m.removeBackgroundResultCardByMessageID(messageID)
+				return true, effects
+			}
+			if messageID != "" {
+				if m.backgroundResultMessages == nil {
+					m.backgroundResultMessages = make(map[jobOutputReceiptIdentity]string)
+				}
+				m.backgroundResultMessages[key] = messageID
+			}
+		}
 		agentID := evt.TargetAgentID
 		if agentID == "main" {
 			agentID = ""

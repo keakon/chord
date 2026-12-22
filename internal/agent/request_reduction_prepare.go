@@ -26,6 +26,7 @@ func newReductionHistoryScanForAgent(a *MainAgent, messages []message.Message) *
 
 func (a *MainAgent) prepareMessagesForLLMWithOptions(messages []message.Message, rememberPrepared bool, source requestSource) (result []message.Message) {
 	messages = projectGeneratedImagePreviews(messages)
+	messages = projectConsumedBackgroundResults(messages, "")
 	messages = projectCheckpointRequests(messages)
 	if a != nil && a.ctxMgr != nil && rememberPrepared {
 		ratio := a.ctxMgr.CalibratedRatio()

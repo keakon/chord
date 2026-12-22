@@ -284,6 +284,9 @@ func shellCommandMayRunGit(command string) bool {
 func (m *Model) handleToolResultEvent(evt agent.ToolResultEvent) agentEventEffects {
 	var effects agentEventEffects
 	evt.Name = toolNameKey(evt.Name)
+	if evt.Name == tools.NameJobOutput && evt.Status == message.ToolStatusSuccess && evt.RecoveryState == "" {
+		m.noteJobOutputReceipt(evt.JobOutputReceipt)
+	}
 	if block := m.ensureToolResultBlock(evt); block != nil {
 		delete(m.toolArgRenderState, evt.CallID)
 		block.streamArgs = nil

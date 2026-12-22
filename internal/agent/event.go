@@ -528,6 +528,10 @@ func (ToolProgressEvent) agentEvent() {}
 // ToolResultEvent is emitted after a tool execution completes.
 type ToolResultEvent struct {
 	DeliveredFiles []message.DeliveredFile
+	// JobOutputReceipt identifies a successful terminal job_output read so the
+	// TUI can suppress the duplicate background completion card while keeping
+	// both durable transcript rows.
+	JobOutputReceipt *message.JobOutputReceipt
 	// Diagnostic adds a non-fatal error-panel record without emitting an agent-loop error.
 	Diagnostic *ToolErrorDiagnostic
 	CallID     string

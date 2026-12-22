@@ -925,11 +925,13 @@ func (a *MainAgent) handleJobFinished(evt Event) {
 	// transcript append is durable, so a queued-but-undelivered result shows up
 	// in the pending area instead of as a card with no backing message.
 	mailbox := SubAgentMailboxMessage{
-		MessageID:   tools.JobResultMessageID(backgroundID),
-		Kind:        SubAgentMailboxKindBackgroundResult,
-		Priority:    SubAgentMailboxPriorityNotify,
-		MessageType: AgentMessageTypeNotice,
-		Summary:     backgroundResultContent(payload),
+		MessageID:     tools.JobResultMessageID(backgroundID),
+		Kind:          SubAgentMailboxKindBackgroundResult,
+		Priority:      SubAgentMailboxPriorityNotify,
+		MessageType:   AgentMessageTypeNotice,
+		Summary:       backgroundResultContent(payload),
+		SourceTaskID:  strings.TrimSpace(payload.TaskID),
+		SourceAttempt: payload.TaskAttempt,
 	}
 	if sub != nil {
 		// The job producer stamps the durable task attempt that started the

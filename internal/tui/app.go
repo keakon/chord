@@ -268,6 +268,8 @@ type Model struct {
 	thinkingStreamMsgIndex   int
 	thinkingStreamBlockIndex int
 	nextBlockID              int
+	jobOutputReceipts        map[jobOutputReceiptIdentity]struct{}
+	backgroundResultMessages map[jobOutputReceiptIdentity]string
 	lastDisplaySequence      map[string]int
 	// sessionTranscriptEpoch increments whenever the viewport is about to hold a
 	// different session's transcript; viewportBlockEpoch records the epoch the

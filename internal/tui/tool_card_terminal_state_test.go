@@ -213,13 +213,13 @@ func TestJobListSummaryLine(t *testing.T) {
 func TestJobOutputSummaryLine(t *testing.T) {
 	tests := []struct{ name, result, want string }{
 		{"empty", "", "no new output"},
-		{"status only", "[status: completed (exit code 0)]", "no new output"},
-		{"single line", "hello\n[status: running]", "1 new line"},
-		{"two lines", "hello\nworld\n[status: running]", "2 new lines"},
-		{"blank lines ignored", "\nhello\n\nworld\n[status: running]", "2 new lines"},
-		{"notice is not output", "[notice] no new output across 2 consecutive non-blocking reads; stop polling.\n[status: running]", "no new output"},
-		{"dropped bytes are output", "(skipped 4096 bytes of earlier output; recent log: /tmp/job.log)\n[status: running]", "new output (earlier skipped)"},
-		{"dropped bytes with fresh tail", "(skipped 4096 bytes of earlier output)\nhello\n[status: running]", "1 new line"},
+		{"status only", "[status: completed (exit code 0)]", "completed · no new output"},
+		{"single line", "hello\n[status: running]", "running · 1 new line"},
+		{"two lines", "hello\nworld\n[status: completed (exit code 0)]", "completed · 2 new lines"},
+		{"blank lines ignored", "\nhello\n\nworld\n[status: running]", "running · 2 new lines"},
+		{"notice is not output", "[notice] no new output across 2 consecutive non-blocking reads; stop polling.\n[status: running]", "running · no new output"},
+		{"dropped bytes are output", "(skipped 4096 bytes of earlier output; recent log: /tmp/job.log)\n[status: running]", "running · new output (earlier skipped)"},
+		{"dropped bytes with fresh tail", "(skipped 4096 bytes of earlier output)\nhello\n[status: failed (exit code 1)]", "failed · 1 new line"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -269,9 +269,9 @@ func TestCollapsedJobListCardCountsItsJobs(t *testing.T) {
 func TestCollapsedJobOutputCardSummarizesItsRead(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	tests := []struct{ name, result, want string }{
-		{"fresh output", "line one\nline two\n[status: running]", "✓ ▸ job_output job-8 · 2 new lines"},
-		{"empty read", "[status: running]", "✓ ▸ job_output job-8 · no new output"},
-		{"anti-polling notice", "[notice] no new output across 2 consecutive non-blocking reads; stop polling.\n[status: running]", "✓ ▸ job_output job-8 · no new output"},
+		{"fresh output", "line one\nline two\n[status: completed (exit code 0)]", "✓ ▸ job_output job-8 · completed · 2 new lines"},
+		{"empty read", "[status: running]", "✓ ▸ job_output job-8 · running · no new output"},
+		{"anti-polling notice", "[notice] no new output across 2 consecutive non-blocking reads; stop polling.\n[status: running]", "✓ ▸ job_output job-8 · running · no new output"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -296,12 +296,12 @@ func TestNarrowCollapsedJobOutputCardKeepsItsJobID(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	block := &Block{
 		ID: 1, Type: BlockToolCall, ToolName: tools.NameJobOutput,
-		Content: `{"job_id":"job-8"}`, ResultContent: "line one\nline two\n[status: running]",
+		Content: `{"job_id":"job-8"}`, ResultContent: "line one\nline two\n[status: completed (exit code 0)]",
 		ResultDone: true, ResultStatus: message.ToolStatusSuccess,
 		PersistedDuration: int64(30 * time.Second),
 	}
 	wide := terminaltext.StripANSI(strings.Join(block.Render(120, ""), "\n"))
-	if !strings.Contains(wide, "job-8 · 2 new lines") {
+	if !strings.Contains(wide, "job-8 · completed · 2 new lines") {
 		t.Fatalf("wide card should keep the job id and the read summary:\n%s", wide)
 	}
 	// The summary yields before the id: a card that still shows the read
@@ -309,10 +309,10 @@ func TestNarrowCollapsedJobOutputCardKeepsItsJobID(t *testing.T) {
 	sawIDWithoutSummary := false
 	for width := 30; width <= 60; width += 2 {
 		plain := terminaltext.StripANSI(strings.Join(block.Render(width, ""), "\n"))
-		if strings.Contains(plain, "2 new lines") && !strings.Contains(plain, "job-8") {
+		if strings.Contains(plain, "completed · 2 new lines") && !strings.Contains(plain, "job-8") {
 			t.Fatalf("width %d kept the read summary but dropped the job id:\n%s", width, plain)
 		}
-		sawIDWithoutSummary = sawIDWithoutSummary || strings.Contains(plain, "job-8") && !strings.Contains(plain, "2 new lines")
+		sawIDWithoutSummary = sawIDWithoutSummary || strings.Contains(plain, "job-8") && !strings.Contains(plain, "completed · 2 new lines")
 	}
 	if !strings.Contains(wide, "⏱ 30s") {
 		t.Fatalf("wide card should keep the elapsed label when time is present:\n%s", wide)
@@ -402,7 +402,7 @@ func TestNarrowJobOutputCardKeepsIDWhenElapsedIsPresent(t *testing.T) {
 		PersistedDuration: int64(30 * time.Second),
 	}
 	wide := terminaltext.StripANSI(strings.Join(block.Render(120, ""), "\n"))
-	if !strings.Contains(wide, "job-8 · 2 new lines · ⏱ 30s") {
+	if !strings.Contains(wide, "job-8 · running · 2 new lines · ⏱ 30s") {
 		t.Fatalf("wide card should carry the id, read summary and elapsed label:\n%s", wide)
 	}
 	sawIDWithoutSummary := false

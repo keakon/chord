@@ -124,6 +124,130 @@ func TestCollectJobOutputReceiptsRequiresSuccessfulOwnedTranscriptRows(t *testin
 	}
 }
 
+func TestProjectConsumedBackgroundResultsMatchesExactOwnerAttempt(t *testing.T) {
+	mainReceipt := message.Message{
+		Role:       message.RoleTool,
+		ToolCallID: "call-main",
+		ToolStatus: string(message.ToolStatusSuccess),
+		JobOutputReceipt: &message.JobOutputReceipt{
+			JobID: "job-main",
+		},
+	}
+	taskReceipt := message.Message{
+		Role:       message.RoleTool,
+		ToolCallID: "call-task",
+		ToolStatus: string(message.ToolStatusSuccess),
+		JobOutputReceipt: &message.JobOutputReceipt{
+			JobID:   "job-task",
+			TaskID:  "task-a",
+			Attempt: 2,
+		},
+	}
+	legacyTaskReceipt := message.Message{
+		Role:       message.RoleTool,
+		ToolCallID: "call-task-legacy",
+		ToolStatus: string(message.ToolStatusSuccess),
+		JobOutputReceipt: &message.JobOutputReceipt{
+			JobID:   "job-task-legacy",
+			TaskID:  "task-a",
+			Attempt: 2,
+		},
+	}
+	background := func(jobID, taskID string, attempt uint64) message.Message {
+		return message.Message{
+			Role:    message.RoleUser,
+			Kind:    message.KindBackgroundResult,
+			Content: "[Background job " + jobID + " finished]\nStatus: completed",
+			Mailbox: &message.MailboxMetadata{
+				MessageID:     tools.JobResultMessageID(jobID),
+				SourceTaskID:  taskID,
+				SourceAttempt: attempt,
+			},
+		}
+	}
+	mainResult := background("job-main", "", 0)
+	taskResult := background("job-task", "task-a", 2)
+	wrongAttempt := background("job-task", "task-a", 1)
+	otherTask := background("job-task", "task-b", 2)
+	legacyTaskResult := message.Message{
+		Role:    message.RoleUser,
+		Kind:    message.KindBackgroundResult,
+		Content: "[Background job job-task-legacy finished]\nStatus: completed",
+		Mailbox: &message.MailboxMetadata{
+			MessageID:     tools.JobResultMessageID("job-task-legacy"),
+			TaskID:        "task-a",
+			TargetAttempt: 2,
+		},
+	}
+	messages := []message.Message{
+		mainReceipt, taskReceipt, legacyTaskReceipt, mainResult, taskResult, wrongAttempt, otherTask, legacyTaskResult,
+	}
+
+	mainProjection := projectConsumedBackgroundResults(messages, "")
+	if len(mainProjection) != 7 || mainProjection[3].Mailbox.MessageID != tools.JobResultMessageID("job-task") ||
+		mainProjection[4].Mailbox.SourceAttempt != 1 || mainProjection[5].Mailbox.SourceTaskID != "task-b" ||
+		mainProjection[6].Mailbox.MessageID != tools.JobResultMessageID("job-task-legacy") {
+		t.Fatalf("main projection = %+v, want only the main job result removed", mainProjection)
+	}
+	taskProjection := projectConsumedBackgroundResults(messages, "task-a")
+	if len(taskProjection) != 6 || taskProjection[3].Mailbox.MessageID != tools.JobResultMessageID("job-main") ||
+		taskProjection[4].Mailbox.SourceAttempt != 1 || taskProjection[5].Mailbox.SourceTaskID != "task-b" {
+		t.Fatalf("task projection = %+v, want only task-a's exact job attempt removed", taskProjection)
+	}
+}
+
+func TestProjectConsumedBackgroundResultsIncludesTurnOverlayRows(t *testing.T) {
+	receipt := message.Message{
+		Role:       message.RoleTool,
+		ToolCallID: "call-main",
+		ToolStatus: string(message.ToolStatusSuccess),
+		JobOutputReceipt: &message.JobOutputReceipt{
+			JobID: "job-overlay",
+		},
+	}
+	overlay := message.Message{
+		Role:    message.RoleUser,
+		Kind:    message.KindBackgroundResult,
+		Content: "[Background job job-overlay finished]\nStatus: completed",
+		Mailbox: &message.MailboxMetadata{
+			MessageID: tools.JobResultMessageID("job-overlay"),
+		},
+	}
+	request := append([]message.Message{receipt}, overlay)
+	request = projectConsumedBackgroundResults(request, "")
+	if len(request) != 1 || request[0].JobOutputReceipt == nil {
+		t.Fatalf("projected request = %+v, want only the durable job_output receipt", request)
+	}
+}
+
+func TestProjectConsumedBackgroundResultsIgnoresFailedAndRecoveryReceipts(t *testing.T) {
+	receipt := func(callID, status, recoveryState string) message.Message {
+		return message.Message{
+			Role:              message.RoleTool,
+			ToolCallID:        callID,
+			ToolStatus:        status,
+			ToolRecoveryState: recoveryState,
+			JobOutputReceipt:  &message.JobOutputReceipt{JobID: "job-not-consumed"},
+		}
+	}
+	background := message.Message{
+		Role:    message.RoleUser,
+		Kind:    message.KindBackgroundResult,
+		Content: "[Background job job-not-consumed finished]\nStatus: completed",
+		Mailbox: &message.MailboxMetadata{
+			MessageID: tools.JobResultMessageID("job-not-consumed"),
+		},
+	}
+	messages := []message.Message{
+		receipt("call-error", string(message.ToolStatusError), ""),
+		receipt("call-unknown", string(message.ToolStatusSuccess), message.ToolRecoveryStateOutcomeUnknown),
+		background,
+	}
+	if got := projectConsumedBackgroundResults(messages, ""); len(got) != len(messages) {
+		t.Fatalf("failed/uncertain receipts removed a background result: %+v", got)
+	}
+}
+
 func TestCompactionReceiptBoundaryConfirmsDroppedAndRetainedRows(t *testing.T) {
 	restoreJobs := tools.ResetJobRegistryForTest()
 	defer restoreJobs()

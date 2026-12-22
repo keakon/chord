@@ -54,6 +54,8 @@ func (a *MainAgent) retainParentCancelledJobResult(payload *tools.JobFinishedPay
 		Priority:       SubAgentMailboxPriorityNotify,
 		MessageType:    AgentMessageTypeNotice,
 		Summary:        summary,
+		SourceTaskID:   strings.TrimSpace(payload.TaskID),
+		SourceAttempt:  payload.TaskAttempt,
 	}
 	if err := a.prepareRetainedJobResultMailbox(&mailbox); err != nil {
 		log.Warnf("failed to persist retained parent-cancel job result task_id=%v job_id=%v error=%v", rec.TaskID, backgroundID, err)

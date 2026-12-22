@@ -156,7 +156,9 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 		messages = s.ctxMgr.Snapshot()
 	}
 	skillView := s.skillActivationView()
+	consumedBackground := collectConsumedBackgroundResults(messages, s.taskID)
 	compactionMessages := removeSubAgentToolCall(messages, excludedCallID)
+	compactionMessages = consumedBackground.project(compactionMessages)
 	if s.compactionDropsPendingPauseInputs(messages, compactionMessages) {
 		return nil, false, subModelDrivenSkipDropsPauseInput
 	}

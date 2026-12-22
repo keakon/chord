@@ -6,6 +6,7 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
@@ -22,6 +23,13 @@ func backgroundResultAppended(targetAgentID, messageID, raw string) agent.Backgr
 		},
 		TargetAgentID: targetAgentID,
 	}
+}
+
+func backgroundResultAppendedForTask(targetAgentID, jobID, taskID string, attempt uint64, raw string) agent.BackgroundResultAppendedEvent {
+	event := backgroundResultAppended(targetAgentID, tools.JobResultMessageID(jobID), raw)
+	event.Message.Mailbox.SourceTaskID = taskID
+	event.Message.Mailbox.SourceAttempt = attempt
+	return event
 }
 
 func TestBackgroundResultStatusLineClassifiesProductionStatuses(t *testing.T) {
@@ -324,6 +332,125 @@ func jobResultCardCount(m Model) int {
 		}
 	}
 	return count
+}
+
+func TestJobOutputReceiptRemovesMatchingLiveBackgroundResult(t *testing.T) {
+	m := NewModelWithSize(nil, 120, 30)
+	event := backgroundResultAppendedForTask("builder-2", "job-7", "task-7", 2,
+		"[Background job job-7 finished]\n\nDescription: Run tests\nStatus: completed (exit code 0)")
+	m.upsertQueuedMailbox(agent.SubAgentMailboxMessage{
+		MessageID: event.Message.Mailbox.MessageID,
+		Kind:      agent.SubAgentMailboxKindBackgroundResult,
+		Summary:   "Run tests",
+	})
+	_, _ = m.handleMiscAgentEvent(event)
+	if cards := jobResultCardCount(m); cards != 1 {
+		t.Fatalf("JOB RESULT cards before job_output read = %d, want 1", cards)
+	}
+	if len(m.mailboxQueue) != 0 {
+		t.Fatalf("queued mailbox entries = %d, want the durable result removed from pending", len(m.mailboxQueue))
+	}
+
+	m.handleToolResultEvent(agent.ToolResultEvent{
+		CallID:           "call-job-output",
+		Name:             tools.NameJobOutput,
+		Result:           "line one\n[status: completed (exit code 0)]",
+		Status:           message.ToolStatusSuccess,
+		JobOutputReceipt: &message.JobOutputReceipt{JobID: "job-7", TaskID: "task-7", Attempt: 2},
+	})
+	if cards := jobResultCardCount(m); cards != 0 {
+		t.Fatalf("JOB RESULT cards after matching job_output receipt = %d, want 0", cards)
+	}
+	if block, ok := m.findToolBlockByToolID("call-job-output"); !ok || !block.ResultDone {
+		t.Fatalf("job_output tool card = (%#v, %v), want the terminal tool card kept", block, ok)
+	}
+}
+
+func TestJobOutputReceiptBeforeBackgroundResultSuppressesOnlyExactTaskAttempt(t *testing.T) {
+	m := NewModelWithSize(nil, 120, 30)
+	m.handleToolResultEvent(agent.ToolResultEvent{
+		CallID:           "call-job-output",
+		Name:             tools.NameJobOutput,
+		Result:           "[status: completed (exit code 0)]",
+		Status:           message.ToolStatusSuccess,
+		JobOutputReceipt: &message.JobOutputReceipt{JobID: "job-8", TaskID: "task-8", Attempt: 3},
+	})
+	for _, event := range []agent.BackgroundResultAppendedEvent{
+		backgroundResultAppendedForTask("builder-8", "job-8", "task-8", 3,
+			"[Background job job-8 finished]\nStatus: completed (exit code 0)"),
+		backgroundResultAppendedForTask("builder-8", "job-8", "task-8", 2,
+			"[Background job job-8 finished]\nStatus: completed (exit code 0)"),
+	} {
+		_, _ = m.handleMiscAgentEvent(event)
+	}
+	if cards := jobResultCardCount(m); cards != 1 {
+		t.Fatalf("JOB RESULT cards = %d, want the wrong-attempt result only", cards)
+	}
+	if block, ok := m.viewport.FindStatusBlockByBackgroundObject(tools.JobResultMessageID("job-8")); !ok {
+		t.Fatalf("wrong-attempt result block = (%#v, %v), want it visible", block, ok)
+	}
+}
+
+func TestJobOutputReceiptDoesNotSuppressDifferentTaskResult(t *testing.T) {
+	m := NewModelWithSize(nil, 120, 30)
+	m.handleToolResultEvent(agent.ToolResultEvent{
+		CallID:           "call-job-output",
+		Name:             tools.NameJobOutput,
+		Result:           "[status: completed (exit code 0)]",
+		Status:           message.ToolStatusSuccess,
+		JobOutputReceipt: &message.JobOutputReceipt{JobID: "job-9", TaskID: "task-9", Attempt: 3},
+	})
+	event := backgroundResultAppendedForTask("builder-10", "job-9", "task-10", 3,
+		"[Background job job-9 finished]\nStatus: completed (exit code 0)")
+	_, _ = m.handleMiscAgentEvent(event)
+	if cards := jobResultCardCount(m); cards != 1 {
+		t.Fatalf("JOB RESULT cards = %d, want the other task's result visible", cards)
+	}
+}
+
+func TestRestoreBackgroundResultDedupRequiresExactReceiptOwnerAttempt(t *testing.T) {
+	receipt := func(taskID string, attempt uint64) message.Message {
+		return message.Message{
+			Role:       message.RoleTool,
+			ToolCallID: "call-job-output",
+			ToolStatus: string(message.ToolStatusSuccess),
+			JobOutputReceipt: &message.JobOutputReceipt{
+				JobID:   "job-restore",
+				TaskID:  taskID,
+				Attempt: attempt,
+			},
+		}
+	}
+	result := func(taskID string, attempt uint64) message.Message {
+		return message.Message{
+			Role:    message.RoleUser,
+			Kind:    message.KindBackgroundResult,
+			Content: "[Background job job-restore finished]\nStatus: completed (exit code 0)",
+			Mailbox: &message.MailboxMetadata{
+				MessageID:     tools.JobResultMessageID("job-restore"),
+				SourceTaskID:  taskID,
+				SourceAttempt: attempt,
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		receipt, row  message.Message
+		wantJobResult int
+	}{
+		{name: "exact owner attempt", receipt: receipt("task-a", 2), row: result("task-a", 2), wantJobResult: 0},
+		{name: "different attempt", receipt: receipt("task-a", 2), row: result("task-a", 1), wantJobResult: 1},
+		{name: "different task", receipt: receipt("task-a", 2), row: result("task-b", 2), wantJobResult: 1},
+		{name: "main receipt does not hide subagent result", receipt: receipt("", 0), row: result("task-a", 2), wantJobResult: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nextID := 0
+			blocks := messagesToBlocks([]message.Message{tc.receipt, tc.row}, &nextID)
+			if got := len(blocks); got != tc.wantJobResult {
+				t.Fatalf("restored blocks = %d, want %d JOB RESULT cards", got, tc.wantJobResult)
+			}
+		})
+	}
 }
 
 func TestBackgroundResultAppendedEventUsesMessageIDWhenHeadlineCarriesNoJobID(t *testing.T) {

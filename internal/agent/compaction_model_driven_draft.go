@@ -121,12 +121,17 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 		}, nil
 	}
 
-	headSnapshot := snapshot[:headSplit]
+	rawHeadSnapshot := snapshot[:headSplit]
+	consumedBackground := collectConsumedBackgroundResults(snapshot, "")
+	visibleSnapshot := consumedBackground.project(snapshot)
+	visibleHead := consumedBackground.project(rawHeadSnapshot)
+	visibleHeadSplit := len(visibleHead)
+	visibleTail := visibleSnapshot[visibleHeadSplit:]
 	// Model-driven always uses the archival profile: no recent raw tail is
 	// retained, and only constraint/error evidence survives (pure function of
 	// the barrier snapshot — no live manager access).
 	evidenceItems := filterCompactionEvidenceForArchival(bundle.evidenceItems)
-	head, evidenceMsgs := splitMessagesForCompactionWithSelections(headSnapshot, nil, evidenceItems)
+	head, evidenceMsgs := splitMessagesForCompactionWithSelections(rawHeadSnapshot, nil, evidenceItems)
 	if len(head) == 0 {
 		return &compactionDraft{
 			Skip:         true,
@@ -151,8 +156,8 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 	// Low-gain preflight BEFORE history export. A skip here must not produce
 	// orphan history-*.md / metadata / backup files. The preflight stats ride
 	// on the returned draft so the event-loop settlement records them once.
-	checkpointBuilder := a.newModelDrivenCheckpointBuilder(ctx, bundle, snapshot, headSplit, req)
-	skipReason, skip, preflight := a.modelDrivenLowGainPreflight(bundle, headSplit, snapshot, checkpointBuilder)
+	checkpointBuilder := a.newModelDrivenCheckpointBuilder(ctx, bundle, visibleSnapshot, visibleHeadSplit, req)
+	skipReason, skip, preflight := a.modelDrivenLowGainPreflight(bundle, visibleHeadSplit, visibleSnapshot, checkpointBuilder)
 	if skip {
 		return modelDrivenSkipDraft(planID, target, skipReason, modelDrivenSkipReasonLowGain, bundle.currentRequestBatch, &preflight), nil
 	}
@@ -165,7 +170,7 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 	if err != nil {
 		return nil, fmt.Errorf("determine compaction index: %w", err)
 	}
-	absHistoryPath, sourceRefs, sourceFingerprint, err := a.exportCompactionHistory(head, headSnapshot, index, evidenceItemTopics(evidenceItems), bundle.archiveMeta)
+	absHistoryPath, sourceRefs, sourceFingerprint, err := a.exportCompactionHistory(head, rawHeadSnapshot, index, evidenceItemTopics(evidenceItems), bundle.archiveMeta)
 	if err != nil {
 		return nil, fmt.Errorf("export compacted history: %w", err)
 	}
@@ -211,10 +216,10 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 	// always (without them the failure would be readable only as the card's
 	// excerpt and could no longer be forked), plus a bounded recent-observation
 	// window while the continuation still has runtime-visible work to resume.
-	retainedRecords := bundle.retainedCheckpointRecords(headSnapshot)
+	retainedRecords := bundle.retainedCheckpointRecords(visibleHead)
 	projected := []message.Message{{Role: message.RoleUser, Content: checkpointContent, IsCompactionSummary: true}}
 	projected = append(projected, retainedRecords...)
-	projected = append(projected, snapshot[headSplit:]...)
+	projected = append(projected, visibleTail...)
 	projected = append(projected, bundle.queuedUserMessages...)
 	projectedTokens := bundle.estimateTokens(projected) + bundle.postResetFixedRequestTokens + modelDrivenPostResetOverlayTokens
 	saved := preflight.CurrentTokens - projectedTokens

@@ -283,8 +283,10 @@ func modelDrivenCheckpointDuplicate(bundle modelDrivenBarrierSnapshot, req *mode
 		argsFingerprint = modelDrivenArgsFingerprint(req.Args)
 	}
 	current := modelDrivenCheckpointFingerprint(argsFingerprint, bundle.runtimeStateFingerprint)
-	return current != "" && current == bundle.lastModelDrivenCheckpointFingerprint &&
-		!modelDrivenHasProgressSinceCheckpoint(bundle.snapshot)
+	if current == "" || current != bundle.lastModelDrivenCheckpointFingerprint {
+		return false
+	}
+	return !modelDrivenHasProgressSinceCheckpoint(projectConsumedBackgroundResults(bundle.snapshot, ""))
 }
 
 func (a *MainAgent) modelDrivenCheckpointSkipVerdict(bundle modelDrivenBarrierSnapshot, req *modelDrivenCheckpointRequest) (string, string, bool) {

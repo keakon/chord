@@ -370,15 +370,19 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 		}, nil
 	}
 
-	headSnapshot := compactionMessages(snapshot[:headSplit])
+	consumedBackground := collectConsumedBackgroundResults(snapshot, "")
+	visibleSnapshot := consumedBackground.project(snapshot)
+	visibleHead := consumedBackground.project(snapshot[:headSplit])
+	visibleHeadSplit := len(visibleHead)
+	headSnapshot := compactionMessages(visibleHead)
 
 	evidenceItems = applyCompactionProfileToEvidence(profile, evidenceItems)
 	// Anchors are inherited from the previous checkpoint rather than re-derived,
 	// so recursive compaction cannot erode the original request or a standing
 	// constraint one summary at a time.
-	sessionAnchors := buildCompactionAnchors(latestCompactionAnchors(snapshot), originalRequest, evidenceItems)
-	recentTail := compactionMessages(snapshot[headSplit:])
-	keyFiles := extractCompactionKeyFileCandidates(snapshot, a.effectiveToolBaseDir(), 8)
+	sessionAnchors := buildCompactionAnchors(latestCompactionAnchors(visibleSnapshot), originalRequest, evidenceItems)
+	recentTail := compactionMessages(visibleSnapshot[visibleHeadSplit:])
+	keyFiles := extractCompactionKeyFileCandidates(visibleSnapshot, a.effectiveToolBaseDir(), 8)
 	head, evidenceMsgs := splitMessagesForCompactionWithSelections(headSnapshot, nil, evidenceItems)
 	if len(head) == 0 {
 		return &compactionDraft{
@@ -440,7 +444,7 @@ func (a *MainAgent) produceCompactionDraftAsync(ctx context.Context, input compa
 	// classification and next step from it, the truncate-only fallback its
 	// request and todo classification, and the recovery state below
 	// writes the same anchor into Current User Request for every mode.
-	latestRequest := resolveLatestUserRequestAnchor(snapshot)
+	latestRequest := resolveLatestUserRequestAnchor(visibleSnapshot)
 	if summarizeErr != nil {
 		summaryMode = message.CompactionSummaryModeStructuredFallback
 		modelRef = "fallback"
@@ -683,14 +687,6 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr erro
 	} else {
 		a.recordCompactionProvenanceEvent("legacy_unvalidated", map[string]string{"head_split": strconv.Itoa(headSplit)})
 	}
-	// Mailbox delivery rows inside the dropped head are destroyed by the
-	// replace below; settle them durably before that (see
-	// settleCompactionDroppedMailboxRows). The replay IDs must be re-enqueued
-	// after the replace commits.
-	mailboxReplayIDs, mailboxSettleErr := a.settleCompactionDroppedMailboxRows(current, headSplit)
-	if mailboxSettleErr != nil {
-		return mailboxSettleErr
-	}
 	d.NewMessages = a.refreshCompactionFileRevisions(d.NewMessages)
 	for i := range d.NewMessages {
 		if d.NewMessages[i].IsCompactionSummary {
@@ -737,19 +733,29 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr erro
 	skillView := a.skillActivationView()
 	var backupPath string
 	questionHistory := a.ctxMgr.Snapshot()
+	consumedBackground := collectConsumedBackgroundResults(questionHistory, "")
+	// Mailbox delivery rows destroyed by the replace, and consumed background
+	// results filtered out of it, are settled durably before that replace. The
+	// replay IDs must be re-enqueued after the replace commits.
+	mailboxReplayIDs, mailboxSettleErr := a.settleCompactionDroppedMailboxRows(questionHistory, headSplit, consumedBackground)
+	if mailboxSettleErr != nil {
+		return mailboxSettleErr
+	}
+	visibleQuestionHistory := consumedBackground.project(questionHistory)
 	windowNumber := a.ctxMgr.CompactionWindowNumber() + 1
 	err := a.ctxMgr.ReplacePrefixAtomic(headSplit, d.NewMessages, func(tail []message.Message) ([]message.Message, error) {
 		// Build the complete new message list: prefix (summary + evidence) + tail
-		newMessages := make([]message.Message, 0, len(d.NewMessages)+len(tail))
-		newMessages = append(newMessages, d.NewMessages...)
-		newMessages = append(newMessages, tail...)
+		visibleTail := consumedBackground.project(tail)
+		newMessages := make([]message.Message, 0, len(d.NewMessages)+len(visibleTail))
+		newMessages = append(newMessages, consumedBackground.project(d.NewMessages)...)
+		newMessages = append(newMessages, visibleTail...)
 		// A successful compaction starts a fresh context window. Pressure and
 		// progress notices describe the old window and must not survive in the
 		// checkpoint or its retained tail.
 		newMessages = dropCompactionTransientNotices(newMessages)
-		newMessages = retainQuestionFacts(questionHistory, newMessages)
-		newMessages = retainDirectoryInstructionFacts(questionHistory, newMessages)
-		activationHistory := append(append([]message.Message(nil), questionHistory...), tail...)
+		newMessages = retainQuestionFacts(visibleQuestionHistory, newMessages)
+		newMessages = retainDirectoryInstructionFacts(visibleQuestionHistory, newMessages)
+		activationHistory := append(append([]message.Message(nil), visibleQuestionHistory...), visibleTail...)
 		for i := range newMessages {
 			if newMessages[i].IsCompactionSummary {
 				newMessages[i].CompactionWindowNumber = windowNumber

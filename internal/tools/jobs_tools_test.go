@@ -212,7 +212,7 @@ func TestJobOutputTerminalReadMarksReported(t *testing.T) {
 	}
 }
 
-func TestJobOutputTerminalOwnerReadEmitsReceiptOnce(t *testing.T) {
+func TestJobOutputTerminalOwnerReadEmitsReceiptAfterNotificationClaim(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })
 
@@ -233,6 +233,9 @@ func TestJobOutputTerminalOwnerReadEmitsReceiptOnce(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("job did not reach its settled boundary")
 	}
+	if !ClaimJobReported(sessionDir, id) {
+		t.Fatal("completion notification must be claimable before the owner reads job_output")
+	}
 
 	var receipts []JobResultOutboxKey
 	readCtx := WithJobOutputReceiptSink(WithToolCallID(ownerCtx, "call-job-output"), func(key JobResultOutboxKey) {
@@ -251,8 +254,16 @@ func TestJobOutputTerminalOwnerReadEmitsReceiptOnce(t *testing.T) {
 	if _, err := (JobOutputTool{}).Execute(secondReadCtx, mustMarshal(t, map[string]any{"job_id": id})); err != nil {
 		t.Fatalf("second JobOutputTool.Execute: %v", err)
 	}
-	if len(receipts) != 1 {
-		t.Fatalf("receipt candidates after repeated read = %+v, want the first winning claim only", receipts)
+	if len(receipts) != 2 || receipts[1] != want {
+		t.Fatalf("receipt candidates after repeated read = %+v, want another exact key before confirmation", receipts)
+	}
+	for range receipts {
+		if confirmErr := ConfirmJobOutputReceipt(want); confirmErr != nil {
+			t.Fatalf("ConfirmJobOutputReceipt: %v", confirmErr)
+		}
+	}
+	if JobResultOutboxExists(sessionDir, id) {
+		t.Fatal("confirmed duplicate read receipts left the durable result outbox")
 	}
 }
 

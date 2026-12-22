@@ -139,6 +139,9 @@ func (m *Model) rebuildViewportFromMessagesPreservingActivity(reason string, pre
 	if m.agent == nil {
 		return
 	}
+	if m.viewportBlockEpoch != m.sessionTranscriptEpoch {
+		m.resetJobOutputReceiptProjection()
+	}
 	// Capture before any rebuild work: rebuildBlocksFromMessages aligns
 	// viewportBlockEpoch, so the same-session check must run first.
 	preservedShellBlocks := m.viewportOnlyUserLocalShellBlocks()
@@ -391,6 +394,7 @@ func (m *Model) rebuildBlocksFromMessages(msgs []message.Message) []*Block {
 		return nil
 	}
 
+	m.trackJobOutputReceiptProjection(msgs)
 	var nextID int
 	blocks := messagesToBlocksWithThinkingTranslations(msgs, &nextID, m.loadThinkingTranslationsForTranscript())
 	for _, block := range blocks {
@@ -799,6 +803,7 @@ func newSubAgentCancellationBlock(id, messageIndex int, msg message.Message) *Bl
 func messagesToBlocksWithThinkingTranslations(msgs []message.Message, nextID *int, translations map[string]ThinkingTranslationView) []*Block {
 	blocks := make([]*Block, 0, len(msgs))
 	toolIDToBlock := make(map[string]*Block)
+	consumedJobResults := consumedBackgroundResultMessageIDs(msgs)
 
 	for msgIdx, msg := range msgs {
 		if msg.Kind == message.KindQuestionState || msg.Kind == message.KindLSPReview || msg.Kind == message.KindDirectoryInstructions || msg.Kind == message.KindSkillDiscovery {
@@ -813,6 +818,11 @@ func messagesToBlocksWithThinkingTranslations(msgs []message.Message, nextID *in
 		switch msg.Role {
 		case "user":
 			if msg.Kind == message.KindBackgroundResult {
+				if msg.Mailbox != nil {
+					if _, consumed := consumedJobResults[strings.TrimSpace(msg.Mailbox.MessageID)]; consumed {
+						continue
+					}
+				}
 				// The durable row keeps the <system-reminder> wrapper for the
 				// model; the rebuilt card and its copy content show the bare
 				// result text.
@@ -1059,6 +1069,163 @@ func messagesToBlocksWithThinkingTranslations(msgs []message.Message, nextID *in
 		}
 	}
 	return blocks
+}
+
+type jobOutputReceiptIdentity struct {
+	jobID   string
+	taskID  string
+	attempt uint64
+}
+
+func jobOutputReceiptIdentityFromReceipt(receipt *message.JobOutputReceipt) (jobOutputReceiptIdentity, bool) {
+	if receipt == nil {
+		return jobOutputReceiptIdentity{}, false
+	}
+	key := jobOutputReceiptIdentity{
+		jobID:   strings.TrimSpace(receipt.JobID),
+		taskID:  strings.TrimSpace(receipt.TaskID),
+		attempt: receipt.Attempt,
+	}
+	if key.jobID == "" || (key.taskID == "" && key.attempt != 0) || (key.taskID != "" && key.attempt == 0) {
+		return jobOutputReceiptIdentity{}, false
+	}
+	return key, true
+}
+
+func jobOutputReceiptIdentityFromMessage(msg message.Message) (jobOutputReceiptIdentity, bool) {
+	if msg.Role != message.RoleTool || msg.ToolStatus != string(message.ToolStatusSuccess) ||
+		msg.ToolRecoveryState != "" || strings.TrimSpace(msg.ToolCallID) == "" {
+		return jobOutputReceiptIdentity{}, false
+	}
+	return jobOutputReceiptIdentityFromReceipt(msg.JobOutputReceipt)
+}
+
+func backgroundResultReceiptIdentity(msg message.Message) (jobOutputReceiptIdentity, bool) {
+	if msg.Kind != message.KindBackgroundResult || msg.Mailbox == nil {
+		return jobOutputReceiptIdentity{}, false
+	}
+	messageID := strings.TrimSpace(msg.Mailbox.MessageID)
+	jobID := ""
+	if id, ok := strings.CutPrefix(messageID, tools.JobResultMessageIDPrefix); ok {
+		jobID = strings.TrimSpace(id)
+	}
+	if jobID == "" {
+		jobID = parseBackgroundResult(message.StripSystemReminderOverlay(msg.Content)).id
+	}
+	key := jobOutputReceiptIdentity{jobID: jobID}
+	if msg.Mailbox.SourceTaskID != "" || msg.Mailbox.SourceAttempt != 0 {
+		key.taskID = strings.TrimSpace(msg.Mailbox.SourceTaskID)
+		key.attempt = msg.Mailbox.SourceAttempt
+	} else if msg.Mailbox.TaskID != "" {
+		key.taskID = strings.TrimSpace(msg.Mailbox.TaskID)
+		key.attempt = msg.Mailbox.TargetAttempt
+	}
+	if key.jobID == "" || (key.taskID == "" && key.attempt != 0) || (key.taskID != "" && key.attempt == 0) {
+		return jobOutputReceiptIdentity{}, false
+	}
+	return key, true
+}
+
+func (m *Model) resetJobOutputReceiptProjection() {
+	m.jobOutputReceipts = nil
+	m.backgroundResultMessages = nil
+}
+
+func (m *Model) trackJobOutputReceiptProjection(msgs []message.Message) {
+	if m == nil {
+		return
+	}
+	for _, msg := range msgs {
+		if key, ok := jobOutputReceiptIdentityFromMessage(msg); ok {
+			if m.jobOutputReceipts == nil {
+				m.jobOutputReceipts = make(map[jobOutputReceiptIdentity]struct{})
+			}
+			m.jobOutputReceipts[key] = struct{}{}
+		}
+	}
+	for _, msg := range msgs {
+		key, ok := backgroundResultReceiptIdentity(msg)
+		if !ok || strings.TrimSpace(msg.Mailbox.MessageID) == "" {
+			continue
+		}
+		if _, consumed := m.jobOutputReceipts[key]; consumed {
+			continue
+		}
+		if m.backgroundResultMessages == nil {
+			m.backgroundResultMessages = make(map[jobOutputReceiptIdentity]string)
+		}
+		m.backgroundResultMessages[key] = strings.TrimSpace(msg.Mailbox.MessageID)
+	}
+}
+
+func (m *Model) noteJobOutputReceipt(receipt *message.JobOutputReceipt) {
+	if m == nil {
+		return
+	}
+	key, ok := jobOutputReceiptIdentityFromReceipt(receipt)
+	if !ok {
+		return
+	}
+	if m.jobOutputReceipts == nil {
+		m.jobOutputReceipts = make(map[jobOutputReceiptIdentity]struct{})
+	}
+	m.jobOutputReceipts[key] = struct{}{}
+	if messageID := m.backgroundResultMessages[key]; messageID != "" {
+		m.removeBackgroundResultCardByMessageID(messageID)
+		delete(m.backgroundResultMessages, key)
+	}
+}
+
+func (m *Model) removeBackgroundResultCardByMessageID(messageID string) {
+	messageID = strings.TrimSpace(messageID)
+	if m == nil || m.viewport == nil || messageID == "" {
+		return
+	}
+	var target *Block
+	for _, block := range m.viewport.blocks {
+		if block != nil && block.Type == BlockStatus && block.StatusTitle == backgroundResultCardTitle &&
+			strings.TrimSpace(block.MailboxMessageID) == messageID {
+			target = block
+			break
+		}
+	}
+	if target == nil {
+		target, _ = m.findDeferredBlock(func(block *Block) bool {
+			return block.Type == BlockStatus && block.StatusTitle == backgroundResultCardTitle &&
+				strings.TrimSpace(block.MailboxMessageID) == messageID
+		})
+	}
+	if target == nil {
+		return
+	}
+	m.removeViewportBlockByID(target.ID)
+	m.recalcViewportSize()
+	m.invalidateDrawCaches()
+}
+
+func consumedBackgroundResultMessageIDs(msgs []message.Message) map[string]struct{} {
+	consumed := make(map[string]struct{})
+	receipts := make(map[jobOutputReceiptIdentity]struct{})
+	for _, msg := range msgs {
+		receipt, ok := jobOutputReceiptIdentityFromMessage(msg)
+		if !ok {
+			continue
+		}
+		receipts[receipt] = struct{}{}
+	}
+	if len(receipts) == 0 {
+		return consumed
+	}
+	for _, msg := range msgs {
+		key, ok := backgroundResultReceiptIdentity(msg)
+		if !ok || strings.TrimSpace(msg.Mailbox.MessageID) == "" {
+			continue
+		}
+		if _, ok := receipts[key]; ok {
+			consumed[strings.TrimSpace(msg.Mailbox.MessageID)] = struct{}{}
+		}
+	}
+	return consumed
 }
 
 // parseTaskResultInstanceID extracts the SubAgent instance ID from the Task

@@ -1013,11 +1013,16 @@ func isJobListRow(line string) bool {
 func jobOutputSummaryLine(result string) string {
 	lines := 0
 	skipped := false
+	status := ""
 	for line := range strings.SplitSeq(strings.TrimRight(result, "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case trimmed == "":
-		case strings.HasPrefix(trimmed, "[status: "):
+		case strings.HasPrefix(trimmed, "[status: ") && strings.HasSuffix(trimmed, "]"):
+			fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[status: "), "]"))
+			if len(fields) > 0 {
+				status = fields[0]
+			}
 		case strings.HasPrefix(trimmed, "[notice] "):
 		case strings.HasPrefix(trimmed, "(skipped "):
 			skipped = true
@@ -1025,14 +1030,17 @@ func jobOutputSummaryLine(result string) string {
 			lines++
 		}
 	}
+	summary := "no new output"
 	switch {
 	case lines > 0:
-		return fmt.Sprintf("%d new %s", lines, pluralizeToolCount("line", lines))
+		summary = fmt.Sprintf("%d new %s", lines, pluralizeToolCount("line", lines))
 	case skipped:
-		return "new output (earlier skipped)"
-	default:
-		return "no new output"
+		summary = "new output (earlier skipped)"
 	}
+	if status != "" {
+		return status + " · " + summary
+	}
+	return summary
 }
 
 // formatToolResultSummaryLine returns the one-line state summary for a tool

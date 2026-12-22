@@ -42,7 +42,7 @@ import (
 // output), but a repeat is preferred over a lost notification, so the replay
 // runs only after the replace commits and reloads the log record
 // (requeueMailboxMessagesAfterCompaction).
-func (a *MainAgent) settleCompactionDroppedMailboxRows(current []message.Message, headSplit int) (replayIDs []string, err error) {
+func (a *MainAgent) settleCompactionDroppedMailboxRows(current []message.Message, headSplit int, consumed consumedBackgroundResults) (replayIDs []string, err error) {
 	if a == nil || headSplit <= 0 || headSplit > len(current) {
 		return nil, nil
 	}
@@ -50,6 +50,19 @@ func (a *MainAgent) settleCompactionDroppedMailboxRows(current []message.Message
 	for i, msg := range slices.Backward(current) {
 		if msg.Role == message.RoleAssistant {
 			assistantAfter = true
+			continue
+		}
+		if consumed.matches(msg) {
+			if msg.Mailbox == nil {
+				continue
+			}
+			messageID := strings.TrimSpace(msg.Mailbox.MessageID)
+			if messageID == "" || a.isSubAgentMailboxConsumed(messageID) {
+				continue
+			}
+			if err := a.markSubAgentMailboxConsumed(messageID); err != nil {
+				return nil, fmt.Errorf("ack consumed background result %s before compaction drops its transcript row: %w", messageID, err)
+			}
 			continue
 		}
 		// A mailbox delivery row is either the system-reminder notice
