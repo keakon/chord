@@ -29,6 +29,7 @@ type questionSubmission struct {
 	request      QuestionRequest
 	requestID    string
 	prevMode     Mode
+	operation    string
 	custom       bool
 	selected     map[int]bool
 	text         string
@@ -51,6 +52,23 @@ func (m *Model) questionOperation(op agent.QuestionOperation) tea.Cmd {
 func questionOperationID(id, op string) string {
 	return fmt.Sprintf("tui:%s:%s:%d", id, op, time.Now().UnixNano())
 }
+
+func isTimedOutQuestion(q agent.QuestionSnapshot) bool {
+	return q.Outcome == tools.QuestionOutcomeNoResponse && q.Dependency == agent.QuestionDependencyTimedOut
+}
+
+func questionShowsCountdown(item tools.QuestionItem) bool {
+	return item.ResponsePolicy == tools.QuestionPolicyDefaultAllowed || item.ResponsePolicy == tools.QuestionPolicyOptional
+}
+
+func (m *Model) activeQuestionTimedOut() bool {
+	if m.question.request == nil {
+		return false
+	}
+	q, ok := m.questionRecords[m.question.requestID]
+	return ok && isTimedOutQuestion(q)
+}
+
 func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 	if m.questionRecords == nil {
 		m.questionRecords = map[string]agent.QuestionSnapshot{}
@@ -63,7 +81,8 @@ func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 		return nil
 	}
 	m.questionRecords[q.ID] = q
-	if (!q.Visible && q.Outcome == "") || q.Outcome != "" {
+	keepTimedOutDialog := m.question.requestID == q.ID && m.question.request != nil && isTimedOutQuestion(q)
+	if ((!q.Visible && q.Outcome == "") || q.Outcome != "") && !keepTimedOutDialog {
 		m.removeQueuedQuestion(q.ID)
 		return m.handleQuestionResolved(q.ID)
 	}
@@ -71,10 +90,24 @@ func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 		req := questionRequestFromSnapshot(q)
 		m.question.request = &req
 		m.question.deadline = q.Deadline
+		if keepTimedOutDialog {
+			m.question.deadline = time.Time{}
+			m.question.timeoutTicking = false
+			m.question.interacting = false
+			m.question.interactQueued = false
+			m.question.interactTickScheduled = false
+			m.question.custom = true
+			m.question.selected = make(map[int]bool)
+			m.question.input.Focus()
+		} else if q.Deadline.IsZero() {
+			m.question.timeoutTicking = false
+		}
 		m.question.interacted = q.Timer == agent.QuestionTimerCancelled && q.Item.ResponsePolicy != tools.QuestionPolicyUserRequired
 		m.question.renderCacheText = ""
 		var tick tea.Cmd
-		if !q.Deadline.IsZero() && !m.question.timeoutTicking {
+		if !questionShowsCountdown(q.Item) {
+			m.question.timeoutTicking = false
+		} else if !q.Deadline.IsZero() && !m.question.timeoutTicking {
 			m.question.timeoutTicking = true
 			tick = questionTimeoutTick(m.questionGeneration)
 		}
@@ -131,7 +164,8 @@ func (m *Model) handleQuestionOperationResult(evt agent.QuestionOperationResultE
 	if submission.sessionEpoch != m.sessionTranscriptEpoch || strings.Contains(reason, "outcome requires recovery") {
 		return toast
 	}
-	if q, exists := m.questionRecords[submission.requestID]; exists && q.Outcome != "" {
+	if q, exists := m.questionRecords[submission.requestID]; exists && q.Outcome != "" &&
+		!(submission.operation == agent.QuestionOpRevise && isTimedOutQuestion(q)) {
 		return toast
 	}
 	return tea.Batch(toast, m.restoreQuestionSubmission(submission))

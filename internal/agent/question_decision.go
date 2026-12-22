@@ -30,7 +30,11 @@ func questionDecisionText(fact QuestionFact) string {
 	switch result.Outcome {
 	case tools.QuestionOutcomeAnswered:
 		if fact.Operation == QuestionOpRevise {
-			fmt.Fprintf(&b, "Question answer revised: %s", header)
+			if result.Reason == QuestionReasonInactivityTimeout {
+				fmt.Fprintf(&b, "User supplied an answer after the required question timeout: %s", header)
+			} else {
+				fmt.Fprintf(&b, "Question answer revised: %s", header)
+			}
 		} else {
 			fmt.Fprintf(&b, "Question answered: %s", header)
 		}
@@ -96,6 +100,9 @@ func QuestionDecisionNotice(outcome string) string {
 func QuestionDecisionNoticeForFact(fact QuestionFact) string {
 	if fact.Result == nil {
 		return ""
+	}
+	if fact.Operation == QuestionOpRevise && fact.Result.Outcome == tools.QuestionOutcomeAnswered && fact.Result.Reason == QuestionReasonInactivityTimeout {
+		return "The user supplied this answer after the required question timeout."
 	}
 	if fact.Result.Outcome == tools.QuestionOutcomeNoResponse && len(fact.Updates) > 0 && fact.Updates[0].Dependency == QuestionDependencyTimedOut {
 		return "No answer was recorded before the required question timeout; the user may be away or still preparing an answer. It is not user consent or authorization."

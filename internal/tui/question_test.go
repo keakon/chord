@@ -37,6 +37,7 @@ type questionResolveCall struct {
 	requestID string
 	op        string
 	userText  string
+	custom    bool
 }
 
 func (a *questionResolverAgent) ApplyQuestionOperation(_ context.Context, op agent.QuestionOperation) (agent.QuestionReceipt, error) {
@@ -52,7 +53,7 @@ func (a *questionResolverAgent) ApplyQuestionOperation(_ context.Context, op age
 	if op.Operation == agent.QuestionOpPresented {
 		return agent.QuestionReceipt{Accepted: true}, nil
 	}
-	a.calls = append(a.calls, questionResolveCall{answers: op.Answers, reason: reason, requestID: op.QuestionID, op: op.Operation, userText: op.UserText})
+	a.calls = append(a.calls, questionResolveCall{answers: op.Answers, reason: reason, requestID: op.QuestionID, op: op.Operation, userText: op.UserText, custom: op.Custom})
 	receipt := agent.QuestionReceipt{Accepted: a.accepted, Status: reason}
 	if !a.accepted {
 		receipt.Error = "response was not accepted"

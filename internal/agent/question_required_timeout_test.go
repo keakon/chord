@@ -141,7 +141,9 @@ func TestQuestionRequiredWithoutInteractionSupportUsesFixedDeadlineAndAcceptsLat
 	latest := messages[len(messages)-1]
 	var fact QuestionFact
 	if json.Unmarshal(latest.Question, &fact) != nil || fact.Result == nil || fact.Result.Outcome != tools.QuestionOutcomeAnswered ||
-		latest.Kind != message.KindQuestionResult || !strings.Contains(latest.Content, "Question answer revised: Choice") {
+		latest.Kind != message.KindQuestionResult ||
+		!strings.Contains(latest.Content, "User supplied an answer after the required question timeout: Choice") ||
+		!strings.Contains(latest.Content, "Selected: Yes") {
 		t.Fatalf("late answer message = %+v, want ordinary Question Result", latest)
 	}
 }

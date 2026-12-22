@@ -81,22 +81,26 @@ func TestQuestionRequiredInteractionPreservesDeadlineAndThrottles(t *testing.T) 
 	}
 }
 
-func TestQuestionRequiredTimeoutStartsAndStopsCountdownTicks(t *testing.T) {
+func TestQuestionRequiredTimeoutDoesNotRenderOrTickCountdown(t *testing.T) {
 	backend := &questionResolverAgent{accepted: true}
 	m := NewModelWithSize(backend, 80, 24)
 	now := time.Now()
 	snap := requiredQuestionSnapshot("q-tick", now.Add(5*time.Minute))
 	m.mode = ModeInsert
 	_ = m.handleQuestionState(snap)
-	if !m.question.timeoutTicking {
-		t.Fatal("required question with a deadline did not start countdown ticks")
+	if m.question.timeoutTicking {
+		t.Fatal("required question should not start a visible countdown tick")
 	}
 	extended := snap
 	extended.Version = 2
 	extended.Deadline = now.Add(10 * time.Minute)
 	m.handleQuestionState(extended)
-	if !m.question.timeoutTicking {
-		t.Fatal("deadline extension cleared the active countdown tick chain")
+	if m.question.timeoutTicking {
+		t.Fatal("required deadline extension should not start a visible countdown tick")
+	}
+	rendered := terminaltext.StripANSI(m.renderQuestionDialog())
+	if strings.Contains(rendered, "Closes in") || strings.Contains(rendered, "Auto-select in") {
+		t.Fatalf("required question rendered a countdown:\n%s", rendered)
 	}
 	expired := extended
 	expired.Version = 3
@@ -105,8 +109,172 @@ func TestQuestionRequiredTimeoutStartsAndStopsCountdownTicks(t *testing.T) {
 	expired.Reason = agent.QuestionReasonInactivityTimeout
 	expired.Deadline = time.Time{}
 	m.handleQuestionState(expired)
+	if m.question.request == nil || m.mode != ModeQuestion {
+		t.Fatalf("timed-out question dialog closed: request=%v mode=%v", m.question.request, m.mode)
+	}
+	if m.question.deadline != (time.Time{}) || m.question.timeoutTicking || !m.question.custom {
+		t.Fatalf("timed-out question input state = deadline %v ticking=%v custom=%v", m.question.deadline, m.question.timeoutTicking, m.question.custom)
+	}
+	rendered = terminaltext.StripANSI(m.renderQuestionDialog())
+	for _, want := range []string{"Question timed out; you are adding an answer now.", "Pick one", "Enter", "submit", "Esc", "close"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("timed-out question dialog missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "Closes in") || strings.Contains(rendered, "Auto-select in") {
+		t.Fatalf("timed-out required question still rendered a countdown:\n%s", rendered)
+	}
+}
+
+func TestQuestionDefaultAllowedStillRendersCountdown(t *testing.T) {
+	m := NewModelWithSize(nil, 80, 24)
+	snap := agent.QuestionSnapshot{
+		ID:       "q-default-countdown",
+		Visible:  true,
+		Version:  1,
+		Timer:    agent.QuestionTimerArmed,
+		Deadline: time.Now().Add(time.Minute),
+		Item: tools.QuestionItem{
+			Header:          "Choice",
+			Question:        "Pick one",
+			ResponsePolicy:  tools.QuestionPolicyDefaultAllowed,
+			DefaultOptionID: "one",
+			Options:         []tools.QuestionOption{{ID: "one", Label: "One"}, {ID: "two", Label: "Two"}},
+		},
+	}
+	_ = m.handleQuestionState(snap)
+	if !m.question.timeoutTicking {
+		t.Fatal("default_allowed question did not start its countdown tick")
+	}
+	rendered := terminaltext.StripANSI(m.renderQuestionDialog())
+	if !strings.Contains(rendered, "Auto-select in") {
+		t.Fatalf("default_allowed question lost its countdown:\n%s", rendered)
+	}
+}
+
+func TestQuestionRequiredTimeoutKeepsDraftAndEscOnlyCloses(t *testing.T) {
+	backend := &questionResolverAgent{accepted: true}
+	m := NewModelWithSize(backend, 80, 24)
+	now := time.Now()
+	snap := requiredQuestionSnapshot("q-timeout-draft", now.Add(5*time.Minute))
+	snap.Item.Multiple = true
+	m.mode = ModeInsert
+	_ = m.handleQuestionState(snap)
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace})))
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
+	m.question.input.SetValue("draft answer")
+
+	expired := snap
+	expired.Version = 2
+	expired.Outcome = tools.QuestionOutcomeNoResponse
+	expired.Dependency = agent.QuestionDependencyTimedOut
+	expired.Reason = agent.QuestionReasonInactivityTimeout
+	expired.Deadline = time.Time{}
+	_ = m.handleQuestionState(expired)
+
+	if got := m.question.input.Value(); got != "draft answer" {
+		t.Fatalf("timeout discarded draft = %q", got)
+	}
+	if len(m.question.selected) != 0 {
+		t.Fatalf("timeout retained unsubmitted option selections = %v", m.question.selected)
+	}
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
+	if !m.question.custom || m.question.input.Value() != "draft answer" {
+		t.Fatalf("Tab changed timed-out text answer state: custom=%v text=%q", m.question.custom, m.question.input.Value())
+	}
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})))
+	if len(backend.calls) != 0 {
+		t.Fatalf("Esc after timeout sent question operation: %+v", backend.calls)
+	}
 	if m.question.request != nil || m.mode != ModeInsert {
-		t.Fatalf("timed-out question dialog stayed open: request=%v mode=%v", m.question.request, m.mode)
+		t.Fatalf("Esc after timeout did not only close the dialog: request=%v mode=%v", m.question.request, m.mode)
+	}
+}
+
+func TestQuestionRequiredTimeoutAnswerUsesRevisionAndRestoresRejectedDraft(t *testing.T) {
+	backend := &questionResolverAgent{accepted: false}
+	m := NewModelWithSize(backend, 80, 24)
+	now := time.Now()
+	snap := requiredQuestionSnapshot("q-timeout-revise", now.Add(5*time.Minute))
+	m.mode = ModeInsert
+	_ = m.handleQuestionState(snap)
+
+	expired := snap
+	expired.Version = 2
+	expired.Outcome = tools.QuestionOutcomeNoResponse
+	expired.Dependency = agent.QuestionDependencyTimedOut
+	expired.Reason = agent.QuestionReasonInactivityTimeout
+	expired.Deadline = time.Time{}
+	_ = m.handleQuestionState(expired)
+	m.question.input.SetValue("late answer")
+
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})))
+	if len(backend.calls) != 1 {
+		t.Fatalf("revision calls = %+v, want one call", backend.calls)
+	}
+	call := backend.calls[0]
+	if call.op != agent.QuestionOpRevise || !call.custom || len(call.answers) != 1 || call.answers[0] != "late answer" {
+		t.Fatalf("late answer operation = %+v, want revise custom answer", call)
+	}
+	if m.question.request == nil || !m.question.custom || m.question.input.Value() != "late answer" {
+		t.Fatalf("rejected late answer did not restore draft: request=%v custom=%v text=%q", m.question.request, m.question.custom, m.question.input.Value())
+	}
+}
+
+func TestQuestionRequiredTimeoutRejectedRevisionDraftSurvivesPendingQueue(t *testing.T) {
+	for _, blocker := range []string{"confirm", "mode"} {
+		t.Run(blocker, func(t *testing.T) {
+			backend := &questionResolverAgent{accepted: false}
+			m := NewModelWithSize(backend, 80, 24)
+			m.mode = ModeInsert
+			snap := requiredQuestionSnapshot("q-timeout-queued-revision", time.Now().Add(5*time.Minute))
+			_ = m.handleQuestionState(snap)
+
+			expired := snap
+			expired.Version = 2
+			expired.Outcome = tools.QuestionOutcomeNoResponse
+			expired.Dependency = agent.QuestionDependencyTimedOut
+			expired.Reason = agent.QuestionReasonInactivityTimeout
+			expired.Deadline = time.Time{}
+			_ = m.handleQuestionState(expired)
+			m.question.input.SetValue("late answer")
+
+			_ = m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+			if m.question.request != nil || len(backend.results) != 1 {
+				t.Fatalf("revision setup: active question=%v results=%d", m.question.request, len(backend.results))
+			}
+			if blocker == "confirm" {
+				m.handleConfirmRequest(confirmRequestMsg{request: ConfirmRequest{
+					ToolName:  tools.NameEdit,
+					RequestID: "confirm-blocker",
+				}})
+			} else {
+				m.mode = ModeSearch
+			}
+
+			_ = m.handleQuestionOperationResult(backend.results[0])
+			if len(m.pendingDialogs) != 1 || m.pendingDialogs[0].questionID != snap.ID {
+				t.Fatalf("rejected revision draft was not queued: %+v", m.pendingDialogs)
+			}
+			if q := m.questionRecords[snap.ID]; q.Outcome != tools.QuestionOutcomeNoResponse {
+				t.Fatalf("late revision changed original outcome to %q", q.Outcome)
+			}
+
+			if blocker == "confirm" {
+				_ = m.resolveConfirm(ConfirmResult{Action: ConfirmDeny})
+			} else {
+				m.mode = ModeInsert
+				_ = m.tryPresentNextDialog()
+			}
+			if m.question.request == nil || m.question.requestID != snap.ID ||
+				!m.question.custom || m.question.input.Value() != "late answer" {
+				t.Fatalf("rejected draft was not restored: request=%v id=%q custom=%v text=%q",
+					m.question.request, m.question.requestID, m.question.custom, m.question.input.Value())
+			}
+			if q := m.questionRecords[snap.ID]; q.Outcome != tools.QuestionOutcomeNoResponse {
+				t.Fatalf("restoring draft changed original outcome to %q", q.Outcome)
+			}
+		})
 	}
 }
 

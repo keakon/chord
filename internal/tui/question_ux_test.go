@@ -110,7 +110,7 @@ func TestQuestionPastePreservesMultilineAnswer(t *testing.T) {
 func TestQuestionDeadlineAndEditorFitSixRows(t *testing.T) {
 	m := NewModelWithSize(nil, 32, 6)
 	m.question = questionState{
-		request: &QuestionRequest{Item: tools.QuestionItem{Header: "Details", Question: "Add details"}},
+		request: &QuestionRequest{Item: tools.QuestionItem{Header: "Details", Question: "Add details", ResponsePolicy: tools.QuestionPolicyOptional}},
 		input:   newQuestionTextarea(32), deadline: time.Now().Add(time.Minute),
 	}
 	m.question.input.SetValue("My answer")
@@ -137,7 +137,7 @@ func TestQuestionCustomEditorCompactHintReturnsToOptions(t *testing.T) {
 func TestQuestionUnicodeAndDeadlineFitShortTerminal(t *testing.T) {
 	m := NewModelWithSize(nil, 32, 12)
 	m.question = questionState{
-		request:  &QuestionRequest{Item: tools.QuestionItem{Header: "选择格式", Question: strings.Repeat("请选择输出格式。", 12), Options: []tools.QuestionOption{{ID: "纯文本", Label: "纯文本", Description: strings.Repeat("便于阅读。", 20)}}}},
+		request:  &QuestionRequest{Item: tools.QuestionItem{Header: "选择格式", Question: strings.Repeat("请选择输出格式。", 12), ResponsePolicy: tools.QuestionPolicyOptional, Options: []tools.QuestionOption{{ID: "纯文本", Label: "纯文本", Description: strings.Repeat("便于阅读。", 20)}}}},
 		selected: map[int]bool{}, input: newQuestionTextarea(32), custom: true, deadline: time.Now().Add(time.Minute),
 	}
 	m.question.input.SetValue("自定义回答\n第二行\n第三行\n第四行")

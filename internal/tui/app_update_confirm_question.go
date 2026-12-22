@@ -98,6 +98,7 @@ func (m *Model) handleConfirmTimeoutTick() tea.Cmd {
 // queue started, matching presentConfirmRequest. The countdown anchors to the
 // request's own absolute deadline rather than to the moment the dialog reached
 // the screen, so time spent queued behind another modal never extends it.
+// user_required deadlines remain enforced by Core but do not render a countdown.
 func (m *Model) presentQuestionRequest(dlg questionDialog, prevMode Mode) tea.Cmd {
 	if m.historyActive() {
 		m.closeInputHistory()
@@ -118,9 +119,9 @@ func (m *Model) presentQuestionRequest(dlg questionDialog, prevMode Mode) tea.Cm
 		delete(m.questionDrafts, dlg.requestID)
 	}
 	m.terminalTitleRequestSeen = m.displayState == stateForeground
+	m.question.deadline = dlg.request.Deadline
 	var timeoutCmd tea.Cmd
-	if !dlg.request.Deadline.IsZero() {
-		m.question.deadline = dlg.request.Deadline
+	if questionShowsCountdown(dlg.request.Item) && !dlg.request.Deadline.IsZero() {
 		m.question.timeoutTicking = true
 		timeoutCmd = questionTimeoutTick(m.questionGeneration)
 	}
@@ -141,6 +142,10 @@ func (m *Model) handleQuestionTimeoutTick(tick questionTimeoutTickMsg) tea.Cmd {
 		return nil
 	}
 	if m.question.request == nil || m.question.deadline.IsZero() {
+		m.question.timeoutTicking = false
+		return nil
+	}
+	if !questionShowsCountdown(m.question.request.Item) {
 		m.question.timeoutTicking = false
 		return nil
 	}

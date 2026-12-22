@@ -5,6 +5,7 @@ import (
 
 	tea "github.com/keakon/bubbletea/v2"
 
+	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -76,7 +77,9 @@ func (m *Model) prunePendingDialogs() {
 		}
 		if d.questionID != "" {
 			q, ok := m.questionRecords[d.questionID]
-			if !ok || !q.Visible || q.Outcome != "" {
+			draft, hasDraft := m.questionDrafts[d.questionID]
+			revisableTimeout := hasDraft && draft.operation == agent.QuestionOpRevise && isTimedOutQuestion(q)
+			if !ok || !q.Visible || (q.Outcome != "" && !revisableTimeout) {
 				continue
 			}
 		}

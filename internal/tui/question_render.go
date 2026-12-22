@@ -64,6 +64,10 @@ func (m *Model) renderQuestionDialog() string {
 
 	var lines []string
 	required := q.ResponsePolicy == tools.QuestionPolicyUserRequired
+	timedOut := m.activeQuestionTimedOut()
+	if timedOut {
+		lines = append(lines, currentStyles.QuestionTimeoutStyle.Render("Question timed out; you are adding an answer now."), "")
+	}
 	if !required && m.question.interacting {
 		lines = append(lines, "Cancelling automatic selection…")
 	}
@@ -144,7 +148,7 @@ func (m *Model) renderQuestionDialog() string {
 
 	area := image.Rect(0, 0, m.width, m.height)
 	cfg := OverlayConfig{Title: titleText, MaxWidth: maxWidth}
-	cfg.Hint = questionHint(q, m.question.custom)
+	cfg.Hint = questionHint(q, m.question.custom, timedOut)
 	editing := m.question.custom || len(q.Options) == 0
 	action := "select"
 	if editing || q.Multiple {
@@ -157,13 +161,15 @@ func (m *Model) renderQuestionDialog() string {
 		secondary = hintLine(hint("Space", "toggle"), hint("Tab", "custom"))
 	}
 	escAction := "cancel"
-	if m.question.custom && len(q.Options) > 0 {
+	if timedOut {
+		escAction = "close"
+	} else if m.question.custom && len(q.Options) > 0 {
 		escAction = "options"
 	}
 	cfg.CompactHint = hintLine(
 		primaryHint("Enter", action), hint("Esc", escAction),
 	) + "\n" + secondary
-	if !m.question.deadline.IsZero() {
+	if questionShowsCountdown(q) && !m.question.deadline.IsZero() {
 		secs := int(ceilDuration(max(time.Until(m.question.deadline), 0), time.Second) / time.Second)
 		if editing && m.height < 9 {
 			cfg.Title = fmt.Sprintf("❓ %ds · %s", secs, sanitizeToolDisplayText(q.Header))
@@ -240,7 +246,14 @@ func renderCurrentQuestionOptionDescription(description, numKey string, innerWid
 	return lines
 }
 
-func questionHint(q tools.QuestionItem, customMode bool) string {
+func questionHint(q tools.QuestionItem, customMode, timedOut bool) string {
+	if timedOut {
+		return hintLine(
+			primaryHint("Enter", "submit"),
+			hint("Shift+Enter/Ctrl+J", "new line"),
+			hint("Esc", "close"),
+		)
+	}
 	if len(q.Options) == 0 {
 		return hintLine(
 			primaryHint("Enter", "submit"),

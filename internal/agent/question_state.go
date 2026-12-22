@@ -295,7 +295,7 @@ func (a *MainAgent) SubmitQuestionOperation(op QuestionOperation) error {
 		return fmt.Errorf("operation_id is required")
 	}
 	switch op.Operation {
-	case QuestionOpAnswer, QuestionOpWithdraw:
+	case QuestionOpAnswer, QuestionOpRevise, QuestionOpWithdraw:
 	default:
 		return fmt.Errorf("invalid question operation")
 	}
@@ -797,7 +797,11 @@ func (a *MainAgent) prepareQuestionTransaction(c *questionCommand) (QuestionFact
 				if err != nil {
 					return fact, msg, receipt, err
 				}
+				lateTimeout := q.Outcome == tools.QuestionOutcomeNoResponse && q.Dependency == QuestionDependencyTimedOut
 				revised := tools.QuestionAnswer{QuestionID: q.ID, ResultID: makeRequestID(), Header: q.Item.Header, Outcome: tools.QuestionOutcomeAnswered, Selected: answer, SelectedIDs: ids}
+				if lateTimeout {
+					revised.Reason = QuestionReasonInactivityTimeout
+				}
 				fact.Result = &revised
 				if q.Dependency == QuestionDependencyPending || q.Dependency == QuestionDependencyTimedOut {
 					q.Dependency = QuestionDependencyReceived
