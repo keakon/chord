@@ -63,13 +63,15 @@ func (m *Model) handleQuestionKeyInput(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if msg.String() == "esc" {
-		if m.activeQuestionTimedOut() {
-			return m.handleQuestionResolved(m.question.requestID)
-		}
 		// In the custom text input Esc returns to the option list; only the
-		// option list (and text-only questions) bind Esc to cancel.
+		// option list (and text-only questions) bind Esc to cancel. A
+		// timed-out question has nothing left to cancel, so that Esc only
+		// closes the dialog without sending an answer.
 		if m.question.custom && m.leaveQuestionCustomInput() {
 			return nil
+		}
+		if m.activeQuestionTimedOut() {
+			return m.handleQuestionResolved(m.question.requestID)
 		}
 		return m.cancelQuestion()
 	}
@@ -199,9 +201,6 @@ func (m *Model) handleQuestionTextKey(msg tea.KeyMsg) tea.Cmd {
 
 	case msg.Key().Code == tea.KeyTab:
 		// Tab goes back to option selection.
-		if m.activeQuestionTimedOut() {
-			return nil
-		}
 		m.leaveQuestionCustomInput()
 		return nil
 
@@ -300,16 +299,14 @@ func (m *Model) cancelQuestion() tea.Cmd {
 // acknowledgment; failed submissions keep the dialog for retry.
 func (m *Model) resolveQuestion(answers []string) tea.Cmd {
 	operation := agent.QuestionOpAnswer
-	custom := m.question.custom || len(m.question.request.Item.Options) == 0
 	if m.activeQuestionTimedOut() {
 		operation = agent.QuestionOpRevise
-		custom = true
 	}
 	return m.submitQuestionOperation(agent.QuestionOperation{
 		Operation:  operation,
 		QuestionID: m.question.requestID,
 		Answers:    answers,
-		Custom:     custom,
+		Custom:     m.question.custom || len(m.question.request.Item.Options) == 0,
 	})
 }
 

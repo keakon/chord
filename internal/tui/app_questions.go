@@ -69,6 +69,12 @@ func (m *Model) activeQuestionTimedOut() bool {
 	return ok && isTimedOutQuestion(q)
 }
 
+// questionHasDraftText reports whether the active dialog's text input holds a
+// non-blank draft, including one kept after returning to the option list.
+func (m *Model) questionHasDraftText() bool {
+	return strings.TrimSpace(m.question.input.Value()) != ""
+}
+
 func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 	if m.questionRecords == nil {
 		m.questionRecords = map[string]agent.QuestionSnapshot{}
@@ -81,7 +87,10 @@ func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 		return nil
 	}
 	m.questionRecords[q.ID] = q
-	keepTimedOutDialog := m.question.requestID == q.ID && m.question.request != nil && isTimedOutQuestion(q)
+	// A timed-out dialog stays open only to protect text the user already
+	// typed; without a draft there is nothing to lose, so it closes like any
+	// other terminal question.
+	keepTimedOutDialog := m.question.requestID == q.ID && m.question.request != nil && isTimedOutQuestion(q) && m.questionHasDraftText()
 	if ((!q.Visible && q.Outcome == "") || q.Outcome != "") && !keepTimedOutDialog {
 		m.removeQueuedQuestion(q.ID)
 		return m.handleQuestionResolved(q.ID)
@@ -96,9 +105,6 @@ func (m *Model) handleQuestionState(q agent.QuestionSnapshot) tea.Cmd {
 			m.question.interacting = false
 			m.question.interactQueued = false
 			m.question.interactTickScheduled = false
-			m.question.custom = true
-			m.question.selected = make(map[int]bool)
-			m.question.input.Focus()
 		} else if q.Deadline.IsZero() {
 			m.question.timeoutTicking = false
 		}

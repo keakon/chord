@@ -66,7 +66,7 @@ func (m *Model) renderQuestionDialog() string {
 	required := q.ResponsePolicy == tools.QuestionPolicyUserRequired
 	timedOut := m.activeQuestionTimedOut()
 	if timedOut {
-		lines = append(lines, currentStyles.QuestionTimeoutStyle.Render("Question timed out; you are adding an answer now."), "")
+		lines = append(lines, currentStyles.QuestionTimeoutStyle.Render("Question timed out; an answer now is sent as a late reply."), "")
 	}
 	if !required && m.question.interacting {
 		lines = append(lines, "Cancelling automatic selection…")
@@ -161,10 +161,10 @@ func (m *Model) renderQuestionDialog() string {
 		secondary = hintLine(hint("Space", "toggle"), hint("Tab", "custom"))
 	}
 	escAction := "cancel"
-	if timedOut {
-		escAction = "close"
-	} else if m.question.custom && len(q.Options) > 0 {
+	if m.question.custom && len(q.Options) > 0 {
 		escAction = "options"
+	} else if timedOut {
+		escAction = "close"
 	}
 	cfg.CompactHint = hintLine(
 		primaryHint("Enter", action), hint("Esc", escAction),
@@ -247,18 +247,15 @@ func renderCurrentQuestionOptionDescription(description, numKey string, innerWid
 }
 
 func questionHint(q tools.QuestionItem, customMode, timedOut bool) string {
+	escAction := "cancel"
 	if timedOut {
-		return hintLine(
-			primaryHint("Enter", "submit"),
-			hint("Shift+Enter/Ctrl+J", "new line"),
-			hint("Esc", "close"),
-		)
+		escAction = "close"
 	}
 	if len(q.Options) == 0 {
 		return hintLine(
 			primaryHint("Enter", "submit"),
 			hint("Shift+Enter/Ctrl+J", "new line"),
-			hint("Esc", "cancel"),
+			hint("Esc", escAction),
 		)
 	}
 	if customMode {
@@ -277,7 +274,7 @@ func questionHint(q tools.QuestionItem, customMode, timedOut bool) string {
 	}
 	chips = append(chips,
 		hint("Tab", "custom"),
-		hint("Esc", "cancel"),
+		hint("Esc", escAction),
 	)
 	if maxNum := min(len(q.Options), 9); maxNum == 1 {
 		chips = append(chips, hint("1", "quick-select"))

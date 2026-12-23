@@ -31,6 +31,17 @@ func requiredQuestionSnapshot(id string, deadline time.Time) agent.QuestionSnaps
 	}
 }
 
+func timedOutQuestionSnapshot(snap agent.QuestionSnapshot) agent.QuestionSnapshot {
+	expired := snap
+	expired.Version = snap.Version + 1
+	expired.Outcome = tools.QuestionOutcomeNoResponse
+	expired.Dependency = agent.QuestionDependencyTimedOut
+	expired.Reason = agent.QuestionReasonInactivityTimeout
+	expired.Timer = agent.QuestionTimerDisabled
+	expired.Deadline = time.Time{}
+	return expired
+}
+
 func TestQuestionRequiredInteractionPreservesDeadlineAndThrottles(t *testing.T) {
 	backend := &questionResolverAgent{accepted: true}
 	m := NewModelWithSize(backend, 80, 24)
@@ -102,27 +113,49 @@ func TestQuestionRequiredTimeoutDoesNotRenderOrTickCountdown(t *testing.T) {
 	if strings.Contains(rendered, "Closes in") || strings.Contains(rendered, "Auto-select in") {
 		t.Fatalf("required question rendered a countdown:\n%s", rendered)
 	}
-	expired := extended
-	expired.Version = 3
-	expired.Outcome = tools.QuestionOutcomeNoResponse
-	expired.Dependency = agent.QuestionDependencyTimedOut
-	expired.Reason = agent.QuestionReasonInactivityTimeout
-	expired.Deadline = time.Time{}
-	m.handleQuestionState(expired)
-	if m.question.request == nil || m.mode != ModeQuestion {
-		t.Fatalf("timed-out question dialog closed: request=%v mode=%v", m.question.request, m.mode)
+	m.handleQuestionState(timedOutQuestionSnapshot(extended))
+	if m.question.request != nil || m.mode != ModeInsert {
+		t.Fatalf("timed-out question without a draft stayed open: request=%v mode=%v", m.question.request, m.mode)
 	}
-	if m.question.deadline != (time.Time{}) || m.question.timeoutTicking || !m.question.custom {
-		t.Fatalf("timed-out question input state = deadline %v ticking=%v custom=%v", m.question.deadline, m.question.timeoutTicking, m.question.custom)
+	if len(backend.calls) != 0 {
+		t.Fatalf("closing a timed-out question sent operations: %+v", backend.calls)
 	}
-	rendered = terminaltext.StripANSI(m.renderQuestionDialog())
-	for _, want := range []string{"Question timed out; you are adding an answer now.", "Pick one", "Enter", "submit", "Esc", "close"} {
-		if !strings.Contains(rendered, want) {
-			t.Fatalf("timed-out question dialog missing %q:\n%s", want, rendered)
-		}
-	}
-	if strings.Contains(rendered, "Closes in") || strings.Contains(rendered, "Auto-select in") {
-		t.Fatalf("timed-out required question still rendered a countdown:\n%s", rendered)
+}
+
+func TestQuestionRequiredTimeoutClosesWithoutDraftText(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(m *Model)
+	}{
+		{name: "untouched"},
+		{name: "option selected", setup: func(m *Model) {
+			runQuestionCmd(m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown})))
+		}},
+		{name: "empty custom input", setup: func(m *Model) {
+			runQuestionCmd(m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
+		}},
+		{name: "blank custom input", setup: func(m *Model) {
+			runQuestionCmd(m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
+			m.question.input.SetValue("  \n ")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &questionResolverAgent{accepted: true}
+			m := NewModelWithSize(backend, 80, 24)
+			m.mode = ModeInsert
+			snap := requiredQuestionSnapshot("q-timeout-close", time.Now().Add(5*time.Minute))
+			_ = m.handleQuestionState(snap)
+			if tc.setup != nil {
+				tc.setup(&m)
+			}
+			_ = m.handleQuestionState(timedOutQuestionSnapshot(snap))
+			if m.question.request != nil || m.mode != ModeInsert {
+				t.Fatalf("timed-out question stayed open: request=%v mode=%v", m.question.request, m.mode)
+			}
+			if len(backend.calls) != 0 {
+				t.Fatalf("timeout close sent operations: %+v", backend.calls)
+			}
+		})
 	}
 }
 
@@ -152,7 +185,7 @@ func TestQuestionDefaultAllowedStillRendersCountdown(t *testing.T) {
 	}
 }
 
-func TestQuestionRequiredTimeoutKeepsDraftAndEscOnlyCloses(t *testing.T) {
+func TestQuestionRequiredTimeoutKeepsDraftWithUnchangedControls(t *testing.T) {
 	backend := &questionResolverAgent{accepted: true}
 	m := NewModelWithSize(backend, 80, 24)
 	now := time.Now()
@@ -164,30 +197,69 @@ func TestQuestionRequiredTimeoutKeepsDraftAndEscOnlyCloses(t *testing.T) {
 	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
 	m.question.input.SetValue("draft answer")
 
-	expired := snap
-	expired.Version = 2
-	expired.Outcome = tools.QuestionOutcomeNoResponse
-	expired.Dependency = agent.QuestionDependencyTimedOut
-	expired.Reason = agent.QuestionReasonInactivityTimeout
-	expired.Deadline = time.Time{}
-	_ = m.handleQuestionState(expired)
-
-	if got := m.question.input.Value(); got != "draft answer" {
-		t.Fatalf("timeout discarded draft = %q", got)
+	_ = m.handleQuestionState(timedOutQuestionSnapshot(snap))
+	if m.question.request == nil || m.mode != ModeQuestion {
+		t.Fatalf("timed-out question with a draft closed: request=%v mode=%v", m.question.request, m.mode)
 	}
-	if len(m.question.selected) != 0 {
-		t.Fatalf("timeout retained unsubmitted option selections = %v", m.question.selected)
+	if m.question.deadline != (time.Time{}) || m.question.timeoutTicking {
+		t.Fatalf("timed-out question kept timer state: deadline=%v ticking=%v", m.question.deadline, m.question.timeoutTicking)
+	}
+	if !m.question.custom || m.question.input.Value() != "draft answer" || !m.question.selected[0] {
+		t.Fatalf("timeout changed dialog state: custom=%v text=%q selected=%v", m.question.custom, m.question.input.Value(), m.question.selected)
+	}
+	rendered := terminaltext.StripANSI(m.renderQuestionDialog())
+	for _, want := range []string{"Question timed out; an answer now is sent as a late reply.", "Pick one", "Tab/Esc", "options"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("timed-out question dialog missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "Closes in") || strings.Contains(rendered, "Auto-select in") {
+		t.Fatalf("timed-out required question still rendered a countdown:\n%s", rendered)
+	}
+
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})))
+	if m.question.request == nil || m.question.custom || m.question.input.Value() != "draft answer" {
+		t.Fatalf("first Esc did not return to options: request=%v custom=%v text=%q", m.question.request, m.question.custom, m.question.input.Value())
+	}
+	rendered = terminaltext.StripANSI(m.renderQuestionDialog())
+	if !strings.Contains(rendered, "close") || strings.Contains(rendered, "cancel") {
+		t.Fatalf("timed-out option list should offer Esc close, not cancel:\n%s", rendered)
 	}
 	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
 	if !m.question.custom || m.question.input.Value() != "draft answer" {
-		t.Fatalf("Tab changed timed-out text answer state: custom=%v text=%q", m.question.custom, m.question.input.Value())
+		t.Fatalf("Tab did not return to the kept draft: custom=%v text=%q", m.question.custom, m.question.input.Value())
 	}
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})))
 	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})))
 	if len(backend.calls) != 0 {
 		t.Fatalf("Esc after timeout sent question operation: %+v", backend.calls)
 	}
 	if m.question.request != nil || m.mode != ModeInsert {
-		t.Fatalf("Esc after timeout did not only close the dialog: request=%v mode=%v", m.question.request, m.mode)
+		t.Fatalf("second Esc did not only close the dialog: request=%v mode=%v", m.question.request, m.mode)
+	}
+}
+
+func TestQuestionRequiredTimeoutKeepsDraftFromOptionList(t *testing.T) {
+	backend := &questionResolverAgent{accepted: true}
+	m := NewModelWithSize(backend, 80, 24)
+	m.mode = ModeInsert
+	snap := requiredQuestionSnapshot("q-timeout-option", time.Now().Add(5*time.Minute))
+	_ = m.handleQuestionState(snap)
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
+	m.question.input.SetValue("draft answer")
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})))
+
+	_ = m.handleQuestionState(timedOutQuestionSnapshot(snap))
+	if m.question.request == nil || m.question.custom {
+		t.Fatalf("draft kept behind the option list did not keep the option view: request=%v custom=%v", m.question.request, m.question.custom)
+	}
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: '2', Text: "2"})))
+	if len(backend.calls) != 1 {
+		t.Fatalf("late option calls = %+v, want one call", backend.calls)
+	}
+	call := backend.calls[0]
+	if call.op != agent.QuestionOpRevise || call.custom || len(call.answers) != 1 || call.answers[0] != "two" {
+		t.Fatalf("late option operation = %+v, want revise option answer", call)
 	}
 }
 
@@ -198,15 +270,9 @@ func TestQuestionRequiredTimeoutAnswerUsesRevisionAndRestoresRejectedDraft(t *te
 	snap := requiredQuestionSnapshot("q-timeout-revise", now.Add(5*time.Minute))
 	m.mode = ModeInsert
 	_ = m.handleQuestionState(snap)
-
-	expired := snap
-	expired.Version = 2
-	expired.Outcome = tools.QuestionOutcomeNoResponse
-	expired.Dependency = agent.QuestionDependencyTimedOut
-	expired.Reason = agent.QuestionReasonInactivityTimeout
-	expired.Deadline = time.Time{}
-	_ = m.handleQuestionState(expired)
+	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
 	m.question.input.SetValue("late answer")
+	_ = m.handleQuestionState(timedOutQuestionSnapshot(snap))
 
 	runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})))
 	if len(backend.calls) != 1 {
@@ -229,15 +295,9 @@ func TestQuestionRequiredTimeoutRejectedRevisionDraftSurvivesPendingQueue(t *tes
 			m.mode = ModeInsert
 			snap := requiredQuestionSnapshot("q-timeout-queued-revision", time.Now().Add(5*time.Minute))
 			_ = m.handleQuestionState(snap)
-
-			expired := snap
-			expired.Version = 2
-			expired.Outcome = tools.QuestionOutcomeNoResponse
-			expired.Dependency = agent.QuestionDependencyTimedOut
-			expired.Reason = agent.QuestionReasonInactivityTimeout
-			expired.Deadline = time.Time{}
-			_ = m.handleQuestionState(expired)
+			runQuestionCmd(&m, m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})))
 			m.question.input.SetValue("late answer")
+			_ = m.handleQuestionState(timedOutQuestionSnapshot(snap))
 
 			_ = m.handleQuestionKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 			if m.question.request != nil || len(backend.results) != 1 {
