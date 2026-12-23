@@ -70,7 +70,7 @@ Undo keeps at most 64 edits within an 8 MiB budget, including attachment bytes. 
 | `o` / `Enter` / `Space`   | Toggle collapse / expand on the current card; on an image card, open the image                                                        |
 | `ee`                      | Edit the focused user message (two-key sequence); forks only when that message is not the transcript tail |
 
-The structural jumps (`}`, `)`, `]` and their counterparts) accept a count prefix, so `3}` moves three user cards forward and `2(` moves two assistant cards backward. Each jump skips all other card types and never lands on error cards; when no matching card exists in that direction the view stays put. `]` / `[` use the focused card's type as the template, or the card at the top of the viewport when nothing is focused.
+The structural jumps (`}`, `)`, `]` and their counterparts) accept a count prefix, so `3}` moves three user cards forward and `2(` moves two assistant cards backward. Each jump skips all other card types and never lands on error cards; when no matching card exists in that direction the view stays put. `]` / `[` use the focused card's type as the template, or the card at the top of the viewport when nothing is focused. Card navigation in the compaction history browser follows the same bindings and count prefix.
 
 ### Normal mode: overlays
 

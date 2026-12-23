@@ -464,7 +464,10 @@ Keys inside the browser:
 - `↑` / `↓` (or `k` / `j`): focus the previous / next message card
 - `Ctrl+F` / `Ctrl+B` (or `PgDn` / `PgUp`): page
 - `g` / `G`: jump to the start / end
+- `}` / `{`: jump to the next / previous user message card (turn boundary)
+- `)` / `(`: jump to the next / previous assistant card
 - `[` / `]`: move the focus to the previous / next card of the same type
+- Numeric prefix: these structural jumps and `j` / `k` accept a count prefix (for example `3}`, `2(`), and navigation bindings follow the `keymap` configuration. A navigation binding on one of the browser's own keys (such as `h`, `l`, `q` or `y`) takes over that key; `Esc` always leaves the browser
 - `o` / `Enter` / `Space`: fold or unfold the focused card
 - `y` or `Super+C`: copy selected text, or the focused card when no text is selected
 - `/`: search inside the current snapshot

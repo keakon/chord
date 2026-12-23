@@ -129,6 +129,8 @@ type compactionHistoryState struct {
 
 	focusedBlockID int
 	selection      viewportSelection
+	// count accumulates a count prefix for history navigation keys.
+	count int
 
 	// pendingIntent remembers the newest interface-opening request that
 	// arrived while the history covered the screen. The request is replayed
@@ -283,6 +285,7 @@ func (m *Model) openCompactionHistoryWithSources(refs []message.CompactionArchiv
 	h.progress = ""
 	h.pendingIndex = -1
 	h.focusedBlockID = -1
+	h.count = 0
 	h.sources = nil
 	h.pendingSources = refs
 	h.sourceListActive = false
@@ -570,6 +573,7 @@ func (m *Model) handleCompactionHistoryLoaded(msg compactionHistoryLoadedMsg) te
 	msg.messages = nil
 	h.current = position
 	h.focusedBlockID = -1
+	h.count = 0
 	h.selection = viewportSelection{}
 	h.pendingBlocks = blocks
 	h.installedCount = 0

@@ -13,7 +13,9 @@ import (
 // Nothing it receives reaches the live session: no message is sent, no queue
 // entry is changed, and no request is answered.
 
-// handleCompactionHistoryKey routes a key to the history layer.
+// handleCompactionHistoryKey routes a key to the history layer. Navigation
+// bindings follow the live KeyMap so custom bindings and counted jumps behave
+// the same way in both views; actions that change live state stay out.
 func (m *Model) handleCompactionHistoryKey(msg tea.KeyMsg) tea.Cmd {
 	h := &m.compactionHistory
 	if !h.active {
@@ -21,64 +23,134 @@ func (m *Model) handleCompactionHistoryKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	key := msg.String()
 	if isSuperC(msg) {
+		h.count = 0
 		return m.copyCompactionHistoryBlock()
 	}
 	if h.searching {
+		h.count = 0
 		return m.handleCompactionHistorySearchKey(msg, key)
 	}
 	if h.sourceListActive {
 		// The source list owns every key while it is on screen: it is a
 		// read-only browser and must not reach the live session.
+		h.count = 0
 		return m.handleCompactionHistorySourceKey(msg, key)
 	}
+	if digit, ok := normalCountDigit(key); ok {
+		h.appendCount(digit)
+		return nil
+	}
+	count := h.consumeCount()
 	if keyMatches(key, m.keyMap.CompactionHistory) {
 		return m.stepCompactionHistorySnapshot(-1)
 	}
 	if keyMatches(key, m.keyMap.CompactionHistoryNext) {
 		return m.stepCompactionHistorySnapshot(1)
 	}
-	switch key {
-	case "esc", "q":
+	if key == "esc" {
+		// The status bar advertises Esc as the way back to the live session,
+		// so no binding can take it over.
 		return m.closeCompactionHistory()
-	case "left", "h":
-		return m.stepCompactionHistorySnapshot(-1)
-	case "right", "l":
-		return m.stepCompactionHistorySnapshot(1)
-	case "up", "k":
-		m.focusCompactionHistoryBlock(-1, focusCompactionHistorySelectable)
-	case "down", "j":
-		m.focusCompactionHistoryBlock(1, focusCompactionHistorySelectable)
-	case "ctrl+f", "pgdown":
-		m.scrollCompactionHistory(max(1, m.compactionHistory.viewport.height-3))
-	case "ctrl+b", "pgup":
-		m.scrollCompactionHistory(-max(1, m.compactionHistory.viewport.height-3))
-	case "home":
-		m.compactionHistory.viewport.ScrollToTop()
-		m.setCompactionHistoryFocus(-1)
-	case "end", "G":
-		m.compactionHistory.viewport.ScrollToBottom()
-	case "g":
-		m.compactionHistory.viewport.ScrollToTop()
-		m.setCompactionHistoryFocus(-1)
-	case "[":
-		m.focusCompactionHistorySameType(-1)
-	case "]":
-		m.focusCompactionHistorySameType(1)
-	case "o", "enter", "space":
+	}
+	// Configured navigation bindings come first; the browser's own keys below
+	// apply only when no binding claims the key, so a binding such as
+	// next_user_block: [l] navigates instead of switching snapshots.
+	switch {
+	case keyMatches(key, m.keyMap.PrevBlock):
+		m.focusCompactionHistoryBlock(-1, count, focusCompactionHistorySelectable)
+	case keyMatches(key, m.keyMap.NextBlock):
+		m.focusCompactionHistoryBlock(1, count, focusCompactionHistorySelectable)
+	case keyMatches(key, m.keyMap.FullPageDown):
+		if h.viewport != nil {
+			m.scrollCompactionHistory(max(1, h.viewport.height-3) * count)
+		}
+	case keyMatches(key, m.keyMap.FullPageUp):
+		if h.viewport != nil {
+			m.scrollCompactionHistory(-max(1, h.viewport.height-3) * count)
+		}
+	case keyMatches(key, m.keyMap.ScrollToBottom):
+		m.scrollCompactionHistoryToBottom()
+	case keyMatches(key, m.keyMap.ScrollToTopSeq):
+		m.scrollCompactionHistoryToTop()
+	case keyMatches(key, m.keyMap.PrevUserBlock):
+		m.focusCompactionHistoryJump(-1, count, userTurnBlockMatch)
+	case keyMatches(key, m.keyMap.NextUserBlock):
+		m.focusCompactionHistoryJump(1, count, userTurnBlockMatch)
+	case keyMatches(key, m.keyMap.PrevAssistantBlock):
+		m.focusCompactionHistoryJump(-1, count, blockTypeMatch(BlockAssistant))
+	case keyMatches(key, m.keyMap.NextAssistantBlock):
+		m.focusCompactionHistoryJump(1, count, blockTypeMatch(BlockAssistant))
+	case keyMatches(key, m.keyMap.PrevSameTypeBlock):
+		m.focusCompactionHistorySameType(-1, count)
+	case keyMatches(key, m.keyMap.NextSameTypeBlock):
+		m.focusCompactionHistorySameType(1, count)
+	case keyMatches(key, m.keyMap.ToggleCollapse):
 		cmd := m.toggleCompactionHistoryBlock()
 		m.invalidateDrawCaches()
 		return cmd
-	case "y":
-		return m.copyCompactionHistoryBlock()
-	case "/":
+	case keyMatches(key, m.keyMap.SearchStart):
 		return m.beginCompactionHistorySearch()
-	case "n":
+	case keyMatches(key, m.keyMap.SearchNext):
 		m.stepCompactionHistoryMatch(true)
-	case "N":
+	case keyMatches(key, m.keyMap.SearchPrev):
 		m.stepCompactionHistoryMatch(false)
+	case key == "q":
+		return m.closeCompactionHistory()
+	case key == "left", key == "h":
+		return m.stepCompactionHistorySnapshot(-1)
+	case key == "right", key == "l":
+		return m.stepCompactionHistorySnapshot(1)
+	case key == "up":
+		m.focusCompactionHistoryBlock(-1, count, focusCompactionHistorySelectable)
+	case key == "down":
+		m.focusCompactionHistoryBlock(1, count, focusCompactionHistorySelectable)
+	case key == "end":
+		m.scrollCompactionHistoryToBottom()
+	case key == "home":
+		m.scrollCompactionHistoryToTop()
+	case key == "y":
+		return m.copyCompactionHistoryBlock()
 	}
 	m.invalidateDrawCaches()
 	return nil
+}
+
+func (m *Model) scrollCompactionHistoryToBottom() {
+	if h := &m.compactionHistory; h.viewport != nil {
+		h.viewport.ScrollToBottom()
+	}
+}
+
+func (m *Model) scrollCompactionHistoryToTop() {
+	if h := &m.compactionHistory; h.viewport != nil {
+		h.viewport.ScrollToTop()
+		m.setCompactionHistoryFocus(-1)
+	}
+}
+
+// appendCount accumulates a count prefix for history navigation, matching the
+// live Normal-mode chord count range.
+func (h *compactionHistoryState) appendCount(digit int) {
+	if h.count <= 0 {
+		if digit == 0 {
+			return
+		}
+		h.count = digit
+		return
+	}
+	if h.count >= normalChordMaxCount {
+		return
+	}
+	h.count = min(normalChordMaxCount, h.count*10+digit)
+}
+
+func (h *compactionHistoryState) consumeCount() int {
+	count := h.count
+	h.count = 0
+	if count < 1 {
+		return 1
+	}
+	return count
 }
 
 // handleCompactionHistorySearchKey routes a key while the query field has
@@ -172,34 +244,83 @@ func focusCompactionHistorySelectable(b *Block) bool {
 	return b != nil && isSelectableBlockType(b.Type)
 }
 
-func (m *Model) focusCompactionHistorySameType(dir int) {
+func (m *Model) focusCompactionHistorySameType(dir, count int) {
 	h := &m.compactionHistory
-	block := h.viewport.GetFocusedBlock(h.focusedBlockID)
-	if block == nil {
-		block = h.viewport.GetBlockAtOffset()
+	anchorID := m.compactionHistoryJumpAnchorID()
+	if anchorID < 0 {
+		return
 	}
+	block := h.viewport.GetFocusedBlock(anchorID)
 	if block == nil {
 		return
 	}
-	blockType := block.Type
-	m.focusCompactionHistoryBlock(dir, func(candidate *Block) bool {
-		return candidate != nil && candidate.Type == blockType
-	})
+	m.focusCompactionHistoryBlockFrom(anchorID, dir, count, blockTypeMatch(block.Type))
 }
 
-// focusCompactionHistoryBlock moves the focus to the next or previous card
-// that satisfies the predicate, and brings it into view.
-func (m *Model) focusCompactionHistoryBlock(dir int, match func(*Block) bool) {
+// compactionHistoryJumpAnchorID returns the card a structural jump starts
+// from, like the live view's currentBlockID: the focused card, otherwise the
+// card at the viewport offset, or -1 when neither resolves. The anchor itself
+// is skipped, so a jump never lands on the card it started from.
+func (m *Model) compactionHistoryJumpAnchorID() int {
+	h := &m.compactionHistory
+	if h.viewport == nil {
+		return -1
+	}
+	if h.focusedBlockID >= 0 && indexOfBlockID(m.compactionHistoryBlocks(), h.focusedBlockID) >= 0 {
+		return h.focusedBlockID
+	}
+	if block := h.viewport.GetBlockAtOffset(); block != nil {
+		return block.ID
+	}
+	return -1
+}
+
+// focusCompactionHistoryJump runs a structural jump from the jump anchor.
+func (m *Model) focusCompactionHistoryJump(dir, count int, match func(*Block) bool) {
+	anchorID := m.compactionHistoryJumpAnchorID()
+	if anchorID < 0 {
+		return
+	}
+	m.focusCompactionHistoryBlockFrom(anchorID, dir, count, match)
+}
+
+// focusCompactionHistoryBlock moves the focus card by card from the focused
+// card, or from the first (last) card when nothing is focused.
+func (m *Model) focusCompactionHistoryBlock(dir, count int, match func(*Block) bool) {
+	m.focusCompactionHistoryBlockFrom(m.compactionHistory.focusedBlockID, dir, count, match)
+}
+
+// focusCompactionHistoryBlockFrom moves the focus to the count-th next or
+// previous card after currentID that satisfies the predicate, and brings it
+// into view. When fewer than count matches remain it stops at the last match
+// in that direction, matching live Normal-mode structural jumps.
+func (m *Model) focusCompactionHistoryBlockFrom(currentID, dir, count int, match func(*Block) bool) {
 	h := &m.compactionHistory
 	blocks := m.compactionHistoryBlocks()
 	if len(blocks) == 0 {
 		return
 	}
-	nextID := focusNextMatchingBlockID(blocks, h.focusedBlockID, dir, match)
-	if block := h.viewport.GetFocusedBlock(nextID); block != nil {
-		m.setCompactionHistoryFocus(block.ID)
-		h.viewport.scrollToBlock(block.ID)
+	if dir == 0 {
+		dir = 1
 	}
+	if count < 1 {
+		count = 1
+	}
+	currentIndex := indexOfBlockID(blocks, currentID)
+	startIndex := 0
+	if dir < 0 {
+		startIndex = len(blocks) - 1
+	}
+	if currentIndex >= 0 {
+		startIndex = currentIndex + dir
+	}
+	targetIndex := nthMatchingBlockIndex(blocks, startIndex, dir, count, match)
+	if targetIndex < 0 {
+		return
+	}
+	block := blocks[targetIndex]
+	m.setCompactionHistoryFocus(block.ID)
+	h.viewport.scrollToBlock(block.ID)
 }
 
 // toggleCompactionHistoryBlock folds or unfolds the focused card.
