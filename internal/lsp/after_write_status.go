@@ -34,7 +34,10 @@ const (
 )
 
 // FileWriteResult is one file's after-write outcome. Detail names the failure
-// when Status is neither Reported nor NoServer.
+// when Status is neither Reported nor NoServer; it is written to the log and
+// never to the tool result, because the model cannot act on a language server
+// or checker failure and an empty diagnostics section does not claim the
+// write was verified.
 type FileWriteResult struct {
 	Output string
 	FileWriteDiagnosticsState
@@ -49,36 +52,10 @@ type FileWriteDiagnosticsState struct {
 	Detail string
 }
 
-// needsFileReport reports whether the batch formatter should name this file
-// even when it has no diagnostics to show.
-func (s FileWriteDiagnosticsState) needsFileReport() bool {
-	return s.Status != FileWriteStatusReported && s.Status != FileWriteStatusNoServer
-}
-
+// withholdsDiagnostics reports whether cached diagnostics must be dropped
+// because this write's diagnostics were never verified.
 func (s FileWriteDiagnosticsState) withholdsDiagnostics() bool {
-	return s.needsFileReport() && s.Status != FileWriteStatusPartial
-}
-
-func (s FileWriteDiagnosticsState) reason() string {
-	if detail := strings.TrimSpace(s.Detail); detail != "" {
-		return strings.TrimSuffix(detail, ".")
-	}
-	switch s.Status {
-	case FileWriteStatusPartial:
-		return "some language servers did not verify this write"
-	case FileWriteStatusTimeout:
-		return "diagnostics wait timed out"
-	case FileWriteStatusSyncFailed:
-		return "file synchronization failed"
-	case FileWriteStatusStartFailed:
-		return "language server unavailable"
-	case FileWriteStatusCancelled:
-		return "cancelled"
-	case FileWriteStatusBackendUnavailable:
-		return "Python diagnostics backend unavailable"
-	default:
-		return "diagnostics were not verified"
-	}
+	return s.Status != FileWriteStatusReported && s.Status != FileWriteStatusNoServer && s.Status != FileWriteStatusPartial
 }
 
 func resultForFileWrite(output string, status FileWriteStatus, detail string) FileWriteResult {
@@ -130,12 +107,9 @@ func timeoutFileWrite(output string, timeout time.Duration) FileWriteResult {
 	return resultForFileWrite(output, FileWriteStatusTimeout, deferredDiagnosticsDetail(timeout))
 }
 
-// deferredDiagnosticsDetail is the model-facing reason one diagnostics wait
-// reports: what ran out, and where the analysis lands instead. The write's
-// late watch catches whatever the server publishes for this version after the
-// wait gave up; saying so keeps an unverified file from looking like a dead
-// end. The precise wait length stays in the logs; in the result text it only
-// varies card to card.
+// deferredDiagnosticsDetail is the logged reason one diagnostics wait gave up:
+// what ran out, and that the write's late watch still catches whatever the
+// server publishes for this version afterwards.
 func deferredDiagnosticsDetail(timeout time.Duration) string {
 	return diagnosticsWaitDetail(timeout) + "; eligible versioned diagnostics may follow with the next request"
 }

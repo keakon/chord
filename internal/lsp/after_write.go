@@ -3,7 +3,6 @@ package lsp
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -134,21 +133,21 @@ type afterWritePrepared struct {
 // Batch callers run it for every file before any client wait, so all servers
 // start (in parallel) and every cold file is recognized before a sibling's
 // wait makes the server look warm.
-func (m *Manager) beginAfterFileWrite(ctx context.Context, absPath, base string) (coldStart bool, baseOut string, exited []string, began time.Time) {
+func (m *Manager) beginAfterFileWrite(ctx context.Context, absPath string) (coldStart bool, began time.Time) {
 	began = time.Now()
-	baseOut, exited = m.appendExitedServerNotes(ctx, absPath, base)
+	m.pruneExitedServers(ctx, absPath)
 	coldStart = !afterWriteHasReadyClient(m, absPath)
 	afterWriteStart(m, ctx, absPath)
-	return coldStart, baseOut, exited, began
+	return coldStart, began
 }
 
 // prepareAfterFileWrite runs the pre-wait half of the single-file after-write
 // pipeline: client wait, waiter registration, content sync, and sync-failure
-// handling. coldStart and exited come from beginAfterFileWrite, which the
-// caller runs first. A write whose client never appears within the budget
-// registers a pending re-sync, so its diagnostics follow with the next
-// request once the server is up instead of never.
-func (m *Manager) prepareAfterFileWrite(ctx context.Context, absPath, content, base string, changeType WatchedFileChangeType, coldStart bool, exited []string, began time.Time) afterWritePrepared {
+// handling. coldStart comes from beginAfterFileWrite, which the caller runs
+// first. A write whose client never appears within the budget registers a
+// pending re-sync, so its diagnostics follow with the next request once the
+// server is up instead of never.
+func (m *Manager) prepareAfterFileWrite(ctx context.Context, absPath, content, base string, changeType WatchedFileChangeType, coldStart bool, began time.Time) afterWritePrepared {
 	// Start is asynchronous, so wait briefly for the matching client to appear
 	// before treating the first post-write sync as a startup failure. A cold
 	// start draws from the write's total budget, not its own timeout.
@@ -162,12 +161,14 @@ func (m *Manager) prepareAfterFileWrite(ctx context.Context, absPath, content, b
 	_, ok := afterWriteWaitForClient(m, ctx, absPath, clientWait)
 	clientWaitSpent := time.Since(waitStart)
 	if !ok {
+		// The start failure is logged by whoever consumes this result: the
+		// wait half, or the detached worker once the cold budget ran out.
 		if ctx.Err() == nil {
 			m.registerPendingSync(absPath, content, changeType, identity.AgentIDFromContext(ctx))
 		}
 		return afterWritePrepared{
 			path:       absPath,
-			base:       m.appendStartFailureNotes(ctx, absPath, base, exited),
+			base:       base,
 			began:      began,
 			clientWait: clientWaitSpent,
 			coldStart:  coldStart,
@@ -196,7 +197,7 @@ func (m *Manager) prepareReadyAfterFileWrite(ctx context.Context, absPath, conte
 	prepared.sync = m.syncAfterWrite(ctx, absPath, content, changeType, true)
 	prepared.syncTime = time.Since(syncStart)
 	prepared.watchGenerations = prepared.sync.generations
-	prepared.base, prepared.wait = m.settleAfterWriteSyncFailure(ctx, absPath, prepared.waiter, prepared.sync, prepared.base)
+	prepared.wait = m.settleAfterWriteSyncFailure(ctx, absPath, prepared.waiter, prepared.sync)
 	if !prepared.wait {
 		prepared.skipStatus = unavailableStatus(ctx, FileWriteStatusSyncFailed)
 	}
@@ -215,16 +216,20 @@ func (m *Manager) prepareReadyAfterFileWrite(ctx context.Context, absPath, conte
 }
 
 // awaitPreparedAfterFileWrite runs the wait half of the after-write pipeline
-// for a prepared write: fresh diagnostics, sync confirmation, timeout
-// reporting in the result's diagnostics section, and the review snapshot. It
+// for a prepared write: fresh diagnostics, sync confirmation, startup and
+// timeout logging (both stay out of the result), and the review snapshot. It
 // returns the tool-result string with this file's diagnostics appended after
 // base, plus whether those diagnostics describe this write. A wait that times
 // out still registers the late-diagnostics watch, so the analysis the server
 // finishes later is claimed by the next request instead of being lost.
 func (m *Manager) awaitPreparedAfterFileWrite(ctx context.Context, prepared *afterWritePrepared, includeOtherFiles bool, displayBaseDir string) FileWriteResult {
 	if !prepared.wait {
-		m.logAfterWriteBreakdown(prepared, prepared.skipStatus, false, false, 0)
-		return resultForFileWrite(prepared.base, prepared.skipStatus, fileWriteStatusDetail(prepared.skipStatus))
+		if prepared.skipStatus == FileWriteStatusStartFailed && ctx.Err() == nil {
+			m.logStartFailures(prepared.path, false)
+		}
+		result := resultForFileWrite(prepared.base, prepared.skipStatus, fileWriteStatusDetail(prepared.skipStatus))
+		m.logAfterWriteBreakdown(prepared, result.FileWriteDiagnosticsState, false, false, 0)
+		return result
 	}
 
 	if prepared.coldStart || prepared.grace {
@@ -249,16 +254,16 @@ func (m *Manager) awaitPreparedAfterFileWrite(ctx context.Context, prepared *aft
 		result.Diagnostics = waited.diagnostics
 	case ctx.Err() != nil:
 		result = unavailableFileWrite(ctx, prepared.base, FileWriteStatusTimeout)
-		m.logAfterWriteBreakdown(prepared, result.Status, false, false, diagWait)
+		m.logAfterWriteBreakdown(prepared, result.FileWriteDiagnosticsState, false, false, diagWait)
 		return result
 	default:
-		// A timeout is logged every time, and the result's diagnostics section
-		// reports it every time, so an unverified write is never mistaken for
-		// a clean one.
+		// A timeout is logged every time but stays out of the tool result:
+		// the model cannot act on a slow server, and the late watch registered
+		// above can still deliver this version's findings with a later request.
 		log.Warnf("lsp: diagnostics wait timeout path=%v timeout=%v", prepared.path, prepared.waitTimeout)
 		result = timeoutFileWrite(prepared.base, prepared.waitTimeout)
 	}
-	m.logAfterWriteBreakdown(prepared, result.Status, waited.notified, lateWatch, diagWait)
+	m.logAfterWriteBreakdown(prepared, result.FileWriteDiagnosticsState, waited.notified, lateWatch, diagWait)
 	states := map[string]FileWriteDiagnosticsState{prepared.path: result.FileWriteDiagnosticsState}
 	snapshots := map[string][]Diagnostic{prepared.path: result.Diagnostics}
 	result.Output = m.AppendLSPDiagnosticsToToolOutputForPaths(prepared.base, []string{prepared.path}, includeOtherFiles, nil, nil, snapshots, states, displayBaseDir)
@@ -268,8 +273,9 @@ func (m *Manager) awaitPreparedAfterFileWrite(ctx context.Context, prepared *aft
 // logAfterWriteBreakdown records one write's after-write decomposition: the
 // budget decision and the split of the total into client wait, sync, and
 // diagnostics wait. These fields are the fixed metrics for budget tuning and
-// real-session review, so the format stays stable.
-func (m *Manager) logAfterWriteBreakdown(prepared *afterWritePrepared, status FileWriteStatus, notified, lateWatch bool, diagWait time.Duration) {
+// real-session review, so the format stays stable. The trailing detail is the
+// only place a language-server failure reason is recorded per write.
+func (m *Manager) logAfterWriteBreakdown(prepared *afterWritePrepared, state FileWriteDiagnosticsState, notified, lateWatch bool, diagWait time.Duration) {
 	batch := ""
 	if prepared.batchSize > 0 {
 		batch = fmt.Sprintf(" batch_size=%v batch_elapsed_ms=%v", prepared.batchSize, time.Since(prepared.began).Milliseconds())
@@ -278,10 +284,10 @@ func (m *Manager) logAfterWriteBreakdown(prepared *afterWritePrepared, status Fi
 	if prepared.coldStart || prepared.grace {
 		totalBudget = coldStartWriteBudget
 	}
-	log.Debugf("lsp: after-write diagnostics breakdown path=%v cold=%v grace=%v status=%v client_wait_ms=%v sync_ms=%v diag_wait_ms=%v budget_ms=%v total_budget_ms=%v total_ms=%v notified=%v late_watch=%v servers=%v failed_servers=%v%v",
-		prepared.path, prepared.coldStart, prepared.grace, status,
+	log.Debugf("lsp: after-write diagnostics breakdown path=%v cold=%v grace=%v status=%v client_wait_ms=%v sync_ms=%v diag_wait_ms=%v budget_ms=%v total_budget_ms=%v total_ms=%v notified=%v late_watch=%v servers=%v failed_servers=%v%v detail=%q",
+		prepared.path, prepared.coldStart, prepared.grace, state.Status,
 		prepared.clientWait.Milliseconds(), prepared.syncTime.Milliseconds(), diagWait.Milliseconds(),
-		prepared.waitTimeout.Milliseconds(), totalBudget.Milliseconds(), time.Since(prepared.began).Milliseconds(), notified, lateWatch, len(prepared.sync.serverVersions), len(prepared.sync.serverErrors), batch)
+		prepared.waitTimeout.Milliseconds(), totalBudget.Milliseconds(), time.Since(prepared.began).Milliseconds(), notified, lateWatch, len(prepared.sync.serverVersions), len(prepared.sync.serverErrors), batch, state.Detail)
 }
 
 // AfterFileWriteToolResult runs the LSP pipeline after Write/Edit succeeds: Start, DidChange,
@@ -305,11 +311,11 @@ func (m *Manager) AfterFileWriteToolResult(ctx context.Context, absPath, content
 		return base
 	}
 
-	coldStart, base, exited, began := m.beginAfterFileWrite(ctx, absPath, base)
+	coldStart, began := m.beginAfterFileWrite(ctx, absPath)
 	var prepared afterWritePrepared
 	bounded := coldStart || m.clientAdmittedWithin(absPath, warmupGrace)
 	if !m.runWritePreparation(ctx, began, bounded, func(taskCtx context.Context) {
-		prepared = m.prepareAfterFileWrite(taskCtx, absPath, content, base, changeType, coldStart, exited, began)
+		prepared = m.prepareAfterFileWrite(taskCtx, absPath, content, base, changeType, coldStart, began)
 	}, func(taskCtx context.Context) {
 		m.detachPreparedWrite(taskCtx, &prepared, identity.AgentIDFromContext(ctx))
 	}) {
@@ -392,137 +398,44 @@ func (m *Manager) logLSPServiceNote(path, msg string) {
 	log.Debugf("lsp: non-actionable service note suppressed path=%v detail=%v", path, msg)
 }
 
-// LSP degradation kinds that get one model-facing line per server per session.
-const (
-	lspDegradationStart  = "start"
-	lspDegradationExited = "exited"
-	lspDegradationSync   = "sync"
-)
-
-// lspDegradationNotePrefix opens every model-facing degradation line, so
-// callers that assemble their own result from the after-write output (see
-// DegradationNotes) can find the lines again.
-const lspDegradationNotePrefix = "LSP diagnostics unavailable for this edit ("
-
-// appendStartFailureNotes reports why no client could take the write. A server
-// whose launch is still in flight is named on every edit until it is up
-// instead of being counted as reported: it is about to serve the file, and
-// spending the one start-failure line on it would hide a real failure later.
-// Servers in exited were just reported as dead and restarting by this call.
-func (m *Manager) appendStartFailureNotes(ctx context.Context, absPath, base string, exited []string) string {
+// logStartFailures logs why no client could take the write. Like every other
+// language-server failure it stays out of the tool result: the model cannot
+// repair a server it does not run, so the line would only add noise. Callers
+// skip it for a cancelled write, whose status already says why it stopped.
+//
+// A server still launching has not failed: the write's client wait ran out
+// first, so it is logged as an exhausted wait. budgetLogged reports that the
+// caller already logged the write's exhausted cold-start budget, which covers
+// that wait.
+func (m *Manager) logStartFailures(absPath string, budgetLogged bool) {
 	infos := m.startFailureInfosForPath(absPath)
 	if len(infos) == 0 {
-		m.logLSPServiceNote(absPath, "No language server connection is available for this file.")
-		if ctx.Err() == nil {
-			base = appendLSPDegradationNote(base, m.noteLSPDegradationForPath(absPath, lspDegradationStart, "", ""))
-		}
-		return base
+		log.Warnf("lsp: no language server connection is available path=%v", absPath)
+		return
 	}
-	m.logLSPServiceNote(absPath, "Language server could not start: "+strings.Join(formatStartFailures(infos), "; "))
-	if ctx.Err() != nil {
-		return base
-	}
+	var failed []startFailureInfo
+	var starting []string
 	for _, info := range infos {
-		if slices.Contains(exited, info.key.name) {
-			continue
-		}
 		if info.starting {
-			// The server is about to serve this file, and the write was
-			// re-registered for a re-sync at admission: the diagnostics are
-			// deferred, not lost.
-			base = appendLSPDegradationNote(base, formatLSPDegradationNote(info.key.name, info.msg+"; diagnostics follow with the next request once the server is up"))
+			starting = append(starting, info.key.name)
 			continue
 		}
-		base = appendLSPDegradationNote(base, m.noteLSPDegradationForPath(absPath, lspDegradationStart, info.key.name, info.msg))
+		failed = append(failed, info)
 	}
-	return base
+	if len(failed) > 0 {
+		log.Warnf("lsp: language server start failed path=%v detail=%v", absPath, "Language server could not start: "+strings.Join(formatStartFailures(failed), "; "))
+	}
+	if len(starting) > 0 && !budgetLogged {
+		log.Warnf("lsp: language server still starting, diagnostics wait exhausted path=%v servers=%v", absPath, strings.Join(starting, ","))
+	}
 }
 
-// appendExitedServerNotes drops the clients for absPath whose server process
-// has died since it started, so the following Start relaunches them, and
-// reports each dead server once per session. It returns the dead servers'
-// names.
-func (m *Manager) appendExitedServerNotes(ctx context.Context, absPath, base string) (string, []string) {
-	exited := m.pruneExitedClientsForPath(ctx, absPath)
-	for _, name := range exited {
+// pruneExitedServers drops the clients for absPath whose server process has
+// died since it started, so the following Start relaunches them.
+func (m *Manager) pruneExitedServers(ctx context.Context, absPath string) {
+	for _, name := range m.pruneExitedClientsForPath(ctx, absPath) {
 		log.Warnf("lsp: server exited, restarting name=%v path=%v", name, absPath)
-		if ctx.Err() == nil {
-			base = appendLSPDegradationNote(base, m.noteLSPDegradationForPath(absPath, lspDegradationExited, name, "server exited; restarting"))
-		}
 	}
-	return base, exited
-}
-
-// DegradationNotes returns the degradation lines AfterFileWriteToolResult
-// appended to out, for callers that keep only parts of that output.
-func DegradationNotes(out string) []string {
-	var notes []string
-	for line := range strings.SplitSeq(out, "\n") {
-		if strings.HasPrefix(line, lspDegradationNotePrefix) {
-			notes = append(notes, line)
-		}
-	}
-	return notes
-}
-
-// noteLSPDegradationForPath returns the model-facing line for a language-server
-// failure, or "" when this (kind, server, root) was already reported in the
-// current session. Repeat failures stay in the log: a model that kept working
-// after the first honest line does not need the same sentence on every edit.
-func (m *Manager) noteLSPDegradationForPath(path, kind, server, detail string) string {
-	if m == nil {
-		return ""
-	}
-	server = strings.TrimSpace(server)
-	if server == "" {
-		server = "language server"
-	}
-	detail = strings.TrimSpace(detail)
-	if len(detail) > 160 {
-		detail = truncateBytesAtRune(detail, 157, "...")
-	}
-
-	m.degradeMu.Lock()
-	if m.degradeNotes == nil {
-		m.degradeNotes = make(map[string]struct{})
-	}
-	root := ""
-	if path != "" {
-		root = m.workspaceBoundary(path)
-		if m.cfg != nil {
-			for name, cfg := range m.cfg.LSP {
-				if cfg.Disabled || (server != "language server" && server != name) {
-					continue
-				}
-				if found, covered := m.serverRootForPath(name, cfg, path); covered && (server != "language server" || root == "") {
-					root = found
-				}
-			}
-		}
-	}
-	key := kind + "\x00" + server + "\x00" + root
-	if _, reported := m.degradeNotes[key]; reported {
-		m.degradeMu.Unlock()
-		return ""
-	}
-	m.degradeNotes[key] = struct{}{}
-	m.degradeMu.Unlock()
-
-	return formatLSPDegradationNote(server, detail)
-}
-
-func formatLSPDegradationNote(server, detail string) string {
-	if detail == "" {
-		return lspDegradationNotePrefix + server + "); do not treat this edit as verified."
-	}
-	return lspDegradationNotePrefix + server + ": " + detail + "); do not treat this edit as verified."
-}
-
-func appendLSPDegradationNote(base, note string) string {
-	if note == "" {
-		return base
-	}
-	return base + "\n\n" + note
 }
 
 // HasServerForPath reports whether any configured, enabled LSP server handles

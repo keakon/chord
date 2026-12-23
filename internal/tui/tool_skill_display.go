@@ -235,7 +235,7 @@ func toolResultContainsLSPDiagnostics(result string) bool {
 // "[W]", "[I]", "[H]") in a tool result. Diagnostics blocks always use that
 // prefix format, so the count is a stable UI-only summary number; callers
 // should fall back to a bare "diagnostics" label when the block is detected
-// but no prefix lines match (e.g. a "Python diagnostics skipped" note).
+// but no prefix lines match (e.g. a "diagnostics incomplete." note).
 func countLSPDiagnosticLines(result string) int {
 	count := 0
 	for line := range strings.SplitSeq(result, "\n") {

@@ -220,10 +220,9 @@ func TestAfterFileWritesToolResultMatchesSingleFilePipeline(t *testing.T) {
 	}
 }
 
-// TestAfterFileWritesToolResultAppendsTimeoutNote keeps the bounded-wait
-// contract: a wait that runs out without a publish appends the once-per-
-// session degradation note instead of reporting a clean result.
-func TestAfterFileWritesToolResultAppendsTimeoutNote(t *testing.T) {
+// TestAfterFileWritesToolResultTimeoutStaysQuiet keeps the bounded-wait
+// contract without putting backend status into the tool result.
+func TestAfterFileWritesToolResultTimeoutStaysQuiet(t *testing.T) {
 	mgr, alpha, _ := newBatchTestManager(t)
 	afterWriteAwaitWaiter = func(m *Manager, ctx context.Context, path string, ch chan diagnosticsEvent, req diagnosticsWaitRequest, timeout time.Duration) diagnosticsWaitResult {
 		return diagnosticsWaitResult{}
@@ -232,18 +231,17 @@ func TestAfterFileWritesToolResultAppendsTimeoutNote(t *testing.T) {
 	results := mgr.AfterFileWritesToolResult(context.Background(), []FileWrite{
 		{Path: alpha, Content: "package main\n", ChangeType: WatchedFileChanged},
 	}, "")
-	if !strings.Contains(results[alpha].Output, "wait timed out") {
-		t.Fatalf("timeout note missing from result: %q", results[alpha].Output)
+	if results[alpha].Output != "" {
+		t.Fatalf("timeout output = %q, want untouched base result", results[alpha].Output)
 	}
 	if results[alpha].Status != FileWriteStatusTimeout {
 		t.Fatalf("result status = %v, want %v", results[alpha].Status, FileWriteStatusTimeout)
 	}
 }
 
-// TestAfterFileWritesToolResultReportsStartFailure keeps the per-path failure
-// contract: a server that never comes up yields the start degradation note for
-// that path while the other files of the same batch still complete.
-func TestAfterFileWritesToolResultReportsStartFailure(t *testing.T) {
+// TestAfterFileWritesToolResultStartFailureStaysQuiet keeps the per-path status
+// while leaving the tool result untouched.
+func TestAfterFileWritesToolResultStartFailureStaysQuiet(t *testing.T) {
 	mgr, alpha, beta := newBatchTestManager(t)
 	afterWriteWaitForClient = func(m *Manager, ctx context.Context, path string, timeout time.Duration) (*Client, bool) {
 		return nil, false
@@ -253,10 +251,6 @@ func TestAfterFileWritesToolResultReportsStartFailure(t *testing.T) {
 		{Path: alpha, Content: "package main\n", ChangeType: WatchedFileChanged},
 		{Path: beta, Content: "package main\n", ChangeType: WatchedFileChanged},
 	}, "")
-	// The start note is once per session per server and root. Batch iteration
-	// order is not part of the contract, so any one file of the root may carry
-	// it; exactly one must, and the other must still complete.
-	noted := 0
 	for _, path := range []string{alpha, beta} {
 		result, ok := results[path]
 		if !ok {
@@ -265,12 +259,9 @@ func TestAfterFileWritesToolResultReportsStartFailure(t *testing.T) {
 		if result.Status != FileWriteStatusStartFailed {
 			t.Fatalf("result status for %s = %v, want %v", path, result.Status, FileWriteStatusStartFailed)
 		}
-		if strings.Contains(result.Output, "LSP diagnostics unavailable") {
-			noted++
+		if result.Output != "" {
+			t.Fatalf("result output for %s = %q, want untouched base result", path, result.Output)
 		}
-	}
-	if noted != 1 {
-		t.Fatalf("start-failure note appeared in %d results, want exactly 1: %v", noted, results)
 	}
 }
 

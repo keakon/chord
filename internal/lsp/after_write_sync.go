@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/keakon/golog/log"
 	pnprotocol "github.com/keakon/x/powernap/pkg/lsp/protocol"
 )
 
@@ -92,15 +93,19 @@ func formatServerErrors(errs map[string]error) string {
 // settleAfterWriteSyncFailure handles the servers whose share of a post-write
 // synchronization failed. It reclaims the failed instances whose connection is
 // gone — dropping their orphaned diagnostics so the next write relaunches them
-// — and appends one degradation note per failed server, named like the
-// start/exited notes. It reports whether the diagnostics wait may still run:
-// only when every owning server failed must the waiter be dropped, because a
-// server that holds the new content can still publish diagnostics that verify
-// this write, and its result is awaited normally while the failed servers'
-// share stays flagged as unverified.
-func (m *Manager) settleAfterWriteSyncFailure(ctx context.Context, absPath string, waiterCh chan diagnosticsEvent, sync afterWriteSync, base string) (string, bool) {
+// — and reports whether the diagnostics wait may still run: only when every
+// owning server failed must the waiter be dropped, because a server that holds
+// the new content can still publish diagnostics that verify this write, and
+// its result is awaited normally while the failed servers' share stays flagged
+// as unverified. The failure is logged here and stays out of the tool result
+// like every other language-server failure: the model cannot repair a server
+// connection.
+func (m *Manager) settleAfterWriteSyncFailure(ctx context.Context, absPath string, waiterCh chan diagnosticsEvent, sync afterWriteSync) bool {
 	if len(sync.serverErrors) == 0 {
-		return base, true
+		return true
+	}
+	if ctx.Err() == nil {
+		log.Warnf("lsp: file synchronization failed path=%v servers=%v", absPath, formatServerErrors(sync.serverErrors))
 	}
 	// syncAfterWrite excludes every server that missed any notification.
 	survived := len(sync.serverVersions) > 0
@@ -111,20 +116,6 @@ func (m *Manager) settleAfterWriteSyncFailure(ctx context.Context, absPath strin
 	}
 	// The prune only touches instances that stopped running, so the surviving
 	// owners waiting below are never reclaimed by it.
-	dead := m.pruneExitedClientsForPath(ctx, absPath)
-	if ctx.Err() != nil {
-		return base, survived
-	}
-	noted := make(map[string]struct{}, len(dead)+len(sync.serverErrors))
-	for _, name := range dead {
-		noted[name] = struct{}{}
-		base = appendLSPDegradationNote(base, m.noteLSPDegradationForPath(absPath, lspDegradationExited, name, "connection lost; retrying on the next file write"))
-	}
-	for _, name := range slices.Sorted(maps.Keys(sync.serverErrors)) {
-		if _, already := noted[name]; already {
-			continue
-		}
-		base = appendLSPDegradationNote(base, m.noteLSPDegradationForPath(absPath, lspDegradationSync, name, "file synchronization failed"))
-	}
-	return base, survived
+	m.pruneExitedClientsForPath(ctx, absPath)
+	return survived
 }

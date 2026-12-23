@@ -2,44 +2,13 @@ package lsp
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/keakon/x/powernap/pkg/lsp/protocol"
-
-	"github.com/keakon/chord/internal/config"
 )
 
-func TestNoteLSPDegradationDedupesPerServerKindAndResets(t *testing.T) {
-	mgr := NewManager(&config.Config{}, resolvedTempDir(t), nil)
-
-	first := mgr.noteLSPDegradationForPath("", lspDegradationStart, "gopls", "not started")
-	if !strings.Contains(first, "gopls") || !strings.Contains(first, "do not treat this edit as verified") {
-		t.Fatalf("first note = %q", first)
-	}
-	if again := mgr.noteLSPDegradationForPath("", lspDegradationStart, "gopls", "init timeout"); again != "" {
-		t.Fatalf("repeat note = %q, want empty", again)
-	}
-	if other := mgr.noteLSPDegradationForPath("", lspDegradationExited, "gopls", ""); other == "" {
-		t.Fatal("a server exit is a different kind and must not be deduped into the start failure")
-	}
-	if otherServer := mgr.noteLSPDegradationForPath("", lspDegradationStart, "pyright", ""); otherServer == "" {
-		t.Fatal("notes must not be deduped across servers")
-	}
-
-	mgr.ResetReportedDiagnostics()
-	if got := mgr.noteLSPDegradationForPath("", lspDegradationStart, "gopls", ""); got == "" {
-		t.Fatal("ResetReportedDiagnostics should clear the degradation notes")
-	}
-
-	mgr.RestoreReportedDiagnostics(nil)
-	if got := mgr.noteLSPDegradationForPath("", lspDegradationStart, "gopls", ""); got == "" {
-		t.Fatal("RestoreReportedDiagnostics should clear the degradation notes")
-	}
-}
-
-func TestAfterFileWriteToolResultNamesStartingServerWithoutSpendingTheNote(t *testing.T) {
+func TestAfterFileWriteToolResultStaysQuietWhileServerStarts(t *testing.T) {
 	mgr, path, _ := newAfterWriteTestManager(t)
 	key := testKey(mgr, "gopls")
 	mgr.clientsMu.Lock()
@@ -58,15 +27,14 @@ func TestAfterFileWriteToolResultNamesStartingServerWithoutSpendingTheNote(t *te
 		return nil, false
 	}
 
-	const starting = "LSP diagnostics unavailable for this edit (gopls: still starting; diagnostics follow with the next request once the server is up); do not treat this edit as verified."
 	for range 2 {
 		out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
-		if !strings.HasSuffix(out, starting) {
-			t.Fatalf("starting note = %q, want suffix %q", out, starting)
+		if out != "Successfully wrote 12 bytes" {
+			t.Fatalf("starting output = %q, want untouched base result", out)
 		}
 	}
 
-	// The launch then fails: the failure still gets its one line.
+	// The launch then fails: the result still stays quiet.
 	mgr.clientsMu.Lock()
 	delete(mgr.starting, key)
 	mgr.clientsMu.Unlock()
@@ -74,12 +42,12 @@ func TestAfterFileWriteToolResultNamesStartingServerWithoutSpendingTheNote(t *te
 	mgr.startFail[key] = "exec: gopls not found"
 	mgr.startFailMu.Unlock()
 	out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
-	if !strings.Contains(out, "(gopls: exec: gopls not found)") {
-		t.Fatalf("start failure after a slow launch = %q, want the failure line", out)
+	if out != "Successfully wrote 12 bytes" {
+		t.Fatalf("start failure output = %q, want untouched base result", out)
 	}
 }
 
-func TestAfterFileWriteToolResultReportsExitedServerOnce(t *testing.T) {
+func TestAfterFileWriteToolResultPrunesExitedServerQuietly(t *testing.T) {
 	mgr, path, client := newAfterWriteTestManager(t)
 	client.name = "gopls"
 	fake := &stoppedPowernapClient{}
@@ -98,9 +66,8 @@ func TestAfterFileWriteToolResultReportsExitedServerOnce(t *testing.T) {
 	}
 
 	out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
-	const want = "LSP diagnostics unavailable for this edit (gopls: server exited; restarting); do not treat this edit as verified."
-	if !strings.Contains(out, want) {
-		t.Fatalf("exited note = %q, want %q", out, want)
+	if out != "Successfully wrote 12 bytes" {
+		t.Fatalf("exited output = %q, want untouched base result", out)
 	}
 	mgr.clientsMu.RLock()
 	_, stillRegistered := mgr.clients[testKey(mgr, "gopls")]
@@ -114,16 +81,13 @@ func TestAfterFileWriteToolResultReportsExitedServerOnce(t *testing.T) {
 	if fake.kills == 0 && fake.exits == 0 {
 		t.Fatal("the dead client must be closed")
 	}
-	if got := DegradationNotes(out); len(got) != 1 || got[0] != want {
-		t.Fatalf("DegradationNotes = %q, want [%q]", got, want)
-	}
 }
 
 type stoppedPowernapClient struct{ fakePowernapClient }
 
 func (*stoppedPowernapClient) IsRunning() bool { return false }
 
-func TestAfterFileWriteToolResultReportsStartFailureOnce(t *testing.T) {
+func TestAfterFileWriteToolResultStartFailureStaysQuiet(t *testing.T) {
 	mgr, path, _ := newAfterWriteTestManager(t)
 	mgr.clientsMu.Lock()
 	delete(mgr.clients, testKey(mgr, "gopls"))
@@ -140,22 +104,15 @@ func TestAfterFileWriteToolResultReportsStartFailureOnce(t *testing.T) {
 		return nil, false
 	}
 
-	const want = "LSP diagnostics unavailable for this edit (gopls: not started); do not treat this edit as verified."
-	out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
-	if !strings.HasSuffix(out, want) {
-		t.Fatalf("start-failure note = %q, want suffix %q", out, want)
-	}
-
-	repeat := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
-	if strings.Contains(repeat, "LSP diagnostics unavailable") {
-		t.Fatalf("start failure should be reported once per server: %q", repeat)
-	}
-	if repeat != "Successfully wrote 12 bytes" {
-		t.Fatalf("repeat output = %q, want the untouched base result", repeat)
+	for range 2 {
+		out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
+		if out != "Successfully wrote 12 bytes" {
+			t.Fatalf("start-failure output = %q, want untouched base result", out)
+		}
 	}
 }
 
-func TestAfterFileWriteToolResultReportsTimeoutInTheDiagnosticsSection(t *testing.T) {
+func TestAfterFileWriteToolResultTimeoutStaysQuiet(t *testing.T) {
 	mgr, path, client := newAfterWriteTestManager(t)
 	client.name = "gopls"
 
@@ -185,21 +142,15 @@ func TestAfterFileWriteToolResultReportsTimeoutInTheDiagnosticsSection(t *testin
 		return diagnosticsWaitResult{}
 	}
 
-	// The result's diagnostics section carries the timeout itself, on every
-	// timed-out write: an unverified file must never read as a clean one.
-	const want = "\n\nDiagnostics:\ndiagnostics unavailable (wait timed out; eligible versioned diagnostics may follow with the next request)."
 	for range 2 {
 		out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "Successfully wrote 12 bytes", false, WatchedFileChanged, "")
-		if !strings.HasSuffix(out, want) {
-			t.Fatalf("timeout output = %q, want suffix %q", out, want)
-		}
-		if strings.Contains(out, "LSP diagnostics unavailable") {
-			t.Fatalf("timeout must not spend a session degradation note: %q", out)
+		if out != "Successfully wrote 12 bytes" {
+			t.Fatalf("timeout output = %q, want untouched base result", out)
 		}
 	}
 }
 
-func TestAfterFileWriteToolResultCanceledContextAddsNoDegradationNote(t *testing.T) {
+func TestAfterFileWriteToolResultCanceledContextKeepsBaseOutput(t *testing.T) {
 	mgr, path, client := newAfterWriteTestManager(t)
 
 	origStart := afterWriteStart

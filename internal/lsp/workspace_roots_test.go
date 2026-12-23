@@ -145,15 +145,6 @@ func TestWorkspaceDiagnosticsAndFailuresStaySeparate(t *testing.T) {
 	if len(rows) != 2 || rows[0].Errors != 1 || rows[1].Errors != 1 || rows[0].Root == rows[1].Root {
 		t.Fatalf("rows = %+v", rows)
 	}
-	for _, root := range []string{a, b} {
-		path := filepath.Join(root, "main.go")
-		if manager.noteLSPDegradationForPath(path, lspDegradationStart, "gopls", "failed") == "" {
-			t.Fatal("another workspace suppressed this failure")
-		}
-		if manager.noteLSPDegradationForPath(path, lspDegradationStart, "gopls", "failed") != "" {
-			t.Fatal("repeated failure was not deduplicated")
-		}
-	}
 }
 
 func TestExternalCheckoutsRealGopls(t *testing.T) {

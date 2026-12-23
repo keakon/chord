@@ -231,12 +231,6 @@ type Manager struct {
 	// from every server's published set, so a real regression is reported again.
 	reportedByPath map[string]map[diagnosticIdentity]struct{}
 
-	// degradeMu guards degradeNotes, the per-session dedup set for model-facing
-	// LSP degradation notes: losing a language server's diagnostics is worth one
-	// line in a tool result, not one per failed edit.
-	degradeMu    sync.Mutex
-	degradeNotes map[string]struct{}
-
 	// touchedPaths tracks files modified by successful Write/Edit calls in the current
 	// session. Successful Delete removes a file from this set.
 	touchedMu    sync.RWMutex

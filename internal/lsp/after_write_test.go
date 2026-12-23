@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"reflect"
@@ -8,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/golog"
+	"github.com/keakon/golog/log"
 	"github.com/keakon/x/powernap/pkg/lsp/protocol"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/logtest"
 )
 
 // formattedStartFailures renders the start-failure records a path would report;
@@ -79,6 +83,92 @@ func TestStartFailuresForPathUsesMatchingRootRecord(t *testing.T) {
 	want = []string{"gopls: init timeout"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("formattedStartFailures = %#v, want %#v", got, want)
+	}
+}
+
+func TestLogStartFailuresUsesWarnLevel(t *testing.T) {
+	root := resolvedTempDir(t)
+	mgr := NewManager(&config.Config{
+		LSP: map[string]config.LSPServerConfig{
+			"gopls": {FileTypes: []string{".go"}},
+		},
+	}, root, nil)
+	path := filepath.Join(root, "main.go")
+	mgr.startFailMu.Lock()
+	mgr.startFail[testKey(mgr, "gopls")] = "init timeout"
+	mgr.startFailMu.Unlock()
+
+	var logs bytes.Buffer
+	log.SetDefaultLogger(logtest.NewLogger(&logs, golog.InfoLevel))
+	t.Cleanup(func() { log.SetDefaultLogger(logtest.NewLogger(nil, golog.InfoLevel)) })
+
+	mgr.logStartFailures(path, true)
+	if output := logs.String(); !strings.Contains(output, "lsp: language server start failed") || !strings.Contains(output, "init timeout") {
+		t.Fatalf("startup failure was not logged at info-filtered logger:\n%s", output)
+	}
+}
+
+func TestLogStartFailuresReportsStartingServerAsExhaustedWait(t *testing.T) {
+	for _, budgetLogged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "own wait", true: "budget logged"}[budgetLogged], func(t *testing.T) {
+			root := resolvedTempDir(t)
+			mgr := NewManager(&config.Config{
+				LSP: map[string]config.LSPServerConfig{
+					"gopls": {FileTypes: []string{".go"}},
+				},
+			}, root, nil)
+			path := filepath.Join(root, "main.go")
+			mgr.clientsMu.Lock()
+			mgr.starting[testKey(mgr, "gopls")] = true
+			mgr.clientsMu.Unlock()
+
+			var logs bytes.Buffer
+			log.SetDefaultLogger(logtest.NewLogger(&logs, golog.InfoLevel))
+			t.Cleanup(func() { log.SetDefaultLogger(logtest.NewLogger(nil, golog.InfoLevel)) })
+
+			mgr.logStartFailures(path, budgetLogged)
+			output := logs.String()
+			if strings.Contains(output, "start failed") {
+				t.Fatalf("a server still starting was logged as a start failure:\n%s", output)
+			}
+			logged := strings.Contains(output, "lsp: language server still starting, diagnostics wait exhausted") && strings.Contains(output, "servers=gopls")
+			if logged == budgetLogged {
+				t.Fatalf("exhausted wait logged=%v, want %v:\n%s", logged, !budgetLogged, output)
+			}
+		})
+	}
+}
+
+func TestCancelledWriteDoesNotLogStartFailure(t *testing.T) {
+	root := resolvedTempDir(t)
+	mgr := NewManager(&config.Config{
+		LSP: map[string]config.LSPServerConfig{
+			"gopls": {FileTypes: []string{".go"}},
+		},
+	}, root, nil)
+	path := filepath.Join(root, "main.go")
+	mgr.startFailMu.Lock()
+	mgr.startFail[testKey(mgr, "gopls")] = "init timeout"
+	mgr.startFailMu.Unlock()
+
+	// No server process: the client wait ends the way a cancelled one does.
+	origWait := afterWriteWaitForClient
+	afterWriteWaitForClient = func(*Manager, context.Context, string, time.Duration) (*Client, bool) { return nil, false }
+	t.Cleanup(func() { afterWriteWaitForClient = origWait })
+
+	var logs bytes.Buffer
+	log.SetDefaultLogger(logtest.NewLogger(&logs, golog.InfoLevel))
+	t.Cleanup(func() { log.SetDefaultLogger(logtest.NewLogger(nil, golog.InfoLevel)) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	prepared := mgr.prepareAfterFileWrite(ctx, path, "package main\n", "", WatchedFileChanged, false, time.Now())
+	result := mgr.awaitPreparedAfterFileWrite(ctx, &prepared, false, "")
+	if result.Status != FileWriteStatusCancelled {
+		t.Fatalf("status = %v, want cancelled", result.Status)
+	}
+	if output := logs.String(); strings.Contains(output, "start failed") {
+		t.Fatalf("cancelled write logged a start failure:\n%s", output)
 	}
 }
 
@@ -321,11 +411,8 @@ func TestAfterFileWriteToolResultStartsMatchingServerBeforeWaiting(t *testing.T)
 	if startedPath != path {
 		t.Fatalf("after-write should start matching server for %q, got %q", path, startedPath)
 	}
-	if !strings.HasPrefix(out, "Successfully wrote 12 bytes") {
-		t.Fatalf("startup failure dropped the base result: %q", out)
-	}
-	if !strings.Contains(out, "LSP diagnostics unavailable for this edit (language server)") {
-		t.Fatalf("startup failure should add one honest line: %q", out)
+	if out != "Successfully wrote 12 bytes" {
+		t.Fatalf("startup failure output = %q, want untouched base result", out)
 	}
 }
 
@@ -430,8 +517,8 @@ func TestAfterFileWriteTimeoutOmitsCachedDiagnostics(t *testing.T) {
 	if strings.Contains(out, "cached type error") {
 		t.Fatalf("timeout output should omit cached diagnostics: %q", out)
 	}
-	if !strings.Contains(out, "diagnostics unavailable (wait timed out; eligible versioned diagnostics may follow with the next request).") {
-		t.Fatalf("timeout output should report that diagnostics were unavailable: %q", out)
+	if out != "Successfully wrote 12 bytes" {
+		t.Fatalf("timeout output = %q, want untouched base result", out)
 	}
 }
 

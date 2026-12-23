@@ -69,19 +69,6 @@ func renderDiagnosticsSummaryLines(diagnostics string) string {
 }
 
 func preferredDiagnosticsSummaryLine(lines []string) string {
-	preferredPrefixes := []string{
-		"Python diagnostics skipped:",
-		"Ruff diagnostics failed:",
-		"Ruff quick diagnostics failed:",
-	}
-	for _, prefix := range preferredPrefixes {
-		for _, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, prefix) {
-				return trimmed
-			}
-		}
-	}
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" && !isNoisyDiagnosticsSummaryLine(trimmed) {

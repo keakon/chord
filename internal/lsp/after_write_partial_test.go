@@ -14,7 +14,7 @@ import (
 	"github.com/keakon/chord/internal/config"
 )
 
-func TestAfterWritePartialSyncRemainsAttributedAfterNoteDeduplication(t *testing.T) {
+func TestAfterWritePartialSyncStaysQuietAndAttributed(t *testing.T) {
 	for _, semantic := range []bool{false, true} {
 		name := "generic"
 		if semantic {
@@ -34,7 +34,7 @@ func TestAfterWritePartialSyncRemainsAttributedAfterNoteDeduplication(t *testing
 				m.waitersMu.Unlock()
 				return diagnosticsWaitResult{notified: true}
 			}
-			for i := range 2 {
+			for range 2 {
 				var result FileWriteResult
 				if semantic {
 					result = m.afterWriteLSPToolResult(context.Background(), path, "package main", "", false, nil, WatchedFileChanged, "")
@@ -45,8 +45,8 @@ func TestAfterWritePartialSyncRemainsAttributedAfterNoteDeduplication(t *testing
 				if result.Status != FileWriteStatusPartial || !strings.Contains(result.Detail, "gopls: notification rejected") {
 					t.Fatalf("result = %+v", result)
 				}
-				if i == 1 && len(DegradationNotes(result.Output)) != 0 {
-					t.Fatal("expected the session note to be deduplicated")
+				if result.Output != "" {
+					t.Fatalf("partial sync output = %q, want untouched base result", result.Output)
 				}
 			}
 		})

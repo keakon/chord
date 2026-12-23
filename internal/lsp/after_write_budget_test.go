@@ -8,6 +8,11 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/keakon/golog"
+	"github.com/keakon/golog/log"
+
+	"github.com/keakon/chord/internal/logtest"
 )
 
 func waitWritePreparations(t *testing.T, m *Manager) {
@@ -62,6 +67,51 @@ func TestColdBatchBoundsBlockingSyncAndKeepsLateResults(t *testing.T) {
 			t.Fatalf("late results = %+v, want both files", got)
 		}
 	})
+}
+
+func TestColdWriteBudgetExhaustionIsLoggedAtWarn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, alpha, _ := newBatchTestManager(t)
+		m.admittedAt[testKey(m, "gopls")] = time.Now()
+		if err := os.WriteFile(alpha, []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		afterWriteDidChange = func(m *Manager, ctx context.Context, path, content string) (map[string]int32, map[clientKey]uint64, map[string]error) {
+			time.Sleep(coldStartWriteBudget + time.Second)
+			return m.didChangeVersions(ctx, path, content)
+		}
+		logs := &syncLogBuffer{}
+		log.SetDefaultLogger(logtest.NewLogger(logs, golog.InfoLevel))
+		t.Cleanup(func() { log.SetDefaultLogger(logtest.NewLogger(nil, golog.InfoLevel)) })
+
+		out := m.AfterFileWriteToolResult(context.Background(), alpha, "package main\n", "Wrote file", false, WatchedFileChanged, "")
+		if out != "Wrote file" {
+			t.Fatalf("output = %q, want the base output only", out)
+		}
+		// The preparation is still blocked in the sync at this point, so the
+		// foreground is the only place that can have logged the timeout.
+		if output := logs.String(); strings.Count(output, "lsp: cold-start write budget exhausted") != 1 {
+			t.Fatalf("budget exhaustion was not logged once at an info-filtered logger:\n%s", output)
+		}
+		waitWritePreparations(t, m)
+	})
+}
+
+func TestCancelledColdWriteDoesNotLogBudgetExhaustion(t *testing.T) {
+	m, alpha, _ := newBatchTestManager(t)
+	logs := &syncLogBuffer{}
+	log.SetDefaultLogger(logtest.NewLogger(logs, golog.InfoLevel))
+	t.Cleanup(func() { log.SetDefaultLogger(logtest.NewLogger(nil, golog.InfoLevel)) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result := m.coldWriteBudgetResult(ctx, alpha, "Wrote file", false, "")
+	if result.Status != FileWriteStatusCancelled {
+		t.Fatalf("status = %v, want cancelled", result.Status)
+	}
+	if output := logs.String(); output != "" {
+		t.Fatalf("cancelled write logged:\n%s", output)
+	}
 }
 
 func TestColdBatchDeductsAllSyncTimeAndConfiguredDiagnosticLimit(t *testing.T) {

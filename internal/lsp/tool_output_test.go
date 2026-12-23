@@ -145,7 +145,7 @@ func TestAppendLSPDiagnosticsToToolOutputForPathsOmitsCountsWithoutBaselines(t *
 	}
 }
 
-func TestAppendLSPDiagnosticsToToolOutputForPathsNamesFilesWithoutFreshDiagnostics(t *testing.T) {
+func TestAppendLSPDiagnosticsToToolOutputForPathsOmitsFilesWithoutFreshDiagnostics(t *testing.T) {
 	root := resolvedTempDir(t)
 	mgr := NewManager(&config.Config{
 		LSP: config.LSPConfig{"gopls": {Command: "gopls", FileTypes: []string{".go"}}},
@@ -158,18 +158,13 @@ func TestAppendLSPDiagnosticsToToolOutputForPathsNamesFilesWithoutFreshDiagnosti
 	}
 
 	out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA, pathB}, false, nil, nil, extras, states, "")
-	if !strings.Contains(out, pathA+":\n[E] 1:1 a") {
-		t.Fatalf("output = %q, want diagnostics block for %s", out, pathA)
-	}
-	if !strings.Contains(out, pathB+": diagnostics unavailable (no diagnostics within 3s).") {
-		t.Fatalf("output = %q, want the unverified file named without diagnostics", out)
-	}
-	if strings.Contains(out, pathB+":\n") {
-		t.Fatalf("output = %q, want no empty diagnostics block for %s", out, pathB)
+	want := "Applied patch\n\nDiagnostics:\n" + pathA + ":\n[E] 1:1 a"
+	if out != want {
+		t.Fatalf("output = %q, want %q", out, want)
 	}
 }
 
-func TestAppendLSPDiagnosticsToToolOutputForPathsCollapsesUniformMisses(t *testing.T) {
+func TestAppendLSPDiagnosticsToToolOutputForPathsOmitsUniformMisses(t *testing.T) {
 	root := resolvedTempDir(t)
 	mgr := NewManager(&config.Config{
 		LSP: config.LSPConfig{"gopls": {Command: "gopls", FileTypes: []string{".go"}}},
@@ -185,11 +180,8 @@ func TestAppendLSPDiagnosticsToToolOutputForPathsCollapsesUniformMisses(t *testi
 	}
 
 	out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA, pathB, note}, false, nil, nil, nil, states, root)
-	if !strings.Contains(out, "diagnostics unavailable ("+detail+").") {
-		t.Fatalf("output = %q, want one unnamed line for the uniform miss", out)
-	}
-	if strings.Contains(out, ": diagnostics unavailable") {
-		t.Fatalf("output = %q, want no file list repeating the patch's own", out)
+	if out != "Applied patch" {
+		t.Fatalf("output = %q, want untouched base result", out)
 	}
 }
 
@@ -210,15 +202,13 @@ func TestAppendLSPDiagnosticsToToolOutputForPathsOmitsDiagnosticsAfterSyncFailur
 	}
 
 	out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA, pathB}, false, baselines, nil, extras, states, "")
-	if !strings.Contains(out, pathA+" (1 new, 0 resolved):\n[E] 1:1 fresh") {
-		t.Fatalf("output = %q, want the verified file to keep its change counts", out)
-	}
-	if !strings.Contains(out, pathB+": diagnostics unavailable (file synchronization failed).") || strings.Contains(out, "stale") {
-		t.Fatalf("output = %q, want the sync failure without cached diagnostics", out)
+	want := "Applied patch\n\nDiagnostics:\n" + pathA + " (1 new, 0 resolved):\n[E] 1:1 fresh"
+	if out != want {
+		t.Fatalf("output = %q, want %q", out, want)
 	}
 }
 
-func TestAppendLSPDiagnosticsToToolOutputForPathsDescribesStateForSingleFile(t *testing.T) {
+func TestAppendLSPDiagnosticsToToolOutputForPathsOmitsStateForSingleFile(t *testing.T) {
 	root := resolvedTempDir(t)
 	mgr := NewManager(&config.Config{
 		LSP: config.LSPConfig{"gopls": {Command: "gopls", FileTypes: []string{".go"}}},
@@ -228,13 +218,11 @@ func TestAppendLSPDiagnosticsToToolOutputForPathsDescribesStateForSingleFile(t *
 		pathA: {Status: FileWriteStatusStartFailed, Detail: "language server unavailable"},
 	}
 
-	// A single-file result keeps the file implicit but still says the write
-	// was not verified — an empty result would read as a clean one.
-	if out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA}, false, nil, nil, nil, states, ""); out != "Applied patch\n\nDiagnostics:\ndiagnostics unavailable (language server unavailable)." {
-		t.Fatalf("output = %q, want the unnamed unverified line", out)
+	if out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA}, false, nil, nil, nil, states, ""); out != "Applied patch" {
+		t.Fatalf("output = %q, want untouched base result", out)
 	}
 	extras := map[string][]Diagnostic{pathA: {{Severity: 1, Line: 0, Message: "a"}}}
-	if out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA}, false, nil, nil, extras, states, ""); out != "Applied patch\n\nDiagnostics:\ndiagnostics unavailable (language server unavailable)." {
+	if out := mgr.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", []string{pathA}, false, nil, nil, extras, states, ""); out != "Applied patch" {
 		t.Fatalf("output = %q, want unavailable status without cached diagnostics", out)
 	}
 }

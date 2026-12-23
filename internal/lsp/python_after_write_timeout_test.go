@@ -49,7 +49,7 @@ func newPythonTimeoutTestManager(t *testing.T) (*Manager, string, *Client) {
 	return m, filepath.Join(root, "sample.py"), client
 }
 
-func TestPythonSemanticTimeoutReportsEveryWrite(t *testing.T) {
+func TestPythonSemanticTimeoutStaysQuietEveryWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		base              string
@@ -66,7 +66,6 @@ func TestPythonSemanticTimeoutReportsEveryWrite(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					m, path, client := newPythonTimeoutTestManager(t)
-					want := tc.base + DiagnosticsSectionMarker + "diagnostics unavailable (wait timed out)."
 					if cached {
 						client.diagnostics[protocol.DocumentURI(client.pathToURI(path))] = []protocol.Diagnostic{
 							{Severity: protocol.SeverityError, Message: "cached diagnostic"},
@@ -74,11 +73,8 @@ func TestPythonSemanticTimeoutReportsEveryWrite(t *testing.T) {
 					}
 					for i := range 2 {
 						out := m.AfterFileWriteToolResult(context.Background(), path, "value = 1", tc.base, tc.includeOtherFiles, WatchedFileChanged, filepath.Dir(path))
-						if out != want {
-							t.Errorf("write %d output = %q, want %q", i+1, out, want)
-						}
-						if notes := DegradationNotes(out); len(notes) != 0 {
-							t.Errorf("write %d degradation notes = %q, want none", i+1, notes)
+						if out != tc.base {
+							t.Errorf("write %d output = %q, want %q", i+1, out, tc.base)
 						}
 					}
 				})
@@ -101,7 +97,7 @@ func TestPythonSemanticTimeoutOmitsCachedDiagnostics(t *testing.T) {
 		{Severity: protocol.SeverityError, Range: protocol.Range{Start: protocol.Position{Line: 10}}, Message: "near diagnostic"},
 	}
 	result := m.afterWritePythonToolResult(context.Background(), path, "value = 1", "Replaced one occurrence", false, []EditRange{{StartLine: 10, EndLine: 10}}, WatchedFileChanged, filepath.Dir(path))
-	const want = "Replaced one occurrence\n\nDiagnostics:\ndiagnostics unavailable (wait timed out)."
+	const want = "Replaced one occurrence"
 	if result.Output != want {
 		t.Fatalf("output = %q, want %q", result.Output, want)
 	}
@@ -121,7 +117,7 @@ func TestPythonSemanticCancellationOmitsCachedDiagnostics(t *testing.T) {
 	}
 }
 
-func TestPythonSemanticTimeoutBatchReportsOnce(t *testing.T) {
+func TestPythonSemanticTimeoutBatchStaysQuiet(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		count  int
@@ -155,14 +151,14 @@ func TestPythonSemanticTimeoutBatchReportsOnce(t *testing.T) {
 					if result.Status != FileWriteStatusTimeout || result.Detail != "wait timed out" {
 						t.Errorf("batch %d result = %+v, want timeout without a late-watch promise", i+1, result)
 					}
-					if notes := DegradationNotes(result.Output); len(notes) != 0 {
-						t.Errorf("batch %d degradation notes = %q, want none", i+1, notes)
+					if result.Output != "" {
+						t.Errorf("batch %d output = %q, want untouched base result", i+1, result.Output)
 					}
 					states[write.Path] = result.FileWriteDiagnosticsState
 					paths = append(paths, write.Path)
 				}
 				out := m.AppendLSPDiagnosticsToToolOutputForPaths("Applied patch", paths, false, nil, nil, nil, states, filepath.Dir(path))
-				const want = "Applied patch\n\nDiagnostics:\ndiagnostics unavailable (wait timed out)."
+				const want = "Applied patch"
 				if out != want {
 					t.Errorf("batch %d output = %q, want %q", i+1, out, want)
 				}
@@ -214,7 +210,7 @@ func TestPythonSemanticChangeSummaryRequiresFreshDiagnostics(t *testing.T) {
 				return diagnosticsWaitResult{notified: true, diagnostics: convertDiagnostics(client.diagnostics[uri])}
 			}
 			result := m.afterWritePythonToolResult(context.Background(), path, "value = 1", "Successfully wrote file", false, nil, WatchedFileChanged, filepath.Dir(path))
-			want := "Successfully wrote file\n\nDiagnostics:\ndiagnostics unavailable (wait timed out)."
+			want := "Successfully wrote file"
 			if notified {
 				want = "Successfully wrote file\n\nDiagnostics:\n[E] 1:1 current diagnostic\nDiagnostics changed: 1 new, 1 resolved."
 			}

@@ -238,9 +238,9 @@ Chord 会在会话空闲时主动卸载空闲的 LSP / MCP 运行时资源，以
 - 检查 `lsp` 配置格式是否正确
 - 确认目标文件类型与 `file_types` 是否匹配
 - 检查是否通过 `diagnostics.enabled: false` 关闭了工具后诊断
-- 工具结果出现 `LSP diagnostics unavailable for this edit (<server>[: <detail>]); do not treat this edit as verified.` 时，查看括号里的原因或日志，区分启动、连接、同步失败和等待预算耗尽。启动失败和退出按服务与工作区去重，等待超时按工作区去重，每会话提示一次。仍在启动的服务在就绪前每次编辑都会提示；所需服务就绪后，Chord 会同步文件内容。
+- 写入结果只显示诊断发现。启动、连接、同步失败、等待预算耗尽，以及 Python 检查器缺失或执行失败都记录在 `chord.log` 中，侧栏显示语言服务器状态。结果保持安静不代表诊断已经验证。所需服务就绪后，Chord 会同步文件内容。
 - 等待结束或后台同步完成后，被写版本有 15 秒补送窗口，诊断可随下一次请求送达，前提是文件未变，同一服务之后也没有同步其他文件。TypeScript 等不提供文档版本的服务无法补送这类结果。超时本身不代表编辑已验证；需要确认结果而迟迟没有当前诊断时，运行构建或检查命令。
-- 一次编辑多个文件时，没能拿到诊断的文件会在 `Diagnostics:` 块里标出：`<paths>: diagnostics unavailable (<原因>)`；同一原因的文件合并为一行，全部文件结果相同时省略文件列表。没有拿到本次诊断的文件不会显示缓存诊断；部分语言服务器成功时仍会显示已验证的诊断。只编辑一个文件时使用上面的会话提示。
+- 一次编辑多个文件时，没有拿到本次诊断的文件不会显示缓存诊断；部分语言服务器成功时仍会显示已验证的诊断，并在 `Diagnostics:` 块中用 `diagnostics incomplete.` 标明结果不完整，避免被当作全量结论。
 
 文件同步通知失败时，Chord 不会用该服务的诊断验证编辑，但仍会等待同步成功的其他服务；全部失败才跳过等待。确认连接断开后，Chord 会移除对应实例及无其他实例提供的旧诊断，下次写文件时重新启动服务。取消请求或普通协议错误本身不代表连接断开。
 
@@ -250,8 +250,8 @@ Python 还需要注意：
 
 - 小文件使用 `diagnostics.python.semantic_backend`，通常是 `lsp.pyright`。请确认 `diagnostics.python.semantic_backend.server` 与 `lsp` 下的 server key 一致。
 - 大 Python 文件在 `PATH` 中能找到 `ruff` 时使用 Ruff quick diagnostics。
-- 如果大 Python 文件提示因为 Ruff 不可用而跳过诊断，可以安装 Ruff，或设置 `diagnostics.python.large_file.run_semantic_when_quick_unavailable: true`，强制大文件也运行 Pyright。
-- Ruff quick diagnostics 不更新 LSP 侧边栏，只出现在 `edit`、`apply_patch` 或 `write` 工具结果中，并会明确提示完整 Python 语义诊断已跳过。
+- 如果 Python 文件写入后一直没有诊断，在 `chord.log` 中搜索 `python diagnostics unavailable`，该行会写明原因：没有可用检查器、大文件且 Ruff 不可用，或 Ruff 执行失败。可以安装 Ruff、修正 `diagnostics.python.quick_backend`，或设置 `diagnostics.python.large_file.run_semantic_when_quick_unavailable: true`，强制大文件也运行 Pyright。
+- Ruff quick diagnostics 不更新 LSP 侧边栏，其诊断发现只出现在 `edit`、`apply_patch` 或 `write` 工具结果中。
 
 推荐 Python 配置骨架：
 

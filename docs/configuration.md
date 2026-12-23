@@ -2109,7 +2109,7 @@ For Python, two backends are used:
 - `diagnostics.python.semantic_backend`: the primary LSP server (default `pyright`). Its `server` field must match a server key under `lsp` so the language server is actually configured.
 - `diagnostics.python.quick_backend`: a one-shot fallback (default `ruff check`) used for large files, or when the semantic backend is unavailable.
 
-`diagnostics.python.large_file.{line_threshold, byte_threshold, strategy}` decides when a file is large enough to use the quick backend instead of the semantic one; `run_semantic_when_quick_unavailable: true` forces the semantic backend even on large files when the quick backend is missing. Ruff quick diagnostics do not update the LSP sidebar: they appear only in `edit`, `apply_patch`, or `write` results and note that full semantic diagnostics were skipped.
+`diagnostics.python.large_file.{line_threshold, byte_threshold, strategy}` decides when a file is large enough to use the quick backend instead of the semantic one; `run_semantic_when_quick_unavailable: true` forces the semantic backend even on large files when the quick backend is missing. Ruff quick diagnostics do not update the LSP sidebar: their findings appear only in `edit`, `apply_patch`, or `write` results. Results add nothing when there are no findings or no checker could run; the reason for a missing or failing checker is logged in `chord.log`.
 
 Recommended Python skeleton:
 

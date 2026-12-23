@@ -168,23 +168,12 @@ func TestAppendDiagnosticChangeSummaryReportsOnlyChanges(t *testing.T) {
 	}
 }
 
-func TestAppendPythonDiagnosticsSkippedIsConcise(t *testing.T) {
-	out := appendPythonDiagnosticsSkipped("ok", pythonDiagnosticSelection{Reason: "large-file-quick-unavailable"})
-	if want := "ok\n\nDiagnostics:\nPython diagnostics skipped: large file and Ruff unavailable."; out != want {
-		t.Fatalf("out = %q, want %q", out, want)
+func TestAppendRuffDiagnosticsOmitsEmptyResult(t *testing.T) {
+	if out := appendRuffDiagnostics("ok", nil, config.DiagnosticOutputConfig{}, nil); out != "ok" {
+		t.Fatalf("out = %q, want %q", out, "ok")
 	}
-	if strings.Contains(out, "lines=") || strings.Contains(out, "bytes=") || strings.Contains(out, "run_semantic_when_quick_unavailable") {
-		t.Fatalf("expected large-file skip output to stay concise, got %q", out)
-	}
-}
-
-func TestAppendRuffDiagnosticsFailureIsConcise(t *testing.T) {
-	out := appendRuffDiagnosticsFailure("ok", pythonDiagnosticSelection{Reason: "large-file"}, errors.New("missing ruff"))
-	if !strings.Contains(out, "Ruff diagnostics failed: missing ruff.") || !strings.Contains(out, "Python semantic diagnostics skipped for large file.") {
-		t.Fatalf("expected concise Ruff failure, got %q", out)
-	}
-	if strings.Contains(out, "lines=") || strings.Contains(out, "bytes=") || strings.Contains(out, "run_semantic_when_quick_unavailable") || strings.Contains(out, "Full Python semantic") {
-		t.Fatalf("expected Ruff failure output to stay concise, got %q", out)
+	if out := appendRuffDiagnostics("ok", []Diagnostic{}, config.DiagnosticOutputConfig{}, nil); out != "ok" {
+		t.Fatalf("out = %q, want %q", out, "ok")
 	}
 }
 
@@ -275,8 +264,8 @@ func TestPythonQuickDiagnosticsNotifyReadyLSPClientWithoutSemanticSync(t *testin
 	content := strings.Repeat("x = 1\n", cfg.Diagnostics.Python.LargeFile.LineThreshold+1)
 
 	out := mgr.AfterFileWriteToolResult(context.Background(), path, content, "Successfully wrote file", false, WatchedFileCreated, "")
-	if !strings.Contains(out, "No Ruff diagnostics found.") {
-		t.Fatalf("expected Ruff diagnostics output, got %q", out)
+	if out != "Successfully wrote file" {
+		t.Fatalf("expected clean Ruff result without diagnostics section, got %q", out)
 	}
 	if len(fake.watchedFileEvents) != 1 {
 		t.Fatalf("watched-file events = %+v, want 1", fake.watchedFileEvents)

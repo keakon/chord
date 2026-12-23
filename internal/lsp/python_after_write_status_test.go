@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -8,8 +9,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/golog"
+	"github.com/keakon/golog/log"
+
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/logtest"
 )
+
+// capturePythonDiagnosticsLog routes the default logger into a buffer for one
+// test. The logger is process-global, so callers must not run in parallel.
+func capturePythonDiagnosticsLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	log.SetDefaultLogger(logtest.NewLogger(&buf, golog.DebugLevel))
+	t.Cleanup(func() { log.SetDefaultLogger(logtest.NewLogger(nil, golog.InfoLevel)) })
+	return &buf
+}
+
+const pythonDiagnosticsUnavailableLog = "lsp: python diagnostics unavailable"
 
 func TestPythonWriteStatusDistinguishesSkippedFailedAndSuccessfulBackend(t *testing.T) {
 	oldLook, oldRun := lookPath, runCommandContext
@@ -36,17 +53,37 @@ func TestPythonWriteStatusDistinguishesSkippedFailedAndSuccessfulBackend(t *test
 				return "sample-checker", nil
 			}
 			runCommandContext = func(context.Context, string, ...string) ([]byte, error) { return []byte("[]"), tc.err }
+			logs := capturePythonDiagnosticsLog(t)
 			result := m.afterWritePythonToolResult(context.Background(), path, "x = 1", "", false, nil, WatchedFileChanged, root)
 			if result.Status != tc.want || !strings.Contains(result.Detail, tc.detail) {
 				t.Fatalf("result = %+v", result)
 			}
+			// A checker problem is a local setup issue the model cannot fix:
+			// the result stays untouched and the reason goes to the log.
+			if result.Output != "" {
+				t.Fatalf("output = %q, want untouched base result", result.Output)
+			}
+			logged := logs.String()
+			if tc.want == FileWriteStatusReported {
+				if strings.Contains(logged, pythonDiagnosticsUnavailableLog) {
+					t.Fatalf("successful checker logged unavailability:\n%s", logged)
+				}
+				return
+			}
+			if !strings.Contains(logged, pythonDiagnosticsUnavailableLog) || !strings.Contains(logged, tc.detail) {
+				t.Fatalf("unavailability log missing reason %q:\n%s", tc.detail, logged)
+			}
 		})
 	}
+	logs := capturePythonDiagnosticsLog(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	result := m.afterWritePythonToolResult(ctx, path, "x = 1", "", false, nil, WatchedFileChanged, root)
 	if result.Status != FileWriteStatusCancelled {
 		t.Fatalf("cancelled status = %v", result.Status)
+	}
+	if logged := logs.String(); strings.Contains(logged, pythonDiagnosticsUnavailableLog) {
+		t.Fatalf("cancelled write logged unavailability:\n%s", logged)
 	}
 }
 
@@ -60,9 +97,13 @@ func TestPythonWriteStatusReportsLargeFileSkip(t *testing.T) {
 	}}
 	cfg.Diagnostics.Python.SemanticBackend.Server = "samplelsp"
 	m := NewManager(cfg, root, nil)
+	logs := capturePythonDiagnosticsLog(t)
 	result := m.afterWritePythonToolResult(context.Background(), filepath.Join(root, "large.py"), strings.Repeat("x = 1\n", 6000), "", false, nil, WatchedFileChanged, root)
 	if result.Status != FileWriteStatusBackendUnavailable || !strings.Contains(result.Detail, "large file") {
 		t.Fatalf("result = %+v", result)
+	}
+	if logged := logs.String(); !strings.Contains(logged, pythonDiagnosticsUnavailableLog) || !strings.Contains(logged, "Ruff unavailable") {
+		t.Fatalf("large-file skip not logged:\n%s", logged)
 	}
 }
 

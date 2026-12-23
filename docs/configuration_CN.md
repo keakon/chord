@@ -1685,7 +1685,7 @@ Python 使用两个后端：
 - `diagnostics.python.semantic_backend`：主 LSP 服务（默认 `pyright`）。其 `server` 字段必须与 `lsp` 下的某个 server key 一致，语言服务器才真正配置生效。
 - `diagnostics.python.quick_backend`：一次性回退命令（默认 `ruff check`），用于大文件，或语义后端不可用时。
 
-`diagnostics.python.large_file.{line_threshold, byte_threshold, strategy}` 决定文件多大时改用 quick backend 而非语义后端；`run_semantic_when_quick_unavailable: true` 会在 quick backend 缺失时，对大文件也强制跑语义后端。Ruff quick diagnostics 不更新 LSP 侧边栏，只出现在 `edit`、`apply_patch` 或 `write` 结果中，并提示完整语义诊断已跳过。
+`diagnostics.python.large_file.{line_threshold, byte_threshold, strategy}` 决定文件多大时改用 quick backend 而非语义后端；`run_semantic_when_quick_unavailable: true` 会在 quick backend 缺失时，对大文件也强制跑语义后端。Ruff quick diagnostics 不更新 LSP 侧边栏，其诊断发现只出现在 `edit`、`apply_patch` 或 `write` 结果中。没有诊断发现或没有检查器可运行时，结果不追加内容；检查器缺失或执行失败的原因记录在 `chord.log` 中。
 
 推荐 Python 配置骨架：
 

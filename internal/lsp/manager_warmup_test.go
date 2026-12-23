@@ -65,8 +65,8 @@ func TestPendingSyncResyncsAtAdmissionAndClaimsLate(t *testing.T) {
 	}
 
 	out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main\n", "wrote", false, WatchedFileChanged, "")
-	if !strings.Contains(out, "LSP diagnostics unavailable") {
-		t.Fatalf("client-wait timeout output = %q, want the start-failure note", out)
+	if out != "wrote" {
+		t.Fatalf("client-wait timeout output = %q, want untouched base result", out)
 	}
 	if got := mgr.pendingSyncCount(); got != 1 {
 		t.Fatalf("pending syncs = %d, want the timed-out write parked", got)
@@ -586,8 +586,8 @@ func TestAfterFileWriteBudgetExhaustedStillWatches(t *testing.T) {
 	if got := mgr.pendingSyncCount(); got != 0 {
 		t.Fatalf("pending syncs = %d, want none: the client did appear", got)
 	}
-	if !strings.Contains(out, "eligible versioned diagnostics may follow with the next request") {
-		t.Fatalf("output = %q, want the diagnostics-section timeout report", out)
+	if out != "wrote" {
+		t.Fatalf("output = %q, want untouched base result", out)
 	}
 	mgr.lateMu.Lock()
 	_, watched := mgr.lateWatches[path]

@@ -3,6 +3,8 @@ package lsp
 import (
 	"context"
 	"time"
+
+	"github.com/keakon/golog/log"
 )
 
 // runWritePreparation hands completed preparation to the caller, or transfers
@@ -81,25 +83,37 @@ func (m *Manager) detachPreparedWrite(ctx context.Context, prepared *afterWriteP
 		m.removeWaiter(prepared.path, prepared.waiter)
 		m.waitersMu.Unlock()
 	}
+	if prepared.skipStatus == FileWriteStatusStartFailed && ctx.Err() == nil {
+		// The foreground already logged the exhausted budget, which covers a
+		// server that was still starting; only real start failures remain.
+		m.logStartFailures(prepared.path, true)
+	}
 	lateWatch := false
 	if prepared.wait && ctx.Err() == nil && prepared.sync.token.confirmable {
 		lateWatch = m.watchLateDiagnostics(prepared.path, prepared.sync.serverVersions, prepared.watchGenerations, nil, prepared.afterSeq, writerAgentID, prepared.sync.token)
 	}
-	status := prepared.skipStatus
+	state := FileWriteDiagnosticsState{Status: prepared.skipStatus, Detail: fileWriteStatusDetail(prepared.skipStatus)}
 	if prepared.wait {
-		status = unavailableStatus(ctx, FileWriteStatusTimeout)
+		state = FileWriteDiagnosticsState{Status: unavailableStatus(ctx, FileWriteStatusTimeout)}
+		if state.Status == FileWriteStatusTimeout {
+			state.Detail = diagnosticsWaitDetail(0)
+		} else {
+			state.Detail = fileWriteStatusDetail(state.Status)
+		}
 	}
-	m.logAfterWriteBreakdown(prepared, status, false, lateWatch, 0)
+	m.logAfterWriteBreakdown(prepared, state, false, lateWatch, 0)
 }
 
 // coldWriteBudgetResult reports a write whose cold-start total budget ran out
-// before its diagnostics wait could start (or finish). The cancelled case
-// stays untouched; a timed-out one reports the wait in its diagnostics
-// section, same as a wait that ran its course.
+// before its diagnostics wait could start (or finish). Like a wait that ran
+// its course, the timeout stays out of the tool result and is logged instead:
+// the preparation may still be blocked in a transport write, so this is the
+// only point that can record it on time.
 func (m *Manager) coldWriteBudgetResult(ctx context.Context, path, base string, includeOtherFiles bool, displayBaseDir string) FileWriteResult {
 	if ctx.Err() != nil {
 		return unavailableFileWrite(ctx, base, FileWriteStatusTimeout)
 	}
+	log.Warnf("lsp: cold-start write budget exhausted path=%v budget=%v", path, coldStartWriteBudget)
 	result := timeoutFileWrite(base, coldStartWriteBudget)
 	states := map[string]FileWriteDiagnosticsState{path: result.FileWriteDiagnosticsState}
 	result.Output = m.AppendLSPDiagnosticsToToolOutputForPaths(base, []string{path}, includeOtherFiles, nil, nil, nil, states, displayBaseDir)

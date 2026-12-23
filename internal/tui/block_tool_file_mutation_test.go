@@ -548,8 +548,8 @@ func TestEditAndApplyPatchShowDiagnosticsDetail(t *testing.T) {
 		{
 			name:          "edit diagnostics block without severity lines",
 			toolName:      "edit",
-			resultContent: "Successfully edited internal/tui/example.go\n\nDiagnostics:\nPython diagnostics skipped: no configured checker available.",
-			wantDetail:    "Python diagnostics skipped",
+			resultContent: "Successfully edited internal/tui/example.go\n\nDiagnostics:\ndiagnostics incomplete.",
+			wantDetail:    "diagnostics incomplete.",
 		},
 		{
 			name:          "apply_patch with LSP diagnostics",

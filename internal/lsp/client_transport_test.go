@@ -147,7 +147,7 @@ func TestAfterWriteDisconnectSkipsWaitAndRecoversNextOperation(t *testing.T) {
 	if waits != 0 || len(mgr.clients) != 0 || fake.kills != 1 {
 		t.Fatalf("waits=%d clients=%d kills=%d", waits, len(mgr.clients), fake.kills)
 	}
-	if strings.Contains(out, "stale diagnostic") || !strings.Contains(out, "connection lost") {
+	if strings.Contains(out, "stale diagnostic") || out != "written" {
 		t.Fatalf("output = %s", out)
 	}
 	if len(mgr.waiters[path]) != 0 {
@@ -287,8 +287,8 @@ func TestAfterWriteSyncFailureWaitsForSurvivingServer(t *testing.T) {
 	if strings.Contains(out, "stale diagnostic") {
 		t.Fatalf("output = %q, want the failed server's stale diagnostics dropped", out)
 	}
-	if !strings.Contains(out, "gopls: connection lost") {
-		t.Fatalf("output = %q, want the failed server named in a degradation note", out)
+	if !strings.Contains(out, "diagnostics incomplete.") {
+		t.Fatalf("output = %q, want the partial result marked incomplete", out)
 	}
 	if len(mgr.waiters[path]) != 0 {
 		t.Fatal("the awaited waiter must be removed")
@@ -329,22 +329,21 @@ func TestAfterWriteSyncFailureWithAllServersDeadSkipsWait(t *testing.T) {
 		if fakes[name].kills != 1 {
 			t.Fatalf("%s kills = %d, want 1", name, fakes[name].kills)
 		}
-		if !strings.Contains(out, name+": connection lost") {
-			t.Fatalf("output = %q, want %s named in a degradation note", out, name)
-		}
 		if strings.Contains(out, "stale "+name) {
 			t.Fatalf("output = %q, want %s's stale diagnostics dropped", out, name)
 		}
+	}
+	if out != "written" {
+		t.Fatalf("output = %q, want untouched base result", out)
 	}
 	if len(mgr.waiters[path]) != 0 {
 		t.Fatal("the skipped wait must not leave a diagnostics waiter")
 	}
 }
 
-// A sync failure must be reported per server: one server's note must not
-// consume another server's only line, and each server's failure is reported
-// once per session.
-func TestAfterWriteSyncFailureNotesEachFailedServer(t *testing.T) {
+// Every server's sync failure stays out of the tool result while the wait is
+// skipped and cached diagnostics are withheld.
+func TestAfterWriteSyncFailureStaysQuiet(t *testing.T) {
 	mgr, path, _, _ := newAfterWriteServerPair(t,
 		func(context.Context) error { return errors.New("request rejected") },
 		func(context.Context) error { return errors.New("request rejected") })
@@ -362,23 +361,14 @@ func TestAfterWriteSyncFailureNotesEachFailedServer(t *testing.T) {
 	}
 
 	out := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "written", false, WatchedFileChanged, "")
-	for _, name := range []string{"gopls", "samplelsp"} {
-		want := "LSP diagnostics unavailable for this edit (" + name + ": file synchronization failed); do not treat this edit as verified."
-		if !strings.Contains(out, want) {
-			t.Fatalf("output = %q, want %s's own degradation note", out, name)
-		}
-	}
-	if got := DegradationNotes(out); len(got) != 2 {
-		t.Fatalf("DegradationNotes = %q, want one note per failed server", got)
-	}
 	if awaits != 0 {
 		t.Fatalf("awaits = %d, want the wait skipped when every server failed", awaits)
 	}
+	if out != "written" {
+		t.Fatalf("output = %q, want untouched base result", out)
+	}
 
 	repeat := mgr.AfterFileWriteToolResult(context.Background(), path, "package main", "written", false, WatchedFileChanged, "")
-	if strings.Contains(repeat, "LSP diagnostics unavailable") {
-		t.Fatalf("repeat output = %q, want each server's sync failure reported once per session", repeat)
-	}
 	if repeat != "written" {
 		t.Fatalf("repeat output = %q, want the untouched base result", repeat)
 	}
@@ -455,7 +445,7 @@ func TestPythonSemanticDisconnectSkipsWaitAndRecoversNextOperation(t *testing.T)
 	if out.Status != FileWriteStatusSyncFailed {
 		t.Fatalf("status = %v, want %v", out.Status, FileWriteStatusSyncFailed)
 	}
-	if strings.Contains(out.Output, "stale diagnostic") || !strings.Contains(out.Output, "connection lost") {
+	if strings.Contains(out.Output, "stale diagnostic") || out.Output != "written" {
 		t.Fatalf("output = %s", out.Output)
 	}
 	if len(mgr.waiters[path]) != 0 {

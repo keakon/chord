@@ -257,9 +257,9 @@ If you configured LSP but do not see diagnostics after writing files:
 - check whether the `lsp` config format is correct
 - confirm the target file type matches `file_types`
 - check whether `diagnostics.enabled: false` turned off post-tool diagnostics
-- if the tool result carries `LSP diagnostics unavailable for this edit (<server>[: <detail>]); do not treat this edit as verified.`, check the detail or log for startup, connection or synchronization failures, or an exhausted wait budget. Startup and exit notes appear once per server and workspace per session, and wait timeouts once per workspace. A server that is still starting is named on every edit until ready; Chord synchronizes the content after the required servers become ready.
+- write results only show findings. Startup, connection and synchronization failures, exhausted wait budgets, and missing or failing Python checkers are recorded in `chord.log` instead, and the sidebar shows language-server status. A quiet result does not by itself prove diagnostics were verified. Chord synchronizes the content after the required servers become ready.
 - diagnostics for the written version can reach the next request during a 15-second follow-up window after the wait or background synchronization completes, while the file is unchanged and the same server has not synchronized another file. TypeScript and other servers that omit document versions cannot provide these follow-ups. A timeout alone does not verify the edit; use a build or check command when verification is needed and no current result arrives.
-- when one tool call edits several files, files whose diagnostics could not be obtained are listed in the `Diagnostics:` block as `<paths>: diagnostics unavailable (<reason>)`. Files sharing the same reason share one line, and the file list is dropped when every covered file shares the outcome. Files without diagnostics for the current write do not show cached diagnostics; diagnostics from servers that completed verification remain available when other servers failed. Single-file results use the session note above.
+- when one tool call edits several files, files without verified diagnostics show no cached diagnostics, while diagnostics from servers that completed verification remain available. If only some servers verified the write, the `Diagnostics:` block marks the shown findings with `diagnostics incomplete.` so they are not mistaken for a full result.
 
 When a file notification fails, Chord excludes that server from verification and still waits for owners whose synchronization succeeded. If all owners fail, it skips the wait. A confirmed transport disconnect removes the affected instance and its orphaned diagnostics; the next write restarts it. Cancellation or a rejected protocol request alone does not mark the server disconnected.
 
@@ -269,8 +269,8 @@ For Python specifically:
 
 - Small files use `diagnostics.python.semantic_backend` (usually `lsp.pyright`). Make sure `diagnostics.python.semantic_backend.server` matches the server key under `lsp`.
 - Large Python files use Ruff quick diagnostics when `ruff` is on `PATH`.
-- If a large Python file reports diagnostics skipped because Ruff is unavailable, install Ruff or set `diagnostics.python.large_file.run_semantic_when_quick_unavailable: true` to force Pyright on large files too.
-- Ruff quick diagnostics do not update the LSP sidebar; they appear only in `edit`, `apply_patch`, or `write` tool results and clearly note that full Python semantic diagnostics were skipped.
+- If Python writes never show diagnostics, search `chord.log` for `python diagnostics unavailable`. The line names the cause: no configured checker, a large file without Ruff, or a Ruff failure. Install Ruff, fix `diagnostics.python.quick_backend`, or set `diagnostics.python.large_file.run_semantic_when_quick_unavailable: true` to force Pyright on large files too.
+- Ruff quick diagnostics do not update the LSP sidebar; their findings appear only in `edit`, `apply_patch`, or `write` tool results.
 
 Recommended Python skeleton:
 

@@ -178,12 +178,6 @@ func (m *Manager) ResetReportedDiagnostics() {
 	m.reportedByPath = make(map[string]map[diagnosticIdentity]struct{})
 	m.diagMu.Unlock()
 	m.resetLateDiagnostics()
-
-	// Degradation notes are session-scoped like the suppression window: a fresh
-	// session should hear about a dead server again.
-	m.degradeMu.Lock()
-	m.degradeNotes = nil
-	m.degradeMu.Unlock()
 }
 
 // RestoreReportedDiagnostics replaces the suppression window with diagnostics
@@ -196,10 +190,6 @@ func (m *Manager) RestoreReportedDiagnostics(reported map[string][]Diagnostic) {
 	if m == nil {
 		return
 	}
-	m.degradeMu.Lock()
-	m.degradeNotes = nil
-	m.degradeMu.Unlock()
-
 	m.resetLateDiagnostics()
 	m.diagMu.Lock()
 	defer m.diagMu.Unlock()

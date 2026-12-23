@@ -26,15 +26,24 @@ func (m *Manager) afterWritePythonToolResult(ctx context.Context, absPath, conte
 	case pythonDiagnosticBackendSemantic:
 		return m.afterWriteLSPToolResult(ctx, absPath, content, base, includeOtherFiles, ranges, changeType, displayBaseDir)
 	default:
-		result := unavailableFileWrite(ctx, appendPythonDiagnosticsSkipped(base, selection), FileWriteStatusBackendUnavailable)
+		result := unavailableFileWrite(ctx, base, FileWriteStatusBackendUnavailable)
 		if result.Status != FileWriteStatusCancelled {
 			result.Detail = "no Python diagnostics backend available"
 			if selection.Reason == "large-file-quick-unavailable" {
 				result.Detail = "large file; Ruff unavailable and semantic diagnostics skipped"
 			}
+			logPythonDiagnosticsUnavailable(absPath, result.Detail)
 		}
 		return result
 	}
+}
+
+// logPythonDiagnosticsUnavailable records why a Python write got no checker
+// result. A missing or failing checker is a problem with the local setup, not
+// with the edit: the model cannot install or repair it, so the reason stays
+// out of the tool result and the log is where the user finds it.
+func logPythonDiagnosticsUnavailable(absPath, detail string) {
+	log.Warnf("lsp: python diagnostics unavailable path=%v detail=%v", absPath, detail)
 }
 
 func (m *Manager) afterWriteLSPToolResult(ctx context.Context, absPath, content, base string, includeOtherFiles bool, ranges []EditRange, changeType pnprotocol.FileChangeType, displayBaseDir string) FileWriteResult {
@@ -47,7 +56,7 @@ func (m *Manager) afterWriteLSPToolResultWithWatchedNotification(ctx context.Con
 		return resultForFileWrite(base, FileWriteStatusNoServer, "")
 	}
 
-	base, exited := m.appendExitedServerNotes(ctx, absPath, base)
+	m.pruneExitedServers(ctx, absPath)
 	coldStart := !afterWriteHasReadyClient(m, absPath)
 	afterWriteStart(m, ctx, absPath)
 
@@ -55,15 +64,17 @@ func (m *Manager) afterWriteLSPToolResultWithWatchedNotification(ctx context.Con
 	// before treating the first post-write sync as a startup failure.
 	_, ok := afterWriteWaitForClient(m, ctx, absPath, 3*time.Second)
 	if !ok {
-		return unavailableFileWrite(ctx, m.appendStartFailureNotes(ctx, absPath, base, exited), FileWriteStatusStartFailed)
+		if ctx.Err() == nil {
+			m.logStartFailures(absPath, false)
+		}
+		return unavailableFileWrite(ctx, base, FileWriteStatusStartFailed)
 	}
 
 	baseline := m.currentFileDiagnostics(absPath)
 	// Register the waiter BEFORE sending didChange so we cannot miss a fast response.
 	waiterCh := m.PrepareWaiter(absPath)
 	sync := m.syncAfterWrite(ctx, absPath, content, changeType, notifyWatched)
-	base, wait := m.settleAfterWriteSyncFailure(ctx, absPath, waiterCh, sync, base)
-	if !wait {
+	if !m.settleAfterWriteSyncFailure(ctx, absPath, waiterCh, sync) {
 		return unavailableFileWrite(ctx, base, FileWriteStatusSyncFailed)
 	}
 
@@ -78,14 +89,13 @@ func (m *Manager) afterWriteLSPToolResultWithWatchedNotification(ctx context.Con
 	}
 	if !waited.notified && ctx.Err() == nil {
 		// A successful quick-backend fallback replaces the unverified semantic
-		// result; otherwise the diagnostics section reports the timeout.
+		// result; otherwise the timeout stays in this log line only.
 		log.Warnf("lsp: diagnostics wait timeout path=%v timeout=%v", absPath, waitTimeout)
 		if isPythonPath(absPath) {
 			pyCfg := m.cfg.Diagnostics.Python
 			if m.pythonQuickBackendAvailable(pyCfg) {
-				fallbackBase := base
 				selection := pythonDiagnosticSelection{Backend: pythonDiagnosticBackendQuick, Reason: "semantic-timeout", SkipFullTypeCheck: true}
-				return m.afterWritePythonQuickResult(ctx, absPath, content, pyCfg, selection, fallbackBase, ranges, changeType, false, displayBaseDir)
+				return m.afterWritePythonQuickResult(ctx, absPath, content, pyCfg, selection, base, ranges, changeType, false, displayBaseDir)
 			}
 		}
 	}
@@ -126,41 +136,21 @@ func (m *Manager) afterWritePythonQuickResult(ctx context.Context, absPath, cont
 	}
 	diags, err := runRuffDiagnostics(ctx, absPath, pyCfg)
 	if err != nil {
+		detail := "Ruff diagnostics failed: " + err.Error()
 		if pyCfg.LargeFile.RunSemanticWhenQuickUnavailable && selection.Reason == "large-file" {
-			fallbackBase := appendRuffDiagnosticsFailure(base, selection, err) + "\nFalling back to Python semantic diagnostics."
-			return m.afterWriteLSPToolResultWithWatchedNotification(ctx, absPath, content, fallbackBase, false, ranges, changeType, !watchedNotified, displayBaseDir)
+			if ctx.Err() == nil {
+				logPythonDiagnosticsUnavailable(absPath, detail+"; falling back to semantic diagnostics")
+			}
+			return m.afterWriteLSPToolResultWithWatchedNotification(ctx, absPath, content, base, false, ranges, changeType, !watchedNotified, displayBaseDir)
 		}
-		result := unavailableFileWrite(ctx, appendRuffDiagnosticsFailure(base, selection, err), FileWriteStatusBackendUnavailable)
+		result := unavailableFileWrite(ctx, base, FileWriteStatusBackendUnavailable)
 		if result.Status != FileWriteStatusCancelled {
-			result.Detail = "Ruff diagnostics failed: " + err.Error()
+			result.Detail = detail
+			logPythonDiagnosticsUnavailable(absPath, detail)
 		}
 		return result
 	}
 	return FileWriteResult{Output: appendRuffDiagnostics(base, diags, pyCfg.Output, ranges), Diagnostics: diags}
-}
-
-func appendPythonDiagnosticsSkipped(base string, selection pythonDiagnosticSelection) string {
-	switch selection.Reason {
-	case "large-file-quick-unavailable":
-		return base + "\n\nDiagnostics:\nPython diagnostics skipped: large file and Ruff unavailable."
-	case "no-backend":
-		return base + "\n\nDiagnostics:\nPython diagnostics skipped: no configured checker available."
-	default:
-		return base
-	}
-}
-
-func appendRuffDiagnosticsFailure(base string, selection pythonDiagnosticSelection, err error) string {
-	var b strings.Builder
-	b.WriteString(base)
-	b.WriteString("\n\nDiagnostics:\n")
-	fmt.Fprintf(&b, "Ruff diagnostics failed: %v.", err)
-	if selection.Reason == "large-file" {
-		b.WriteString("\nPython semantic diagnostics skipped for large file.")
-	} else {
-		b.WriteString("\nPython semantic diagnostics unavailable.")
-	}
-	return b.String()
 }
 
 func diagnosticsOutputConfig(cfg *config.Config, path string) config.DiagnosticOutputConfig {
@@ -230,6 +220,13 @@ func (m *Manager) currentFileDiagnostics(absPath string) []Diagnostic {
 }
 
 func appendRuffDiagnostics(base string, diags []Diagnostic, output config.DiagnosticOutputConfig, ranges []EditRange) string {
+	if output.MaxTotalDiagnostics <= 0 || output.MaxTotalDiagnostics > ruffDiagnosticsOutputMax {
+		output.MaxTotalDiagnostics = ruffDiagnosticsOutputMax
+	}
+	block := formatDiagnosticsBlockWithRanges(diags, output, ranges)
+	if block == "" {
+		return base
+	}
 	var b strings.Builder
 	b.WriteString(base)
 	if strings.Contains(base, "Diagnostics:") {
@@ -237,13 +234,6 @@ func appendRuffDiagnostics(base string, diags []Diagnostic, output config.Diagno
 	} else {
 		b.WriteString("\n\nDiagnostics:\n")
 	}
-	if output.MaxTotalDiagnostics <= 0 || output.MaxTotalDiagnostics > ruffDiagnosticsOutputMax {
-		output.MaxTotalDiagnostics = ruffDiagnosticsOutputMax
-	}
-	if block := formatDiagnosticsBlockWithRanges(diags, output, ranges); block != "" {
-		b.WriteString(block)
-	} else {
-		b.WriteString("No Ruff diagnostics found.")
-	}
+	b.WriteString(block)
 	return b.String()
 }

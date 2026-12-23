@@ -54,8 +54,6 @@ func (m *Manager) AfterFileWritesToolResult(ctx context.Context, writes []FileWr
 		// breakdown log.
 		clientWait  time.Duration
 		coldStart   bool
-		exited      []string
-		base        string
 		clientReady bool
 		prepared    afterWritePrepared
 		await       bool
@@ -81,7 +79,7 @@ func (m *Manager) AfterFileWritesToolResult(ctx context.Context, writes []FileWr
 			entry.result = resultForFileWrite("", FileWriteStatusNoServer, "")
 			continue
 		}
-		entry.coldStart, entry.base, entry.exited, _ = m.beginAfterFileWrite(ctx, normalized, "")
+		entry.coldStart, _ = m.beginAfterFileWrite(ctx, normalized)
 		entry.await = true
 	}
 
@@ -145,7 +143,6 @@ func (m *Manager) AfterFileWritesToolResult(ctx context.Context, writes []FileWr
 				}
 				entry.prepared = afterWritePrepared{
 					path:       entry.path,
-					base:       m.appendStartFailureNotes(ctx, entry.path, entry.base, entry.exited),
 					began:      began,
 					clientWait: entry.clientWait,
 					coldStart:  entry.coldStart,
@@ -155,7 +152,7 @@ func (m *Manager) AfterFileWritesToolResult(ctx context.Context, writes []FileWr
 				}
 				continue
 			}
-			entry.prepared = m.prepareReadyAfterFileWrite(ctx, entry.path, entry.write.Content, entry.base, entry.write.ChangeType, entry.coldStart, began)
+			entry.prepared = m.prepareReadyAfterFileWrite(ctx, entry.path, entry.write.Content, "", entry.write.ChangeType, entry.coldStart, began)
 			entry.prepared.clientWait = entry.clientWait
 			entry.prepared.batchSize = batchSize
 		}
@@ -192,7 +189,7 @@ func (m *Manager) AfterFileWritesToolResult(ctx context.Context, writes []FileWr
 		results := make(map[string]FileWriteResult, len(batch))
 		for _, entry := range batch {
 			if entry.await {
-				results[entry.key] = m.coldWriteBudgetResult(ctx, entry.path, entry.base, false, displayBaseDir)
+				results[entry.key] = m.coldWriteBudgetResult(ctx, entry.path, "", false, displayBaseDir)
 			} else {
 				results[entry.key] = entry.result
 			}

@@ -48,11 +48,12 @@ func (m *Manager) DiagnosticOutputConfigForPath(path string) config.DiagnosticOu
 // files, so diagnostics are selected once with one shared output budget rather
 // than being appended once per file. baselines is keyed by normalized absolute
 // path and feeds the per-file "(N new, M resolved)" header counts; a nil map
-// means no baseline information and omits the counts entirely. states reports
-// files whose diagnostics could not be verified; those files are described
-// even when they have no diagnostics, named individually once the batch has
-// more than one primary file. A snapshot replaces the cache for its path even
-// when empty. Unedited sibling files still use the session's cache.
+// means no baseline information and omits the counts entirely. states carries
+// each edited file's verification outcome: an unverified file shows none of
+// its cached diagnostics and gets no line of its own, and a partially verified
+// file marks the findings it shows as incomplete. A snapshot replaces the
+// cache for its path even when empty. Unedited sibling files still use the
+// session's cache.
 func (m *Manager) AppendLSPDiagnosticsToToolOutputForPaths(base string, editedPaths []string, includeOtherFiles bool, baselines map[string][]Diagnostic, outputs map[string]config.DiagnosticOutputConfig, snapshots map[string][]Diagnostic, states map[string]FileWriteDiagnosticsState, displayBaseDir string) string {
 	if m == nil {
 		return base
@@ -89,15 +90,8 @@ func (m *Manager) AppendLSPDiagnosticsToToolOutputForPaths(base string, editedPa
 	// backend diagnostics such as Ruff), every cached diagnostic belongs to
 	// files edited earlier in the session. Attaching them would misattribute
 	// unrelated errors to this tool call, so keep the base output as-is.
-	if len(snapshots) == 0 {
-		covered := slices.ContainsFunc(primaryPaths, m.HasServerForPath)
-		if !covered {
-			reportedFailure := slices.ContainsFunc(primaryPaths, func(path string) bool { return states[path].needsFileReport() })
-			if !reportedFailure {
-				return base
-			}
-			byPath = nil
-		}
+	if len(snapshots) == 0 && !slices.ContainsFunc(primaryPaths, m.HasServerForPath) {
+		return base
 	}
 
 	maxTotal := ToolOutputMaxDiagnosticsPerBatch
@@ -147,7 +141,7 @@ func (m *Manager) AppendLSPDiagnosticsToToolOutputForPaths(base string, editedPa
 	multi := len(primaryPaths) > 1
 	hasBlocks := len(others) > 0
 	for _, path := range primaryPaths {
-		if len(selectedByPath[path]) > 0 || states[path].needsFileReport() {
+		if len(selectedByPath[path]) > 0 {
 			hasBlocks = true
 			break
 		}
@@ -167,80 +161,42 @@ func (m *Manager) AppendLSPDiagnosticsToToolOutputForPaths(base string, editedPa
 		b.WriteString(block)
 		wroteBlock = true
 	}
-	// Bare misses (files whose wait produced no diagnostics at all) collapse
-	// into one line per reason; every other outcome keeps its per-file block,
-	// because something else on the card distinguishes the files.
-	type missGroup struct {
-		reason string
-		paths  []string
-	}
-	var missGroups []missGroup
-	missGroupIndex := make(map[string]int, len(primaryPaths))
-	namedBlocks := 0
-	uncoveredFiles := 0
+	// Only findings reach the result. A file whose diagnostics could not be
+	// obtained (start, sync or checker failure, timeout) adds nothing: the
+	// model cannot act on an environment problem, the reason is logged, and
+	// an empty section never claims the write was verified. A partial result
+	// marks the findings it shows as incomplete and omits change counts,
+	// which would read as a complete comparison.
 	for _, path := range primaryPaths {
-		state := states[path]
-		reportMiss := state.needsFileReport()
-		var counts string
-		if multi && baselines != nil && !reportMiss {
-			counts = diagnosticChangeCounts(baselines[path], byPath[path])
-		}
 		diags := selectedByPath[path]
-		// A miss names its file once the batch has several; a single-file
-		// result keeps the file implicit because the whole result is about it.
-		missSubject := ""
-		if multi {
-			missSubject = displayDiagnosticPath(path, displayBaseDir) + ": "
-		}
-		switch {
-		case reportMiss && (len(diags) > 0 || state.Status == FileWriteStatusPartial):
-			namedBlocks++
-			writeBlock(formatFileDiagnosticsBlock(missSubject, diags, state))
-		case reportMiss:
-			reason := state.reason()
-			idx, ok := missGroupIndex[reason]
-			if !ok {
-				idx = len(missGroups)
-				missGroupIndex[reason] = idx
-				missGroups = append(missGroups, missGroup{reason: reason})
+		verified := states[path].Status == FileWriteStatusReported
+		if len(diags) == 0 {
+			if multi && baselines != nil && verified {
+				if counts := diagnosticChangeCounts(baselines[path], byPath[path]); counts != "" {
+					writeBlock(displayDiagnosticPath(path, displayBaseDir) + ": " + counts + ".")
+				}
 			}
-			missGroups[idx].paths = append(missGroups[idx].paths, displayDiagnosticPath(path, displayBaseDir))
-		case len(diags) > 0 && multi:
-			namedBlocks++
-			header := displayDiagnosticPath(path, displayBaseDir)
-			if counts != "" {
-				header += " (" + counts + ")"
-			}
-			writeBlock(header + ":\n" + strings.Join(formatDiagnosticLines(diags), "\n"))
-		case len(diags) > 0:
-			writeBlock(strings.Join(formatDiagnosticLines(diags), "\n"))
-		case counts != "" && multi:
-			namedBlocks++
-			writeBlock(displayDiagnosticPath(path, displayBaseDir) + ": " + counts + ".")
-		default:
-			if state.Status == FileWriteStatusNoServer {
-				uncoveredFiles++
-			}
-		}
-	}
-	for _, group := range missGroups {
-		// The file list is droppable only when it would just repeat the
-		// patch's own file list: every file this section could describe shares
-		// the group's outcome and nothing else on the card distinguishes them.
-		// Any other mix keeps the names, or a silent verified-clean file would
-		// look covered by the miss line.
-		if namedBlocks == 0 && len(missGroups) == 1 && len(group.paths)+uncoveredFiles == len(primaryPaths) {
-			writeBlock("diagnostics unavailable (" + group.reason + ").")
 			continue
 		}
-		writeBlock(strings.Join(group.paths, ", ") + ": diagnostics unavailable (" + group.reason + ").")
+		block := formatFileDiagnosticsBlock(diags, states[path])
+		if multi {
+			header := displayDiagnosticPath(path, displayBaseDir)
+			if baselines != nil && verified {
+				if counts := diagnosticChangeCounts(baselines[path], byPath[path]); counts != "" {
+					header += " (" + counts + ")"
+				}
+			}
+			writeBlock(header + ":\n" + block)
+		} else {
+			writeBlock(block)
+		}
 	}
 	appendOtherFileDiagnosticsSection(&b, others, wroteBlock, displayBaseDir)
 	if omitted > 0 {
 		b.WriteByte('\n')
 		b.WriteString(diagnosticsOmittedLine(omitted))
 	}
-	if len(primaryPaths) == 1 && baselines != nil && !states[primaryPaths[0]].needsFileReport() {
+	if len(primaryPaths) == 1 && baselines != nil && states[primaryPaths[0]].Status == FileWriteStatusReported {
 		if changed := diagnosticChangeSummary(baselines[primaryPaths[0]], byPath[primaryPaths[0]]); changed != "" {
 			b.WriteByte('\n')
 			b.WriteString(changed)
@@ -406,7 +362,7 @@ func (m *Manager) appendFileDiagnosticsToToolOutput(base, editedPath string, inc
 		primaryDirs := map[string]struct{}{filepath.Dir(edited): {}}
 		others, _ = m.reserveOtherFileDiagnostics(otherPaths, byPath, primaryDirs, remaining)
 	}
-	if len(primary) == 0 && len(others) == 0 && !state.needsFileReport() {
+	if len(primary) == 0 && len(others) == 0 {
 		return base
 	}
 
@@ -414,25 +370,18 @@ func (m *Manager) appendFileDiagnosticsToToolOutput(base, editedPath string, inc
 	b.WriteString(base)
 	b.WriteString(DiagnosticsSectionMarker)
 
-	b.WriteString(formatFileDiagnosticsBlock("", primary, state))
-	appendOtherFileDiagnosticsSection(&b, others, len(primary) > 0 || state.needsFileReport(), displayBaseDir)
+	b.WriteString(formatFileDiagnosticsBlock(primary, state))
+	appendOtherFileDiagnosticsSection(&b, others, len(primary) > 0, displayBaseDir)
 
 	return b.String()
 }
 
-func formatFileDiagnosticsBlock(subject string, diags []Diagnostic, state FileWriteDiagnosticsState) string {
-	if !state.needsFileReport() {
-		return strings.Join(formatDiagnosticLines(diags), "\n")
+func formatFileDiagnosticsBlock(diags []Diagnostic, state FileWriteDiagnosticsState) string {
+	block := strings.Join(formatDiagnosticLines(diags), "\n")
+	if state.Status == FileWriteStatusPartial && block != "" {
+		return block + "\ndiagnostics incomplete."
 	}
-	verb := "unavailable"
-	if state.Status == FileWriteStatusPartial {
-		verb = "incomplete"
-	}
-	header := subject + "diagnostics " + verb + " (" + state.reason() + ")"
-	if state.withholdsDiagnostics() || len(diags) == 0 {
-		return header + "."
-	}
-	return header + "; showing available diagnostics:\n" + strings.Join(formatDiagnosticLines(diags), "\n")
+	return block
 }
 
 func (m *Manager) diagnosticsByAbsPath(owners map[clientKey]*Client) map[string][]Diagnostic {
