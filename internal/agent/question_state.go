@@ -1080,7 +1080,13 @@ func (a *MainAgent) handleQuestionCommitted(commit *questionCommit) {
 			a.handleContinueFromContext(a.delivery.currentWorkID)
 		}
 		if (commit.fact.Result != nil || commit.fact.SourceID != "") && len(commit.fact.Updates) > 0 {
-			if !r.completed[r.scope] && commit.command.owner == "" && commit.fact.Updates[0].ScopeID == r.scope && commit.fact.Updates[0].TaskID == identity.MainAgentID {
+			// A revision is new user input even when the task that asked has
+			// already completed (a late answer after the required timeout is
+			// the usual case), so it must wake the idle main agent like any
+			// other deliverable message instead of waiting for the next turn.
+			revision := commit.fact.Operation == QuestionOpRevise
+			current := commit.fact.Updates[0].ScopeID == r.scope && !r.completed[r.scope]
+			if (current || revision) && commit.command.owner == "" && commit.fact.Updates[0].TaskID == identity.MainAgentID {
 				if a.turn != nil {
 					r.resumeNeeded = true
 				} else if !r.waiting && !r.paused && !a.sessionExecutionPaused() {

@@ -502,3 +502,117 @@ func TestQuestionRequiredReaskKeepsTimedOutHistory(t *testing.T) {
 		t.Fatalf("complete_task after re-ask answer = %+v", r)
 	}
 }
+
+func TestQuestionRequiredLateRevisionWakesIdleAgentAfterTaskCompleted(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	args, _ := json.Marshal(tools.QuestionArgs{Questions: questionItems("Choice"), Wait: new(false)})
+	provider := &blockingStreamProvider{calls: []scriptedStreamCall{
+		{resp: &message.Response{ToolCalls: []message.ToolCall{{ID: "question-1", Name: tools.NameQuestion, Args: args}}, StopReason: "tool_calls"}},
+		{resp: &message.Response{Content: "Independent work finished", StopReason: "stop"}},
+		{resp: &message.Response{Content: "Required decision timed out", StopReason: "stop"}},
+		{resp: &message.Response{Content: "Late decision applied", StopReason: "stop"}},
+	}}
+	cfg := llm.NewProviderConfig("sample", config.ProviderConfig{Type: config.ProviderTypeChatCompletions, Models: map[string]config.ModelConfig{"test-model": {Limit: config.ModelLimit{Context: 128000, Output: 4096}}}}, []string{"test-key"})
+	a.swapLLMClientWithRef(llm.NewClient(cfg, provider, "test-model", 4096, ""), "test-model", 128000, "sample/test-model")
+	a.tools.Register(tools.NewQuestionTool(a.ExecuteQuestion))
+	a.markAgentsMDReady()
+	a.MarkSkillsReady()
+	a.markMCPReady()
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := a.Shutdown(5 * time.Second); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Error("agent did not exit after shutdown")
+		}
+	}()
+	a.SendUserMessage("Do independent work and request one decision")
+	deadline := time.After(10 * time.Second)
+	id := ""
+	version := uint64(0)
+	bindingID := ""
+	parked := 0
+	independent := false
+	timedOutReply := false
+	revised := false
+	finished := false
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for !finished {
+		select {
+		case <-poll.C:
+			// Revise only after the timeout reply let the task close its
+			// question scope, which is the state a late dialog answer meets.
+			if timedOutReply && !revised && questionScopeCompleted(a) {
+				revised = true
+				receipt, err := a.ApplyQuestionOperation(ctx, QuestionOperation{Operation: QuestionOpRevise, OperationID: "late-answer", QuestionID: id, Answers: []string{"yes"}})
+				if err != nil || !receipt.Accepted {
+					t.Fatalf("late revision: %+v %v", receipt, err)
+				}
+			}
+		case event := <-a.Events():
+			switch e := event.(type) {
+			case QuestionStateEvent:
+				if e.Question.Outcome == "" {
+					id = e.Question.ID
+					version = e.Question.Version
+					bindingID = e.Question.BindingID
+				}
+			case AssistantMessageEvent:
+				switch e.Text {
+				case "Independent work finished":
+					independent = true
+				case "Required decision timed out":
+					timedOutReply = true
+				case "Late decision applied":
+					finished = true
+				}
+			case AgentActivityEvent:
+				if e.Type == ActivityWaitingInput {
+					parked++
+					if parked == 1 && independent && id != "" {
+						receipt, err := a.ApplyQuestionOperation(ctx, QuestionOperation{Operation: QuestionOpPresented, OperationID: "presented", QuestionID: id, Version: version, BindingID: bindingID, SupportsInteraction: true})
+						if err != nil || !receipt.Accepted {
+							t.Fatalf("present: %+v %v", receipt, err)
+						}
+						a.sendEvent(Event{Type: EventQuestionCommand, Payload: &questionCommand{operation: QuestionOperation{Operation: questionOpExpire, OperationID: "expire", QuestionID: id, Version: receipt.Version}, received: time.Now().Add(tools.QuestionRequiredTimeout + time.Second), ctx: ctx}})
+					}
+				}
+			}
+		case <-deadline:
+			t.Fatalf("late revision did not wake the idle agent: parked=%d independent=%v timedOutReply=%v revised=%v", parked, independent, timedOutReply, revised)
+		}
+	}
+	requests, _ := provider.snapshot()
+	if len(requests) != 4 {
+		t.Fatalf("provider requests = %d, want 4", len(requests))
+	}
+	seen := false
+	for _, m := range requests[3] {
+		var fact QuestionFact
+		if len(m.Question) > 0 && json.Unmarshal(m.Question, &fact) == nil && fact.Operation == QuestionOpRevise &&
+			fact.Result != nil && fact.Result.QuestionID == id && fact.Result.Outcome == tools.QuestionOutcomeAnswered {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatal("woken request missed the late revision")
+	}
+}
+
+func questionScopeCompleted(a *MainAgent) bool {
+	for _, m := range a.ctxMgr.Snapshot() {
+		var fact QuestionFact
+		if len(m.Question) > 0 && json.Unmarshal(m.Question, &fact) == nil && fact.Operation == questionOpComplete && fact.ClosedScopeID != "" {
+			return true
+		}
+	}
+	return false
+}
