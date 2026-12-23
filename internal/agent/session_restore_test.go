@@ -637,6 +637,37 @@ func TestRestoreSessionAtStartupResumesCrashedModelDrivenContinuation(t *testing
 	}
 }
 
+func TestRestoreCompactionResumeWithFileReferenceAfterUnknownSummary(t *testing.T) {
+	root := t.TempDir()
+	dir := testProjectSessionDir(t, root, "file-reference-resume")
+	rm := recovery.NewRecoveryManager(dir)
+	for _, msg := range []message.Message{
+		{Role: message.RoleUser, IsCompactionSummary: true, Content: "## Current User Request\n- Unknown: no reliable latest-request anchor was preserved."},
+		{Role: message.RoleUser, Parts: []message.ContentPart{{Type: message.ContentPartText, Text: "<file path=\"sample.txt\">\nsample\n</file>"}}},
+	} {
+		if err := rm.PersistMessage("main", msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rm.SaveSnapshot(&recovery.SessionSnapshot{PendingCompactionResume: &recovery.PendingCompactionResume{
+		Kind: string(compactionResumeAutoContinue), Mode: compactionResumeModeSyntheticContinue,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	rm.Close()
+	a := newTestMainAgentForRestore(t, root, dir)
+	if err := a.RestoreSessionAtStartup(); err != nil {
+		t.Fatal(err)
+	}
+	if text, found := a.latestRecoverableUserIntent(); !found || text != "" {
+		t.Fatalf("file reference: text=%q found=%v", text, found)
+	}
+	a.applyPendingCompactionResumeOverlaysForContinue()
+	if a.pendingAutoContinuePrompt == "" || a.pendingAutoContinueReplayPrompt != "" {
+		t.Fatalf("restored continuation: auto=%q replay=%q", a.pendingAutoContinuePrompt, a.pendingAutoContinueReplayPrompt)
+	}
+}
+
 func TestRestoreSessionAtStartupPausesUnknownCompactionResume(t *testing.T) {
 	projectRoot := t.TempDir()
 	sessionDir := testProjectSessionDir(t, projectRoot, "unknown-compaction-resume")

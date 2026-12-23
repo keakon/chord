@@ -1110,6 +1110,10 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 		strings.TrimSpace(resume.UserIntent) == "" &&
 		!a.hasQueuedUserInputForRecovery() {
 		for _, msg := range slices.Backward(restoredMessages) {
+			// A request after the summary can have no replayable text.
+			if message.IsUserAuthored(msg) && len(msg.Parts) > 0 {
+				break
+			}
 			if !msg.IsCompactionSummary {
 				continue
 			}

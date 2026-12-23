@@ -489,10 +489,11 @@ func (a *MainAgent) flushParkedPendingUserMessages() {
 
 // latestRecoverableUserIntent returns the newest user-authored request or, when
 // a Done rejection is newer, that rejection: a Done rejected reason is the
-// user's latest feedback and outranks the request it rejected.
-func (a *MainAgent) latestRecoverableUserIntent() string {
+// user's latest feedback and outranks the request it rejected. A request made
+// of attachments or file references alone is present but has no replay text.
+func (a *MainAgent) latestRecoverableUserIntent() (text string, found bool) {
 	if a == nil || a.ctxMgr == nil {
-		return ""
+		return "", false
 	}
 	msgs := a.ctxMgr.Snapshot()
 	for i, msg := range slices.Backward(msgs) {
@@ -501,18 +502,18 @@ func (a *MainAgent) latestRecoverableUserIntent() string {
 				continue
 			}
 			if reason, ok := doneRejectedToolResult(msgs, i); ok {
-				return userDoneRejectedPrefix + " " + reason
+				return userDoneRejectedPrefix + " " + reason, true
 			}
 			continue
 		}
 		if !message.IsUserAuthored(msg) {
 			continue
 		}
-		if text := strings.TrimSpace(message.UserPromptPlainText(msg)); text != "" {
-			return text
+		if text := message.UserPromptPlainText(msg); text != "" || len(msg.Parts) > 0 {
+			return text, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 func upsertPendingDraft(queue []pendingUserMessage, pending pendingUserMessage) []pendingUserMessage {

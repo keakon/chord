@@ -18,7 +18,7 @@ func TestLatestRecoverableUserIntentSkipsCompactionSummary(t *testing.T) {
 	a.ctxMgr.Append(message.Message{Role: "assistant", Content: "working"})
 	a.ctxMgr.Append(message.Message{Role: "user", Content: "[Context Summary]\nsummary", IsCompactionSummary: true})
 	a.ctxMgr.Append(message.Message{Role: "user", Content: "final real user intent"})
-	if got := a.latestRecoverableUserIntent(); got != "final real user intent" {
+	if got, found := a.latestRecoverableUserIntent(); !found || got != "final real user intent" {
 		t.Fatalf("latestRecoverableUserIntent() = %q, want final real user intent", got)
 	}
 }
@@ -130,7 +130,7 @@ func TestLatestRecoverableUserIntentSkipsSyntheticUserMessages(t *testing.T) {
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "real user request"})
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "loop notice", Kind: message.KindLoopNotice})
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "mailbox", Kind: message.KindSubAgentMailbox, Mailbox: &message.MailboxMetadata{MessageID: "worker-1-1"}})
-	if got := a.latestRecoverableUserIntent(); got != "real user request" {
+	if got, found := a.latestRecoverableUserIntent(); !found || got != "real user request" {
 		t.Fatalf("latestRecoverableUserIntent() = %q, want real user request", got)
 	}
 }

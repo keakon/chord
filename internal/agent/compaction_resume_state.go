@@ -3,6 +3,8 @@ package agent
 import (
 	"strings"
 
+	"github.com/keakon/golog/log"
+
 	"github.com/keakon/chord/internal/recovery"
 )
 
@@ -52,9 +54,7 @@ func (a *MainAgent) snapshotPendingCompactionResume() *recovery.PendingCompactio
 		}
 		state.OversizeRetryCount = a.turn.OversizeRecoveryCount
 		state.OversizeSuspended = true
-		if state.UserIntent == "" {
-			state.UserIntent = strings.TrimSpace(a.latestRecoverableUserIntent())
-		}
+		state.UserIntent, _ = a.latestRecoverableUserIntent()
 		if strings.TrimSpace(state.Mode) == "" {
 			state.Mode = a.chooseCompactionResumeMode(state.UserIntent)
 		}
@@ -91,13 +91,14 @@ func (a *MainAgent) armOversizeAutoContinueResume() {
 	if a == nil {
 		return
 	}
+	intent, found := a.latestRecoverableUserIntent()
 	state := &recovery.PendingCompactionResume{
 		Kind:               string(compactionResumeAutoContinue),
-		UserIntent:         strings.TrimSpace(a.latestRecoverableUserIntent()),
+		UserIntent:         intent,
 		OversizeRetryCount: 0,
 	}
 	state.Mode = a.chooseCompactionResumeMode(state.UserIntent)
-	if state.UserIntent == "" &&
+	if !found &&
 		!a.hasQueuedUserInputForRecovery() &&
 		!a.hasPendingToolSideEffectsForRecovery() &&
 		!a.hasOutstandingMailboxPressureForRecovery() {
@@ -134,9 +135,10 @@ func (a *MainAgent) armModelDrivenAutoContinueResume() {
 	if a == nil {
 		return
 	}
+	intent, _ := a.latestRecoverableUserIntent()
 	state := &recovery.PendingCompactionResume{
 		Kind:       string(compactionResumeAutoContinue),
-		UserIntent: strings.TrimSpace(a.latestRecoverableUserIntent()),
+		UserIntent: intent,
 	}
 	state.Mode = a.chooseCompactionResumeMode(state.UserIntent)
 	a.setPendingCompactionResume(state)
@@ -157,6 +159,12 @@ func (a *MainAgent) applyPendingCompactionResumeOverlays(state *recovery.Pending
 	if state.AwaitUserInput {
 		state.Kind = string(compactionResumeIdle)
 		state.Mode = ""
+		state.UserIntent = ""
+	}
+	if a.compactionResumeSuperseded(state) {
+		// The newer request already leads the transcript; quoting the
+		// recorded one as the latest request would steer the model back.
+		state.Mode = compactionResumeModeResume
 		state.UserIntent = ""
 	}
 	if strings.TrimSpace(state.Mode) == "" {
@@ -183,12 +191,39 @@ func (a *MainAgent) applyPendingCompactionResumeOverlays(state *recovery.Pending
 	}
 }
 
+// compactionResumeSuperseded reports whether a user request newer than the one
+// the resume intent recorded has reached the transcript, such as a message sent
+// after the checkpoint's continuation failed. The intent then describes work
+// the user has moved past. An intent recorded without a request, or a
+// transcript whose latest request was compacted away, is not superseded: there
+// is no newer request to prove it.
+func (a *MainAgent) compactionResumeSuperseded(state *recovery.PendingCompactionResume) bool {
+	if a == nil || state == nil {
+		return false
+	}
+	recorded := strings.TrimSpace(state.UserIntent)
+	if recorded == "" {
+		return false
+	}
+	latest, found := a.latestRecoverableUserIntent()
+	return found && latest != recorded
+}
+
 func (a *MainAgent) applyPendingCompactionResumeOverlaysForContinue() {
 	if a == nil || a.pendingCompactionResume == nil {
 		return
 	}
 	state := clonePendingCompactionResume(a.pendingCompactionResume)
 	if state == nil {
+		return
+	}
+	if a.compactionResumeSuperseded(state) {
+		// A newer request settled without retiring the intent (it failed or
+		// was cancelled before a response landed). Continuing resumes that
+		// request from the transcript, not the checkpoint's continuation.
+		log.Infof("dropping superseded compaction resume intent kind=%v mode=%v", state.Kind, state.Mode)
+		a.clearPendingCompactionResume()
+		a.saveRecoverySnapshot()
 		return
 	}
 	a.applyPendingCompactionResumeOverlays(state)

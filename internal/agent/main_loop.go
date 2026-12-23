@@ -624,6 +624,11 @@ func (a *MainAgent) drainQueuedOwnedSubAgentMailboxes() {
 	}
 }
 
+// hasQueuedAutomaticWork reports work the agent will start on its own. The
+// durable pendingCompactionResume is deliberately absent: once no turn is
+// running, nothing consumes it automatically. It stays recorded so a restore
+// or an explicit continue resumes on its instruction, while a running
+// compaction that may still apply it is covered by IsCompactionRunning.
 func (a *MainAgent) hasQueuedAutomaticWork() bool {
 	return len(a.eventCh) > 0 ||
 		a.hasDeferredEvents() ||
@@ -632,7 +637,6 @@ func (a *MainAgent) hasQueuedAutomaticWork() bool {
 		strings.TrimSpace(a.pendingRecoveryPrompt) != "" ||
 		strings.TrimSpace(a.pendingAutoContinuePrompt) != "" ||
 		strings.TrimSpace(a.pendingAutoContinueReplayPrompt) != "" ||
-		a.pendingCompactionResume != nil ||
 		a.pendingHandoff != nil ||
 		a.IsCompactionRunning() ||
 		a.mcpTransitionActive.Load()

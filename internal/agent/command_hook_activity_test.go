@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -375,6 +376,143 @@ func TestEmitGlobalIdleWaitsForQueuedAutomaticWork(t *testing.T) {
 			tt.queue(a)
 			if a.emitGlobalIdleIfReady() {
 				t.Fatal("global idle emitted while automatic work was queued")
+			}
+		})
+	}
+}
+
+// TestGlobalIdleAfterFailedModelDrivenContinuation pins a settled turn that
+// leaves the durable resume intent of an applied model-driven checkpoint
+// behind: its continuation request failed before a response landed. Only an
+// explicit continue or the next successful response retires the intent, so it
+// must not hold back global idle, and the continue must still find it.
+func TestGlobalIdleAfterFailedModelDrivenContinuation(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.newTurn("")
+	turnID := a.turn.ID
+	a.armModelDrivenAutoContinueResume()
+
+	a.handleAgentError(Event{SourceID: "main", TurnID: turnID, Payload: errors.New("provider unavailable")})
+	if a.turn != nil {
+		t.Fatal("the failed continuation must settle its turn")
+	}
+	if a.pendingCompactionResume == nil {
+		t.Fatal("the failed continuation must keep the durable resume intent for an explicit continue")
+	}
+	if a.hasQueuedAutomaticWork() {
+		t.Fatal("a settled resume intent was reported as queued automatic work")
+	}
+	if !a.emitGlobalIdleIfReady() {
+		t.Fatal("global idle was held back by a settled resume intent")
+	}
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case evt := <-a.Events():
+			if _, ok := evt.(GlobalIdleEvent); ok {
+				a.applyPendingCompactionResumeOverlaysForContinue()
+				if a.pendingAutoContinuePrompt == "" || a.pendingCompactionResume != nil {
+					t.Fatalf("continue did not consume the resume intent: prompt=%q resume=%#v", a.pendingAutoContinuePrompt, a.pendingCompactionResume)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for GlobalIdleEvent")
+		}
+	}
+}
+
+// TestContinueDropsResumeIntentSupersededByNewerRequest pins the
+// latest-request anchor for a resume intent left behind by a failed
+// checkpoint continuation: once a newer user request has settled without a
+// response, continuing must resume that request instead of quoting the one the
+// intent recorded. Without a newer request the intent still replays.
+func TestContinueDropsResumeIntentSupersededByNewerRequest(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no newer request", true: "newer request"}[newer], func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "first request"})
+			a.newTurn("")
+			a.armModelDrivenAutoContinueResume()
+			if got := a.pendingCompactionResume; got == nil || got.UserIntent != "first request" || got.Mode != compactionResumeModeReplayUserIntent {
+				t.Fatalf("armed resume intent = %#v, want a replay of the first request", got)
+			}
+			a.handleAgentError(Event{SourceID: "main", TurnID: a.turn.ID, Payload: errors.New("provider unavailable")})
+			if newer {
+				a.handleUserMessage(Event{Payload: "second request"})
+				if a.turn == nil {
+					t.Fatal("the newer request did not start a turn")
+				}
+				a.handleAgentError(Event{SourceID: "main", TurnID: a.turn.ID, Payload: errors.New("provider unavailable")})
+				if a.turn != nil {
+					t.Fatal("the newer request's turn did not settle")
+				}
+			}
+
+			a.applyPendingCompactionResumeOverlaysForContinue()
+			if a.pendingCompactionResume != nil {
+				t.Fatalf("continue left the resume intent recorded: %#v", a.pendingCompactionResume)
+			}
+			replay := a.pendingAutoContinueReplayPrompt
+			if newer {
+				if replay != "" || a.pendingAutoContinuePrompt != "" {
+					t.Fatalf("superseded intent still steered the continue: auto=%q replay=%q", a.pendingAutoContinuePrompt, replay)
+				}
+				return
+			}
+			if !strings.Contains(replay, `"first request"`) {
+				t.Fatalf("replay prompt = %q, want the recorded request", replay)
+			}
+		})
+	}
+}
+
+// TestResumeOverlaysSkipReplayOfSupersededRequest pins the in-turn overlay
+// path: a request merged after the intent was recorded leads the
+// continuation, so the overlay keeps the continue instruction but does not
+// quote the older request as the latest one.
+func TestResumeOverlaysSkipReplayOfSupersededRequest(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "first request"})
+	a.newTurn("")
+	a.armModelDrivenAutoContinueResume()
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "second request"})
+
+	a.applyPendingCompactionResumeOverlays(a.pendingCompactionResume)
+	if a.pendingAutoContinuePrompt == "" {
+		t.Fatal("overlay dropped the continue instruction")
+	}
+	if a.pendingAutoContinueReplayPrompt != "" {
+		t.Fatalf("overlay replayed the superseded request: %q", a.pendingAutoContinueReplayPrompt)
+	}
+}
+
+func TestCompactionResumeAfterAttachmentOnlyRequest(t *testing.T) {
+	for _, kind := range []message.ContentPartType{message.ContentPartImage, message.ContentPartPDF} {
+		t.Run(kind.String(), func(t *testing.T) {
+			a := newTestMainAgent(t, t.TempDir())
+			a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "first request"})
+			a.newTurn("")
+			a.armModelDrivenAutoContinueResume()
+			if state := a.pendingCompactionResume; state == nil || state.UserIntent != "first request" || state.Mode != compactionResumeModeReplayUserIntent {
+				t.Fatalf("expected a replayable checkpoint, got %#v", state)
+			}
+			a.ctxMgr.Append(message.Message{Role: message.RoleUser, Parts: []message.ContentPart{{Type: kind, ImagePath: "sample"}}})
+			a.ctxMgr.Append(message.Message{Role: message.RoleUser, Kind: message.KindLoopNotice, Content: "first request"})
+
+			a.applyPendingCompactionResumeOverlays(a.pendingCompactionResume)
+			if a.pendingAutoContinuePrompt == "" || a.pendingAutoContinueReplayPrompt != "" {
+				t.Fatalf("in-turn continuation: auto=%q replay=%q", a.pendingAutoContinuePrompt, a.pendingAutoContinueReplayPrompt)
+			}
+			a.pendingAutoContinuePrompt = ""
+			a.applyPendingCompactionResumeOverlaysForContinue()
+			if a.pendingCompactionResume != nil || a.pendingAutoContinuePrompt != "" || a.pendingAutoContinueReplayPrompt != "" {
+				t.Fatalf("explicit continuation reused the previous request: pending=%#v auto=%q replay=%q", a.pendingCompactionResume, a.pendingAutoContinuePrompt, a.pendingAutoContinueReplayPrompt)
+			}
+
+			a.armOversizeAutoContinueResume()
+			if got := a.pendingCompactionResume; got == nil || got.UserIntent != "" || got.AwaitUserInput || got.Mode != compactionResumeModeSyntheticContinue {
+				t.Fatalf("expected continuation without replay or waiting, got %#v", got)
 			}
 		})
 	}
