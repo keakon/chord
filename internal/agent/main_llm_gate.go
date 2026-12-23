@@ -58,10 +58,13 @@ const (
 	// belongs to that turn.
 	compactionResumeModelDriven compactionContinuationKind = "model_driven"
 	// compactionResumeAutoContinue is used by threshold-based / usage-driven
-	// auto compaction: once the durable summary is applied, the agent should
-	// proactively start a new turn with the compacted context so the model
-	// can continue progressing the task without user prompting. Manual
-	// /compact still uses compactionResumeIdle (no auto continue).
+	// auto compaction, which runs alongside the turn without owning its
+	// control flow: a live turn continues on the compacted context at its
+	// next pre-request gate, and a turn that already settled stays settled
+	// (no new turn is started for the applied summary). The durable
+	// PendingCompactionResume of the same kind is the crash-recovery intent
+	// to continue an interrupted turn after restore. Manual /compact uses
+	// compactionResumeIdle.
 	compactionResumeAutoContinue compactionContinuationKind = "auto_continue"
 )
 
@@ -674,11 +677,10 @@ func (a *MainAgent) beginMainLLMAfterPreparation(turnCtx context.Context, turnID
 	target.turnID = turnID
 	target.turnEpoch = a.currentTurnEpoch()
 	a.startCompactionAsyncWithContinuation(snapshot, planID, target, trigger, continuationPlan{
-		// Threshold-based compaction is automatic: once the durable summary
-		// applies we want the agent to keep working on the compacted context.
-		// resumePendingMainLLMAfterCompaction's compactionResumeAutoContinue
-		// branch is responsible for spawning the next LLM call when the turn
-		// has already finished.
+		// Threshold-based compaction runs alongside this turn: the turn keeps
+		// working and picks up the compacted context at its next pre-request
+		// gate. If the turn settles first, the applied summary leaves the
+		// agent idle (see resumePendingMainLLMAfterCompaction).
 		kind:             compactionResumeAutoContinue,
 		turnID:           turnID,
 		turnEpoch:        target.turnEpoch,
@@ -1337,75 +1339,26 @@ func (a *MainAgent) resumePendingMainLLMAfterCompaction(pending *pendingMainLLMC
 		return true
 	}
 	if pending.continuation == compactionResumeAutoContinue {
-		// An oversize resume that found nothing to replay surfaces idle and
-		// only drains genuinely queued fresh input — it must not re-fire the
-		// last user message in a new turn.
-		if a.pendingCompactionResume != nil && a.pendingCompactionResume.AwaitUserInput {
-			if a.pendingCompactionResume != nil {
-				a.clearPendingCompactionResume()
-			}
-			a.emitActivity("main", ActivityIdle, "")
-			if a.turn == nil {
-				a.emitInteractiveToTUI(a.parentCtx, IdleEvent{})
-				a.drainPendingUserMessages()
-				return true
-			}
-			return false
-		}
-		// Automatic compaction just applied (or failed). Unlike the idle
-		// continuation we want the agent to keep going, because auto
-		// compaction was triggered by the agent itself with no fresh user
-		// input queued to wake the loop on its own.
-		if !recheckGate {
-			// Compaction failed/cancelled: surface idle state and let the
-			// user take over. Do not restart the loop on a failed snapshot.
-			a.emitActivity("main", ActivityIdle, "")
-			if a.turn == nil {
-				a.emitInteractiveToTUI(a.parentCtx, IdleEvent{})
-				a.drainPendingUserMessages()
-				return true
-			}
-			return false
-		}
-		if a.turn != nil {
-			// A parallel LLM/tool turn is still running; its own finalize
-			// path (setIdleAndDrainPending) will invoke applyReadyDraft
-			// and re-enter this function once turn becomes nil. Just
-			// refresh the activity so the spinner reflects reality.
-			a.emitActivity("main", ActivityIdle, "")
-			return false
-		}
-		// Guard against competing automatic compaction re-arming.
-		a.maybeRunAutoCompaction()
-		if a.IsCompactionRunning() {
-			return true
-		}
-		// Spawn a fresh turn on the compacted context so the model keeps
-		// making progress. Mirrors handleContinueFromContext.
-		a.armOversizeAutoContinueResume()
+		// Automatic compaction runs alongside the turn and never owns its
+		// control flow, whether the draft applied, failed or was cancelled.
+		// A turn that is still running (the scheduling turn or a newer one)
+		// continues on whatever context is live through its own next
+		// pre-request gate. A turn that already settled while the compaction
+		// ran ended with a final answer, an error or a user cancel; applying
+		// the summary is not new work, so the agent stays idle instead of
+		// starting a turn that would replay the already-handled request. Only
+		// genuinely queued input starts the next turn, and an armed
+		// usage-driven request waits for the next main-LLM request instead of
+		// compacting again from idle.
 		if a.pendingCompactionResume != nil && a.pendingCompactionResume.AwaitUserInput {
 			a.clearPendingCompactionResume()
-			a.emitActivity("main", ActivityIdle, "")
-			a.emitInteractiveToTUI(a.parentCtx, IdleEvent{})
-			a.drainPendingUserMessages()
-			return true
 		}
-		if a.pendingCompactionResume != nil {
-			a.pendingCompactionResume.Mode = a.chooseCompactionResumeMode(a.pendingCompactionResume.UserIntent)
+		a.emitActivity("main", ActivityIdle, "")
+		if a.turn != nil {
+			return false
 		}
-		a.applyPendingCompactionResumeOverlaysForContinue()
-		if a.loopState.Enabled {
-			a.loopState.State = LoopStateExecuting
-			a.emitLoopStateChanged()
-		}
-		a.newTurn(pending.deliveryWorkID)
-		a.mergePendingInputsForTurnContinuation()
-		if a.turn == nil {
-			return true
-		}
-		turnID := a.turn.ID
-		turnCtx := a.turn.Ctx
-		a.beginMainLLMAfterPreparation(turnCtx, turnID, "")
+		a.emitInteractiveToTUI(a.parentCtx, IdleEvent{})
+		a.drainPendingUserMessages()
 		return true
 	}
 	if pending.continuation == compactionResumeLengthRecovery {

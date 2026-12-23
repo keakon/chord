@@ -102,6 +102,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- An automatic compaction that finishes after the agent has already ended its turn (with a final answer, an error, or a cancel) no longer starts a new turn. The agent now stays idle, and only input you queued during the compaction starts the next turn. Previously the agent re-ran the last request on the compacted context without being asked.
 - Building from source now requires Go 1.27.5, and `golang.org/x/net` and `github.com/klauspost/compress` are upgraded to versions without known reachable vulnerabilities. A CI vulnerability scan now runs on pushes that change code, configuration, or dependencies so future reachable advisories fail the build.
 - On Unix, `write` now rejects named pipes (FIFOs) immediately, even when a reader is connected. It leaves the pipe untouched.
 - On Unix, `apply_patch` no longer hangs if a named pipe replaces a file while Chord checks or rolls back a patch.

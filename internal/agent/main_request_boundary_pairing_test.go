@@ -139,9 +139,9 @@ func TestTruncatedLengthRecoveryCarriesQueuedUserMessage(t *testing.T) {
 }
 
 // TestAutoContinueResumeCarriesMailboxOnlyQueue pins the compaction auto-continue
-// resume boundary: when the pending queue holds only a mailbox message (no
-// FromUser message), the fresh resume turn must still stage it so its first
-// request carries the mailbox instead of waiting for idle.
+// resume boundary after the turn settled: the resume itself stays idle, and a
+// mailbox-only queue (no FromUser message) is then delivered by the idle
+// mailbox drain, whose turn carries the mailbox exactly once.
 func TestAutoContinueResumeCarriesMailboxOnlyQueue(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
@@ -172,14 +172,12 @@ func TestAutoContinueResumeCarriesMailboxOnlyQueue(t *testing.T) {
 		t.Fatal("startCompactionState must arm a pending auto-continue call")
 	}
 	a.resetCompactionState()
-	// A real session always has an earlier user message; without it the resume
-	// would park on awaitUserInput instead of spawning the fresh turn this test
-	// exercises. It lives only in ctxmgr, so the pending user queue stays empty.
+	// The earlier request lives only in ctxmgr, so the pending user queue stays
+	// empty and the resume must not replay it.
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "please continue the refactor"})
 
 	// Only mailbox is queued: with no FromUser message in the pending queue the
-	// resume's own drain stages nothing, so the mailbox must be staged
-	// explicitly.
+	// resume's own drain stages nothing.
 	a.subAgentInbox.urgent = []SubAgentMailboxMessage{{
 		MessageID: "c-1",
 		AgentID:   "worker-1",
@@ -192,8 +190,13 @@ func TestAutoContinueResumeCarriesMailboxOnlyQueue(t *testing.T) {
 	if !a.resumePendingMainLLMAfterCompaction(pending, true) {
 		t.Fatal("the auto-continue resume must handle its own barrier")
 	}
+	if a.turn != nil {
+		t.Fatal("the auto-continue resume after a settled turn must stay idle")
+	}
+	// The event loop drains runnable mailbox work after every dispatched event.
+	a.drainRunnableMailboxWork()
 	if a.turn == nil {
-		t.Fatal("the auto-continue resume must spawn a fresh turn")
+		t.Fatal("the idle mailbox drain must start a turn for the queued mailbox")
 	}
 	select {
 	case <-provider.started:

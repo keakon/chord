@@ -834,10 +834,9 @@ func (a *MainAgent) setIdleAndDrainPending() {
 				a.emitActivity("main", ActivityIdle, "")
 			}
 		}
-		// Successful auto-continue resumes by starting a new turn before the
-		// outer idle path runs; failed auto-continue and manual idle continuations
-		// may also emit IdleEvent/drain inside resumePendingMainLLMAfterCompaction.
-		// In all of those cases the helper reports handledIdleBarrier=true.
+		// Auto-continue and manual idle continuations emit IdleEvent and drain
+		// queued input inside resumePendingMainLLMAfterCompaction once the turn
+		// has settled; the helper then reports handledIdleBarrier=true.
 	}
 
 	if !handledIdleBarrier {

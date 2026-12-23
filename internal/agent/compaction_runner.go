@@ -71,10 +71,9 @@ func (a *MainAgent) scheduleCompactionPlan(manual bool, userGuidance string) (bo
 //
 // Manual /compact uses a compactionResumeIdle continuation: when the summary
 // is applied the agent goes back to idle and waits for the user. Automatic
-// compaction (usage-driven / threshold-based) uses compactionResumeAutoContinue
-// so the agent proactively spawns a new LLM turn with the compacted context
-// after the summary is applied — otherwise the work would silently stall the
-// moment auto compaction succeeds while no fresh user input is queued.
+// compaction (usage-driven / threshold-based) uses compactionResumeAutoContinue:
+// a live turn continues on the compacted context at its next pre-request
+// gate, and an agent that is already idle stays idle after the apply.
 func (a *MainAgent) scheduleCompactionAsync(snapshot []message.Message, planID uint64, target compactionTarget, trigger compactionTrigger, userGuidance string) {
 	resumeKind := compactionResumeAutoContinue
 	if trigger == compactionTriggerManual {

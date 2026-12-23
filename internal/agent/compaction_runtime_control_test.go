@@ -541,3 +541,111 @@ func TestApplyReadyDraftAutoContinueFailureEmitsSingleIdleEvent(t *testing.T) {
 		t.Fatal("expected no active turn after failed auto-continue barrier apply")
 	}
 }
+
+func newSettledTurnAutoCompactionDraft(a *MainAgent, planID uint64) *compactionDraft {
+	return &compactionDraft{
+		NewMessages:    []message.Message{{Role: "user", Content: "[Context Summary]\n## Goal\n- fix the test", IsCompactionSummary: true}},
+		HeadSplit:      2,
+		Index:          1,
+		AbsHistoryPath: filepath.Join(a.sessionDir, "history-1.md"),
+		SummaryMode:    "truncate_only",
+		PlanID:         planID,
+		Target:         compactionTarget{sessionEpoch: a.sessionEpoch},
+	}
+}
+
+func assertStayedIdleAfterAutoCompaction(t *testing.T, a *MainAgent) {
+	t.Helper()
+	if a.turn != nil {
+		t.Fatalf("a usage-driven compaction applied after the turn settled must not start turn %d", a.turn.ID)
+	}
+	if a.pendingAutoContinuePrompt != "" || a.pendingAutoContinueReplayPrompt != "" {
+		t.Fatalf("no continuation prompt may be armed: continue=%q replay=%q", a.pendingAutoContinuePrompt, a.pendingAutoContinueReplayPrompt)
+	}
+	if a.IsCompactionRunning() {
+		t.Fatal("compaction state must be settled after the apply")
+	}
+	msgs := a.ctxMgr.Snapshot()
+	if len(msgs) == 0 || !msgs[0].IsCompactionSummary {
+		t.Fatalf("messages after apply = %#v, want the compaction summary first", msgs)
+	}
+	idleCount := 0
+	for _, evt := range drainAgentEvents(a.Events()) {
+		if _, ok := evt.(IdleEvent); ok {
+			idleCount++
+		}
+	}
+	if idleCount != 1 {
+		t.Fatalf("IdleEvent count = %d, want 1", idleCount)
+	}
+}
+
+// A usage-driven compaction that a turn started finishes after that turn
+// already ended with a final answer: applying the summary must leave the agent
+// idle instead of starting a new turn that replays the answered request.
+func TestAutoCompactionReadyAfterTurnSettledStaysIdle(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "fix the test"})
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "The test is fixed.", StopReason: "stop"})
+	a.startCompactionState(1, compactionTarget{turnID: 7, turnEpoch: 1, sessionEpoch: a.sessionEpoch}, compactionTriggerUsageDriven, continuationPlan{kind: compactionResumeAutoContinue, turnID: 7, turnEpoch: 1})
+	a.compactionState.headSplit = 2
+
+	a.handleCompactionReady(Event{Type: EventCompactionReady, Payload: newSettledTurnAutoCompactionDraft(a, 1)})
+
+	assertStayedIdleAfterAutoCompaction(t, a)
+}
+
+// The same rule holds when the draft was parked at the continuation barrier
+// while the turn was still running and the turn then ends with a final answer:
+// the idle barrier applies the draft and the agent stays idle.
+func TestAutoCompactionParkedDraftAppliedAtTurnEndStaysIdle(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "fix the test"})
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "The test is fixed.", StopReason: "stop"})
+	a.newTurn("")
+	if a.turn == nil {
+		t.Fatal("expected active turn")
+	}
+	a.startCompactionState(1, compactionTarget{turnID: a.turn.ID, turnEpoch: a.turn.Epoch, sessionEpoch: a.sessionEpoch}, compactionTriggerUsageDriven, continuationPlan{kind: compactionResumeAutoContinue, turnID: a.turn.ID, turnEpoch: a.turn.Epoch})
+	a.compactionState.headSplit = 2
+
+	a.handleCompactionReady(Event{Type: EventCompactionReady, Payload: newSettledTurnAutoCompactionDraft(a, 1)})
+	if a.compactionState.readyDraft == nil {
+		t.Fatal("an active turn must park the ready draft for the continuation barrier")
+	}
+	drainAgentEvents(a.Events())
+
+	a.setIdleAndDrainPending()
+
+	assertStayedIdleAfterAutoCompaction(t, a)
+}
+
+// Input the user queued while the compaction ran is still delivered: it starts
+// the next turn on the compacted context.
+func TestAutoCompactionReadyAfterTurnSettledDrainsQueuedInput(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.ctxMgr.SetMaxTokens(1024)
+	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "fix the test"})
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, Content: "The test is fixed.", StopReason: "stop"})
+	a.pendingUserMessages = []pendingUserMessage{{Content: "now update the docs", FromUser: true}}
+	a.startCompactionState(1, compactionTarget{turnID: 7, turnEpoch: 1, sessionEpoch: a.sessionEpoch}, compactionTriggerUsageDriven, continuationPlan{kind: compactionResumeAutoContinue, turnID: 7, turnEpoch: 1})
+	a.compactionState.headSplit = 2
+
+	a.handleCompactionReady(Event{Type: EventCompactionReady, Payload: newSettledTurnAutoCompactionDraft(a, 1)})
+
+	if a.turn == nil {
+		t.Fatal("queued user input must start the next turn after the apply")
+	}
+	if got := len(a.pendingUserMessages); got != 0 {
+		t.Fatalf("len(pendingUserMessages) = %d, want 0", got)
+	}
+	if a.pendingAutoContinueReplayPrompt != "" {
+		t.Fatalf("the queued-input turn must not replay the answered request: %q", a.pendingAutoContinueReplayPrompt)
+	}
+	if !conversationContainsUserText(a.ctxMgr.Snapshot(), "now update the docs") {
+		t.Fatal("the queued user message is missing from the compacted context")
+	}
+}
