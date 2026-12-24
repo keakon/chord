@@ -298,6 +298,10 @@ func sortAgentRequestsByCreation(requests []*DurableAgentRequest) {
 	})
 }
 
+// agentResponseAlreadyRecorded is the handle message for a response whose
+// delivery is already durable, or already accepted by the live worker.
+const agentResponseAlreadyRecorded = "response already recorded"
+
 func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.AgentResponseRequest) (tools.TaskHandle, error) {
 	caller, err := a.delegationCallerFromContext(ctx)
 	if err != nil {
@@ -341,9 +345,16 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		}
 	}
 	if request.State != agentRequestStatePending {
-		if request.State == agentRequestStateResponded && agentResponseMatches(request.Response, response) && a.agentResponseDeliveryRecorded(request) {
-			a.agentRequestPersistMu.Unlock()
-			return tools.TaskHandle{Status: "delivered", TaskID: request.SourceTaskID, Message: "response already recorded"}, nil
+		if request.State == agentRequestStateResponded && agentResponseMatches(request.Response, response) {
+			recorded, err := a.agentResponseDeliveryRecorded(request)
+			if err != nil {
+				a.agentRequestPersistMu.Unlock()
+				return tools.TaskHandle{}, err
+			}
+			if recorded {
+				a.agentRequestPersistMu.Unlock()
+				return tools.TaskHandle{Status: "delivered", TaskID: request.SourceTaskID, Message: agentResponseAlreadyRecorded}, nil
+			}
 		}
 		if request.State != agentRequestStateResponded || !agentResponseMatches(request.Response, response) {
 			a.agentRequestPersistMu.Unlock()
@@ -371,7 +382,18 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		a.agentRequestPersistMu.Unlock()
 		return tools.TaskHandle{}, fmt.Errorf("request %s source task is terminal", correlationID)
 	}
-	if request.State == agentRequestStatePending && request.Response != nil && a.agentResponseDeliveryRecorded(request) {
+	// Only a pending request with a durable response can have been delivered
+	// before its responded state was committed; a responded request was
+	// already checked above.
+	recorded := false
+	if request.State == agentRequestStatePending && request.Response != nil {
+		var deliveryErr error
+		if recorded, deliveryErr = a.agentResponseDeliveryRecorded(request); deliveryErr != nil {
+			a.agentRequestPersistMu.Unlock()
+			return tools.TaskHandle{}, deliveryErr
+		}
+	}
+	if recorded {
 		a.agentRequestPersistMu.Unlock()
 		if _, err := a.canCallerControlTask(caller.AgentID, caller.TaskID, request.SourceTaskID); err != nil {
 			return tools.TaskHandle{}, err
@@ -380,7 +402,7 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		if err := a.persistAgentRequestResponded(correlationID, admissionEpoch); err != nil {
 			return tools.TaskHandle{}, err
 		}
-		return tools.TaskHandle{Status: "delivered", TaskID: request.SourceTaskID, Message: "response already recorded"}, nil
+		return tools.TaskHandle{Status: "delivered", TaskID: request.SourceTaskID, Message: agentResponseAlreadyRecorded}, nil
 	}
 	if request.Response == nil {
 		request.Response = &DurableAgentResponse{
@@ -445,6 +467,9 @@ func (a *MainAgent) NotifySubAgentMessage(ctx context.Context, response tools.Ag
 		}
 		return tools.TaskHandle{}, err
 	}
+	if statusMessage == subAgentMessageAlreadyDelivered {
+		statusMessage = agentResponseAlreadyRecorded
+	}
 	// The response reached the worker. Clear a matching escalation budget now,
 	// keyed on the durable request id rather than the reply thread, which later
 	// mailbox acks may overwrite before the record is synced.
@@ -491,37 +516,41 @@ func agentResponseMatches(existing *DurableAgentResponse, response tools.AgentRe
 	return existing.Message == strings.TrimSpace(response.Message) && existing.Kind == strings.TrimSpace(response.Kind)
 }
 
-func (a *MainAgent) agentResponseDeliveryRecorded(request *DurableAgentRequest) bool {
+func (a *MainAgent) agentResponseDeliveryRecorded(request *DurableAgentRequest) (bool, error) {
 	if a == nil || request == nil || request.Response == nil {
-		return false
+		return false, nil
 	}
 	responseID := strings.TrimSpace(request.Response.ResponseID)
 	if responseID == "" {
-		return false
-	}
-	if sub := a.subAgentByTaskID(request.SourceTaskID); sub != nil && sub.hasAcceptedMailbox(responseID) {
-		return true
+		return false, nil
 	}
 	record := a.taskRecordByTaskID(request.SourceTaskID)
 	manager := a.recoveryManager()
 	if record == nil || manager == nil {
-		return false
+		return false, nil
 	}
 	// A response remains delivered even when a later instance compacts it
 	// out of the task's active context.
 	for _, id := range taskInstanceHistoryIDs(record) {
-		messages, err := manager.LoadMessages(id)
+		messages, err := loadMessagesStrictAllowMissing(manager, id)
 		if err != nil {
 			log.Warnf("failed to inspect durable agent response delivery response_id=%v task_id=%v agent_id=%v error=%v", responseID, request.SourceTaskID, id, err)
-			continue
+			return false, fmt.Errorf("inspect durable agent response delivery %q for task %q: %w", responseID, request.SourceTaskID, err)
 		}
 		for _, msg := range messages {
+			if msg.IsCompactionSummary {
+				for _, receiptID := range msg.CompactionResponseReceiptIDs {
+					if strings.TrimSpace(receiptID) == responseID {
+						return true, nil
+					}
+				}
+			}
 			if msg.Mailbox != nil && msg.Mailbox.MessageType == string(AgentMessageTypeResponse) && strings.TrimSpace(msg.Mailbox.MessageID) == responseID {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // persistAgentRequestStateLocked commits a request lifecycle transition before

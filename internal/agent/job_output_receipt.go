@@ -17,10 +17,10 @@ import (
 func subAgentDurableHistoryForRewrite(sub *SubAgent, manager *recovery.RecoveryManager) ([]message.Message, error) {
 	if sub != nil && sub.parent != nil {
 		if record := sub.parent.taskRecordByTaskID(sub.taskID); record != nil {
-			return loadTaskHistoryMessages(manager, record, loadToolActivityStarted(manager))
+			return loadTaskHistoryMessagesStrict(manager, record, loadToolActivityStarted(manager))
 		}
 	}
-	return manager.LoadMessages(sub.instanceID)
+	return loadMessagesStrictAllowMissing(manager, sub.instanceID)
 }
 
 func jobOutputReceiptForResult(key *tools.JobResultOutboxKey, name, callID string, isError bool, recoveryState string) *message.JobOutputReceipt {

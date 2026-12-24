@@ -365,17 +365,18 @@ const (
 )
 
 type Message struct {
-	DeliveredFiles             []DeliveredFile           `json:"delivered_files,omitempty"`
-	CompactionDeliveredFiles   []DeliveredFile           `json:"compaction_delivered_files,omitempty"`
-	FileLinkBaseDir            string                    `json:"file_link_base_dir,omitempty"`
-	DiagnosticSource           string                    `json:"-"`
-	DirectoryInstructions      *DirectoryInstructions    `json:"directory_instructions,omitzero"`
-	DirectoryInstructionRefs   []DirectoryInstructionRef `json:"-"`
-	DirectoryInstructionDigest string                    `json:"-"`
-	SkillActivation            *SkillActivationFact      `json:"skill_activation,omitzero"`
-	SkillDiscovery             *SkillDiscoveryRecord     `json:"skill_discovery,omitzero"`
-	CompactionSkillActivation  *SkillActivationCarry     `json:"compaction_skill_activation,omitzero"`
-	CompactionTaskEvidence     *TaskEvidence             `json:"compaction_task_evidence,omitzero"`
+	DeliveredFiles               []DeliveredFile           `json:"delivered_files,omitempty"`
+	CompactionDeliveredFiles     []DeliveredFile           `json:"compaction_delivered_files,omitempty"`
+	FileLinkBaseDir              string                    `json:"file_link_base_dir,omitempty"`
+	DiagnosticSource             string                    `json:"-"`
+	DirectoryInstructions        *DirectoryInstructions    `json:"directory_instructions,omitzero"`
+	DirectoryInstructionRefs     []DirectoryInstructionRef `json:"-"`
+	DirectoryInstructionDigest   string                    `json:"-"`
+	SkillActivation              *SkillActivationFact      `json:"skill_activation,omitzero"`
+	SkillDiscovery               *SkillDiscoveryRecord     `json:"skill_discovery,omitzero"`
+	CompactionSkillActivation    *SkillActivationCarry     `json:"compaction_skill_activation,omitzero"`
+	CompactionTaskEvidence       *TaskEvidence             `json:"compaction_task_evidence,omitzero"`
+	CompactionResponseReceiptIDs []string                  `json:"compaction_response_receipt_ids,omitempty"`
 	// Input and Responses IDs are local recovery/control-plane metadata;
 	// they are not sent to providers or included in independent exports.
 	InputRequestID              string                `json:"input_request_id,omitempty"`

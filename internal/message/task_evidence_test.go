@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/keakon/chord/internal/jsonx"
 )
 
 func TestTaskEvidenceRoundTripAndClone(t *testing.T) {
@@ -14,7 +16,7 @@ func TestTaskEvidenceRoundTripAndClone(t *testing.T) {
 		{TaskID: "task-1", FileAttributionIncomplete: true},
 	} {
 		msg := Message{Role: RoleUser, IsCompactionSummary: true, CompactionTaskEvidence: evidence}
-		data, err := json.Marshal(msg)
+		data, err := jsonx.Marshal(msg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,5 +43,26 @@ func TestTaskEvidenceRoundTripAndClone(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestCompactionResponseReceiptIDsRoundTripAndClone(t *testing.T) {
+	t.Parallel()
+	msg := Message{Role: RoleUser, IsCompactionSummary: true, CompactionResponseReceiptIDs: []string{"response-1", "response-2"}}
+	data, err := jsonx.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Message
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.CompactionResponseReceiptIDs, msg.CompactionResponseReceiptIDs) {
+		t.Fatalf("round trip receipts = %v, want %v", restored.CompactionResponseReceiptIDs, msg.CompactionResponseReceiptIDs)
+	}
+	cloned := msg.Clone()
+	cloned.CompactionResponseReceiptIDs[0] = "changed"
+	if msg.CompactionResponseReceiptIDs[0] != "response-1" {
+		t.Fatal("clone shares the response receipt slice")
 	}
 }

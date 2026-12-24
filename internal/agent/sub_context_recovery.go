@@ -155,6 +155,22 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	if s.ctxMgr.MessageCount() != beforeReconcile {
 		messages = s.ctxMgr.Snapshot()
 	}
+	manager := s.recoveryManager()
+	if manager == nil {
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
+	if s.parent != nil {
+		s.parent.flushPersist()
+		if s.parent.persist.transcriptFailed(manager, s.instanceID) {
+			log.Warnf("SubAgent context compression blocked by transcript persistence failure agent=%v", s.instanceID)
+			return nil, false, subModelDrivenSkipRewriteFailed
+		}
+	}
+	persistedMessages, loadErr := subAgentDurableHistoryForRewrite(s, manager)
+	if loadErr != nil {
+		log.Warnf("SubAgent context compression could not load durable history agent=%v error=%v", s.instanceID, loadErr)
+		return nil, false, subModelDrivenSkipRewriteFailed
+	}
 	skillView := s.skillActivationView()
 	consumedBackground := collectConsumedBackgroundResults(messages, s.taskID)
 	compactionMessages := removeSubAgentToolCall(messages, excludedCallID)
@@ -192,10 +208,11 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 		// shared IsUserAuthored predicate reports it as user-authored, and the
 		// restore path would take it for the task description. The main agent's
 		// checkpoint carries the same marker.
-		IsCompactionSummary:       true,
-		CompactionSkillActivation: buildSkillActivationCarry(messages, skillView, skillActivationEpoch(messages, skillView.TaskID)+1),
-		CompactionTaskEvidence:    taskEvidence,
-		Content:                   content,
+		IsCompactionSummary:          true,
+		CompactionSkillActivation:    buildSkillActivationCarry(messages, skillView, skillActivationEpoch(messages, skillView.TaskID)+1),
+		CompactionTaskEvidence:       taskEvidence,
+		CompactionResponseReceiptIDs: s.retainedCompactionResponseReceiptIDs(persistedMessages),
+		Content:                      content,
 	}
 	if buildContent != nil {
 		// A model-authored body labels the row so display and diagnostics can
@@ -218,17 +235,9 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	}
 	// Re-resolve at the rewrite boundary so a compaction that replaced the
 	// manager, or a session switch that advanced the epoch, is still checked.
-	manager := s.recoveryManager()
+	manager = s.recoveryManager()
 	if manager == nil {
 		log.Warnf("SubAgent context compression could not rewrite durable history agent=%v error=recovery manager unavailable", s.instanceID)
-		return nil, false, subModelDrivenSkipRewriteFailed
-	}
-	if s.parent != nil {
-		s.parent.flushPersist()
-	}
-	persistedMessages, loadErr := subAgentDurableHistoryForRewrite(s, manager)
-	if loadErr != nil {
-		log.Warnf("SubAgent context compression could not load durable history agent=%v error=%v", s.instanceID, loadErr)
 		return nil, false, subModelDrivenSkipRewriteFailed
 	}
 	if err := settleDroppedJobOutputReceipts(s.sessionDir, s.taskID, true, persistedMessages, compressed); err != nil {
@@ -305,6 +314,56 @@ func removeSubAgentToolCall(messages []message.Message, callID string) []message
 		filtered = append(filtered, msg)
 	}
 	return filtered
+}
+
+func (s *SubAgent) retainedCompactionResponseReceiptIDs(histories ...[]message.Message) []string {
+	if s == nil || s.parent == nil || strings.TrimSpace(s.taskID) == "" {
+		return nil
+	}
+	retainedIDs := make(map[string]struct{})
+	s.parent.subs.mu.RLock()
+	for _, request := range s.parent.subs.agentRequests {
+		if request == nil || request.SourceTaskID != s.taskID || request.Response == nil {
+			continue
+		}
+		if id := strings.TrimSpace(request.Response.ResponseID); id != "" {
+			retainedIDs[id] = struct{}{}
+		}
+	}
+	s.parent.subs.mu.RUnlock()
+	if len(retainedIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var ids []string
+	for _, messages := range histories {
+		for _, msg := range messages {
+			if msg.IsCompactionSummary {
+				for _, id := range msg.CompactionResponseReceiptIDs {
+					id = strings.TrimSpace(id)
+					if _, ok := retainedIDs[id]; id == "" || !ok {
+						continue
+					}
+					if _, ok := seen[id]; !ok {
+						seen[id] = struct{}{}
+						ids = append(ids, id)
+					}
+				}
+			}
+			if msg.Mailbox == nil || msg.Mailbox.MessageType != string(AgentMessageTypeResponse) {
+				continue
+			}
+			id := strings.TrimSpace(msg.Mailbox.MessageID)
+			if _, ok := retainedIDs[id]; id == "" || !ok {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 func (s *SubAgent) archiveContextRecoveryHistory(messages []message.Message) (string, error) {

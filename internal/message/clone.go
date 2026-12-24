@@ -20,6 +20,7 @@ func (m Message) Clone() Message {
 	cloned.SkillDiscovery = m.SkillDiscovery.Clone()
 	cloned.CompactionSkillActivation = m.CompactionSkillActivation.Clone()
 	cloned.CompactionTaskEvidence = m.CompactionTaskEvidence.Clone()
+	cloned.CompactionResponseReceiptIDs = append([]string(nil), m.CompactionResponseReceiptIDs...)
 	cloned.NativeTools = m.NativeTools.Clone()
 	if m.JobOutputReceipt != nil {
 		receipt := *m.JobOutputReceipt

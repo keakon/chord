@@ -476,6 +476,10 @@ func (a *MainAgent) deliverMessageToSubAgentWithMetadataModeAndAttempt(sub *SubA
 	return prep.status, prep.statusMessage, nil
 }
 
+// subAgentMessageAlreadyDelivered is the delivery status message for a
+// mailbox message the SubAgent already accepted in this runtime.
+const subAgentMessageAlreadyDelivered = "message already delivered"
+
 // prepareSubAgentDelivery performs the lifecycleMu-guarded half of a delivery:
 // liveness check, optional new-attempt admission, slot acquisition, mailbox
 // targeting, reply preparation, input reservation, ack persistence, and
@@ -491,7 +495,7 @@ func (a *MainAgent) prepareSubAgentDelivery(sub *SubAgent, message, kind string,
 		return &subAgentDeliveryPrep{
 			alreadyDelivered: true,
 			status:           "delivered",
-			statusMessage:    "message already delivered",
+			statusMessage:    subAgentMessageAlreadyDelivered,
 		}, nil
 	}
 	if trackReply {

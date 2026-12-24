@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1093,13 +1094,40 @@ func advanceInstanceCountersForTaskRecords(records map[string]*DurableTaskRecord
 }
 
 func loadTaskHistoryMessages(rm *recovery.RecoveryManager, rec *DurableTaskRecord, started map[recovery.ToolActivityKey]struct{}) ([]message.Message, error) {
+	if rm == nil {
+		return nil, nil
+	}
+	return loadTaskHistoryMessagesWith(rm, rec, started, rm.LoadMessages)
+}
+
+func loadTaskHistoryMessagesStrict(rm *recovery.RecoveryManager, rec *DurableTaskRecord, started map[recovery.ToolActivityKey]struct{}) ([]message.Message, error) {
+	if rm == nil {
+		return nil, nil
+	}
+	return loadTaskHistoryMessagesWith(rm, rec, started, func(id string) ([]message.Message, error) {
+		return loadMessagesStrictAllowMissing(rm, id)
+	})
+}
+
+// loadMessagesStrictAllowMissing reads an instance log strictly, so a damaged
+// committed record is an error. A log that was never written is empty history,
+// not damage.
+func loadMessagesStrictAllowMissing(rm *recovery.RecoveryManager, agentID string) ([]message.Message, error) {
+	msgs, err := rm.LoadMessagesStrict(agentID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return msgs, err
+}
+
+func loadTaskHistoryMessagesWith(rm *recovery.RecoveryManager, rec *DurableTaskRecord, started map[recovery.ToolActivityKey]struct{}, load func(string) ([]message.Message, error)) ([]message.Message, error) {
 	if rm == nil || rec == nil {
 		return nil, nil
 	}
 	historyIDs := taskInstanceHistoryIDs(rec)
 	parts := make([][]message.Message, len(historyIDs))
 	for i, id := range slices.Backward(historyIDs) {
-		msgs, err := rm.LoadMessages(id)
+		msgs, err := load(id)
 		if err != nil {
 			return nil, err
 		}

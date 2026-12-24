@@ -410,6 +410,54 @@ func TestRespondedAgentRequestUsesDurableTranscriptEvidence(t *testing.T) {
 	}
 }
 
+func TestRespondedAgentRequestUsesCompactionReceipt(t *testing.T) {
+	t.Parallel()
+	a, sub, request := createMainOwnedTestRequest(t)
+	request.State = agentRequestStateResponded
+	request.Response = &DurableAgentResponse{
+		Message: "option A", ResponseID: "response-" + request.CorrelationID, PersistedAt: time.Now(), DeliveredAt: time.Now(),
+	}
+	a.subs.mu.Lock()
+	a.subs.agentRequests[request.CorrelationID] = cloneDurableAgentRequest(request)
+	a.subs.mu.Unlock()
+	if err := a.recoveryManager().PersistMessage(sub.instanceID, message.Message{
+		Role: message.RoleUser, IsCompactionSummary: true, CompactionResponseReceiptIDs: []string{request.Response.ResponseID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record := cloneDurableTaskRecord(a.taskRecordByTaskID(sub.taskID))
+	record.LatestInstanceID = "worker-compacted"
+	record.InstanceHistory = append(record.InstanceHistory, record.LatestInstanceID)
+	a.subs.mu.Lock()
+	a.subs.taskRecords[sub.taskID] = record
+	delete(a.subs.subAgents, sub.instanceID)
+	a.subs.mu.Unlock()
+
+	handle, err := a.NotifySubAgentMessage(context.Background(), tools.AgentResponseRequest{
+		TargetTaskID: sub.taskID, CorrelationID: request.CorrelationID, Message: "option A",
+	})
+	if err != nil || handle.Message != "response already recorded" {
+		t.Fatalf("idempotent response = (%#v, %v)", handle, err)
+	}
+}
+
+func TestAgentResponseDeliveryRequiresDurableEvidence(t *testing.T) {
+	t.Parallel()
+	a, sub, request := createMainOwnedTestRequest(t)
+	request.Response = &DurableAgentResponse{
+		Message: "option A", ResponseID: "response-" + request.CorrelationID, PersistedAt: time.Now(),
+	}
+	mailbox := &message.MailboxMetadata{MessageID: request.Response.ResponseID, MessageType: string(AgentMessageTypeResponse)}
+	sub.inputQueueMu.Lock()
+	sub.acceptedMailboxIDs = map[string]struct{}{request.Response.ResponseID: {}}
+	sub.inputQueueMu.Unlock()
+	sub.ctxMgr.Append(message.Message{Role: message.RoleUser, Mailbox: mailbox})
+
+	if recorded, err := a.agentResponseDeliveryRecorded(request); err != nil || recorded {
+		t.Fatalf("in-memory transcript must not prove durable delivery: recorded=%v err=%v", recorded, err)
+	}
+}
+
 func TestRetainAgentRequestsKeepsPendingAndNewestClosed(t *testing.T) {
 	records := make(map[string]*DurableAgentRequest, maxRetainedClosedAgentRequests+3)
 	for i := range maxRetainedClosedAgentRequests + 2 {

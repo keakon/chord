@@ -42,6 +42,46 @@ func snapshotSubAgentSessionFiles(t *testing.T, dir string) map[string]struct{} 
 	return files
 }
 
+func TestSubAgentDurableHistoryForRewriteRejectsCorruptTranscript(t *testing.T) {
+	parent, sub := newMixedBatchTestSubAgent(t)
+	record := &DurableTaskRecord{
+		TaskID:           sub.taskID,
+		LatestInstanceID: sub.instanceID,
+		InstanceHistory:  []string{sub.instanceID},
+		Attempt:          1,
+	}
+	parent.setTaskRecords(map[string]*DurableTaskRecord{sub.taskID: record})
+	path := sub.recoveryManager().MessageLogPath(sub.instanceID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{invalid record}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := []message.Message{{Role: message.RoleUser, Content: "initial task"}}
+	for range 12 {
+		messages = append(messages,
+			message.Message{Role: message.RoleAssistant, Content: strings.Repeat("analysis ", 160)},
+			message.Message{Role: message.RoleUser, Content: "continue"},
+		)
+	}
+	_, applied := sub.compactContextForTarget(messages, estimateMessagesTokens(sub.ctxMgr, messages)/2, "context budget protection")
+	if applied {
+		t.Fatal("compaction rewrote a corrupt durable transcript")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatal("failed compaction changed the corrupt durable transcript")
+	}
+}
+
 func configureSubAgentTestContext(t *testing.T, sub *SubAgent, contextBudget, inputBudget, compactionBudget int) string {
 	t.Helper()
 	provider := llm.NewProviderConfig("sample", config.ProviderConfig{
@@ -266,6 +306,53 @@ func TestSubAgentDeterministicCompactionDropsInitialMessageAndPutsCheckpointFirs
 		if msg.Role == message.RoleUser && msg.Content == "initial task" {
 			t.Fatal("initial task survived as a raw user message after the checkpoint")
 		}
+	}
+}
+
+func TestRetainedCompactionResponseReceiptIDsFollowDurableRequests(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	request := &DurableAgentRequest{
+		CorrelationID: "corr-live",
+		SourceTaskID:  sub.taskID,
+		Response:      &DurableAgentResponse{ResponseID: "response-live"},
+	}
+	parent.subs.mu.Lock()
+	parent.subs.agentRequests = map[string]*DurableAgentRequest{request.CorrelationID: request}
+	parent.subs.mu.Unlock()
+	history := []message.Message{
+		{Role: message.RoleUser, Mailbox: &message.MailboxMetadata{MessageID: "response-live", MessageType: string(AgentMessageTypeResponse)}},
+		{Role: message.RoleUser, IsCompactionSummary: true, CompactionResponseReceiptIDs: []string{"response-old", "response-live", "response-live"}},
+	}
+	got := sub.retainedCompactionResponseReceiptIDs(history)
+	if !reflect.DeepEqual(got, []string{"response-live"}) {
+		t.Fatalf("retained response receipts = %v, want [response-live]", got)
+	}
+}
+
+func TestSubAgentCompactionOmitsUnpersistedResponseReceipt(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	request := &DurableAgentRequest{
+		CorrelationID: "corr-live",
+		SourceTaskID:  sub.taskID,
+		Response:      &DurableAgentResponse{ResponseID: "response-live"},
+	}
+	parent.subs.mu.Lock()
+	parent.subs.agentRequests = map[string]*DurableAgentRequest{request.CorrelationID: request}
+	parent.subs.mu.Unlock()
+
+	if got := sub.retainedCompactionResponseReceiptIDs(nil); len(got) != 0 {
+		t.Fatalf("receipts without durable transcript evidence = %v, want none", got)
+	}
+	if got := sub.retainedCompactionResponseReceiptIDs([]message.Message{{
+		Role: message.RoleUser, Mailbox: &message.MailboxMetadata{
+			MessageID: "response-live", MessageType: string(AgentMessageTypeResponse),
+		},
+	}}); !reflect.DeepEqual(got, []string{"response-live"}) {
+		t.Fatalf("durable response receipts = %v, want [response-live]", got)
 	}
 }
 
