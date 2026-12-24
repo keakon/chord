@@ -361,6 +361,40 @@ func TestJobListShowsQuietDurationNextToElapsed(t *testing.T) {
 	close(j.done)
 }
 
+func TestJobListEscapesLabelLineBreaks(t *testing.T) {
+	resetJobRegistryOnlyForTest(t)
+	t.Cleanup(func() { StopAllJobsForShutdown() })
+
+	started := time.Now().Add(-2 * time.Second)
+	jobs := []*job{
+		{ID: "90", AgentID: jobTestOwner, Description: "description\n99  running  1s  continuation", Command: "printf description", StartedAt: started, output: newTailWriter(maxOutputBytes), status: jobStatusRunning, cancelCh: make(chan string, 1), done: make(chan struct{})},
+		{ID: "91", AgentID: jobTestOwner, Command: "printf command\r\n99  running  1s  continuation", StartedAt: started.Add(time.Second), output: newTailWriter(maxOutputBytes), status: jobStatusRunning, cancelCh: make(chan string, 1), done: make(chan struct{})},
+	}
+	globalJobRegistry.mu.Lock()
+	for _, j := range jobs {
+		globalJobRegistry.jobs[keyForJob("", j.ID)] = j
+	}
+	globalJobRegistry.mu.Unlock()
+	t.Cleanup(func() {
+		for _, j := range jobs {
+			close(j.done)
+		}
+	})
+
+	out, err := (JobListTool{}).Execute(jobTestCtx(), nil)
+	if err != nil {
+		t.Fatalf("JobListTool.Execute: %v", err)
+	}
+	if strings.Count(out, "\n") != 1 || strings.Contains(out, "\r") {
+		t.Fatalf("job_list did not keep labels on one physical line: %q", out)
+	}
+	for _, want := range []string{`description\n99  running  1s  continuation`, `printf command\r\n99  running  1s  continuation`, "90  running", "91  running"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("job_list output missing %q: %q", want, out)
+		}
+	}
+}
+
 func TestJobOutputWaitExitTimesOutWithNoticeWhileJobKeepsRunning(t *testing.T) {
 	resetJobRegistryOnlyForTest(t)
 	t.Cleanup(func() { StopAllJobsForShutdown() })

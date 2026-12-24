@@ -472,6 +472,7 @@ func (JobListTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 		if label == "" {
 			label = state.Command
 		}
+		label = escapeJobListLineBreaks(label)
 		quiet := jobQuietPhrase(state, now)
 		fmt.Fprintf(&sb, "%s  %s  %s  %s  %s", state.ID, state.Status, FormatElapsed(elapsed), quiet, label)
 		if state.Active() {
@@ -489,6 +490,13 @@ func (JobListTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 		return jobListNoJobsResult, nil
 	}
 	return sb.String(), nil
+}
+
+func escapeJobListLineBreaks(value string) string {
+	if !strings.ContainsAny(value, "\r\n") {
+		return value
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(value, "\r", `\r`), "\n", `\n`)
 }
 
 // jobDeadlineFact renders how much of a job's deadline is left, so a job about
