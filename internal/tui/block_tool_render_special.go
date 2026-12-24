@@ -256,7 +256,7 @@ func (b *Block) renderQuestionCall(width int, spinnerFrame string) []string {
 	// A wait_for call has no questions to render and would otherwise leave an
 	// empty body on an always-expanded card; one line of context explains what
 	// the blocked call is waiting on without echoing the protocol id.
-	if waiting {
+	if waiting && !b.ResultDone {
 		result = append(result, toolFieldInline(currentStyles.QuestionSeparatorStyle, "Waiting for", "an answer asked earlier in this session"))
 	}
 

@@ -41,6 +41,9 @@ func TestQuestionCallFormatsControlReceiptsAndWaitDecisions(t *testing.T) {
 					t.Fatalf("view lacks %q:\n%s", want, view)
 				}
 			}
+			if tc.name == "resolved wait" && strings.Contains(view, "Waiting for") {
+				t.Fatalf("resolved wait still appears pending:\n%s", view)
+			}
 			for _, raw := range []string{`"status"`, `"pending_ids"`, `"answers"`, `"question_ids"`, "q-1", "q-2"} {
 				if strings.Contains(view, raw) {
 					t.Fatalf("protocol detail %q leaked:\n%s", raw, view)
@@ -109,13 +112,13 @@ func TestQuestionCallLabelsLifecycleKindFromDurableArgs(t *testing.T) {
 		{name: "sync ask", args: `{"questions":[{"header":"H","question":"Q"}]}`, want: "· ask", reject: []string{"async", "wait_for", "↳ Kind:"}},
 		{name: "explicit sync ask", args: `{"questions":[{"header":"H","question":"Q"}],"wait":true}`, want: "· ask", reject: []string{"async", "wait_for", "↳ Kind:"}},
 		{name: "async ask", args: `{"questions":[{"header":"H","question":"Q"}],"wait":false}`, want: "· ask (async)", reject: []string{"wait_for", "↳ Kind:"}},
-		{name: "wait_for one", args: `{"wait_for":["q-1"]}`, want: "· wait_for (1 question)", bodyWant: "asked earlier", reject: []string{"q-1", "ask (async)", "↳ Kind:"}},
-		{name: "wait_for many", args: `{"wait_for":["q-1","q-2","q-3"]}`, want: "· wait_for (3 questions)", reject: []string{"q-1", "q-2", "q-3", "↳ Kind:"}},
+		{name: "wait_for one", args: `{"wait_for":["q-1"]}`, want: "· wait_for (1 question)", reject: []string{"asked earlier", "q-1", "ask (async)", "↳ Kind:"}},
+		{name: "wait_for many", args: `{"wait_for":["q-1","q-2","q-3"]}`, want: "· wait_for (3 questions)", reject: []string{"asked earlier", "q-1", "q-2", "q-3", "↳ Kind:"}},
 		{name: "single question object", args: `{"questions":{"header":"H","question":"Q"},"wait":false}`, want: "· ask (async)"},
 		{name: "ask with blank wait IDs", args: `{"questions":[{"header":"Choice","question":"Pick one"}],"wait_for":[""," "]}`, want: "· ask", bodyWant: "Pick one", reject: []string{"wait_for", "Waiting for"}},
-		{name: "wait skips blank IDs", args: `{"wait_for":[""," q-1 "," "]}`, want: "· wait_for (1 question)", bodyWant: "asked earlier", reject: []string{"2 questions", "3 questions"}},
-		{name: "nested wait item", args: `{"questions":[{"wait_for":["q-1"]}]}`, want: "· wait_for (1 question)", bodyWant: "asked earlier"},
-		{name: "nested wait object", args: `{"questions":{"wait_for":["q-1"]}}`, want: "· wait_for (1 question)", bodyWant: "asked earlier"},
+		{name: "wait skips blank IDs", args: `{"wait_for":[""," q-1 "," "]}`, want: "· wait_for (1 question)", reject: []string{"asked earlier", "2 questions", "3 questions"}},
+		{name: "nested wait item", args: `{"questions":[{"wait_for":["q-1"]}]}`, want: "· wait_for (1 question)", reject: []string{"asked earlier"}},
+		{name: "nested wait object", args: `{"questions":{"wait_for":["q-1"]}}`, want: "· wait_for (1 question)", reject: []string{"asked earlier"}},
 		{name: "malformed args", args: `{"questions":`, reject: []string{"· ", "↳ Kind:"}},
 		{name: "no arguments", args: `{}`, reject: []string{"· ", "↳ Kind:"}},
 	} {
@@ -134,6 +137,22 @@ func TestQuestionCallLabelsLifecycleKindFromDurableArgs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestQuestionCallShowsWaitHintOnlyWhileRunning pins both sides of the
+// wait_for context line: a call still blocked explains what it waits on, and
+// the line disappears once the call has a result.
+func TestQuestionCallShowsWaitHintOnlyWhileRunning(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		block := &Block{Type: BlockToolCall, ToolName: tools.NameQuestion, Content: `{"wait_for":["q-1"]}`, ResultDone: done}
+		if done {
+			block.ResultStatus = message.ToolStatusSuccess
+		}
+		view := terminaltext.StripANSI(strings.Join(block.renderQuestionCall(100, ""), "\n"))
+		if shown := strings.Contains(view, "Waiting for") && strings.Contains(view, "asked earlier"); shown == done {
+			t.Fatalf("ResultDone=%v: wait hint shown=%v, want %v:\n%s", done, shown, !done, view)
+		}
 	}
 }
 
