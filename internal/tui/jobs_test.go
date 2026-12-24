@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -538,6 +539,32 @@ func TestStopJobConfirmYCopiesCommand(t *testing.T) {
 	}
 	if m.mode != ModeStopJobConfirm {
 		t.Fatal("y must leave the stop confirmation open")
+	}
+}
+
+// TestStopJobConfirmYReportsTerminalOnlyCopy pins a failed system clipboard
+// write: the OSC 52 copy was already sent to the terminal, so the result is
+// neither the copy-success toast nor a failure warning.
+func TestStopJobConfirmYReportsTerminalOnlyCopy(t *testing.T) {
+	origWrite := clipboardWriteAll
+	clipboardWriteAll = func(string) error { return errors.New("clipboard backend unavailable") }
+	defer func() { clipboardWriteAll = origWrite }()
+
+	m := newJobsTestModel(t, 120, 40)
+	m.stopJobConfirm = stopJobConfirmState{jobID: "job-1", command: "make test"}
+	m.mode = ModeStopJobConfirm
+	cmd := m.handleStopJobConfirmKey(tea.KeyPressMsg(tea.Key{Text: "y", Code: 'y'}))
+	if cmd == nil {
+		t.Fatal("y should return a clipboard command")
+	}
+	result := stopJobClipboardResult(t, cmd)
+	if result.err != nil || result.success != clipboardTerminalOnlyNotice {
+		t.Fatalf("terminal-only clipboard result = %+v, want the terminal-only notice", result)
+	}
+	updated, _ := m.Update(result)
+	updatedModel := updated.(*Model)
+	if updatedModel.activeToast == nil || updatedModel.activeToast.Level != "info" || updatedModel.activeToast.Message != clipboardTerminalOnlyNotice {
+		t.Fatalf("toast = %+v, want the terminal-only info notice", updatedModel.activeToast)
 	}
 }
 

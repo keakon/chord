@@ -74,12 +74,25 @@ func copyImagePartToClipboardCmd(part BlockImagePart) tea.Cmd {
 	}
 }
 
+// clipboardTerminalOnlyNotice reports a copy that reached only the terminal:
+// the OSC 52 sequence was sent, but the system clipboard could not be written.
+// The terminal does not acknowledge OSC 52, so the copy is neither confirmed
+// nor reported as failed.
+const clipboardTerminalOnlyNotice = "Sent to the terminal clipboard; the system clipboard is unavailable"
+
+// writeClipboardCmd copies text through both clipboard paths: the terminal's
+// OSC 52 sequence, which works over SSH, and the system clipboard. Only a
+// system clipboard write reports success; when it fails the copy may still
+// have reached the terminal, so the result says that instead of failing.
 func writeClipboardCmd(text, success string) tea.Cmd {
 	return tea.Sequence(
 		tea.SetClipboard(text),
 		func() tea.Msg {
-			err := clipboardWriteAll(text)
-			return clipboardWriteResultMsg{success: success, err: err}
+			if err := clipboardWriteAll(text); err != nil {
+				log.Debugf("system clipboard write failed; copy sent through the terminal only error=%v", err)
+				return clipboardWriteResultMsg{success: clipboardTerminalOnlyNotice}
+			}
+			return clipboardWriteResultMsg{success: success}
 		},
 	)
 }
