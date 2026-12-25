@@ -123,7 +123,7 @@ Transcript cards, the composer input, and Done/Handoff Markdown viewers share th
 
 ### Status bar
 
-Double-click the working-directory segment or the session id in the status bar to copy it; a segment shown truncated still copies its full value. The clickable columns are the ones the row actually draws, so a segment cut away by the terminal width or the activity lane is not a copy target. Clicking the jobs pill opens the JOBS list overlay.
+Double-click the working-directory segment or the session id in the status bar to copy it; a segment shown truncated still copies its full value. Right-click the session id to copy the session's directory path instead. The clickable columns are the ones the row actually draws, so a segment cut away by the terminal width or the activity lane is not a copy target. Clicking the jobs pill opens the JOBS list overlay.
 
 ### Confirmation dialogs
 

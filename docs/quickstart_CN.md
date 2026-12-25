@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.s
 需要写入安装目录时脚本会请求 `sudo`，并且不会改动你的 shell 配置文件。用参数固定版本或更换安装目录：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash -s -- --version v0.8.3 --install-dir "$HOME/.local/bin"
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash -s -- --version v0.9.0 --install-dir "$HOME/.local/bin"
 ```
 
 ### 下载二进制文件

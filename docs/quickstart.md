@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.s
 The script asks for `sudo` when it must write to the install directory, and it never edits your shell profile. Pin a release or choose another directory with flags:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash -s -- --version v0.8.3 --install-dir "$HOME/.local/bin"
+curl -fsSL https://raw.githubusercontent.com/keakon/chord/main/scripts/install.sh | bash -s -- --version v0.9.0 --install-dir "$HOME/.local/bin"
 ```
 
 ### Download a binary

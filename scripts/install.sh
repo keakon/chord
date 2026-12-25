@@ -10,7 +10,7 @@
 # instead.
 #
 # Options:
-#   --version <tag>     Install a specific release (for example v0.8.3).
+#   --version <tag>     Install a specific release (for example v0.9.0).
 #                       Defaults to the latest published release.
 #   --install-dir <dir> Install into <dir> instead of /usr/local/bin.
 #   --help              Show this help.
@@ -52,7 +52,7 @@ usage() {
 Usage: install.sh [--version <tag>] [--install-dir <dir>] [--help]
 
 Options:
-  --version <tag>     Install a specific release (for example v0.8.3).
+  --version <tag>     Install a specific release (for example v0.9.0).
                       Defaults to the latest published release.
   --install-dir <dir> Install into <dir> instead of /usr/local/bin.
   --help              Show this help.

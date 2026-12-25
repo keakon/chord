@@ -183,7 +183,7 @@ The pill and the `x` are click targets, so a terminal without mouse reporting ca
 
 Click a job's trailing `x` to open a confirmation dialog. It lists the job id, label, command, owner, status, elapsed time, the time of the last output, and the most recent output lines; when output was discarded, it also reports how many bytes were dropped and the path to the full log.
 
-Only `y` confirms. `n` and `esc` cancel, and `Enter` is not bound. After you confirm, that line switches to stopping and its `x` disappears.
+`Enter` stops the job and `esc` cancels. `y` copies the full command to the clipboard and keeps the dialog open; other keys, including `n`, do nothing. After you confirm, that line switches to stopping and its `x` disappears.
 
 Stopping a job yourself does not raise a toast. When the job ends, its owner still receives the result, stating plainly that you stopped it; a job that had outlived the turn that started it arrives as a JOB RESULT card.
 
