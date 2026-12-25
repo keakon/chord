@@ -36,7 +36,9 @@ use.
 
 Pushing a stable `vX.Y.Z` tag builds and publishes the release archives. The release
 workflow reuses a successful push CI run for the tagged commit and runs CI itself only
-when none exists, so push `main` and wait for its CI before pushing the tag. After the
+when none exists, so push `main` and wait for its CI before pushing the tag. The release
+notes are the tag's section of `CHANGELOG.md`, followed by GitHub's generated compare
+link; a tag without a non-empty section fails before CI runs. After the
 release job succeeds, `homebrew.yml` generates the formula from
 `scripts/homebrew/chord.rb.erb` and the release's `SHA256SUMS`. It installs and tests
 the candidate on macOS and Linux, on both ARM64 and x86_64, before committing it

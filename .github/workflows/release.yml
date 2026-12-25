@@ -51,6 +51,19 @@ jobs:
           sha="$(git rev-parse --verify --end-of-options "refs/tags/${tag}^{commit}")"
           printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
 
+      # Fail before CI when the tagged commit has no CHANGELOG section for the
+      # tag. workflow_dispatch checks out main, so read the tagged copy.
+      - name: Check release notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          changelog="${RUNNER_TEMP}/CHANGELOG.md"
+          git show "${RELEASE_SHA}:CHANGELOG.md" > "${changelog}"
+          scripts/release_notes.sh "${RELEASE_TAG}" "${changelog}" > /dev/null
+
       # A release commit normally reaches main before its tag, and the push
       # CI run on main validates that exact SHA with the same ci.yml. Reuse
       # a successful run instead of repeating it; anything else (no run yet,
@@ -185,9 +198,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          notes="${RUNNER_TEMP}/release-notes.md"
+          RELEASE_NOTES_LINK_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${RELEASE_TAG}" \
+            scripts/release_notes.sh "${RELEASE_TAG}" CHANGELOG.md > "${notes}"
+          # The CHANGELOG section comes first; --generate-notes appends the
+          # compare link and contributor list below it.
           gh release create "${RELEASE_TAG}" dist/* \
             --target "$(git rev-parse HEAD)" \
             --title "${RELEASE_TAG}" \
+            --notes-file "${notes}" \
             --generate-notes
 
   homebrew:

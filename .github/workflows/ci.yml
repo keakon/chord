@@ -388,6 +388,9 @@ jobs:
       - name: Test release update and recovery
         run: ruby scripts/test_homebrew.rb
 
+      - name: Test release notes extraction
+        run: bash scripts/test_release_notes.sh
+
   install-script:
     name: Install script
     runs-on: ubuntu-latest
