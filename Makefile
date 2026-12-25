@@ -137,6 +137,7 @@ resource-scripts-check:
 	bash -n scripts/check_ci_race.sh scripts/test_check_ci_race.sh
 	bash -n scripts/install.sh scripts/test_install.sh
 	bash -n scripts/release_notes.sh scripts/test_release_notes.sh
+	bash -n .githooks/pre-push scripts/test_pre_push.sh
 	bash scripts/test_tmpdir_ownership.sh
 	bash scripts/test_run_tests_reclaim.sh
 	bash scripts/test_sweep_test_tmpdir.sh
@@ -145,6 +146,7 @@ resource-scripts-check:
 	bash scripts/test_check_ci_race.sh
 	bash scripts/test_install.sh
 	bash scripts/test_release_notes.sh
+	bash scripts/test_pre_push.sh
 
 model-catalog-check:
 	./scripts/check_model_catalog_update.sh

@@ -44,16 +44,19 @@ if [[ -n "$release_ci_sha" && "$release_tag_count" -gt 0 && "$release_tag_only" 
   exit 0
 fi
 
-# Collect the paths changed by the commits this push adds to the remote. Any
-# failure, a push without new commits, or a push without stdin refs leaves
-# pushed_paths_known=0, which keeps the full Go gate.
+# Collect the paths changed by the commits this push adds to the remote.
+# push_scope is "unknown" without stdin refs or when git cannot list the new
+# commits (the full gate runs), "none" when the push adds no commits (only
+# tags, deletions, or refs to commits the remote already has), and "paths"
+# otherwise.
 zero_sha=0000000000000000000000000000000000000000
-pushed_paths_known=0
+push_scope=unknown
 pushed_paths=()
 collect_pushed_paths() {
   local line local_ref local_sha remote_ref remote_sha commits commit paths
   local -a exclude
-  for line in ${push_refs[@]+"${push_refs[@]}"}; do
+  [[ ${#push_refs[@]} -gt 0 ]] || return 1
+  for line in "${push_refs[@]}"; do
     read -r local_ref local_sha remote_ref remote_sha <<<"$line"
     [[ "$local_sha" == "$zero_sha" ]] && continue
     exclude=(--remotes)
@@ -66,14 +69,17 @@ collect_pushed_paths() {
       done <<<"$paths"
     done
   done
-  [[ ${#pushed_paths[@]} -gt 0 ]]
 }
 if collect_pushed_paths; then
-  pushed_paths_known=1
+  if [[ ${#pushed_paths[@]} -eq 0 ]]; then
+    push_scope=none
+  else
+    push_scope=paths
+  fi
 fi
 
-# Keep this list in sync with the paths-ignore list in .github/workflows/ci.yml:
-# a push that changes only these paths does not run Go CI either.
+# Paths Go CI ignores. Keep this list in sync with paths-ignore in
+# .github/workflows/ci.yml.
 is_docs_only_path() {
   case "$1" in
     *.md|*.mdx|docs/*|website/*|scripts/sync-docs.mjs) return 0 ;;
@@ -88,13 +94,38 @@ is_doc_check_path() {
   esac
 }
 
-docs_only=0
+# Repository tooling that no Go gate in `make preflight` reads. Scripts that
+# the Go gates run (and the deadcode baselines) stay Go-relevant, as do the
+# Makefile, Go files, and everything else not listed here.
+is_tooling_path() {
+  case "$1" in
+    *.go) return 1 ;;
+    scripts/run_tests.sh|scripts/test_tmpdir.sh|scripts/goimports_files.sh|scripts/check_deps.sh|scripts/check_gopls.sh|scripts/check_deadcode.sh|scripts/deadcode-baseline/*) return 1 ;;
+    .github/*|.githooks/*|scripts/*.sh|scripts/*.rb|scripts/*.py|scripts/*.mjs|scripts/homebrew/*|assets/*|.gitignore|.lycheeignore|.markdownlint-cli2.jsonc|LICENSE) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+if [[ "$push_scope" == "none" ]]; then
+  echo "pre-push: no new commits to push; skipping checks"
+  exit 0
+fi
+
+go_changes=1
 has_doc_changes=0
-if [[ "$pushed_paths_known" -eq 1 ]]; then
-  docs_only=1
+has_script_changes=0
+has_workflow_changes=0
+if [[ "$push_scope" == "paths" ]]; then
+  go_changes=0
   for path in "${pushed_paths[@]}"; do
-    is_docs_only_path "$path" || docs_only=0
     is_doc_check_path "$path" && has_doc_changes=1
+    case "$path" in
+      scripts/*|.githooks/*) has_script_changes=1 ;;
+      .github/workflows/*) has_workflow_changes=1 ;;
+    esac
+    if ! is_docs_only_path "$path" && ! is_tooling_path "$path"; then
+      go_changes=1
+    fi
   done
 else
   while IFS= read -r path; do
@@ -106,11 +137,19 @@ else
   done < <(git diff --name-only @{push}...HEAD 2>/dev/null || git diff --name-only HEAD~1...HEAD)
 fi
 
-if [[ "$docs_only" -eq 1 ]]; then
-  echo "pre-push: only documentation changed; skipping Go gates"
-  make docs-check
-  make docs-examples-check
-  npx -y markdownlint-cli2
+if [[ "$go_changes" -eq 0 ]]; then
+  echo "pre-push: no Go-relevant changes; skipping Go gates"
+  if [[ "$has_script_changes" -eq 1 ]]; then
+    make resource-scripts-check
+  fi
+  if [[ "$has_workflow_changes" -eq 1 ]] && command -v actionlint >/dev/null 2>&1; then
+    actionlint
+  fi
+  if [[ "$has_doc_changes" -eq 1 ]]; then
+    make docs-check
+    make docs-examples-check
+    npx -y markdownlint-cli2
+  fi
   exit 0
 fi
 

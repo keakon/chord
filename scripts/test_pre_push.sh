@@ -148,7 +148,7 @@ code_sha=$(git -C "$fixture" rev-parse HEAD)
 
 output=$(run_release_hook "" \
   "refs/heads/main $docs_sha refs/heads/main $base_sha")
-[[ "$output" == *"only documentation changed"* ]] || {
+[[ "$output" == *"no Go-relevant changes"* ]] || {
   printf 'docs-only push did not skip the Go gates:\n%s\n' "$output" >&2
   exit 1
 }
@@ -162,6 +162,10 @@ for expected in docs-check docs-examples-check "npx -y markdownlint-cli2"; do
     exit 1
   }
 done
+if grep -qx "resource-scripts-check" "$release_make_log"; then
+  echo "docs-only push unexpectedly ran resource-scripts-check" >&2
+  exit 1
+fi
 
 output=$(run_release_hook "" \
   "refs/heads/main $code_sha refs/heads/main $base_sha")
@@ -189,4 +193,61 @@ grep -qx "preflight" "$release_make_log" || {
   exit 1
 }
 
-echo "pre-push hook environment, release-tag, and docs-only checks passed"
+# Tooling outside the Go gates runs only its own checks.
+git -C "$fixture" checkout -q "$docs_sha"
+mkdir -p "$fixture/scripts" "$fixture/.github/workflows"
+printf '#!/usr/bin/env bash\n' > "$fixture/scripts/helper.sh"
+printf 'name: test\n' > "$fixture/.github/workflows/test.yml"
+git -C "$fixture" add scripts/helper.sh .github/workflows/test.yml
+git -C "$fixture" commit -qm tooling
+tooling_sha=$(git -C "$fixture" rev-parse HEAD)
+output=$(run_release_hook "" \
+  "refs/heads/main $tooling_sha refs/heads/main $docs_sha")
+[[ "$output" == *"no Go-relevant changes"* ]] || {
+  printf 'tooling-only push did not skip the Go gates:\n%s\n' "$output" >&2
+  exit 1
+}
+grep -qx "resource-scripts-check" "$release_make_log" || {
+  echo "tooling-only push skipped resource-scripts-check" >&2
+  exit 1
+}
+for unexpected in preflight docs-check; do
+  if grep -qx "$unexpected" "$release_make_log"; then
+    printf 'tooling-only push unexpectedly ran %s\n' "$unexpected" >&2
+    exit 1
+  fi
+done
+
+# Scripts that the Go gates run, and the Makefile, keep the full gate.
+for go_path in scripts/run_tests.sh scripts/deadcode-baseline/linux-amd64.txt Makefile; do
+  git -C "$fixture" checkout -q "$tooling_sha"
+  mkdir -p "$fixture/$(dirname "$go_path")"
+  printf 'changed\n' > "$fixture/$go_path"
+  git -C "$fixture" add "$go_path"
+  git -C "$fixture" commit -qm "change $go_path"
+  go_sha=$(git -C "$fixture" rev-parse HEAD)
+  output=$(run_release_hook "" \
+    "refs/heads/main $go_sha refs/heads/main $tooling_sha")
+  grep -qx "preflight" "$release_make_log" || {
+    printf '%s change skipped preflight:\n%s\n' "$go_path" "$output" >&2
+    exit 1
+  }
+done
+
+# A push that adds no commits (here, a tag on a commit the remote already
+# has) has nothing new to check.
+git -C "$fixture" checkout -q "$tooling_sha"
+remote_repo="$test_root/remote.git"
+git init -q --bare "$remote_repo"
+git -C "$fixture" remote add origin "$remote_repo"
+git -C "$fixture" push -q --no-verify origin "$tooling_sha:refs/heads/main"
+git -C "$fixture" fetch -q origin
+git -C "$fixture" tag v9.9.9 "$tooling_sha"
+output=$(run_release_hook "" \
+  "refs/tags/v9.9.9 $tooling_sha refs/tags/v9.9.9 $zero_sha")
+[[ "$output" == *"no new commits to push"* && ! -s "$release_make_log" ]] || {
+  printf 'push without new commits ran checks:\n%s\n' "$output" >&2
+  exit 1
+}
+
+echo "pre-push hook environment, release-tag, and gate selection checks passed"
