@@ -126,4 +126,67 @@ output=$(run_release_hook "$release_sha" \
   exit 1
 }
 
-echo "pre-push hook environment and release-tag checks passed"
+# A push whose new commits touch only documentation skips the Go gates but
+# still runs the docs checks; any other path keeps the full gate.
+cat > "$test_root/bin/npx" <<'SH'
+#!/usr/bin/env bash
+printf 'npx %s\n' "$*" >> "$CHORD_HOOK_TEST_MAKE_LOG"
+SH
+chmod +x "$test_root/bin/npx"
+
+base_sha=$(git -C "$fixture" rev-parse HEAD)
+mkdir -p "$fixture/docs"
+printf '# Guide\n' > "$fixture/docs/guide.md"
+printf '# Changes\n' > "$fixture/CHANGELOG.md"
+git -C "$fixture" add docs/guide.md CHANGELOG.md
+git -C "$fixture" commit -qm docs
+docs_sha=$(git -C "$fixture" rev-parse HEAD)
+printf 'package main\n' > "$fixture/main.go"
+git -C "$fixture" add main.go
+git -C "$fixture" commit -qm code
+code_sha=$(git -C "$fixture" rev-parse HEAD)
+
+output=$(run_release_hook "" \
+  "refs/heads/main $docs_sha refs/heads/main $base_sha")
+[[ "$output" == *"only documentation changed"* ]] || {
+  printf 'docs-only push did not skip the Go gates:\n%s\n' "$output" >&2
+  exit 1
+}
+if grep -qx "preflight" "$release_make_log"; then
+  echo "docs-only push unexpectedly ran preflight" >&2
+  exit 1
+fi
+for expected in docs-check docs-examples-check "npx -y markdownlint-cli2"; do
+  grep -qx "$expected" "$release_make_log" || {
+    printf 'docs-only push did not run %s\n' "$expected" >&2
+    exit 1
+  }
+done
+
+output=$(run_release_hook "" \
+  "refs/heads/main $code_sha refs/heads/main $base_sha")
+grep -qx "preflight" "$release_make_log" || {
+  printf 'mixed docs/code push skipped preflight:\n%s\n' "$output" >&2
+  exit 1
+}
+grep -qx "docs-check" "$release_make_log" || {
+  printf 'mixed docs/code push skipped docs checks:\n%s\n' "$output" >&2
+  exit 1
+}
+
+output=$(run_release_hook "" \
+  "refs/heads/main $code_sha refs/heads/main $docs_sha")
+grep -qx "preflight" "$release_make_log" || {
+  printf 'code-only push skipped preflight:\n%s\n' "$output" >&2
+  exit 1
+}
+
+# A remote SHA that is not available locally cannot be diffed safely.
+output=$(run_release_hook "" \
+  "refs/heads/main $docs_sha refs/heads/main 2222222222222222222222222222222222222222")
+grep -qx "preflight" "$release_make_log" || {
+  printf 'unknown remote SHA skipped preflight:\n%s\n' "$output" >&2
+  exit 1
+}
+
+echo "pre-push hook environment, release-tag, and docs-only checks passed"

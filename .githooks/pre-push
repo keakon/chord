@@ -8,6 +8,13 @@ cd "$repo_root"
 # their commands to this checkout's repository, worktree, or index.
 unset $(git rev-parse --local-env-vars)
 
+# Git passes one "<local ref> <local sha> <remote ref> <remote sha>" line per
+# pushed ref on stdin. Read it once so every check below sees the same refs.
+push_refs=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && push_refs+=("$line")
+done
+
 # The release script sets this only after CI has passed for the exact SHA.
 # Skip duplicate local gates for that verified lightweight release-tag push,
 # but only when every ref in this push is a matching vX.Y.Z tag at that SHA.
@@ -18,8 +25,8 @@ release_ci_sha="${CHORD_RELEASE_CI_VERIFIED_SHA:-}"
 release_tag_only=1
 release_tag_count=0
 if [[ -n "$release_ci_sha" ]]; then
-  while read -r local_ref local_sha remote_ref _remote_sha; do
-    [[ -n "$local_ref" ]] || continue
+  for line in ${push_refs[@]+"${push_refs[@]}"}; do
+    read -r local_ref local_sha remote_ref _remote_sha <<<"$line"
     release_tag_count=$((release_tag_count + 1))
 
     if [[ "$local_sha" != "$release_ci_sha" || \
@@ -37,16 +44,75 @@ if [[ -n "$release_ci_sha" && "$release_tag_count" -gt 0 && "$release_tag_only" 
   exit 0
 fi
 
+# Collect the paths changed by the commits this push adds to the remote. Any
+# failure, a push without new commits, or a push without stdin refs leaves
+# pushed_paths_known=0, which keeps the full Go gate.
+zero_sha=0000000000000000000000000000000000000000
+pushed_paths_known=0
+pushed_paths=()
+collect_pushed_paths() {
+  local line local_ref local_sha remote_ref remote_sha commits commit paths
+  local -a exclude
+  for line in ${push_refs[@]+"${push_refs[@]}"}; do
+    read -r local_ref local_sha remote_ref remote_sha <<<"$line"
+    [[ "$local_sha" == "$zero_sha" ]] && continue
+    exclude=(--remotes)
+    [[ "$remote_sha" != "$zero_sha" ]] && exclude+=("$remote_sha")
+    commits="$(git rev-list "$local_sha" --not "${exclude[@]}" 2>/dev/null)" || return 1
+    for commit in $commits; do
+      paths="$(git diff-tree -r -m --root --no-commit-id --name-only "$commit" 2>/dev/null)" || return 1
+      while IFS= read -r path; do
+        [[ -n "$path" ]] && pushed_paths+=("$path")
+      done <<<"$paths"
+    done
+  done
+  [[ ${#pushed_paths[@]} -gt 0 ]]
+}
+if collect_pushed_paths; then
+  pushed_paths_known=1
+fi
+
+# Keep this list in sync with the paths-ignore list in .github/workflows/ci.yml:
+# a push that changes only these paths does not run Go CI either.
+is_docs_only_path() {
+  case "$1" in
+    *.md|*.mdx|docs/*|website/*|scripts/sync-docs.mjs) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_doc_check_path() {
+  case "$1" in
+    *.md|*.markdown|docs/*|website/*|.markdownlint-cli2.jsonc|.lycheeignore|.github/workflows/docs.yml|scripts/check_docs_consistency.sh) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+docs_only=0
 has_doc_changes=0
-while IFS= read -r path; do
-  [[ -z "$path" ]] && continue
-  case "$path" in
-    *.md|*.markdown|docs/*|website/*|.markdownlint-cli2.jsonc|.lycheeignore|.github/workflows/docs.yml|scripts/check_docs_consistency.sh)
+if [[ "$pushed_paths_known" -eq 1 ]]; then
+  docs_only=1
+  for path in "${pushed_paths[@]}"; do
+    is_docs_only_path "$path" || docs_only=0
+    is_doc_check_path "$path" && has_doc_changes=1
+  done
+else
+  while IFS= read -r path; do
+    [[ -z "$path" ]] && continue
+    if is_doc_check_path "$path"; then
       has_doc_changes=1
       break
-      ;;
-  esac
-done < <(git diff --name-only @{push}...HEAD 2>/dev/null || git diff --name-only HEAD~1...HEAD)
+    fi
+  done < <(git diff --name-only @{push}...HEAD 2>/dev/null || git diff --name-only HEAD~1...HEAD)
+fi
+
+if [[ "$docs_only" -eq 1 ]]; then
+  echo "pre-push: only documentation changed; skipping Go gates"
+  make docs-check
+  make docs-examples-check
+  npx -y markdownlint-cli2
+  exit 0
+fi
 
 echo "pre-push: running lightweight checks"
 if [[ -x "$repo_root/scripts/check_model_catalog_update.sh" ]]; then
