@@ -18,9 +18,13 @@ jobs:
   resolve:
     name: Resolve release commit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       sha: ${{ steps.tag.outputs.sha }}
+      ci_verified: ${{ steps.ci.outputs.verified }}
     # `push` to a v* tag runs on that tag. `workflow_dispatch` runs on main but
     # we release the explicitly requested tag, so verify it looks like a tag.
     if: ${{ github.event_name == 'push' || startsWith(inputs.tag, 'v') }}
@@ -47,8 +51,38 @@ jobs:
           sha="$(git rev-parse --verify --end-of-options "refs/tags/${tag}^{commit}")"
           printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
 
+      # A release commit normally reaches main before its tag, and the push
+      # CI run on main validates that exact SHA with the same ci.yml. Reuse
+      # a successful run instead of repeating it; anything else (no run yet,
+      # still running, failed, or an API error) falls back to running CI here.
+      - name: Find a successful CI run for the release commit
+        id: ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          run_url=""
+          if run_url="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+                -f head_sha="${RELEASE_SHA}" -f event=push -f status=success -f per_page=1 \
+                --jq '.workflow_runs[0] | select(.head_sha == env.RELEASE_SHA and .conclusion == "success") | .html_url')"; then
+            :
+          else
+            echo "::warning::Could not query CI runs; running CI for ${RELEASE_SHA}"
+            run_url=""
+          fi
+          if [[ -n "$run_url" ]]; then
+            echo "CI already passed for ${RELEASE_SHA}: ${run_url}"
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful CI run found for ${RELEASE_SHA}; running CI"
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+          fi
+
   ci:
     needs: resolve
+    if: ${{ needs.resolve.outputs.ci_verified != 'true' }}
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}
@@ -56,6 +90,8 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [resolve, ci]
+    # `ci` is skipped when an earlier run already validated this commit.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -34,7 +34,9 @@ use.
 
 ## Homebrew releases
 
-Pushing a stable `vX.Y.Z` tag builds and publishes the release archives. After the
+Pushing a stable `vX.Y.Z` tag builds and publishes the release archives. The release
+workflow reuses a successful push CI run for the tagged commit and runs CI itself only
+when none exists, so push `main` and wait for its CI before pushing the tag. After the
 release job succeeds, `homebrew.yml` generates the formula from
 `scripts/homebrew/chord.rb.erb` and the release's `SHA256SUMS`. It installs and tests
 the candidate on macOS and Linux, on both ARM64 and x86_64, before committing it
@@ -75,7 +77,7 @@ This configures `core.hooksPath` to use `.githooks/` and ensures:
 
 - `pre-commit` rejects staged paths ignored by the staged repository rules
 - `pre-commit` automatically runs `goimports` and `gofmt` on staged `.go` files
-- `pre-push` runs `make preflight` (formatting, dependency, vet, staticcheck, gopls, modernize, deadcode, and test gates) before pushing; its test gate goes through `make test-fast`, so it uses a memory-backed temp dir when one is available (see below). Its deadcode gate covers the host target; the other baselines are checked by CI
+- `pre-push` runs `make preflight` (formatting, dependency, vet, staticcheck, gopls, modernize, deadcode, and test gates) before pushing; its test gate goes through `make test-fast`, so it uses a memory-backed temp dir when one is available (see below). Its deadcode gate covers the host target; the other baselines are checked by CI. When every commit the push adds changes only paths that Go CI ignores (`*.md`, `*.mdx`, `docs/`, `website/`, `scripts/sync-docs.mjs`), the hook skips `make preflight` and runs only the docs checks (`make docs-check`, `make docs-examples-check`, and markdownlint)
 
 `pre-commit` refuses to format and re-stage a Go file that also has unstaged changes, because that would sweep hunks belonging to other work into the commit. When you deliberately want to commit only the staged hunks of such a file, pass the override on the command line for that one command:
 
