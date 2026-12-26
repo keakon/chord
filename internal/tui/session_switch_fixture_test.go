@@ -324,6 +324,14 @@ func (s *sessionControlAgent) SetAgentModelPool(string, string) error { return n
 func (s *sessionControlAgent) GetSubAgents() []agent.SubAgentInfo {
 	return append([]agent.SubAgentInfo(nil), s.subAgents...)
 }
+func (s *sessionControlAgent) HasRunningSubAgent() bool {
+	for _, sub := range s.subAgents {
+		if sub.State == string(agent.SubAgentStateRunning) {
+			return true
+		}
+	}
+	return false
+}
 func (s *sessionControlAgent) GetMessages() []message.Message {
 	if s.messagesByFocus != nil {
 		if msgs, ok := s.messagesByFocus[s.focused]; ok {

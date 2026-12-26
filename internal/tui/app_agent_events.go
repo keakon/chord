@@ -138,6 +138,7 @@ func (m *Model) handleAgentEvent(msg agentEventMsg) tea.Cmd {
 	switch evt := msg.event.(type) {
 	case agent.NotificationEvent:
 		if evt.Reason == agent.NotificationReasonUserInputRequired {
+			m.noteProgramStatusUserInputRequired(evt)
 			effects.addFollowup(m.maybeTerminalNotifyCmd(evt.Message))
 		}
 		return m.applyUIEffects(effects)

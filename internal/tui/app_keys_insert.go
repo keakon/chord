@@ -95,6 +95,7 @@ func (m *Model) sendSlashShortcut(key string, binding []string, command string) 
 	}
 	m.recordTUIDiagnostic("agent-command", "shortcut:%s %s", key, command)
 	m.rememberModelPoolTargetForSlash(command)
+	m.clearProgramStatusResult()
 	m.agent.SendUserMessage(command)
 	return true
 }
@@ -435,6 +436,7 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 				historyCmd = m.recordSubmittedInput(submitted)
 				m.input.Reset()
 				m.rememberModelPoolTargetForSlash(trimmed)
+				m.clearProgramStatusResult()
 				m.agent.SendUserMessage(value)
 				return nil
 			}

@@ -166,8 +166,9 @@ func (a *MainAgent) pauseTurnForNotifyProtocolCorrection(taskID string) {
 	message := notifyProtocolPauseUserMessage(taskID)
 	a.emitToTUI(InfoEvent{Message: message})
 	a.emitToTUI(NotificationEvent{
-		Reason:  NotificationReasonUserInputRequired,
-		Message: "Chord: notify needs your correction",
+		Reason:   NotificationReasonUserInputRequired,
+		Message:  "Chord: notify needs your correction",
+		WaitKind: NotificationWaitKindNotify,
 	})
 	a.clearCurrentTurnKeepLoopState()
 }

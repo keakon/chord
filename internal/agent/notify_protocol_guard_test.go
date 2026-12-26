@@ -207,6 +207,9 @@ func TestNotifyProtocolPauseEmitsUserInputRequest(t *testing.T) {
 			}
 		case NotificationEvent:
 			if evt.Reason == NotificationReasonUserInputRequired {
+				if evt.WaitKind != NotificationWaitKindNotify {
+					t.Fatalf("NotificationEvent.WaitKind = %q, want %q", evt.WaitKind, NotificationWaitKindNotify)
+				}
 				notified = true
 			}
 		}

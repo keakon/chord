@@ -54,7 +54,8 @@ func (m *Model) handleTurnAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.finalizeTurnForIdleEvent()
 		m.markAgentIdle("main")
 		m.stopActiveAnimationIfIdle()
-		pendingAutoContinue := m.queuedDraftsAutoContinue() || (!m.queueSyncEnabled && len(m.visibleQueuedDrafts()) > 0)
+		pendingAutoContinue := m.pendingProgramStatusAutoContinue()
+		m.latchProgramStatusResult(evt, pendingAutoContinue)
 		if !evt.SuppressUserNotification && !pendingAutoContinue {
 			effects.addFollowup(m.maybeTerminalNotifyCmd(m.idleNotificationText()))
 		}
@@ -66,6 +67,11 @@ func (m *Model) handleTurnAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		effects.addFollowup(m.handleInputQueueResult(evt))
 		return true, effects
 	case agent.UserMessageCommittedEvent:
+		if isProgramStatusMainAgent(evt.AgentID) {
+			m.clearProgramStatusMainInputState()
+		} else {
+			m.clearProgramStatusResult()
+		}
 		if m.inflightDraft != nil && evt.RequestID != "" &&
 			m.inflightDraft.ID == evt.RequestID &&
 			normalizeDraftAgentID(m.inflightDraft.AgentID) == normalizeDraftAgentID(evt.AgentID) {
@@ -83,6 +89,9 @@ func (m *Model) handleTurnAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 	case agent.PendingDraftConsumedEvent:
 		if evt.InputID != "" && evt.Target.RuntimeID != "" && m.agent != nil && !sameInputQueueBinding(evt.Target, m.agent.InputDeliveryTarget()) {
 			return true, effects
+		}
+		if isProgramStatusMainAgent(evt.AgentID) {
+			m.clearProgramStatusMainInputState()
 		}
 		draft := queuedDraftFromParts(evt.Parts)
 		draft.ID = evt.DraftID

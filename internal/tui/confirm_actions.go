@@ -29,12 +29,14 @@ func (m *Model) handleConfirmAction(action confirmDialogAction) tea.Cmd {
 		if m.confirm.request.ForceDenyReason {
 			return nil
 		}
+		m.clearProgramStatusResult()
 		return m.resolveConfirm(ConfirmResult{Action: ConfirmAllow})
 
 	case confirmDialogDeny:
 		if toolNameKey(m.confirm.request.ToolName) == tools.NameDone {
 			return nil
 		}
+		m.clearProgramStatusResult()
 		return m.resolveConfirm(ConfirmResult{Action: ConfirmDeny})
 
 	case confirmDialogDenyReason:

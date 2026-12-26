@@ -388,6 +388,15 @@ type Model struct {
 	// stdout, to avoid interleaving OSC sequences with renderer output.
 	terminalTitleView string
 
+	// OSC 7501 root status inputs. programStatusResult is the latched done or
+	// error result of the last work cycle; programStatusErrorPending holds a
+	// main-agent error until that cycle ends; programStatusLoopWaiting and
+	// programStatusNotifyWaiting track non-modal main-agent input waits.
+	programStatusResult        tea.ProgramState
+	programStatusErrorPending  bool
+	programStatusLoopWaiting   bool
+	programStatusNotifyWaiting bool
+
 	// Terminal title state
 	terminalTitleBase string // derived from first user message (no spinner)
 	// terminalTitleBackgroundCompletedAgentID is set once when the focused agent
@@ -1063,6 +1072,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 			m.stopActiveAnimationIfIdle()
 			return m, nil
 		case focusedContinueFromContext:
+			if isProgramStatusMainAgent(msg.target.AgentID) {
+				m.clearProgramStatusMainInputState()
+			}
 			return m, func() tea.Msg {
 				if hasTargeted {
 					targeted.ContinueFromContextForTarget(msg.target)
@@ -1075,6 +1087,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 			draft := queuedDraft{Content: "continue", AgentID: msg.target.AgentID}
 			m.finalizeAgentStream(msg.target.AgentID)
 			staged := m.stageDraft(draft)
+			if isProgramStatusMainAgent(msg.target.AgentID) {
+				m.clearProgramStatusMainInputState()
+			}
 			send := func() tea.Msg {
 				if hasTargeted {
 					targeted.SendUserMessageToTarget(msg.target, "continue")

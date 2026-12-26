@@ -170,6 +170,9 @@ type SessionController interface {
 // SubAgentInspector lets the TUI list, focus, and follow subagents.
 type SubAgentInspector interface {
 	GetSubAgents() []SubAgentInfo
+	// HasRunningSubAgent reports whether GetSubAgents would list a running
+	// SubAgent. It does not allocate, so per-frame status checks can use it.
+	HasRunningSubAgent() bool
 	SwitchFocus(agentID string)
 	// FocusedAgentID returns the instance ID of the focused SubAgent, or "" when
 	// the main agent is focused.

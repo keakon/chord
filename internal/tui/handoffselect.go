@@ -239,6 +239,7 @@ func (m *Model) handleHandoffDenyReasonKey(msg tea.KeyMsg) tea.Cmd {
 func (m *Model) closeHandoffSelect() tea.Cmd {
 	requestID := strings.TrimSpace(m.handoffSelect.requestID)
 	prevMode := m.handoffSelect.prevMode
+	m.clearProgramStatusResult()
 	m.clearHandoffSelect()
 	// Esc cancels the handoff without executing the plan. The pending
 	// interaction is settled so the card gets a cancelled terminal result and
@@ -255,6 +256,7 @@ func (m *Model) closeHandoffSelect() tea.Cmd {
 func (m *Model) denyHandoffWithReason(reason string) tea.Cmd {
 	requestID := strings.TrimSpace(m.handoffSelect.requestID)
 	prevMode := m.handoffSelect.prevMode
+	m.clearProgramStatusResult()
 	m.clearHandoffSelect()
 	if requestID != "" && m.agent != nil {
 		if hr, ok := m.agent.(agent.HandoffResolver); ok {
@@ -280,6 +282,7 @@ func (m *Model) confirmHandoff() tea.Cmd {
 	planPath := m.handoffSelect.planPath
 	requestID := strings.TrimSpace(m.handoffSelect.requestID)
 	prevMode := m.handoffSelect.prevMode
+	m.clearProgramStatusResult()
 	m.clearHandoffSelect()
 	m.recalcViewportSize()
 

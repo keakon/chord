@@ -202,6 +202,31 @@ func (a *MainAgent) GetSubAgents() []SubAgentInfo {
 	return infos
 }
 
+// HasRunningSubAgent reports whether GetSubAgents would list a SubAgent in the
+// running state, without building the display snapshot. A parked record counts
+// only when no live runtime owns its task, matching GetSubAgents; the focused
+// archived task it may add is terminal and never running. Safe from any
+// goroutine.
+func (a *MainAgent) HasRunningSubAgent() bool {
+	a.subs.mu.RLock()
+	defer a.subs.mu.RUnlock()
+	for _, runtime := range a.subs.subAgents {
+		if runtime != nil && runtime.State() == SubAgentStateRunning {
+			return true
+		}
+	}
+	for taskID, rec := range a.subs.taskRecords {
+		if rec == nil || !rec.RuntimeParked || strings.TrimSpace(rec.LatestInstanceID) == "" ||
+			rec.State != string(SubAgentStateRunning) {
+			continue
+		}
+		if !a.subs.hasLiveRuntimeForTaskLocked(taskID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *MainAgent) parkedSubAgentInfo(rec *DurableTaskRecord) SubAgentInfo {
 	var artifact tools.ArtifactRef
 	if len(rec.LastArtifactRefs) > 0 {

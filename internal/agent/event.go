@@ -624,13 +624,21 @@ func (GlobalIdleEvent) agentEvent() {}
 // events; this event covers explicit waits that do not have a modal response
 // channel, such as a loop decision after the automatic Done limit is reached.
 type NotificationEvent struct {
-	Reason  string
-	Message string
+	Reason   string
+	Message  string
+	WaitKind string
 }
 
 func (NotificationEvent) agentEvent() {}
 
-const NotificationReasonUserInputRequired = "user_input_required"
+const (
+	NotificationReasonUserInputRequired = "user_input_required"
+
+	NotificationWaitKindPermission = "permission"
+	NotificationWaitKindHandoff    = "handoff"
+	NotificationWaitKindLoop       = "loop"
+	NotificationWaitKindNotify     = "notify"
+)
 
 // PendingDraftConsumedEvent signals that a queued draft was actually appended
 // to the conversation context and is now part of the transcript.

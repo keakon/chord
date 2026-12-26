@@ -117,6 +117,7 @@ Press <kbd>Esc</kbd> to enter Normal mode, then press <kbd>q</kbd> twice within 
 - [Model diagnostics](./docs/cli.md#chord-doctor-models): `chord doctor models` probes one representative model per configured provider and reports success, latency, and token usage when the endpoint reports it.
 - [Approve before it runs](./docs/permissions-and-safety.md): `allow` / `ask` / `deny` rules per tool and command decide which actions wait for confirmation.
 - [Import existing sessions](./docs/usage.md#importing-external-sessions): bring your Claude Code, Codex, or OpenCode history into Chord and continue working.
+- Compatible terminals can show when Chord needs your attention (OSC 7501).
 - [Headless](./docs/headless.md) and [ACP](./docs/acp.md): use `chord headless` for external interfaces or `chord acp` with editors such as Zed.
 
 ## Find a guide

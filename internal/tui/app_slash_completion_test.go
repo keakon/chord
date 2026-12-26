@@ -485,10 +485,15 @@ func TestYoloShortcutSendsToggleCommand(t *testing.T) {
 	backend := &sessionControlAgent{}
 	m := NewModel(backend)
 	m.mode = ModeInsert
+	m.programStatusLoopWaiting = true
+	m.programStatusNotifyWaiting = true
 
 	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: 'y', Mod: tea.ModCtrl}))
 	if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "/yolo on" {
 		t.Fatalf("sentMessages = %#v, want [/yolo on]", backend.sentMessages)
+	}
+	if !m.programStatusLoopWaiting || !m.programStatusNotifyWaiting {
+		t.Fatal("Yolo toggle cleared unrelated main-agent input waits")
 	}
 
 	backend.yoloEnabled = true
@@ -496,6 +501,26 @@ func TestYoloShortcutSendsToggleCommand(t *testing.T) {
 	_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'y', Mod: tea.ModCtrl}))
 	if len(backend.sentMessages) != 2 || backend.sentMessages[1] != "/yolo off" {
 		t.Fatalf("sentMessages = %#v, want second /yolo off", backend.sentMessages)
+	}
+	if !m.programStatusLoopWaiting || !m.programStatusNotifyWaiting {
+		t.Fatal("Yolo disable cleared unrelated main-agent input waits")
+	}
+}
+
+func TestLocalSlashCommandPreservesMainInputWait(t *testing.T) {
+	backend := &sessionControlAgent{}
+	m := NewModel(backend)
+	m.mode = ModeInsert
+	m.programStatusLoopWaiting = true
+	m.programStatusNotifyWaiting = true
+	m.input.SetValue("/yolo on")
+
+	_ = m.handleInsertKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "/yolo on" {
+		t.Fatalf("sentMessages = %#v, want [/yolo on]", backend.sentMessages)
+	}
+	if !m.programStatusLoopWaiting || !m.programStatusNotifyWaiting {
+		t.Fatal("local command cleared unrelated main-agent input waits")
 	}
 }
 

@@ -229,6 +229,15 @@ func (r *subAgentRegistry) snapshotRuntimesLocked() []subAgentRuntime {
 	return out
 }
 
+func (r *subAgentRegistry) hasLiveRuntimeForTaskLocked(taskID string) bool {
+	for _, rt := range r.subAgents {
+		if rt != nil && rt.TaskID() == taskID {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *subAgentRegistry) withSubAgent(instanceID string, fn func(*SubAgent) bool) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

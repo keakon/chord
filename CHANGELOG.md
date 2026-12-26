@@ -2,6 +2,12 @@
 
 This project follows Semantic Versioning-style releases. Before 1.0, releases may include breaking changes.
 
+## Unreleased
+
+### Features
+
+- Terminals that support OSC 7501 can display Chord's overall status, including when it needs permission or an answer.
+
 ## 0.9.0 - 2026-12-25
 
 ### Highlights

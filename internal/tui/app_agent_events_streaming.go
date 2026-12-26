@@ -357,6 +357,9 @@ func (m *Model) handleStreamingAgentEvent(event agent.AgentEvent) (bool, agentEv
 	var effects agentEventEffects
 	switch evt := event.(type) {
 	case agent.AssistantMessageEvent:
+		if isProgramStatusMainAgent(evt.AgentID) {
+			m.noteProgramStatusMainReply()
+		}
 		state := m.streamState(evt.AgentID)
 		if state.assistant != nil {
 			state.assistant.FileLinkBaseDir = evt.FileLinkBaseDir

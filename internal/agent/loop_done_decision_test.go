@@ -860,6 +860,9 @@ func TestLoopExitDecisionRequiredEmitsUserInputNotification(t *testing.T) {
 	var notified bool
 	for len(a.outputCh) > 0 {
 		if evt, ok := (<-a.outputCh).(NotificationEvent); ok && evt.Reason == NotificationReasonUserInputRequired {
+			if evt.WaitKind != NotificationWaitKindLoop {
+				t.Fatalf("NotificationEvent.WaitKind = %q, want %q", evt.WaitKind, NotificationWaitKindLoop)
+			}
 			notified = true
 		}
 	}

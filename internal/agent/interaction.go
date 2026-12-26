@@ -123,7 +123,11 @@ func (a *MainAgent) awaitConfirm(ctx context.Context, toolName, argsJSON string,
 	}); err != nil {
 		return ConfirmResponse{}, err
 	}
-	a.emitToTUI(NotificationEvent{Reason: NotificationReasonUserInputRequired, Message: "Chord: Permission confirmation required"})
+	a.emitToTUI(NotificationEvent{
+		Reason:   NotificationReasonUserInputRequired,
+		Message:  "Chord: Permission confirmation required",
+		WaitKind: NotificationWaitKindPermission,
+	})
 	resp, outcome, err := a.interaction.awaitConfirm(ctx, requestID, ch, timeout, toolName)
 	// The request was delivered, so every consumer must learn it is no longer
 	// actionable — an unanswered timeout or cancellation leaves a client with

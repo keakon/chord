@@ -280,6 +280,7 @@ func (m *Model) handleConfirmRulePickerKey(msg tea.KeyMsg) tea.Cmd {
 	case isPlainKey(msg, tea.KeyEnter):
 		// Submit: allow + add rule
 		if len(m.confirm.candidates) == 0 || len(m.confirm.scopes) == 0 {
+			m.clearProgramStatusResult()
 			return m.resolveConfirm(ConfirmResult{Action: ConfirmAllow})
 		}
 		rules := m.confirmSelectedRules()
@@ -289,6 +290,7 @@ func (m *Model) handleConfirmRulePickerKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		scope := m.confirm.scopes[m.confirm.scopeIdx]
+		m.clearProgramStatusResult()
 		return m.resolveConfirm(ConfirmResult{
 			Action: ConfirmAllow,
 			RuleIntent: &ConfirmRuleIntent{
@@ -401,6 +403,7 @@ func (m *Model) handleConfirmDenyReasonKey(msg tea.KeyMsg) tea.Cmd {
 			m.recalcViewportSize()
 			return nil
 		}
+		m.clearProgramStatusResult()
 		return m.resolveConfirm(ConfirmResult{
 			Action:     ConfirmDeny,
 			DenyReason: reason,
@@ -441,6 +444,7 @@ func (m *Model) handleConfirmEditKey(msg tea.KeyMsg) tea.Cmd {
 			m.recalcViewportSize()
 			return nil
 		}
+		m.clearProgramStatusResult()
 		return m.resolveConfirm(ConfirmResult{
 			Action:        ConfirmAllow,
 			FinalArgsJSON: edited,

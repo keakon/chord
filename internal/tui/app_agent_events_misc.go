@@ -123,7 +123,16 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 			m.viewport.ScrollToBottom()
 		}
 		return true, effects
-	case agent.LoopStateChangedEvent, agent.YoloModeChangedEvent:
+	case agent.LoopStateChangedEvent:
+		// Disabling the loop also ends a loop-exit decision wait; no later
+		// user-message event is required to release that prompt.
+		if m.agent == nil || m.agent.CurrentLoopState() == "" {
+			m.programStatusLoopWaiting = false
+		}
+		effects.invalidateUsage = true
+		m.invalidateDrawCaches()
+		return true, effects
+	case agent.YoloModeChangedEvent:
 		effects.invalidateUsage = true
 		m.invalidateDrawCaches()
 		return true, effects
@@ -147,6 +156,9 @@ func (m *Model) handleMiscAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.nextBlockID++
 		m.appendViewportBlock(block)
 		m.markBlockSettled(block)
+		if isProgramStatusMainAgent(evt.AgentID) {
+			m.noteProgramStatusMainError()
+		}
 		m.exitRenderFreeze()
 		return true, effects
 	case agent.RoleChangedEvent:

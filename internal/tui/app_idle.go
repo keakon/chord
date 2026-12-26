@@ -7,8 +7,6 @@ import (
 	"time"
 
 	tea "github.com/keakon/bubbletea/v2"
-
-	"github.com/keakon/chord/internal/agent"
 )
 
 const (
@@ -211,7 +209,18 @@ func (m *Model) updateForegroundIdleCacheReclaimState() tea.Cmd {
 // background maintenance; states that cannot be classified count as busy so a
 // forced GC never runs under live work.
 func (m *Model) hasActiveWorkForIdleReclaim() bool {
-	if m.hasOtherComposerDrafts(true) || len(m.queuedDrafts) > 0 || len(m.mailboxQueue) > 0 || m.inflightDraft != nil {
+	if m.hasOtherComposerDrafts(true) || len(m.queuedDrafts) > 0 || m.dialogActive() {
+		return true
+	}
+	return m.hasRuntimeWork()
+}
+
+// hasRuntimeWork reports whether agents, jobs, pending deliveries, or session
+// transitions are still running. Unlike hasActiveWorkForIdleReclaim it ignores
+// composer drafts, queued drafts, and dialogs: they hold UI state the user owns
+// but do not mean Chord itself is working.
+func (m *Model) hasRuntimeWork() bool {
+	if len(m.mailboxQueue) > 0 || m.inflightDraft != nil {
 		return true
 	}
 	if len(m.activeJobs()) > 0 {
@@ -220,7 +229,7 @@ func (m *Model) hasActiveWorkForIdleReclaim() bool {
 	if m.agent != nil && (m.agent.LoopKeepsMainBusy() || m.agent.IsCompactionRunning()) {
 		return true
 	}
-	if m.compactionBgStatus.Active || m.sessionSwitch.active() || m.takeoverInputFrozen() || m.dialogActive() {
+	if m.compactionBgStatus.Active || m.sessionSwitch.active() || m.takeoverInputFrozen() {
 		return true
 	}
 	// Activity events cover every running agent, so a streaming SubAgent is
@@ -233,14 +242,7 @@ func (m *Model) hasActiveWorkForIdleReclaim() bool {
 	if m.viewport != nil && (m.viewport.HasUserLocalShellPending() || m.viewport.HasPendingToolWork()) {
 		return true
 	}
-	if m.agent != nil {
-		for _, sub := range m.agent.GetSubAgents() {
-			if sub.State == string(agent.SubAgentStateRunning) {
-				return true
-			}
-		}
-	}
-	return false
+	return m.agent != nil && m.agent.HasRunningSubAgent()
 }
 
 // updateBackgroundIdleSweepState starts or clears the background idle window

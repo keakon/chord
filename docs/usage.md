@@ -193,7 +193,7 @@ Cancelling a turn does not mute the jobs it left behind either. When one finishe
 
 ### Terminal title
 
-The terminal title spinner keeps turning while only background jobs are running. With the window unfocused, that spinner is the only sign of life.
+The terminal title spinner keeps turning while only background jobs are running. Terminals that support OSC 7501 can also show the overall state of Chord, regardless of which agent you focus: idle, working, waiting for permission or an answer, done, or failed. The status uses fixed messages, never conversation text or tool arguments. Desktop notifications work independently.
 
 ## Editing a composer selection
 

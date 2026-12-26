@@ -136,6 +136,7 @@ func (m *Model) presentPendingDialog(d pendingDialog, prevMode Mode) tea.Cmd {
 // which suppresses the idle sweep. The mode active before the dropped dialog
 // is restored (insert mode re-focuses the composer).
 func (m *Model) resetDialogsOnSessionSwitch() tea.Cmd {
+	m.clearProgramStatusMainInputState()
 	m.pendingDialogs = nil
 	m.questionRecords = nil
 	m.questionShown = nil

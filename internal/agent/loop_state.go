@@ -134,8 +134,9 @@ func (a *MainAgent) markLoopExitDecisionRequired() {
 	message := loopExitDecisionRequiredText("Loop", a.loopState.MaxIterations)
 	a.emitToTUI(InfoEvent{Message: message})
 	a.emitToTUI(NotificationEvent{
-		Reason:  NotificationReasonUserInputRequired,
-		Message: "Chord: Loop requires your decision",
+		Reason:   NotificationReasonUserInputRequired,
+		Message:  "Chord: Loop requires your decision",
+		WaitKind: NotificationWaitKindLoop,
 	})
 	a.clearCurrentTurnKeepLoopState()
 }

@@ -352,6 +352,15 @@ func (m *Model) sendDraft(draft queuedDraft) tea.Cmd {
 	}
 	cmd := m.stageDraft(draft)
 	if m.agent != nil {
+		targetAgentID := m.focusedAgentID
+		if strings.TrimSpace(draft.AgentID) != "" {
+			targetAgentID = draft.AgentID
+		}
+		if isProgramStatusMainAgent(targetAgentID) {
+			m.clearProgramStatusMainInputState()
+		} else {
+			m.clearProgramStatusResult()
+		}
 		if targeted, ok := m.agent.(agent.TargetedConversationController); ok && len(draft.Parts) > 0 {
 			targeted.SendUserMessageWithPartsToTarget(m.focusedConversationTarget(m.focusedAgentID), draft.Parts, draft.ID)
 			return cmd
@@ -549,15 +558,19 @@ func (m *Model) tryContinue() tea.Cmd {
 	}
 	switch last.Role {
 	case message.RoleUser, message.RoleTool:
+		m.clearProgramStatusMainInputState()
 		backend.ContinueFromContext()
 	case message.RoleAssistant:
 		if len(last.ToolCalls) > 0 {
+			m.clearProgramStatusMainInputState()
 			backend.ContinueFromContext()
 		} else if len(last.ThinkingBlocks) > 0 && strings.TrimSpace(last.Content) == "" {
+			m.clearProgramStatusMainInputState()
 			backend.ContinueFromContext()
 		} else if last.StopReason == "stop" || last.StopReason == "end_turn" {
 			return tea.Batch(m.startActiveAnimation(), m.sendDraft(queuedDraft{Content: "continue"}))
 		} else {
+			m.clearProgramStatusMainInputState()
 			backend.ContinueFromContext()
 		}
 	}

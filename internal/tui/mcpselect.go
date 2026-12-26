@@ -289,6 +289,7 @@ func (m *Model) mcpSelectDispatch(action agent.MCPControlAction) tea.Cmd {
 	if !found {
 		return nil
 	}
+	m.clearProgramStatusResult()
 	m.agent.SendUserMessage(fmt.Sprintf("/mcp %s %s", string(action), name))
 	return nil
 }

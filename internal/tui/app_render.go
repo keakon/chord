@@ -583,11 +583,13 @@ func (m *Model) View() tea.View {
 	if m.shouldFreezeRender() {
 		v := m.cachedFrozenView
 		v.WindowTitle = m.terminalTitleView
+		v.ProgramStatus = programStatusForView(m)
 		return v
 	}
 	if m.shouldDeferStreamRender() {
 		v := m.cachedFullView
 		v.WindowTitle = m.terminalTitleView
+		v.ProgramStatus = programStatusForView(m)
 		return v
 	}
 
@@ -620,6 +622,7 @@ func (m *Model) View() tea.View {
 		m.cachedScreenLines = cloneScreenLines(m.cachedScreenLines, canvas.Lines)
 	}
 	v.WindowTitle = m.terminalTitleView
+	v.ProgramStatus = programStatusForView(m)
 	m.cachedFullView = v
 	m.cachedFullViewValid = true
 	if m.renderFreezeActive {

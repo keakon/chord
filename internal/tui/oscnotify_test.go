@@ -49,6 +49,7 @@ func (loopBusyAgentStub) FocusedTaskID() string                         { return
 func (loopBusyAgentStub) TaskModelPool(string) (string, []string)       { return "", nil }
 func (loopBusyAgentStub) SetSubAgentTaskModelPool(string, string) error { return nil }
 func (loopBusyAgentStub) GetSubAgents() []agent.SubAgentInfo            { return nil }
+func (loopBusyAgentStub) HasRunningSubAgent() bool                      { return false }
 func (loopBusyAgentStub) GetMessages() []message.Message                { return nil }
 func (loopBusyAgentStub) SwitchFocus(string)                            {}
 func (loopBusyAgentStub) FocusedAgentID() string                        { return "" }

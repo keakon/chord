@@ -266,6 +266,10 @@ func (m *Model) submitQuestionOperation(op agent.QuestionOperation) tea.Cmd {
 	if err := m.agent.SubmitQuestionOperation(op); err != nil {
 		return m.enqueueToast("Question: "+err.Error(), "warn")
 	}
+	switch op.Operation {
+	case agent.QuestionOpAnswer, agent.QuestionOpRevise, agent.QuestionOpWithdraw, agent.QuestionOpReplace:
+		m.clearProgramStatusResult()
+	}
 	if m.questionSubmissions == nil {
 		m.questionSubmissions = make(map[string]questionSubmission)
 	}
