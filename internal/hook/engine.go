@@ -16,6 +16,7 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/jsonx"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -565,7 +566,7 @@ func executeHookWithInput(ctx context.Context, h HookDef, env Envelope, input ho
 	if env.ProjectRoot != "" {
 		cmd.Dir = env.ProjectRoot
 	}
-	cmd.Env = append(os.Environ(), buildHookEnv(env, h)...)
+	cmd.Env = identity.FilterOSC7577TokenEnvironment(append(os.Environ(), buildHookEnv(env, h)...))
 
 	if input.err != nil {
 		return nil, 0, false, fmt.Errorf("marshal hook envelope: %w", input.err)

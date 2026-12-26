@@ -35,7 +35,7 @@ func TestSessionPausePumpRetainsFailureAcrossBarrierAndRetriesFIFO(t *testing.T)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.persist.retryFailures(manager); err != nil {
+	if err := a.persist.retryFailuresWithCallback(manager, nil); err != nil {
 		t.Fatal(err)
 	}
 	messages, err := manager.LoadMessages(identity.MainAgentID)
@@ -45,7 +45,7 @@ func TestSessionPausePumpRetainsFailureAcrossBarrierAndRetriesFIFO(t *testing.T)
 	if len(messages) != 2 || messages[0].Content != "First." || messages[1].Content != "Second." {
 		t.Fatalf("messages=%+v", messages)
 	}
-	if err := a.persist.retryFailures(manager); err != nil {
+	if err := a.persist.retryFailuresWithCallback(manager, nil); err != nil {
 		t.Fatal(err)
 	}
 	messages, _ = manager.LoadMessages(identity.MainAgentID)
@@ -61,7 +61,7 @@ func TestSessionPausePumpUnknownFailureBlocksRetries(t *testing.T) {
 	cause := errors.New("partial append")
 	pump.rememberFailure(persistEntry{recovery: manager, agentID: identity.MainAgentID, msg: message.Message{Role: message.RoleUser, Content: "First."}}, &recovery.PersistWriteError{Cause: cause})
 	pump.rememberFailure(persistEntry{recovery: manager, agentID: identity.MainAgentID, msg: message.Message{Role: message.RoleUser, Content: "Second."}}, &recovery.PersistWriteError{RetrySafe: true, Cause: errors.New("blocked")})
-	if err := pump.retryFailures(manager); !errors.Is(err, cause) {
+	if err := pump.retryFailuresWithCallback(manager, nil); !errors.Is(err, cause) {
 		t.Fatal(err)
 	}
 	messages, err := manager.LoadMessages(identity.MainAgentID)
@@ -144,7 +144,7 @@ func TestRetryFailuresDoesNotForgetCappedUnknownResults(t *testing.T) {
 		)
 	}
 
-	if err := pump.retryFailures(manager); err == nil {
+	if err := pump.retryFailuresWithCallback(manager, nil); err == nil {
 		t.Fatal("retry cleared failures whose outcomes were dropped")
 	}
 	rows, err := manager.LoadMessages("worker")

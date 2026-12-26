@@ -263,6 +263,12 @@ Common workflows:
 
 When exiting, if the current session can be resumed, Chord prints the corresponding resume command.
 
+### Terminal session restore
+
+Terminals that support OSC 7577 can reopen a saved session after a terminal restart. The terminal decides whether to run `chord resume <session-id>`. Quitting Chord explicitly clears the restore record. If the terminal closes unexpectedly, the record can remain available. A session is registered once its history has been saved; switching to a session that has nothing saved yet, such as one started with `/new`, removes the record until that session saves its first message.
+
+The TUI registers the working directory and resume arguments only when the terminal supplies `OSC7577_TOKEN`, `chord` on `PATH` points to the running executable, and Chord can safely reproduce the session settings. The arguments can include configuration and storage paths, the API base URL, and `--skip-project-config`. Chord removes the token from the environment before starting child processes. It never adds `--yolo` or `--trust-project-config` to the resume command.
+
 `/new` resets session state such as conversation history, todos, and usage. Runtime preferences such as the current model pool, service tier, and MCP state stay active until the process exits.
 
 Custom titles are shown in the session picker and terminal title. They are metadata only: `/rename` does not change the session ID, directory, transcript, or resume command.

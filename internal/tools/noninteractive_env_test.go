@@ -1,6 +1,10 @@
 package tools
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/keakon/chord/internal/identity"
+)
 
 func TestStripBashDynamicEnv(t *testing.T) {
 	env := []string{
@@ -113,4 +117,27 @@ func envMap(env []string) map[string]string {
 		out[key] = kv[len(key)+1:]
 	}
 	return out
+}
+
+func TestShellSpawnEnvFiltersProgramResumeToken(t *testing.T) {
+	t.Setenv(identity.OSC7577TokenEnv, "parent-token")
+	for _, readOnly := range []bool{false, true} {
+		if _, ok := envMap(shellSpawnEnv(readOnly))[identity.OSC7577TokenEnv]; ok {
+			t.Fatalf("shellSpawnEnv(%t) kept %s", readOnly, identity.OSC7577TokenEnv)
+		}
+	}
+
+	got := envMap(appendNonInteractiveEnv([]string{
+		"PATH=/bin",
+		identity.OSC7577TokenEnv + "=configured-token",
+		"osc7577_token=lowercase-token",
+	}))
+	for _, key := range []string{identity.OSC7577TokenEnv, "osc7577_token"} {
+		if _, ok := got[key]; ok {
+			t.Fatalf("appendNonInteractiveEnv kept token key %q", key)
+		}
+	}
+	if got["PATH"] != "/bin" {
+		t.Fatalf("appendNonInteractiveEnv dropped PATH: %#v", got)
+	}
 }

@@ -60,7 +60,7 @@ func TestRetryFailuresConfirmsJobOutputReceiptWithoutRepeatingAfter(t *testing.T
 		}},
 	}
 
-	if err := pump.retryFailures(manager); err != nil {
+	if err := pump.retryFailuresWithCallback(manager, nil); err != nil {
 		t.Fatalf("retryFailures: %v", err)
 	}
 	if afterCalls != 0 {

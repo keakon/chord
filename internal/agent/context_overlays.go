@@ -548,7 +548,7 @@ func (a *MainAgent) maybeClearStaleContextNotices() {
 		return
 	}
 	if manager := a.recoveryManager(); manager != nil {
-		if err := manager.RewriteLog(identity.MainAgentID, kept); err != nil {
+		if err := a.rewriteMainLog(manager, kept); err != nil {
 			a.notePersistenceFailure(err)
 			a.contextNoticesPersisted.Store(containsContextNotice(messages))
 			a.contextNoticeWithdrawalScope.Store(scope)

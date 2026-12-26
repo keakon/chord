@@ -117,7 +117,7 @@ chord
 - [模型诊断](./docs/cli_CN.md#chord-doctor-models)：`chord doctor models` 为每个已配置的服务商探测一个代表模型，报告是否成功、延迟，以及服务端返回的 token 用量。
 - [执行前可审批](./docs/permissions-and-safety_CN.md)：按工具和命令设置 `allow` / `ask` / `deny` 规则，决定哪些操作要先确认。
 - [导入已有会话](./docs/usage_CN.md#导入外部会话)：导入 Claude Code、Codex 或 OpenCode 的会话历史，在 Chord 中继续工作。
-- 支持 OSC 7501 的终端可以显示 Chord 何时需要你处理。
+- 支持 OSC 7501 的终端可以显示 Chord 何时需要你处理，支持 OSC 7577 的终端可以在[重启后恢复会话](./docs/usage_CN.md#终端重启后恢复会话)。
 - [无界面控制](./docs/headless_CN.md)与 [ACP 接入](./docs/acp_CN.md)：通过 `chord headless` 接入其他界面，或用 `chord acp` 在 Zed 等编辑器中使用。
 
 ## 按主题查文档

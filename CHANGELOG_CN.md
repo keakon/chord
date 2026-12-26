@@ -7,6 +7,11 @@
 ### 新功能
 
 - 支持 OSC 7501 的终端可显示 Chord 的整体状态，包括何时需要你授权或答复。
+- 支持 OSC 7577 的终端重启后可重新打开已保存的 Chord 会话。主动退出 Chord 会清除恢复记录。
+
+### 改进
+
+- `chord resume` 与默认命令一样接受 `--skip-project-config` 和 `--trust-project-config`。
 
 ## 0.9.0 - 2026-12-25
 

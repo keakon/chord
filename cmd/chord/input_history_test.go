@@ -22,7 +22,7 @@ func TestInputHistoryFactorySharedCleanup(t *testing.T) {
 		running = model.(*tui.Model)
 		return &fakeTUIRunner{}
 	}}
-	plan, err := factory.build(&AppContext{Cfg: config.DefaultConfig(), PathLocator: &config.PathLocator{StateDir: dir}, ProjectLocator: &config.ProjectLocator{ProjectKey: "project", CanonicalRoot: "/sample"}})
+	plan, err := factory.build(&AppContext{Cfg: config.DefaultConfig(), PathLocator: &config.PathLocator{StateDir: dir}, ProjectLocator: &config.ProjectLocator{ProjectKey: "project", CanonicalRoot: "/sample"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestInputHistoryCleanupAfterStartupAndRunFailure(t *testing.T) {
 			}}
 			ac := &AppContext{Cfg: config.DefaultConfig(), PathLocator: &config.PathLocator{StateDir: dir}, ProjectLocator: &config.ProjectLocator{ProjectKey: "project", CanonicalRoot: "/sample"}}
 			func() {
-				plan, err := factory.build(ac)
+				plan, err := factory.build(ac, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

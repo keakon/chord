@@ -102,6 +102,7 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 		return true, effects
 	case agent.SessionRestoredEvent:
 		if !evt.PreserveComposerState {
+			m.agentSessionEpoch = evt.Epoch
 			m.advanceWorkflowEpoch(evt.Epoch)
 			m.resetWorkflowCompletion()
 			m.syncWorkflowCompletionCapability()
@@ -124,6 +125,12 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 				preserveRequestActivity: evt.PreserveRequestActivity,
 			}
 		})
+		return true, effects
+	case agent.MainSessionPersistedEvent:
+		if m.quitting || m.startupRestorePending || m.sessionSwitch.active() || evt.Epoch != m.agentSessionEpoch {
+			return true, effects
+		}
+		effects.addFollowup(m.syncProgramResume())
 		return true, effects
 	case agent.SessionTitleChangedEvent:
 		if evt.Title != "" {

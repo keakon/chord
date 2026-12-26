@@ -223,7 +223,7 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) tea.Cmd {
 		if m.quit.by == "q" && !m.quit.at.IsZero() && now.Sub(m.quit.at) < pendingQuitWindow {
 			m.clearPendingQuit()
 			m.quitting = true
-			return tea.Quit
+			return m.quitProgramResume()
 		}
 		// Other key (e.g. had pressed Ctrl+C first): cancel wait, do not start new one.
 		if m.quit.by == "ctrl+c" {

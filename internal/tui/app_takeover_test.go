@@ -248,15 +248,25 @@ func TestTakeoverRestoredInputProjectionNeverResubmitsOnIdle(t *testing.T) {
 
 func TestTakeoverSavedExitsWithoutCancellation(t *testing.T) {
 	m, backend := newTakeoverTestModel()
+	m.SetProgramResumeReporter(NewProgramResumeReporter(testProgramResumeToken, t.TempDir(), []string{"chord", "resume"}, nil))
 	cmd := m.handleAgentEvent(agentEventMsg{event: agent.SessionTransferEvent{Status: recovery.SessionPauseStatus{TransferIdentity: recovery.TransferIdentity{SessionID: "source-session"}, State: recovery.SessionPauseSaved}}})
-	found := false
-	for _, msg := range runCmdTree(cmd) {
-		if _, ok := msg.(tea.QuitMsg); ok {
-			found = true
+	messages := runProgramResumeExitSequence(t, cmd)
+	clearIndex, quitIndex := -1, -1
+	for i, msg := range messages {
+		switch msg := msg.(type) {
+		case tea.RawMsg:
+			if sequence, ok := msg.Msg.(string); ok && strings.Contains(sequence, ":clear=1:mac=") {
+				clearIndex = i
+			}
+		case tea.QuitMsg:
+			quitIndex = i
 		}
 	}
-	if !found || backend.cancelCalls != 0 {
-		t.Fatal("saved transfer did not exit independently of cancellation")
+	if clearIndex < 0 || quitIndex <= clearIndex || backend.cancelCalls != 0 {
+		t.Fatalf("saved transfer messages = %#v, want clear before quit without cancellation", messages)
+	}
+	if !m.quitting || m.View().ProgramStatus != nil {
+		t.Fatalf("takeover saved exit quitting=%v ProgramStatus=%v, want quitting view without program status", m.quitting, m.View().ProgramStatus)
 	}
 }
 

@@ -175,7 +175,7 @@ func (p *persistencePump) clearCheckpointFailures(manager *recovery.RecoveryMana
 	delete(p.droppedScopes, scope)
 }
 
-func (p *persistencePump) retryFailures(manager *recovery.RecoveryManager) error {
+func (p *persistencePump) retryFailuresWithCallback(manager *recovery.RecoveryManager, onMainPersisted func(*recovery.RecoveryManager)) error {
 	p.failureMu.Lock()
 	blocked := make(map[string]bool)
 	blockedAll := p.droppedFailures > attributedDroppedFailures(p.droppedScopes)
@@ -221,8 +221,13 @@ func (p *persistencePump) retryFailures(manager *recovery.RecoveryManager) error
 			} else {
 				blocked[failure.entry.agentID] = true
 			}
-		} else if after := jobOutputReceiptAfterPersistence(failure.entry.msg, failure.entry.jobOutputReceipt); after != nil {
-			after(nil)
+		} else {
+			if failure.entry.agentID == identity.MainAgentID && onMainPersisted != nil {
+				onMainPersisted(failure.entry.recovery)
+			}
+			if after := jobOutputReceiptAfterPersistence(failure.entry.msg, failure.entry.jobOutputReceipt); after != nil {
+				after(nil)
+			}
 		}
 	}
 	return p.strictError(manager)
@@ -372,6 +377,9 @@ func (a *MainAgent) startPersistLoop() {
 		if entry.recovery == nil && strictErr == nil {
 			strictErr = fmt.Errorf("message has no recovery manager")
 		}
+		if strictErr == nil && entry.agentID == identity.MainAgentID {
+			a.noteMainSessionPersisted(entry.recovery)
+		}
 		a.persist.rememberFailure(entry, strictErr)
 		if entry.after != nil {
 			entry.after(persistErr)
@@ -381,6 +389,51 @@ func (a *MainAgent) startPersistLoop() {
 
 func (a *MainAgent) closePersistLoopUntil(deadline <-chan time.Time) bool {
 	return a.persist.closeUntil(deadline)
+}
+
+func (a *MainAgent) persistMainMessage(manager *recovery.RecoveryManager, msg message.Message, durable bool) error {
+	var err error
+	if durable {
+		err = manager.PersistMessageDurable(identity.MainAgentID, msg)
+	} else {
+		err = manager.PersistMessage(identity.MainAgentID, msg)
+	}
+	if err == nil {
+		a.noteMainSessionPersisted(manager)
+	}
+	return err
+}
+
+func (a *MainAgent) rewriteMainLog(manager *recovery.RecoveryManager, msgs []message.Message) error {
+	if err := manager.RewriteLog(identity.MainAgentID, msgs); err != nil {
+		return err
+	}
+	a.noteMainSessionPersisted(manager)
+	return nil
+}
+
+// noteMainSessionPersisted announces the first successful main transcript
+// write for the live session epoch. Stale writes from a replaced manager or
+// epoch are ignored, as are calls after shutdown. The notification is emitted
+// reliably so a full TUI output channel cannot drop the only resumable-session
+// signal, and it is sent at most once per epoch.
+func (a *MainAgent) noteMainSessionPersisted(manager *recovery.RecoveryManager) {
+	if a == nil || manager == nil || a.outputCh == nil || a.stoppingCh == nil || a.shuttingDown.Load() {
+		return
+	}
+	owner := a.currentRecoveryOwnership()
+	if owner == nil || owner.manager != manager || owner.epoch == recoveryEpochNone {
+		return
+	}
+	a.mainPersistedMu.Lock()
+	if a.mainPersistedNotified && a.mainPersistedEpoch == owner.epoch {
+		a.mainPersistedMu.Unlock()
+		return
+	}
+	a.mainPersistedEpoch = owner.epoch
+	a.mainPersistedNotified = true
+	a.mainPersistedMu.Unlock()
+	a.emitToTUI(MainSessionPersistedEvent{Epoch: owner.epoch})
 }
 
 // persistAsync sends a persistence request to the ordered channel.
@@ -632,7 +685,7 @@ func (a *MainAgent) tryRecoverPersistenceBeforeTurn() {
 		a.notePersistenceFailure(err)
 		return
 	}
-	if err := manager.RewriteLog(identity.MainAgentID, messages); err != nil {
+	if err := a.rewriteMainLog(manager, messages); err != nil {
 		a.notePersistenceFailure(err)
 		return
 	}
@@ -701,7 +754,7 @@ func (a *MainAgent) retrySessionPausePersistence() error {
 	if err := a.persist.sessionPauseBarrier(); err != nil {
 		return err
 	}
-	errs := []error{a.persist.retryFailures(manager), a.retrySessionPauseProducerWrites()}
+	errs := []error{a.persist.retryFailuresWithCallback(manager, a.noteMainSessionPersisted), a.retrySessionPauseProducerWrites()}
 	if a.usageLedger != nil {
 		errs = append(errs, a.usageLedger.RetryWrites())
 	}

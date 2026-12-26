@@ -7,6 +7,11 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Features
 
 - Terminals that support OSC 7501 can display Chord's overall status, including when it needs permission or an answer.
+- Terminals that support OSC 7577 can reopen a saved Chord session after a terminal restart. Quitting Chord explicitly clears the restore record.
+
+### Improvements
+
+- `chord resume` accepts `--skip-project-config` and `--trust-project-config`, like the default command.
 
 ## 0.9.0 - 2026-12-25
 

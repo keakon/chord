@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/keakon/chord/internal/externalsupervisor"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/jsonx"
 )
 
@@ -115,5 +116,5 @@ func processEnvironment(inherited []string, overrides map[string]string) []strin
 	// read them back in later sessions, invisible to Chord's task records and
 	// permission decisions.
 	env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
-	return env
+	return identity.FilterOSC7577TokenEnvironment(env)
 }

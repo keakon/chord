@@ -202,6 +202,7 @@ func applyRuntimeAPIBaseOverride(providerCfg config.ProviderConfig) config.Provi
 }
 
 func main() {
+	captureProgramResumeToken()
 	applyDefaultGCPercent()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -429,7 +430,7 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	// Prepare the TUI model against the current MainAgent state before the
 	// runtime consumes startup-resume pending state. This keeps the first frame's
 	// loading/disabled UI accurate for --continue/--resume startup.
-	programPlan, err := defaultTUIProgramFactory().build(ac)
+	programPlan, err := defaultTUIProgramFactory().build(ac, newProgramResumeReporter(ac))
 	if err != nil {
 		return err
 	}

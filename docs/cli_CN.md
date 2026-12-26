@@ -622,7 +622,7 @@ chord worktree finish feat-auth --onto main -m "feat(auth): finalize auth flow"
 
 ## `chord resume <session-id>`
 
-按 session id 恢复会话。与 `chord --resume` 不同，此命令能自动定位该 session 所属的 chord 管理 worktree 并切换过去，即便当前 cwd 不在那个 worktree 内也可以。何时用哪个入口见上文[恢复会话](#恢复会话)。
+按 session id 恢复会话。与 `chord --resume` 不同，此命令能自动定位该 session 所属的 chord 管理 worktree 并切换过去，即便当前 cwd 不在那个 worktree 内也可以。何时用哪个入口见上文[恢复会话](#恢复会话)。它接受与默认命令相同的单次项目信任覆盖参数 `--skip-project-config` 和 `--trust-project-config`。
 
 ```bash
 chord resume 20260428064910975

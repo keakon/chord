@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
 )
 
 func TestServerLaunchEnvDefaultsGoplsRuntimeDir(t *testing.T) {
@@ -98,6 +99,32 @@ func TestServerLaunchEnvSkipsNonGoplsServer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, goplsRuntimeDirName)); !os.IsNotExist(err) {
 		t.Fatalf("runtime dir should not be created for non-gopls server: err=%v", err)
+	}
+}
+
+func TestServerLaunchEnvDropsOSC7577Token(t *testing.T) {
+	cfg := config.LSPServerConfig{
+		Command: "pyright-langserver",
+		Env: map[string]string{
+			identity.OSC7577TokenEnv: "configured-sentinel",
+			"osc7577_token":          "configured-sentinel",
+			"KEEP":                   "value",
+		},
+	}
+
+	for _, goos := range []string{"linux", "windows"} {
+		env := serverLaunchEnvForGOOS("pyright", cfg, t.TempDir(), goos)
+		for key := range env {
+			if key == identity.OSC7577TokenEnv || key == "osc7577_token" {
+				t.Fatalf("%s: launch env kept %s", goos, key)
+			}
+		}
+		if env["KEEP"] != "value" {
+			t.Fatalf("%s: KEEP = %q, want value", goos, env["KEEP"])
+		}
+	}
+	if cfg.Env[identity.OSC7577TokenEnv] != "configured-sentinel" {
+		t.Fatal("serverLaunchEnvForGOOS mutated the shared config env")
 	}
 }
 

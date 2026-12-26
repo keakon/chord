@@ -60,7 +60,9 @@ func defaultTUIProgramFactory() tuiProgramFactory {
 	}
 }
 
-func (f tuiProgramFactory) build(ac *AppContext) (tuiProgramPlan, error) {
+// build prepares the TUI program. resumeReporter may be nil; it is installed
+// only when the output is a terminal.
+func (f tuiProgramFactory) build(ac *AppContext, resumeReporter *tui.ProgramResumeReporter) (tuiProgramPlan, error) {
 	if f.stdin == nil {
 		f.stdin = os.Stdin
 	}
@@ -106,6 +108,9 @@ func (f tuiProgramFactory) build(ac *AppContext) (tuiProgramPlan, error) {
 		model = tui.NewModelWithSize(ac.MainAgent, initialWidth, initialHeight)
 	}
 	tuiModel := model
+	if resumeReporter != nil && f.isTerminal(terminalOut.Fd()) {
+		tuiModel.SetProgramResumeReporter(resumeReporter)
+	}
 	tuiModel.ApplyCadenceProfileFromEnv()
 	if ac != nil {
 		tuiModel.SetInstanceID(ac.InstanceID)
@@ -168,5 +173,6 @@ func (f tuiProgramFactory) build(ac *AppContext) (tuiProgramPlan, error) {
 	// layout across terminal hosts, so disable them globally and let the renderer
 	// redraw changed lines instead.
 	opts = append(opts, tea.WithoutScrollOptimization())
-	return tuiProgramPlan{model: tuiModel, runner: f.newProgram(&tuiModel, opts...), initialWidth: initialWidth, initialHeight: initialHeight}, nil
+	runner := f.newProgram(&tuiModel, opts...)
+	return tuiProgramPlan{model: tuiModel, runner: runner, initialWidth: initialWidth, initialHeight: initialHeight}, nil
 }

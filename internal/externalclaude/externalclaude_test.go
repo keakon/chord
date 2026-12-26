@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/toolname"
 )
 
@@ -623,5 +624,29 @@ func TestProcessEnvironmentAppendsManagedToggles(t *testing.T) {
 	}
 	if strings.Contains(joined, "ANTHROPIC_API_KEY=parent-key") {
 		t.Fatalf("environment kept inherited ANTHROPIC_API_KEY: %v", env)
+	}
+}
+
+func TestProcessEnvironmentFiltersProgramResumeToken(t *testing.T) {
+	env := processEnvironment([]string{
+		"PATH=/usr/bin",
+		"HOME=/Users/example",
+		identity.OSC7577TokenEnv + "=parent-token",
+		"osc7577_token=parent-lowercase-token",
+	}, map[string]string{
+		identity.OSC7577TokenEnv: "configured-token",
+		"osc7577_token":          "configured-lowercase-token",
+		"SAMPLE_KEY":             "keep",
+	})
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{"PATH=/usr/bin", "HOME=/Users/example", "SAMPLE_KEY=keep"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("environment %v missing %q", env, want)
+		}
+	}
+	for _, leaked := range []string{"parent-token", "configured-token", "parent-lowercase-token", "configured-lowercase-token", identity.OSC7577TokenEnv + "=", "osc7577_token="} {
+		if strings.Contains(joined, leaked) {
+			t.Fatalf("environment leaked %q: %v", leaked, env)
+		}
 	}
 }

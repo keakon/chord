@@ -19,6 +19,7 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/sse"
 )
@@ -117,9 +118,7 @@ type StdioTransport struct {
 func NewStdioTransport(ctx context.Context, command string, args []string, env []string) (*StdioTransport, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
 	configureStdioCommand(cmd)
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	cmd.Env = identity.FilterOSC7577TokenEnvironment(append(os.Environ(), env...))
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {

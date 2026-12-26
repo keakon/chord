@@ -622,7 +622,7 @@ chord worktree finish feat-auth --onto main -m "feat(auth): finalize auth flow"
 
 ## `chord resume <session-id>`
 
-Resume a session by ID. Unlike `chord --resume`, this command can locate the session even when the original worktree differs from the current directory; it auto-detects which chord-managed worktree the session belongs to and switches into it. For when to use each entry point, see [Resuming sessions](#resuming-sessions).
+Resume a session by ID. Unlike `chord --resume`, this command can locate the session even when the original worktree differs from the current directory; it auto-detects which chord-managed worktree the session belongs to and switches into it. For when to use each entry point, see [Resuming sessions](#resuming-sessions). It accepts the same one-run project trust overrides as the default command, `--skip-project-config` and `--trust-project-config`.
 
 ```bash
 chord resume 20260428064910975

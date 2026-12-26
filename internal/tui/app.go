@@ -377,6 +377,10 @@ type Model struct {
 	completionState
 	workflowCompletion workflowCompletionState
 	workflowProgress   workflowProgressState
+	// agentSessionEpoch is the agent session epoch represented by the TUI.
+	// SessionRestoredEvent publishes it; persistence notifications from another
+	// epoch are ignored so they cannot register the wrong session.
+	agentSessionEpoch uint64
 	activityRuntimeState
 	renderRuntimeState
 	renderCacheState
@@ -433,6 +437,8 @@ type Model struct {
 	desktopNotificationsEnabled    bool
 	desktopNotificationsForeground bool
 	terminalNotificationProtocol   terminalNotificationProtocol
+	programResumeReporter          *ProgramResumeReporter
+	programResumePID               int
 
 	visibilityState
 	cadenceProfiles cadenceProfiles
@@ -666,6 +672,7 @@ func NewModelWithSize(a agent.AgentForTUI, width, height int) Model {
 		zone:           z,
 		statusSession:  statusBarCopyRegionState{},
 
+		programResumePID:             os.Getpid(),
 		workingDir:                   workDirSnap.Path,
 		workingDirID:                 workDirSnap.WorktreeID,
 		workingDirGeneration:         workDirSnap.Generation,
@@ -813,6 +820,10 @@ func (m *Model) SetInstanceID(id string) {
 	m.instanceID = strings.TrimSpace(id)
 }
 
+func (m *Model) SetProgramResumeReporter(reporter *ProgramResumeReporter) {
+	m.programResumeReporter = reporter
+}
+
 // SetDesktopNotification configures local TUI terminal notifications: an OSC
 // sequence followed by a BEL on every notification. When foreground is false,
 // both are suppressed while the terminal is focused.
@@ -852,6 +863,7 @@ func (m *Model) Init() tea.Cmd {
 		m.waitInputHistorySearch(),
 		m.startImageMemorySweep(),
 		m.updateForegroundIdleCacheReclaimState(),
+		m.syncProgramResume(),
 	}
 	if cmd := m.startRuntimeCacheCleanup(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -1134,12 +1146,13 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		animationCmd := m.startActiveAnimation()
 		m.finishRuntimeCacheSessionSwap(oldStore, oldHandle)
 		m.clearSessionSwitch()
+		resumeCmd := m.syncProgramResume()
 		// Update terminal title from the restored session's first user message.
 		m.updateTerminalTitleFromRestoredSession()
 		if staleErr != nil {
 			log.Warnf("tui runtime cache reset failed error=%v", staleErr)
 		}
-		return m, tea.Batch(animationCmd, m.notifyInterruptedTail(), m.imageProtocolCmd(), m.scheduleStartupDeferredTranscriptPreheat(startupDeferredTranscriptPreheatDelay))
+		return m, tea.Batch(animationCmd, m.notifyInterruptedTail(), m.imageProtocolCmd(), resumeCmd, m.scheduleStartupDeferredTranscriptPreheat(startupDeferredTranscriptPreheatDelay))
 
 	// -- IME: got current IM before switching to English; save and switch to target
 	case imeCurrentMsg:
@@ -1311,6 +1324,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		// false by then and cannot be what requests the refresh.
 		if m.reconcileWorkDirSnapshot() {
 			cmds = append(cmds, m.requestGitStatusRefresh())
+			cmds = append(cmds, m.syncProgramResume())
 		}
 		for _, item := range msg {
 			cmds = append(cmds, m.handleAgentEvent(item))

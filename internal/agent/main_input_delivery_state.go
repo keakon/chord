@@ -9,7 +9,6 @@ import (
 
 	"github.com/keakon/golog/log"
 
-	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
 )
@@ -191,13 +190,13 @@ func (a *MainAgent) commitNextRequestInputsToTranscriptUntil(persistDeadline <-c
 	committed := make([]committedInput, 0, len(pending))
 	for _, input := range pending {
 		userMsg := a.normalizeUserAttachments(message.Message{Role: message.RoleUser, InputID: input.InputID, InputRequestID: input.RequestID, Content: input.Content, Parts: cloneContentParts(input.Parts)})
-		if err := owner.manager.PersistMessageDurable(identity.MainAgentID, userMsg); err != nil {
+		if err := a.persistMainMessage(owner.manager, userMsg, true); err != nil {
 			log.Warnf("failed to persist committed next-request input error=%v", err)
 			return
 		}
 		skillName, skillPair := a.buildUserSkillInvocation(userMsg)
 		for _, msg := range skillPair {
-			if err := owner.manager.PersistMessageDurable(identity.MainAgentID, msg); err != nil {
+			if err := a.persistMainMessage(owner.manager, msg, true); err != nil {
 				log.Warnf("failed to persist committed next-request skill invocation error=%v", err)
 				skillName, skillPair = "", nil
 				break

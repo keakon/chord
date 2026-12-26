@@ -87,7 +87,7 @@ func TestDirectoryInstructionCancelledPersistenceFailureRetainsCandidateForRetry
 	if a.reconcileDirectoryInstructionsAfterFlush() == nil {
 		t.Fatal("failed append was adopted before retry")
 	}
-	if err := a.persist.retryFailures(manager); err != nil {
+	if err := a.persist.retryFailuresWithCallback(manager, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := len(a.ctxMgr.Snapshot())

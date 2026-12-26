@@ -1379,7 +1379,16 @@ func TestHandleNewSessionCommandStartsFreshSessionAndIgnoresLateSubAgent(t *test
 		t.Fatalf("new session should start empty, got %+v", newMsgs)
 	}
 
-	evt := <-a.Events()
+	nextSessionEvent := func() AgentEvent {
+		for {
+			evt := nextNonRequestCycleEvent(t, a.Events())
+			if _, ok := evt.(MainSessionPersistedEvent); ok {
+				continue
+			}
+			return evt
+		}
+	}
+	evt := nextSessionEvent()
 	started, ok := evt.(SessionSwitchStartedEvent)
 	if !ok {
 		t.Fatalf("first event = %T, want SessionSwitchStartedEvent", evt)
@@ -1387,7 +1396,7 @@ func TestHandleNewSessionCommandStartsFreshSessionAndIgnoresLateSubAgent(t *test
 	if started.Kind != "new" {
 		t.Fatalf("SessionSwitchStartedEvent.Kind = %q, want new", started.Kind)
 	}
-	evt = nextNonRequestCycleEvent(t, a.Events())
+	evt = nextSessionEvent()
 	if _, ok := evt.(SessionRestoredEvent); !ok {
 		t.Fatalf("second event = %T, want SessionRestoredEvent", evt)
 	}
@@ -1545,6 +1554,9 @@ func TestHandleForkSessionCommandTailUserEditsInPlaceWithoutFork(t *testing.T) {
 	}
 
 	evt := nextNonRequestCycleEvent(t, a.Events())
+	if _, ok := evt.(MainSessionPersistedEvent); ok {
+		evt = nextNonRequestCycleEvent(t, a.Events())
+	}
 	if _, ok := evt.(SessionRestoredEvent); !ok {
 		t.Fatalf("first event = %T, want SessionRestoredEvent", evt)
 	}

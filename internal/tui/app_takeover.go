@@ -348,9 +348,10 @@ func (m *Model) handleTakeoverAgentEvent(evt agent.AgentEvent) (bool, agentEvent
 			}
 		case recovery.SessionPauseSaved:
 			m.takeover.sourceFrozen = true
+			m.quitting = true
 			// The runtime releases ownership after this dedicated exit. Ordinary
 			// cancellation and shutdown must not write to the sealed checkpoint.
-			effects.addFollowup(tea.Quit)
+			effects.addFollowup(m.quitProgramResume())
 		case recovery.SessionPauseReady, recovery.SessionPausePrepareFailed, "running":
 			m.takeover.sourceFrozen = false
 			m.takeover.observing = false

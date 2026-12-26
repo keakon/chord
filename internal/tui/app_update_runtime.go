@@ -17,6 +17,7 @@ func (m *Model) handleReconnected(msg reconnectedMsg) tea.Cmd {
 		closer.Close()
 	}
 	m.agent = msg.agent
+	m.agentSessionEpoch = 0
 	m.workflowProgress = workflowProgressState{}
 	m.invalidateWorkflowProgress()
 	m.resetWorkflowCompletion()
@@ -28,6 +29,7 @@ func (m *Model) handleReconnected(msg reconnectedMsg) tea.Cmd {
 		waitForAgentEvent(m.agent.Events()),
 		m.enqueueToast("Reconnected", "info"),
 		m.scheduleKeyPoolTick(),
+		m.syncProgramResume(),
 	)
 }
 

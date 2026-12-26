@@ -503,7 +503,7 @@ func (a *MainAgent) commitAppliedResponsesSteer(parentResponseID string) error {
 				Content:                   item.event.Input,
 				ResponsesSteerOperationID: item.event.OperationID,
 			}
-			if err := manager.PersistMessageDurable(identity.MainAgentID, msg); err != nil {
+			if err := a.persistMainMessage(manager, msg, true); err != nil {
 				return fmt.Errorf("persist applied Responses steer input: %w", err)
 			}
 			a.recordCommittedUserMessageInMemory(msg)

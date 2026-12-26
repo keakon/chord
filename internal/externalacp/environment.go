@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/keakon/chord/internal/externalsupervisor"
+	"github.com/keakon/chord/internal/identity"
 )
 
 // ValidateEnvironment checks that configured environment keys and values
@@ -51,5 +52,5 @@ func BuildEnvironment(inherited []string, overrides map[string]string) []string 
 	for _, key := range keys {
 		result = append(result, key+"="+usable[key])
 	}
-	return result
+	return identity.FilterOSC7577TokenEnvironment(result)
 }

@@ -755,6 +755,16 @@ type PersistenceHealthEvent struct {
 
 func (PersistenceHealthEvent) agentEvent() {}
 
+// MainSessionPersistedEvent reports that the session identified by Epoch has a
+// successfully persisted main transcript record. It is emitted at most once per
+// session epoch so the TUI only registers a resumable session after its main log
+// exists, never from a pre-write in-memory guess.
+type MainSessionPersistedEvent struct {
+	Epoch uint64
+}
+
+func (MainSessionPersistedEvent) agentEvent() {}
+
 // MemoryHealthEvent reports a change of background memory health. Degraded=true
 // means memory extraction is stalled — setup failed, or a commit or extraction
 // cannot proceed without external intervention — so the TUI repaints the MEMORY

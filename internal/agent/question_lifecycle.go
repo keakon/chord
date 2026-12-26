@@ -369,7 +369,7 @@ func (a *MainAgent) persistQuestionShutdown() {
 	c := &questionCommand{operation: QuestionOperation{Operation: questionOpPause, OperationID: makeRequestID()}, received: stoppedAt}
 	_, msg, _, err := a.prepareQuestionLifecycle(c)
 	if err == nil {
-		err = manager.PersistMessageDurable(identity.MainAgentID, msg)
+		err = a.persistMainMessage(manager, msg, true)
 	}
 	if err != nil {
 		a.notePersistenceFailure(err)

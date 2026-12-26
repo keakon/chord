@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/keakon/chord/internal/identity"
 )
 
 func testEnv(point string, data map[string]any) Envelope {
@@ -373,5 +375,37 @@ func TestNewCommandEngineFromList(t *testing.T) {
 	}
 	if got := len(e.hooks[OnIdle]); got != 1 {
 		t.Fatalf("expected 1 idle hook, got %d", got)
+	}
+}
+
+func TestHookEnvironmentFiltersProgramResumeToken(t *testing.T) {
+	t.Setenv(identity.OSC7577TokenEnv, "parent-token")
+	marker := filepath.Join(t.TempDir(), "hook-env.txt")
+	e := NewCommandEngineFromList([]HookDef{{
+		Name:    "env-check",
+		Point:   OnToolCall,
+		Command: Command{Shell: `env > "$CHORD_TEST_MARKER"`},
+		Environment: map[string]string{
+			"CHORD_TEST_MARKER":      marker,
+			identity.OSC7577TokenEnv: "configured-token",
+			"osc7577_token":          "lowercase-token",
+		},
+	}})
+	if _, err := e.Fire(context.Background(), testEnv(OnToolCall, map[string]any{"tool_name": "Shell"})); err != nil {
+		t.Fatalf("hook fire: %v", err)
+	}
+
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("read hook environment: %v", err)
+	}
+	envText := string(data)
+	if !strings.Contains(envText, "CHORD_TEST_MARKER="+marker) {
+		t.Fatalf("hook environment missing marker: %s", envText)
+	}
+	for _, leaked := range []string{"parent-token", "configured-token", "lowercase-token", identity.OSC7577TokenEnv + "=", "osc7577_token="} {
+		if strings.Contains(envText, leaked) {
+			t.Fatalf("hook environment leaked %q: %s", leaked, envText)
+		}
 	}
 }

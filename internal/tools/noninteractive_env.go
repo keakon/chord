@@ -4,6 +4,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/keakon/chord/internal/identity"
 )
 
 var nonInteractiveEnv = []string{
@@ -30,7 +32,7 @@ func appendNonInteractiveEnv(env []string) []string {
 		key := envKey(kv)
 		out = appendEnvOverride(out, key, kv)
 	}
-	return out
+	return identity.FilterOSC7577TokenEnvironment(out)
 }
 
 // bashFuncKeyPrefix is the environment-key prefix modern bash uses for an

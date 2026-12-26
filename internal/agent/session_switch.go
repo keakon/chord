@@ -539,7 +539,7 @@ func (a *MainAgent) editTailUserMessageInPlace(prefix []message.Message, forkMsg
 		if err := settleDroppedJobOutputReceipts(a.sessionDir, "", false, persisted, prefix); err != nil {
 			return err
 		}
-		if err := manager.RewriteLog(identity.MainAgentID, prefix); err != nil {
+		if err := a.rewriteMainLog(manager, prefix); err != nil {
 			return fmt.Errorf("rewrite current session log: %w", err)
 		}
 		confirmRetainedJobOutputReceipts(a.sessionDir, "", false, prefix)

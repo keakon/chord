@@ -67,7 +67,7 @@ func (a *MainAgent) prepareContextContinuation(takeover bool) error {
 			if err := settleDroppedJobOutputReceipts(a.sessionDir, "", false, persisted, messages); err != nil {
 				return err
 			}
-			if err := manager.RewriteLog(identity.MainAgentID, messages); err != nil {
+			if err := a.rewriteMainLog(manager, messages); err != nil {
 				return err
 			}
 			confirmRetainedJobOutputReceipts(a.sessionDir, "", false, messages)

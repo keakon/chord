@@ -228,6 +228,11 @@ type MainAgent struct {
 	// dispatch while Q&A turns keep working until a checkpoint recovers.
 	persistenceHealth agentPersistenceHealth
 	nativeReceipt     atomic.Pointer[nativeReceiptPersistence]
+	// mainPersistedMu guards the once-per-session-epoch notification sent
+	// after the live session's first successful main transcript write.
+	mainPersistedMu       sync.Mutex
+	mainPersistedEpoch    uint64
+	mainPersistedNotified bool
 
 	// transcriptUncertain records an unresolved staged compaction publication:
 	// main.jsonl may hold the old or the new transcript while the in-memory

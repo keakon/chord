@@ -249,7 +249,7 @@ func (a *MainAgent) settlePendingHandoffAtShutdown() {
 	a.ctxMgr.Append(toolMsg)
 	a.recordEvidenceFromMessage(toolMsg)
 	if manager := a.recoveryManager(); manager != nil {
-		if err := manager.PersistMessage(identity.MainAgentID, toolMsg); err != nil {
+		if err := a.persistMainMessage(manager, toolMsg, false); err != nil {
 			log.Warnf("failed to persist cancelled handoff result at shutdown error=%v", err)
 		}
 	}

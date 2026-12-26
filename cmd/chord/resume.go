@@ -91,6 +91,7 @@ func newResumeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&forkHistoryValue, "fork-history", "", forkHistoryFlagHelp)
 	cmd.Flags().Lookup("fork-history").NoOptDefVal = "latest"
+	registerProjectTrustOverrideFlags(cmd)
 	return cmd
 }
 

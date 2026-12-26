@@ -359,6 +359,10 @@ func (m *Model) handleStreamingAgentEvent(event agent.AgentEvent) (bool, agentEv
 	case agent.AssistantMessageEvent:
 		if isProgramStatusMainAgent(evt.AgentID) {
 			m.noteProgramStatusMainReply()
+			// The user message is persisted asynchronously, so the commit
+			// event may arrive before the session log exists. Syncing on the
+			// first finalized reply registers a long first turn before it ends.
+			effects.addFollowup(m.syncProgramResume())
 		}
 		state := m.streamState(evt.AgentID)
 		if state.assistant != nil {

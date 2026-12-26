@@ -4,6 +4,8 @@ import (
 	"os"
 	"reflect"
 	"testing"
+
+	"github.com/keakon/chord/internal/identity"
 )
 
 func TestValidateEnvironment(t *testing.T) {
@@ -51,11 +53,15 @@ func TestBuildEnvironment(t *testing.T) {
 		"GITHUB_TOKEN=unrelated-token",
 		"HTTP_PROXY=http://old-proxy.example.invalid",
 		"UNRELATED=value",
+		identity.OSC7577TokenEnv + "=parent-token",
+		"osc7577_token=parent-lowercase-token",
 	}
 	overrides := map[string]string{
-		"GEMINI_API_KEY":      "${EXTERNAL_ACP_TEST_TOKEN}",
-		"HTTP_PROXY":          "http://new-proxy.example.invalid",
-		"AGY_LLM_GATEWAY_URL": "https://gateway.example.invalid",
+		"GEMINI_API_KEY":         "${EXTERNAL_ACP_TEST_TOKEN}",
+		"HTTP_PROXY":             "http://new-proxy.example.invalid",
+		"AGY_LLM_GATEWAY_URL":    "https://gateway.example.invalid",
+		identity.OSC7577TokenEnv: "configured-token",
+		"osc7577_token":          "configured-lowercase-token",
 	}
 
 	got := BuildEnvironment(inherited, overrides)

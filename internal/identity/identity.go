@@ -1,10 +1,14 @@
 package identity
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 const (
 	MainAgentID            = "main"
 	MainSessionLogFilename = "main.jsonl"
+	OSC7577TokenEnv        = "OSC7577_TOKEN"
 )
 
 // contextKey is an unexported type for identity values shared across packages.
@@ -24,4 +28,19 @@ func AgentIDFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// FilterOSC7577TokenEnvironment removes entries for the OSC 7577 program resume
+// token from child-process environments. Environment keys are matched without
+// case sensitivity because Windows treats them case-insensitively.
+func FilterOSC7577TokenEnvironment(env []string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, OSC7577TokenEnv) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
 }

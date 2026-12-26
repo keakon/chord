@@ -126,7 +126,7 @@ func TestTUIProgramFactoryFallbackSizeAndRunError(t *testing.T) {
 		},
 		newProgram: func(tea.Model, ...tea.ProgramOption) tuiProgramRunner { return runner },
 	}
-	plan, err := factory.build(&AppContext{})
+	plan, err := factory.build(&AppContext{}, nil)
 	if err != nil {
 		t.Fatalf("factory.build: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestTUIProgramFactoryUsesTTYSize(t *testing.T) {
 		getSize:    func(uintptr) (int, int, error) { return 120, 40, nil },
 		newProgram: func(tea.Model, ...tea.ProgramOption) tuiProgramRunner { return &fakeTUIRunner{} },
 	}
-	plan, err := factory.build(&AppContext{})
+	plan, err := factory.build(&AppContext{}, nil)
 	if err != nil {
 		t.Fatalf("factory.build: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestTUIProgramFactoryDisablesScrollOptimization(t *testing.T) {
 			return &fakeTUIRunner{}
 		},
 	}
-	if _, err := factory.build(&AppContext{}); err != nil {
+	if _, err := factory.build(&AppContext{}, nil); err != nil {
 		t.Fatalf("factory.build: %v", err)
 	}
 
@@ -265,7 +265,7 @@ func TestTUIProgramFactoryDisablesAllScrollOptimizationInsideCmux(t *testing.T) 
 			return &fakeTUIRunner{}
 		},
 	}
-	if _, err := factory.build(&AppContext{}); err != nil {
+	if _, err := factory.build(&AppContext{}, nil); err != nil {
 		t.Fatalf("factory.build: %v", err)
 	}
 
@@ -306,7 +306,7 @@ func TestTUIProgramFactoryDisablesAllScrollOptimizationInsideGhostty(t *testing.
 			return &fakeTUIRunner{}
 		},
 	}
-	if _, err := factory.build(&AppContext{}); err != nil {
+	if _, err := factory.build(&AppContext{}, nil); err != nil {
 		t.Fatalf("factory.build: %v", err)
 	}
 
@@ -336,7 +336,7 @@ func TestTUIProgramFactoryOpenTTYError(t *testing.T) {
 		isTerminal: func(fd uintptr) bool { return fd == stdout.Fd() },
 		openTTY:    func() (*os.File, *os.File, error) { return nil, nil, errors.New("no tty") },
 	}
-	_, err = factory.build(&AppContext{})
+	_, err = factory.build(&AppContext{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "requires a terminal") {
 		t.Fatalf("factory.build err = %v, want terminal error", err)
 	}

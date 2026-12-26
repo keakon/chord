@@ -56,6 +56,7 @@ func (m *Model) handleTurnAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		m.stopActiveAnimationIfIdle()
 		pendingAutoContinue := m.pendingProgramStatusAutoContinue()
 		m.latchProgramStatusResult(evt, pendingAutoContinue)
+		effects.addFollowup(m.syncProgramResume())
 		if !evt.SuppressUserNotification && !pendingAutoContinue {
 			effects.addFollowup(m.maybeTerminalNotifyCmd(m.idleNotificationText()))
 		}
@@ -72,6 +73,7 @@ func (m *Model) handleTurnAgentEvent(event agent.AgentEvent) (bool, agentEventEf
 		} else {
 			m.clearProgramStatusResult()
 		}
+		effects.addFollowup(m.syncProgramResume())
 		if m.inflightDraft != nil && evt.RequestID != "" &&
 			m.inflightDraft.ID == evt.RequestID &&
 			normalizeDraftAgentID(m.inflightDraft.AgentID) == normalizeDraftAgentID(evt.AgentID) {

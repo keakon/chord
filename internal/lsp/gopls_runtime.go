@@ -10,6 +10,7 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
 )
 
 const (
@@ -18,7 +19,8 @@ const (
 )
 
 // serverLaunchEnv returns the environment for a language server process without
-// mutating cfg.Env. For gopls on non-Windows platforms, XDG_RUNTIME_DIR
+// mutating cfg.Env. The OSC 7577 resume token is never forwarded, even when
+// configured explicitly. For gopls on non-Windows platforms, XDG_RUNTIME_DIR
 // defaults to <stateDir>/run when neither cfg.Env nor the inherited process
 // environment provides it, so -remote=auto reuses one daemon across sessions
 // that inherit different TMPDIR values.
@@ -31,6 +33,9 @@ func serverLaunchEnvForGOOS(name string, cfg config.LSPServerConfig, stateDir, g
 	if env == nil {
 		env = make(map[string]string)
 	}
+	maps.DeleteFunc(env, func(key, _ string) bool {
+		return strings.EqualFold(key, identity.OSC7577TokenEnv)
+	})
 	if goos == "windows" || !isGoplsServer(name, cfg) {
 		return env
 	}
