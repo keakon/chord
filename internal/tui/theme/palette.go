@@ -1,6 +1,12 @@
 package theme
 
-// Palette holds colour definitions for all TUI elements (ANSI color names or hex).
+// Palette holds colour definitions for all TUI elements as 24-bit hex RGB
+// strings. When the detected colour profile is truecolor, the palette stays
+// independent of terminal theme remapping of the 256-colour table (for example
+// Rex's extended theme palette rewrites indices 16-255, which greys out every
+// indexed colour). The renderer still downsamples to the nearest 256 or 16
+// colour index when the profile detected from TERM, COLORTERM, terminfo and
+// tmux is lower, so those terminals keep the indexed behaviour.
 // Build derives a complete Styles snapshot from a Palette.
 // Lipgloss v2 uses lipgloss.Color(s) to convert these strings to colors in styles.
 //
@@ -24,12 +30,12 @@ package theme
 //  1. No surface may collide with another surface. A collision makes adjacent
 //     cards visually merge.
 //
-//  2. surfaceUser must NOT be ANSI 232 (#080808). Users running iTerm2's
-//     default dark profile (pure black #000000) cannot distinguish 232 from
-//     the terminal background and the USER card disappears. Start from 233
-//     (#121212) at minimum. CodeBlockBg is allowed to sit at 232 because it
-//     only renders inside other cards, never adjacent to the terminal
-//     background.
+//  2. surfaceUser must NOT be near-black (#080808, the darkest xterm
+//     greyscale step). Users running iTerm2's default dark profile (pure
+//     black #000000) cannot distinguish #080808 from the terminal background
+//     and the USER card disappears. Start from #121212 at minimum.
+//     CodeBlockBg is allowed to sit at #080808 because it only renders inside
+//     other cards, never adjacent to the terminal background.
 //
 //  3. InlineCodeBg / CodeBlockBg should remain visually distinct from the
 //     common card surfaces they render inside so inline and fenced code never
@@ -214,142 +220,142 @@ type Palette struct {
 	ToastErrorFg string
 }
 
-const defaultInfoPanelBg = "235"
+const defaultInfoPanelBg = "#262626"
 
 // Default returns the built-in dark theme matching the original
 // hardcoded colours.
 func Default() Palette {
 	// Card surface ladder (darkest → lightest).
-	// surfaceUser is deliberately NOT 232: on iTerm2's default dark profile
-	// (pure black #000000) 232 (#080808) is indistinguishable and the USER
-	// card disappears. 233 (#121212) keeps enough contrast without losing the
-	// "user is the calmest surface" layering.
-	// Adjacent steps keep a 2-index gap: 1-index greyscale steps (~1.15:1)
-	// are invisible on most terminals, so consecutive tool/thinking cards
-	// visually merged when the ladder was 233/235/236/237.
-	surfaceUser := "233"
-	surfaceAssistant := "235"
-	surfaceTool := "237"
-	surfaceThinking := "239"
+	// surfaceUser is deliberately NOT #080808: on iTerm2's default dark profile
+	// (pure black #000000) #080808 is indistinguishable and the USER card
+	// disappears. #121212 keeps enough contrast without losing the "user is the
+	// calmest surface" layering.
+	// Adjacent steps keep a 0x14 (20) RGB gap: 10-step greyscale values
+	// (~1.15:1) are invisible on most terminals, so consecutive tool/thinking
+	// cards visually merged when the ladder was #121212/#262626/#303030/#3a3a3a.
+	surfaceUser := "#121212"
+	surfaceAssistant := "#262626"
+	surfaceTool := "#3a3a3a"
+	surfaceThinking := "#4e4e4e"
 	surfacePanel := defaultInfoPanelBg
-	surfaceStatus := "236"
+	surfaceStatus := "#303030"
 	surfaceDialog := surfacePanel
 
-	accentUserBadge := "65"
-	accentAssistantBadge := "104"
-	accentToolBadge := "30"
-	accentThinkingBadge := "243"
+	accentUserBadge := "#5f875f"
+	accentAssistantBadge := "#8787d7"
+	accentToolBadge := "#008787"
+	accentThinkingBadge := "#767676"
 
 	return Palette{
 		Name:     "dark",
-		HeaderBg: "63",
-		HeaderFg: "230",
-		// 255 (#eeeeee) is the closest 256-colour match to the wordmark ink
-		// #F6F4EF; 179 (#d7af5f) the closest to the logo amber #E8A33D.
-		SplashFg:                "255",
-		SplashAccentFg:          "179",
-		UserFg:                  "82",
-		AssistantFg:             "69",
+		HeaderBg: "#5f5fff",
+		HeaderFg: "#ffffd7",
+		// #eeeeee is the closest 256-colour match to the wordmark ink
+		// #F6F4EF; #d7af5f the closest to the logo amber #E8A33D.
+		SplashFg:                "#eeeeee",
+		SplashAccentFg:          "#d7af5f",
+		UserFg:                  "#5fff00",
+		AssistantFg:             "#5f87ff",
 		UserCardBg:              surfaceUser,
 		AssistantCardBg:         surfaceAssistant,
 		CompactionSummaryBg:     surfaceAssistant,
 		ThinkingCardBg:          surfaceThinking,
-		ThinkingCardFg:          "251", // lighter so thinking text is readable on dark bg
-		ToolCallFg:              "69",
+		ThinkingCardFg:          "#c6c6c6", // lighter so thinking text is readable on dark bg
+		ToolCallFg:              "#5f87ff",
 		ToolCallBg:              surfaceTool,
-		ToolResultFg:            "250", // lighter so tool result text is readable
+		ToolResultFg:            "#bcbcbc", // lighter so tool result text is readable
 		ToolResultBg:            "",
-		ToolResultExpandedFg:    "252",
-		ToolFieldConnectorFg:    "244",
-		ParamKeyFg:              "246",
-		ParamValFg:              "252",
-		DiffAddFg:               "78",
-		DiffDelFg:               "167",
-		DiffHunkFg:              "75",
+		ToolResultExpandedFg:    "#d0d0d0",
+		ToolFieldConnectorFg:    "#808080",
+		ParamKeyFg:              "#949494",
+		ParamValFg:              "#d0d0d0",
+		DiffAddFg:               "#5fd787",
+		DiffDelFg:               "#d75f5f",
+		DiffHunkFg:              "#5fafff",
 		DiffAddLineBg:           "#1e3d2e",
 		DiffDelLineBg:           "#3d2525",
 		DiffAddInlineBg:         "#2d5a2d",
 		DiffDelInlineBg:         "#5a2d2d",
-		InlineCodeBg:            "241", // inline code only; keep distinct from common card surfaces (thinking now sits at 239) so it reads as an inset surface
-		CodeBlockBg:             "232", // darker than any card surface (user=233) so fenced blocks read as inset surfaces; only rendered inside cards, never adjacent to the terminal background
-		CodeBlockFg:             "252",
-		CodeBlockLabelFg:        "245",
-		ErrorFg:                 "210",
-		ErrorCardBg:             "52",
-		ErrorCardFg:             "210",
-		LabelBadgeFg:            "232",
+		InlineCodeBg:            "#626262", // inline code only; keep distinct from common card surfaces (thinking now sits at #4e4e4e) so it reads as an inset surface
+		CodeBlockBg:             "#080808", // darker than any card surface (user=#121212) so fenced blocks read as inset surfaces; only rendered inside cards, never adjacent to the terminal background
+		CodeBlockFg:             "#d0d0d0",
+		CodeBlockLabelFg:        "#8a8a8a",
+		ErrorFg:                 "#ff8787",
+		ErrorCardBg:             "#5f0000",
+		ErrorCardFg:             "#ff8787",
+		LabelBadgeFg:            "#080808",
 		UserLabelBg:             accentUserBadge,      // desaturated olive green (was 82)
 		AssistantLabelBg:        accentAssistantBadge, // desaturated blue-purple (was 69)
 		ToolLabelBg:             accentToolBadge,      // desaturated cyan (was 37)
 		ThinkingLabelBg:         accentThinkingBadge,  // medium gray (was 248)
-		FocusedCardBg:           "24",
-		StatsTabLabelFg:         "245",
-		StatsTabFg:              "250",
-		StatsTabBg:              "236",
-		SidebarAddedFg:          "76",
-		SidebarRemovedFg:        "167",
+		FocusedCardBg:           "#005f87",
+		StatsTabLabelFg:         "#8a8a8a",
+		StatsTabFg:              "#bcbcbc",
+		StatsTabBg:              "#303030",
+		SidebarAddedFg:          "#5fd700",
+		SidebarRemovedFg:        "#d75f5f",
 		StatusBg:                surfaceStatus,
-		StatusFg:                "252",
-		ModeInsertFg:            "82",
-		ModeNormalFg:            "220",
-		ModeConfirmFg:           "196",
-		ModeQuestionFg:          "220",
-		ModeSearchFg:            "69",
-		ModeModelSelectFg:       "69",
-		RolePlanFg:              "214",
-		SearchMatchFg:           "232",
-		SearchMatchBg:           "220",
-		SelectedBg:              "62",
-		SelectedFg:              "230",
-		InputPromptFg:           "82",
-		SeparatorFg:             "242",
-		DirectoryBorderFg:       "63",
+		StatusFg:                "#d0d0d0",
+		ModeInsertFg:            "#5fff00",
+		ModeNormalFg:            "#ffd700",
+		ModeConfirmFg:           "#ff0000",
+		ModeQuestionFg:          "#ffd700",
+		ModeSearchFg:            "#5f87ff",
+		ModeModelSelectFg:       "#5f87ff",
+		RolePlanFg:              "#ffaf00",
+		SearchMatchFg:           "#080808",
+		SearchMatchBg:           "#ffd700",
+		SelectedBg:              "#5f5fd7",
+		SelectedFg:              "#ffffd7",
+		InputPromptFg:           "#5fff00",
+		SeparatorFg:             "#6c6c6c",
+		DirectoryBorderFg:       "#5f5fff",
 		DialogBg:                surfaceDialog,
-		DialogCodeBlockBg:       "236",
-		DimFg:                   "250", // lighter so dim text (thinking, tool body) is readable
-		ConfirmSeparatorFg:      "220",
-		ConfirmToolFg:           "252",
-		DialogPrimaryFg:         "141",
-		DialogDangerFg:          "210",
-		DialogWarningFg:         "220",
-		SidebarBorderFg:         "63",
-		SidebarFocusedFg:        "230",
-		SidebarFocusedBg:        "62",
-		SidebarEntryFg:          "252",
-		SidebarTaskFg:           "245",
-		SidebarStatusFg:         "245",
+		DialogCodeBlockBg:       "#303030",
+		DimFg:                   "#bcbcbc", // lighter so dim text (thinking, tool body) is readable
+		ConfirmSeparatorFg:      "#ffd700",
+		ConfirmToolFg:           "#d0d0d0",
+		DialogPrimaryFg:         "#af87ff",
+		DialogDangerFg:          "#ff8787",
+		DialogWarningFg:         "#ffd700",
+		SidebarBorderFg:         "#5f5fff",
+		SidebarFocusedFg:        "#ffffd7",
+		SidebarFocusedBg:        "#5f5fd7",
+		SidebarEntryFg:          "#d0d0d0",
+		SidebarTaskFg:           "#8a8a8a",
+		SidebarStatusFg:         "#8a8a8a",
 		InfoPanelBg:             surfacePanel,
-		InfoPanelSuccessFg:      "82",
-		InfoPanelWarningFg:      "214",
-		InfoPanelCriticalFg:     "196",
-		InfoPanelPendingFg:      "243",
-		InfoPanelDiagErrorFg:    "210",
-		InfoPanelDiagWarnFg:     "214",
-		InfoPanelDiagInfoFg:     "248",
-		InfoPanelDiagHintFg:     "245",
-		InfoPanelKeyWarnFg:      "214",
-		InfoPanelKeyCriticalFg:  "196",
-		InfoPanelRateWarnFg:     "214",
-		InfoPanelRateCriticalFg: "196",
-		AccentGradientFromFg:    "63",
-		AccentGradientToFg:      "81",
-		StatusPulseFromFg:       "63",
-		StatusPulseToFg:         "205",
-		RailUserFg:              "65",
-		RailAssistantFg:         "61",
-		RailToolFg:              "30",
-		RailThinkingFg:          "243",
-		RailErrorFg:             "210",
-		RailUserFocusedFg:       "114",
-		RailAssistantFocusedFg:  "111",
-		RailToolFocusedFg:       "51",
-		RailThinkingFocusedFg:   "252",
-		RailErrorFocusedFg:      "203",
-		ToastInfoBg:             "62",
-		ToastInfoFg:             "230",
-		ToastWarnBg:             "130",
-		ToastWarnFg:             "230",
-		ToastErrorBg:            "160",
-		ToastErrorFg:            "230",
+		InfoPanelSuccessFg:      "#5fff00",
+		InfoPanelWarningFg:      "#ffaf00",
+		InfoPanelCriticalFg:     "#ff0000",
+		InfoPanelPendingFg:      "#767676",
+		InfoPanelDiagErrorFg:    "#ff8787",
+		InfoPanelDiagWarnFg:     "#ffaf00",
+		InfoPanelDiagInfoFg:     "#a8a8a8",
+		InfoPanelDiagHintFg:     "#8a8a8a",
+		InfoPanelKeyWarnFg:      "#ffaf00",
+		InfoPanelKeyCriticalFg:  "#ff0000",
+		InfoPanelRateWarnFg:     "#ffaf00",
+		InfoPanelRateCriticalFg: "#ff0000",
+		AccentGradientFromFg:    "#5f5fff",
+		AccentGradientToFg:      "#5fd7ff",
+		StatusPulseFromFg:       "#5f5fff",
+		StatusPulseToFg:         "#ff5faf",
+		RailUserFg:              "#5f875f",
+		RailAssistantFg:         "#5f5faf",
+		RailToolFg:              "#008787",
+		RailThinkingFg:          "#767676",
+		RailErrorFg:             "#ff8787",
+		RailUserFocusedFg:       "#87d787",
+		RailAssistantFocusedFg:  "#87afff",
+		RailToolFocusedFg:       "#00ffff",
+		RailThinkingFocusedFg:   "#d0d0d0",
+		RailErrorFocusedFg:      "#ff5f5f",
+		ToastInfoBg:             "#5f5fd7",
+		ToastInfoFg:             "#ffffd7",
+		ToastWarnBg:             "#af5f00",
+		ToastWarnFg:             "#ffffd7",
+		ToastErrorBg:            "#d70000",
+		ToastErrorFg:            "#ffffd7",
 	}
 }

@@ -13,6 +13,10 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 - `chord resume` accepts `--skip-project-config` and `--trust-project-config`, like the default command.
 
+### Fixes
+
+- The interface no longer looks washed out or grayish in terminals that remap the extended 256-color palette, such as Rex with "Use extended theme palette" enabled, when the terminal is detected as supporting 24-bit color (for example through `COLORTERM=truecolor`). The dark theme now uses 24-bit color instead of 256-color indices. Terminals detected as 256-color, such as SSH sessions without `COLORTERM`, still receive indexed colors; see the troubleshooting guide for how to enable 24-bit color or turn off the palette option.
+
 ## 0.9.0 - 2026-12-25
 
 ### Highlights

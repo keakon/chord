@@ -13,6 +13,10 @@
 
 - `chord resume` 与默认命令一样接受 `--skip-project-config` 和 `--trust-project-config`。
 
+### 修复
+
+- 在会重映射扩展 256 色调色板的终端里（例如开启「Use extended theme palette」的 Rex），只要终端被检测为支持 24-bit 颜色（例如设置了 `COLORTERM=truecolor`），界面就不再发灰、饱和度偏低。暗色主题改用 24-bit 颜色，不再使用 256 色索引。被检测为 256 色的终端（例如未设置 `COLORTERM` 的 SSH 会话）仍会收到索引色，启用 24-bit 颜色或关闭该调色板选项的方法见排障文档。
+
 ## 0.9.0 - 2026-12-25
 
 ### 亮点

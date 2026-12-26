@@ -279,11 +279,14 @@ func TestRenderTodoCallCancelledItemDoesNotStrikeThroughPadding(t *testing.T) {
 
 func TestCardRailPrefixUsesFocusedGlyphAndColor(t *testing.T) {
 	ApplyTheme(uitheme.Default())
-	if got, want := cardRailPrefix("assistant", false), "\x1b[38;5;"+currentStyles.Palette.RailAssistantFg+"m│\x1b[m"; got != want {
+	if got, want := cardRailPrefix("assistant", false), "\x1b[38;2;95;95;175m│\x1b[m"; got != want {
 		t.Fatalf("assistant base rail seq=%q want %q", got, want)
 	}
-	if got, want := cardRailPrefix("assistant", true), "\x1b[38;5;"+currentStyles.Palette.RailAssistantFocusedFg+"m┃\x1b[m"; got != want {
+	if got, want := cardRailPrefix("assistant", true), "\x1b[38;2;135;175;255m┃\x1b[m"; got != want {
 		t.Fatalf("assistant focused rail seq=%q want %q", got, want)
+	}
+	if got, want := cardRailPrefix("error", true), "\x1b[38;2;255;95;95m┃\x1b[m"; got != want {
+		t.Fatalf("error focused rail seq=%q want %q", got, want)
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/lipgloss/v2"
+
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/analytics"
 	"github.com/keakon/chord/internal/config"
@@ -16,6 +18,7 @@ import (
 	"github.com/keakon/chord/internal/ratelimit"
 	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tools"
+	"github.com/keakon/chord/internal/tui/syntax"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
@@ -484,9 +487,10 @@ func normalizeInfoPanelSectionTitle(line string) string {
 }
 
 // contextFGSGR returns the foreground color spec lipgloss merges into SGR
-// sequences (e.g. "214" for a 256-color orange). Sequences combine multiple
-// attributes (bold/bg/fg), so matching the bare "38;5;<spec>" substring is
-// more robust than matching a whole escape.
+// sequences (e.g. "38;2;255;175;0" for a hex palette color). Sequences combine
+// multiple attributes (bold/bg/fg), so matching the bare "38;2;<r>;<g>;<b>"
+// substring is more robust than matching a whole escape.
 func contextFGSGR(spec string) string {
-	return "38;5;" + spec
+	seq := syntax.ColorSequence(lipgloss.Color(spec), true)
+	return strings.TrimSuffix(strings.TrimPrefix(seq, "\x1b["), "m")
 }

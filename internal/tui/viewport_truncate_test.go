@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -9,9 +11,10 @@ import (
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
-// backgroundOnTrailingSpaces reports the active 256-color background index while
+// backgroundOnTrailingSpaces reports the active background colour spec while
 // emitting any trailing pad spaces (spaces after the final non-space printable
-// character). It returns "" when the background is in the default state.
+// character): an ANSI 256 index ("235") or a "#rrggbb" hex string. It returns
+// "" when the background is in the default state.
 func backgroundOnTrailingSpaces(line string) (bg string, ok bool) {
 	plain := terminaltext.StripANSI(line)
 	contentEnd := len(strings.TrimRight(plain, " \t"))
@@ -76,7 +79,10 @@ func applySGRCodesForBackground(codes, bg string) string {
 				}
 			case "2":
 				if idx+4 < len(parts) {
-					bg = "rgb"
+					r, _ := strconv.Atoi(parts[idx+2])
+					g, _ := strconv.Atoi(parts[idx+3])
+					b, _ := strconv.Atoi(parts[idx+4])
+					bg = fmt.Sprintf("#%02x%02x%02x", r, g, b)
 					idx += 4
 				}
 			default:

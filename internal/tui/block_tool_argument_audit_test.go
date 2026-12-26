@@ -516,7 +516,7 @@ func TestGlobCardShowsIgnoredAndMissingArgumentsInline(t *testing.T) {
 	if !strings.Contains(rendered, `;9m`) {
 		t.Fatalf("unrecognized argument is not struck through: %q", rendered)
 	}
-	if !strings.Contains(rendered, "38;5;"+currentStyles.Palette.ErrorFg+"m") {
+	if !strings.Contains(rendered, contextFGSGR(currentStyles.Palette.ErrorFg)) {
 		t.Fatalf("missing required argument is not red: %q", rendered)
 	}
 }
@@ -614,7 +614,7 @@ func TestGrepCardShowsMissingPatternInMainSlot(t *testing.T) {
 	if !strings.Contains(rendered, `;9m`) {
 		t.Fatalf("ignored grep pattern is not struck through: %q", rendered)
 	}
-	if !strings.Contains(rendered, "38;5;"+currentStyles.Palette.ErrorFg+"m") {
+	if !strings.Contains(rendered, contextFGSGR(currentStyles.Palette.ErrorFg)) {
 		t.Fatalf("missing grep pattern is not red: %q", rendered)
 	}
 }
@@ -675,7 +675,7 @@ func TestGrepCardFoldsPluralPatternsIntoOptionGroup(t *testing.T) {
 	if !strings.Contains(rendered, `;9m`) {
 		t.Fatalf("discarded plural patterns are not struck through: %q", rendered)
 	}
-	if !strings.Contains(rendered, "38;5;"+currentStyles.Palette.ErrorFg+"m") {
+	if !strings.Contains(rendered, contextFGSGR(currentStyles.Palette.ErrorFg)) {
 		t.Fatalf("missing grep pattern is not red: %q", rendered)
 	}
 }
@@ -734,7 +734,7 @@ func TestReadCardShowsInvalidArgumentInRed(t *testing.T) {
 	if !strings.Contains(plain, "limit=forty") {
 		t.Fatalf("invalid argument missing:\n%s", plain)
 	}
-	if !strings.Contains(rendered, "38;5;"+currentStyles.Palette.ErrorFg+"m") {
+	if !strings.Contains(rendered, contextFGSGR(currentStyles.Palette.ErrorFg)) {
 		t.Fatalf("invalid argument is not red: %q", rendered)
 	}
 }

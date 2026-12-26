@@ -167,7 +167,7 @@ func TestRenderInfoPanelEnvironmentDotsPreserveInfoPanelBackground(t *testing.T)
 	if !strings.Contains(rendered, pendingWant) {
 		t.Fatalf("pending LSP dot should include info-panel background; want segment %q in %q", pendingWant, rendered)
 	}
-	pendingBad := "\x1b[38;5;240m●\x1b[m"
+	pendingBad := "\x1b[" + contextFGSGR(currentStyles.Palette.InfoPanelPendingFg) + "m●\x1b[m"
 	if strings.Contains(rendered, pendingBad) {
 		t.Fatalf("pending LSP dot should not be rendered without background; got %q in %q", pendingBad, rendered)
 	}
@@ -367,7 +367,7 @@ func TestRenderLSPDiagSummaryUsesInfoPanelBackgroundOnAllSegments(t *testing.T) 
 	if !strings.Contains(got, wantSep) {
 		t.Fatalf("separator should include info-panel background; want %q in %q", wantSep, got)
 	}
-	badError := "\x1b[38;5;196m3 E\x1b[m"
+	badError := "\x1b[" + contextFGSGR(currentStyles.Palette.InfoPanelDiagErrorFg) + "m3 E\x1b[m"
 	if strings.Contains(got, badError) {
 		t.Fatalf("diagnostic error segment should not be rendered without background; got %q in %q", badError, got)
 	}

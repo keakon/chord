@@ -3,30 +3,19 @@ package theme
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 )
 
-// The built-in palette uses xterm's 256-color table. This checks nominal text
-// contrast; terminal profiles may remap these colors.
+// The built-in palette uses 24-bit hex colors. This checks nominal text
+// contrast; terminals detected below truecolor receive downsampled indices
+// that terminal themes may remap.
 func themeColorLuminance(t *testing.T, color string) float64 {
 	t.Helper()
-	index, err := strconv.Atoi(color)
-	if err != nil || index < 16 || index > 255 {
-		t.Fatalf("expected 256-color palette entry, got %q", color)
-	}
-	rgb := [3]int{}
-	if index >= 232 {
-		for i := range rgb {
-			rgb[i] = 8 + 10*(index-232)
-		}
-	} else {
-		levels := [6]int{0, 95, 135, 175, 215, 255}
-		n := index - 16
-		rgb = [3]int{levels[n/36], levels[n/6%6], levels[n%6]}
-	}
+	r, g, b := parseThemeHex(t, color)
 	weights := [3]float64{.2126, .7152, .0722}
 	luminance := 0.0
-	for i, v := range rgb {
+	for i, v := range [3]int{r, g, b} {
 		c := float64(v) / 255
 		if c <= .04045 {
 			c /= 12.92
@@ -36,6 +25,24 @@ func themeColorLuminance(t *testing.T, color string) float64 {
 		luminance += c * weights[i]
 	}
 	return luminance
+}
+
+// parseThemeHex parses a "#rrggbb" palette entry into 8-bit channels.
+func parseThemeHex(t *testing.T, color string) (r, g, b int) {
+	t.Helper()
+	hex, ok := strings.CutPrefix(color, "#")
+	if !ok || len(hex) != 6 {
+		t.Fatalf("expected #rrggbb palette entry, got %q", color)
+	}
+	channels := [3]int{}
+	for i := range channels {
+		v, err := strconv.ParseUint(hex[i*2:i*2+2], 16, 8)
+		if err != nil {
+			t.Fatalf("invalid hex palette entry %q: %v", color, err)
+		}
+		channels[i] = int(v)
+	}
+	return channels[0], channels[1], channels[2]
 }
 
 func TestDefaultThemeReadableTextContrast(t *testing.T) {

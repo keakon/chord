@@ -842,7 +842,7 @@ func TestToolStatusPrefixesUseSemanticColors(t *testing.T) {
 				ToolCallDetailExpanded: false,
 			},
 			marker: "✓",
-			ansi:   "\x1b[38;5;82m✓",
+			ansi:   "\x1b[" + contextFGSGR(currentStyles.Palette.InfoPanelSuccessFg) + "m✓",
 		},
 		{
 			name: "error",
@@ -856,7 +856,7 @@ func TestToolStatusPrefixesUseSemanticColors(t *testing.T) {
 				ToolCallDetailExpanded: false,
 			},
 			marker: "✗",
-			ansi:   "\x1b[38;5;" + currentStyles.Palette.ErrorFg + "m✗",
+			ansi:   "\x1b[" + contextFGSGR(currentStyles.Palette.ErrorFg) + "m✗",
 		},
 		{
 			name: "cancelled",
@@ -870,7 +870,7 @@ func TestToolStatusPrefixesUseSemanticColors(t *testing.T) {
 				ToolCallDetailExpanded: false,
 			},
 			marker: "◌",
-			ansi:   "\x1b[38;5;250m◌",
+			ansi:   "\x1b[" + contextFGSGR(currentStyles.Palette.DimFg) + "m◌",
 		},
 	}
 	for _, tt := range tests {

@@ -354,27 +354,37 @@ If a tool card, local shell result, question dialog, or confirmation summary sho
 
 Chord sanitizes assistant/thinking streaming replies, tool results, local shell output, status/error cards, and tool-request previews such as the `apply_patch` patch text before rendering them as terminal-safe plain text. Control characters and ANSI escapes such as `\x1b[1;1H` (a cursor-position command) render as literals instead of corrupting the card layout or its background. A raw carriage return embedded in a patch preview is treated the same way: CRLF still displays as a normal line break, while a standalone CR shows as the literal `\r`, so the preview cannot reflow mid-line and truncate or miscolor the card background or its left edge. If the same content consistently breaks layout, attach the original text and a screenshot so the rendering case can be reproduced.
 
-## Colors look wrong when running over SSH or on a remote host
+## Colors look wrong or washed out
 
-If Chord renders with odd colors — for example the splash logo's accent turns salmon instead of amber, or the context-usage bar shows pink instead of a blue gradient — the terminal's color depth has been downgraded to the 16-color ANSI palette.
+Chord's dark theme is defined with 24-bit RGB colors. At startup Chord detects how many colors the terminal supports, and if that is fewer than 24-bit it converts every color to the nearest 256-color index or to one of the 16 base colors before drawing. Detection happens on the host where Chord runs:
 
-Chord's dark theme is defined with 256-color indices, and color support is detected automatically from the `TERM` and `COLORTERM` environment variables. When `TERM` does not advertise 256 colors (a plain `xterm` value is a common culprit on SSH hosts) and `COLORTERM` is unset, every 256-index color is approximated with the nearest of the 16 base colors, which distorts the theme.
+- `COLORTERM=truecolor` (or `24bit`) selects 24-bit color, except when `TERM` starts with `tmux` or `screen`.
+- A `TERM` that names a truecolor terminal (for example `xterm-ghostty`, `xterm-kitty`, `alacritty`, or `wezterm`), or a terminfo entry with the `Tc` or `RGB` capability, also selects 24-bit color.
+- Inside tmux, 24-bit color is selected when `tmux info` reports `Tc` or `RGB`.
+- Otherwise a `TERM` ending in `256color` selects 256 colors, and other values such as a plain `xterm` select 16 colors.
+- `NO_COLOR` disables colors only when set to a boolean true value such as `1` or `true`; an empty `NO_COLOR` value is ignored.
 
-Check what the shell on the remote host reports:
+Two symptoms point to a downgrade:
+
+- **The whole UI looks washed out or grayish** in a terminal that applies its theme to the 256-color palette, such as Rex with "Use extended theme palette" enabled. Chord was detected as 256-color, and the terminal replaced the indexed colors with its own palette.
+- **Hues are off.** For example, the splash logo's accent turns salmon instead of amber, or the context-usage bar shows pink instead of a blue gradient. Chord was detected as 16-color.
+
+Check what the shell on the host where Chord runs reports:
 
 ```bash
-echo "$TERM" && tput colors
+echo "TERM=$TERM COLORTERM=$COLORTERM"
 ```
 
-If `tput colors` prints anything other than `256` (or higher), fix the environment on the remote host:
+Then fix the case that applies and restart Chord:
 
-```bash
-export TERM=xterm-256color
-```
+- **Local terminal without `COLORTERM`.** If the terminal supports 24-bit color but does not set `COLORTERM`, add `export COLORTERM=truecolor` to `~/.zshrc` or `~/.bashrc`. Do not set it for a terminal that only supports 256 colors.
+- **Over SSH.** SSH forwards `TERM` but not `COLORTERM`. Forward it with `SendEnv COLORTERM` in the client's `~/.ssh/config` plus `AcceptEnv COLORTERM` in the server's `sshd_config`, or add `export COLORTERM=truecolor` to the remote rc file if you only connect from truecolor terminals. If `tput colors` prints less than `256`, also add `export TERM=xterm-256color`.
+- **Inside tmux.** With tmux's default `TERM` (`tmux-256color` or `screen-256color`) Chord ignores `COLORTERM` and reads `tmux info` instead. With tmux 3.2 or later, add `set -as terminal-features ",*:RGB"` to `~/.tmux.conf` (on older versions use `set -ga terminal-overrides ",*:Tc"`), then detach and reattach. `tmux info | grep -E 'Tc|RGB'` should report `true`.
+- **GNU screen, or no way to enable 24-bit color.** Chord stays on 256 colors. In a terminal that themes the 256-color palette, turn that option off. In Rex, go to Settings → Themes → Dark/Light Mode and turn off "Use extended theme palette".
 
-Add the line to `~/.bashrc` (or the rc file of your shell) so it survives reconnections, then restart Chord. `TERM` is normally forwarded by SSH automatically, so a manual export is only needed when something in the chain (a jump host, a web-based terminal, a login shell) resets it.
+If colors are still wrong after 24-bit color is detected, the terminal is probably rewriting them after it receives them. Options such as minimum contrast, contrast improvement, or forcing a theme palette onto text can shift or remap foreground colors. Turn them off to compare.
 
-Optionally also set `export COLORTERM=truecolor` on the remote host for exact diff-background colors. Note that `COLORTERM` is not forwarded by SSH, so it must be set on the host where Chord runs. Inside tmux, set `set -g default-terminal "tmux-256color"` in `~/.tmux.conf` instead, since tmux overrides the outer `TERM`.
+If the problem persists, attach a screenshot, the output of the `echo` command above, your terminal's name and version, and whether SSH or a multiplexer is involved.
 
 ## Dark block at a card's right edge or text shifted after an emoji
 

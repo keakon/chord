@@ -17,7 +17,7 @@ func TestAssistantPadBackgroundDoesNotStairStep(t *testing.T) {
 
 	lines := b.Render(width, "")
 	cardBg := currentStyles.Palette.AssistantCardBg
-	cardBgSeq := "\x1b[48;5;" + cardBg + "m"
+	cardBgSeq := terminaltext.BackgroundSequence(cardBg)
 	checked := 0
 
 	for i, l := range lines {

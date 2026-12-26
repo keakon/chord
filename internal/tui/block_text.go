@@ -7,6 +7,7 @@ import (
 	"github.com/keakon/lipgloss/v2"
 	"github.com/keakon/x/ansi"
 
+	"github.com/keakon/chord/internal/tui/syntax"
 	"github.com/keakon/chord/internal/tui/terminaltext"
 )
 
@@ -387,7 +388,7 @@ func cardRailPrefix(kind string, focused bool) string {
 		if focused {
 			glyph = focusedCardRailGlyph
 		}
-		return "\x1b[38;5;" + color + "m" + glyph + ansi.ResetStyle
+		return syntax.ColorSequence(lipgloss.Color(color), true) + glyph + ansi.ResetStyle
 	}
 	switch kind {
 	case "user":

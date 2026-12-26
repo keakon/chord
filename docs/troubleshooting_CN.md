@@ -335,27 +335,37 @@ Chord 会在运行工具前先把对应的工具调用消息写盘，因此中�
 
 Chord 会在渲染前清洗 assistant/thinking 流式回复、工具结果、本地 shell 结果、状态/错误卡片，以及 `apply_patch` 补丁预览这类工具请求预览，转成终端安全的纯文本。`\x1b[1;1H` 这类光标控制序列以及其他控制字符、ANSI 转义都会显示为字面量，不会影响卡片布局或背景色。补丁预览里夹带的裸回车符按同样规则处理：CRLF 仍显示为正常换行，单独的 CR 显示为字面量 `\r`，预览不会在行中折行，卡片背景或左侧边缘也不会被截断或弄脏。如果同一段内容持续导致布局错乱，请同时附上原始文本和截图，以便复现渲染问题。
 
-## 在 SSH / 远程主机上运行时颜色异常
+## 颜色异常或发灰
 
-如果 Chord 的颜色明显不对——比如启动 logo 的强调色变成橙粉色而不是琥珀金，或 Context 用量条显示成粉色而不是蓝色渐变——说明终端色深被降级成了 16 色 ANSI 调色板。
+Chord 的暗色主题用 24-bit RGB 定义。Chord 启动时会检测终端支持的色深，低于 24-bit 时会在绘制前把每个颜色换成最接近的 256 色索引，或者 16 个基础色之一。检测在运行 Chord 的主机上进行：
 
-Chord 的暗色主题按 256 色索引定义，色深支持从 `TERM` 和 `COLORTERM` 环境变量自动探测。当 `TERM` 没有 256 色标记（SSH 主机上常见的裸 `xterm` 值就是典型原因）且 `COLORTERM` 未设置时，所有 256 索引色都会被近似成 16 个基色之一，主题颜色因此失真。
+- `COLORTERM=truecolor`（或 `24bit`）会启用 24-bit 颜色，`TERM` 以 `tmux` 或 `screen` 开头时除外。
+- `TERM` 指向支持 truecolor 的终端（例如 `xterm-ghostty`、`xterm-kitty`、`alacritty`、`wezterm`），或者 terminfo 条目带 `Tc` / `RGB` 能力，也会启用 24-bit 颜色。
+- 在 tmux 里，`tmux info` 报告 `Tc` 或 `RGB` 时启用 24-bit 颜色。
+- 其余情况下，`TERM` 以 `256color` 结尾时使用 256 色，裸 `xterm` 等其他值使用 16 色。
+- `NO_COLOR=1`（或 `true` 等布尔真值）时不输出颜色；`NO_COLOR` 为空值时不生效。
 
-先在远程主机的 shell 里确认：
+以下两种现象说明发生了降级：
+
+- **整个界面发灰、饱和度偏低。** 这出现在会把主题套用到 256 色调色板的终端里，例如开启「Use extended theme palette」的 Rex。原因是 Chord 被检测为 256 色，终端又用自己的调色板替换了索引色。
+- **色相不对。** 例如启动 logo 的强调色变成橙粉色而不是琥珀金，或者 Context 用量条显示成粉色而不是蓝色渐变。原因是 Chord 被检测为 16 色。
+
+先在运行 Chord 的主机上确认：
 
 ```bash
-echo "$TERM" && tput colors
+echo "TERM=$TERM COLORTERM=$COLORTERM"
 ```
 
-如果 `tput colors` 输出的不是 `256`（或更高），在远程主机上修正环境：
+然后按对应情况修正，并重启 Chord：
 
-```bash
-export TERM=xterm-256color
-```
+- **本地终端没有设置 `COLORTERM`。** 如果终端支持 24-bit 颜色但没有设置 `COLORTERM`，在 `~/.zshrc` 或 `~/.bashrc` 中加上 `export COLORTERM=truecolor`。只支持 256 色的终端不要这样设置。
+- **通过 SSH 运行。** SSH 会转发 `TERM`，但不会转发 `COLORTERM`。可以在客户端 `~/.ssh/config` 中加 `SendEnv COLORTERM`、在服务端 `sshd_config` 中加 `AcceptEnv COLORTERM` 来转发；如果只从支持 truecolor 的终端连接，也可以直接在远程主机的 rc 文件中加 `export COLORTERM=truecolor`。如果 `tput colors` 输出小于 `256`，再加上 `export TERM=xterm-256color`。
+- **在 tmux 里运行。** 使用 tmux 默认的 `TERM`（`tmux-256color` 或 `screen-256color`）时，Chord 不读取 `COLORTERM`，而是读取 `tmux info`。tmux 3.2 及以上版本在 `~/.tmux.conf` 中加 `set -as terminal-features ",*:RGB"`（更早的版本用 `set -ga terminal-overrides ",*:Tc"`），然后 detach 再重新 attach。`tmux info | grep -E 'Tc|RGB'` 应显示 `true`。
+- **GNU screen，或无法启用 24-bit 颜色。** Chord 会继续使用 256 色。如果终端会把主题套用到 256 色调色板，关闭这个选项。Rex 中在 Settings → Themes → Dark/Light Mode 关闭「Use extended theme palette」。
 
-把这行加进 `~/.bashrc`（或所用 shell 的 rc 文件）以便重连后仍然生效，然后重启 Chord。`TERM` 通常会被 SSH 自动透传，只有链路中有环节（跳板机、Web 终端、login shell）重置了它时才需要手动设置。
+如果已经检测为 24-bit 颜色仍然不对，通常是终端收到颜色后又改写了它们。最小对比度、对比度增强、强制把主题调色板套用到文字等选项会偏移或重映射前景色，关闭这些选项后再对比。
 
-可选地在远程主机上再设置 `export COLORTERM=truecolor`，让 diff 的背景色更精确。注意 `COLORTERM` 不会被 SSH 透传，必须在运行 Chord 的主机上设置。如果在 tmux 里使用，应在 `~/.tmux.conf` 中设置 `set -g default-terminal "tmux-256color"`，因为 tmux 会覆盖外层的 `TERM`。
+如果问题仍然存在，请附上截图、上面 `echo` 命令的输出、终端名称与版本，以及是否通过 SSH 或多路复用器运行。
 
 ## 卡片右缘出现深色竖条，或 emoji 后面的文字位置偏移
 

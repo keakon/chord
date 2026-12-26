@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,18 +15,26 @@ import (
 // Status bar switches (LOOP / YOLO / MEMORY / PERSIST-FAIL) render as chips:
 // a themed fill plus one space of padding groups each switch into one token,
 // and they are the only status bar elements that carry a background.
-var statusBarChipBackgroundPattern = regexp.MustCompile(`48;5;([0-9]+)`)
+// Backgrounds may arrive as ANSI 256 indices (48;5;N) or truecolor (48;2;r;g;b).
+var statusBarChipBackgroundPattern = regexp.MustCompile(`48;(?:5;([0-9]+)|2;([0-9]+);([0-9]+);([0-9]+))`)
 
 type statusBarChipSpec struct {
 	padded string // plain chip text after padding is applied
 	style  string // exact styled segment the status bar must embed
-	bg     string // theme color index expected behind the chip
+	bg     string // theme color spec expected behind the chip
 }
 
 func statusBarChipBackgrounds(s string) map[string]bool {
 	got := map[string]bool{}
 	for _, match := range statusBarChipBackgroundPattern.FindAllStringSubmatch(s, -1) {
-		got[match[1]] = true
+		if match[1] != "" {
+			got[match[1]] = true
+			continue
+		}
+		r, _ := strconv.Atoi(match[2])
+		g, _ := strconv.Atoi(match[3])
+		b, _ := strconv.Atoi(match[4])
+		got[fmt.Sprintf("#%02x%02x%02x", r, g, b)] = true
 	}
 	return got
 }

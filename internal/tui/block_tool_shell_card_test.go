@@ -627,7 +627,7 @@ func TestCollapsedBashErrorShowsCrossPrefixAndRedOutput(t *testing.T) {
 	if !strings.Contains(joinedPlain, "exit code 1") {
 		t.Fatalf("expected collapsed Shell error summary; got:\n%s", joinedPlain)
 	}
-	if !strings.Contains(joinedANSI, "\x1b[1;38;5;"+currentStyles.Palette.ErrorFg+"m") && !strings.Contains(joinedANSI, "\x1b[38;5;"+currentStyles.Palette.ErrorFg+"m") {
+	if !strings.Contains(joinedANSI, "\x1b[1;"+contextFGSGR(currentStyles.Palette.ErrorFg)+"m") && !strings.Contains(joinedANSI, "\x1b["+contextFGSGR(currentStyles.Palette.ErrorFg)+"m") {
 		t.Fatalf("expected error styling ANSI sequence; got:\n%q", joinedANSI)
 	}
 }

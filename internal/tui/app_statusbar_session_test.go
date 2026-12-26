@@ -74,7 +74,7 @@ func TestRenderStatusBarUsesForegroundOnlyStatusElements(t *testing.T) {
 		t.Fatalf("status bar should include styled path segment %q; got %q", pathSegment, got)
 	}
 
-	if strings.Contains(got, "48;5;") {
+	if strings.Contains(got, "48;5;") || strings.Contains(got, "48;2;") {
 		t.Fatalf("status bar should not include background ANSI sequences; got %q", got)
 	}
 }
