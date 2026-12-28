@@ -242,17 +242,19 @@ The stopping point is pressure-aware rather than tied to a completed phase:
 - With comfortable context, request a checkpoint only when the expected
   reduction in future context cost exceeds the checkpoint and re-read costs. A
   completed phase is a useful boundary, not a requirement.
-- With a context-pressure reminder, finish the smallest in-flight unit of
-  work, externalize the minimum recovery state, and hand off as soon as
-  possible; request the checkpoint even if the current work is unfinished.
-  Keep working on the remaining task first only if it can be
-  completed immediately. Do not describe unfinished work as completed.
+- With a context-pressure reminder, prepare the checkpoint as soon as
+  possible: do not continue the current task or begin unrelated work, record
+  the minimum recovery state, and request the checkpoint even if the task is
+  unfinished. Do not describe unfinished work as completed.
 - When a compaction-imminent or threshold notice says the context is ending
-  soon, stop all in-flight work and hand off immediately; finish the current
-  step first only if it can be completed immediately. Record the active
-  objective, completed work, concrete next step, and open issues. Do not start
-  another tool call, file write, sibling task, or other operation; a call
-  already dispatched may settle first.
+  soon, prepare the checkpoint immediately, with the same restrictions. Record
+  the active objective, completed work, concrete next step, and open issues.
+
+A checkpoint is not a cancellation request. It does not cancel, stop, or
+reassign independent delegated tasks or background jobs; the checkpoint keeps
+their task IDs, current status, and completed results, and they keep running
+across it. Cancel them only when the latest user goal or the task state itself
+requires it.
 
 #### Interaction with automatic compaction
 
@@ -264,7 +266,7 @@ Below 95%, a request that passes the initial policy checks can take over from us
 
 A skip is a normal policy result: retrying the same request immediately is cooled down briefly and does not change the outcome. The model should wait or move on.
 
-The two pressure notices described above ask the model to preserve the state needed to continue, but with different urgency: the reminder line asks it to finish the smallest in-flight unit of work and hand off as soon as possible; the compaction line asks it to stop all in-flight work and hand off immediately. Both let it finish the current step first only when that step can be completed immediately. Both skip the checkpoint only when every part of the latest user request is done and only the final response remains; a long conclusion is written to a notes file before it is sent, so a later compaction cannot drop it. Recovery state can live in structured checkpoint arguments or files the role is allowed to write; creating a file is not required.
+The two pressure notices described above ask the model to preserve the state needed to continue, but with different urgency: the reminder line asks it to prepare the checkpoint as soon as possible; the compaction line asks it to prepare the checkpoint immediately. Neither lets it continue the current task or begin unrelated work, and neither cancels independent delegated tasks or background jobs. Both skip the checkpoint only when every part of the latest user request is done and only the final response remains. Recovery state can live in structured checkpoint arguments or files the role is allowed to write; creating a file is not required.
 
 Notices are runtime messages wrapped in `<system-reminder>`, distinct from user input. Their persistent messages also drive the visible cards, including after session restore. A withdrawn notice is omitted from subsequent requests immediately; its historical message and card are removed together at an idle boundary, after active requests and compaction have settled.
 
