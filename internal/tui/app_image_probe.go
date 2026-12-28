@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"strings"
 	"time"
 
 	tea "github.com/keakon/bubbletea/v2"
@@ -49,13 +50,24 @@ func (m *Model) EnableImageProtocolProbe() {
 }
 
 // imageProtocolProbeEligible reports whether the environment leaves the image
-// backend to the terminal query: auto backend, no multiplexer, and no terminal
-// already recognized from its environment.
+// backend to the terminal query: auto backend, no multiplexer, no terminal
+// already recognized from its environment, and no terminal known to mishandle
+// the query.
 func imageProtocolProbeEligible(env map[string]string) bool {
-	if !imageBackendAuto(env) || insideTerminalMultiplexer(env) {
+	if !imageBackendAuto(env) || insideTerminalMultiplexer(env) || kittyImageProbeUnsafe(env) {
 		return false
 	}
 	return detectTerminalImageCapabilitiesFromMap(env).Backend == ImageBackendNone
+}
+
+// kittyImageProbeUnsafe reports terminals that do not discard the APC string
+// carrying the Kitty query. macOS Terminal and the Linux console print its
+// payload as text, which can scroll the screen under the renderer; GNU screen
+// takes it as the window's hardstatus line, which a Chord repaint cannot clear.
+func kittyImageProbeUnsafe(env map[string]string) bool {
+	return strings.TrimSpace(env["TERM_PROGRAM"]) == "Apple_Terminal" ||
+		strings.TrimSpace(env["TERM"]) == "linux" ||
+		strings.TrimSpace(env["STY"]) != ""
 }
 
 // kittyImageProtocolProbeSequence is a Kitty graphics query for a valid 1x1
@@ -107,7 +119,14 @@ func (m *Model) finishImageProtocolProbe(timedOut bool) tea.Cmd {
 	m.imageProbe.finished = true
 	m.imageProbe.timedOut = timedOut
 	m.recordTUIDiagnostic("image-protocol-probe", "%s", m.imageProbe.reason())
-	return m.applyImageEnvironment(m.imageProbeEnv)
+	apply := m.applyImageEnvironment(m.imageProbeEnv)
+	if m.imageProbe.kittyQueryOK {
+		return apply
+	}
+	// A terminal that did not answer the query may have printed it instead,
+	// leaving text and a scrolled screen the incremental renderer does not
+	// know about. A full repaint restores the frame.
+	return tea.Batch(tea.ClearScreen, apply)
 }
 
 func (p imageProtocolProbeState) reason() string {

@@ -26,7 +26,7 @@ Chord 主要在 macOS 上开发和测试。其他平台不同程度可用：大�
 [^im-wsl]: WSL 内通常希望切换 Windows 端的 IM；一般通过 interop 调 `im-select.exe`，可能需要配 PATH 或 wrapper。
 [^osc]: 通知能力取决于终端而非 OS。Chord 会按终端自动选择通知转义序列（OSC 9 或 OSC 777）；不支持的终端通常会忽略该序列。详见下文 [终端兼容](#终端兼容)。
 [^clip]: `Ctrl+V` / `Alt+V` 通过原生后端读取系统剪贴板。是否可用仍取决于本机 display/clipboard 环境；远程 SSH 会话通常读取远端主机剪贴板，而不是终端客户端剪贴板。Windows Terminal 会占用 `Ctrl+V`，因此 Windows 及其承载的 WSL 会话请使用 `Alt+V`。
-[^img]: 图片渲染当前自动检测 Kitty graphics 与 iTerm2 inline images（kitty、Ghostty 走 Kitty，WezTerm 走 iTerm2，其他终端会被询问是否支持 Kitty graphics）。都不支持时，图片附件仍可发给模型，但 TUI 内无预览。`tmux` / `zellij` 内默认保守禁用。
+[^img]: 图片渲染当前自动检测 Kitty graphics 与 iTerm2 inline images（kitty、Ghostty 走 Kitty，WezTerm 走 iTerm2，其他终端会被询问是否支持 Kitty graphics；macOS 自带终端、Linux 控制台和 GNU screen 无法正确处理这条查询，不会被询问）。都不支持时，图片附件仍可发给模型，但 TUI 内无预览。`tmux` / `zellij` 内默认保守禁用。
 [^lsp]: 需要本地装好对应 language server（如 `gopls`、`typescript-language-server`、`rust-analyzer`）。Chord 不打包它们。
 [^py-unix]: 类 Unix 下 Chord 从 LSP root 向上查找最近的 `.venv/bin/python`、`venv/bin/python`、`env/bin/python`。
 [^py-win]: Windows 下 Chord 探测 `.venv\Scripts\python.exe`、`venv\Scripts\python.exe`、`env\Scripts\python.exe`。

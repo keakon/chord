@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,9 @@ func TestImageProtocolProbeEligibility(t *testing.T) {
 		{name: "invalid backend override", env: map[string]string{"CHORD_IMAGE_BACKEND": "other"}},
 		{name: "tmux", env: map[string]string{"TERM": unknownTerminalTERM, "TMUX": "/tmp/tmux"}},
 		{name: "zellij", env: map[string]string{"TERM": unknownTerminalTERM, "ZELLIJ": "0"}},
+		{name: "macOS Terminal prints the query", env: map[string]string{"TERM": unknownTerminalTERM, "TERM_PROGRAM": "Apple_Terminal"}},
+		{name: "Linux console prints the query", env: map[string]string{"TERM": "linux"}},
+		{name: "GNU screen takes the query as hardstatus", env: map[string]string{"TERM": unknownTerminalTERM, "STY": "1234.pts-0.host"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,6 +170,40 @@ func TestImageProtocolProbeReplies(t *testing.T) {
 			}
 			if currentImageCapabilities() != tt.want {
 				t.Fatalf("render capabilities = %+v, want %+v", currentImageCapabilities(), tt.want)
+			}
+		})
+	}
+}
+
+// An unanswered query may have been printed by the terminal, so finishing the
+// probe without a Kitty reply repaints the whole screen; a confirmed terminal
+// skips the repaint.
+func TestImageProtocolProbeRepaintsUnlessKittyAnswered(t *testing.T) {
+	clearScreen := reflect.TypeOf(tea.ClearScreen())
+	tests := []struct {
+		name   string
+		events []tea.Msg
+		want   bool
+	}{
+		{name: "DA1 only", events: []tea.Msg{uv.PrimaryDeviceAttributesEvent{}}, want: true},
+		{name: "timeout without reply", events: []tea.Msg{imageProtocolProbeTimeoutMsg{}}, want: true},
+		{name: "query OK", events: []tea.Msg{kittyProbeReply(kittyImageProbeID, "OK"), uv.PrimaryDeviceAttributesEvent{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := startedImageProtocolProbeTestModel(t)
+			var cmd tea.Cmd
+			for _, event := range tt.events {
+				_, cmd = m.Update(event)
+			}
+			got := false
+			for _, msg := range flattenCmdMsgs(cmd) {
+				if reflect.TypeOf(msg) == clearScreen {
+					got = true
+				}
+			}
+			if got != tt.want {
+				t.Fatalf("finish requests a full repaint = %t, want %t", got, tt.want)
 			}
 		})
 	}
