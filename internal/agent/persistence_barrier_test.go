@@ -188,8 +188,13 @@ func TestPromotedTodoJournalFailureBlocksCommit(t *testing.T) {
 			return nil
 		}},
 	}
-	if err := a.commitPromotedToolSideEffects(call, payload); err == nil {
+	first := a.commitPromotedToolSideEffects(call, payload)
+	if first == nil {
 		t.Fatal("expected journal failure")
+	}
+	retry := &ToolResultPayload{TurnID: payload.TurnID, speculativeHooks: payload.speculativeHooks}
+	if err := a.commitPromotedToolSideEffects(call, retry); err != first {
+		t.Fatalf("second receipt did not preserve the first journal error: %v", err)
 	}
 	if committed {
 		t.Fatal("todo committed after journal failure")

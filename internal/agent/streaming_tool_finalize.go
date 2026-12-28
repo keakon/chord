@@ -17,16 +17,25 @@ func (a *MainAgent) commitPromotedToolSideEffects(tc message.ToolCall, payload *
 	if a == nil || payload == nil || !toolExecutionCommitted(payload.Error) {
 		return nil
 	}
-	if payload.speculativeHooks != nil && payload.speculativeHooks.commit != nil {
-		if err := appendPromotedTodoActivity(a.recoveryManager(), identity.MainAgentID, payload.TurnID, tc); err != nil {
-			return err
-		}
-		if err := payload.speculativeHooks.commit(); err != nil {
+	if hooks := payload.speculativeHooks; hooks != nil && hooks.commit != nil {
+		if err := hooks.commitPromoted(a.recoveryManager(), identity.MainAgentID, payload.TurnID, tc); err != nil {
 			return err
 		}
 	}
 	commitPromotedReadToolSideEffects(a.fileTrack, a.instanceID, tc.Name, payload.Result, payload.FileState)
 	return nil
+}
+
+// Cancellation can settle a promoted result before its queued event runs.
+// Both receipts share these hooks and must keep the first outcome, even on error.
+func (h *speculativeToolHooks) commitPromoted(rm *recovery.RecoveryManager, agentID string, turnID uint64, tc message.ToolCall) error {
+	h.commitOnce.Do(func() {
+		h.commitErr = appendPromotedTodoActivity(rm, agentID, turnID, tc)
+		if h.commitErr == nil {
+			h.commitErr = h.commit()
+		}
+	})
+	return h.commitErr
 }
 
 func appendPromotedTodoActivity(rm *recovery.RecoveryManager, agentID string, turnID uint64, tc message.ToolCall) error {

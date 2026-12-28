@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/keakon/golog/log"
@@ -24,6 +25,8 @@ import (
 )
 
 type speculativeToolHooks struct {
+	commitOnce           sync.Once
+	commitErr            error
 	commit               func() error
 	rollback             func() error
 	captureAfter         func()

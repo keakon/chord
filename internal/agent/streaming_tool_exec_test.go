@@ -346,6 +346,112 @@ func TestStreamingTodoWritePromoteCommitsAfterPreview(t *testing.T) {
 	}
 }
 
+type cancellingTodoStore struct {
+	*MainAgent
+	updates int
+}
+
+func (s *cancellingTodoStore) UpdateTodos(items []tools.TodoItem) error {
+	s.updates++
+	err := s.MainAgent.UpdateTodos(items)
+	if s.updates == 1 {
+		// A user cancel can reach eventCh after the update, before the loop
+		// queues the promoted result. Later events cannot overtake that result.
+		s.CancelCurrentTurn()
+	}
+	return err
+}
+
+func TestStreamingTodoWriteCancelDuringPromotion(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.installRecoveryManager(recovery.NewRecoveryManager(a.sessionDir))
+	a.started.Store(true)
+	a.ruleset = nil
+	store := &cancellingTodoStore{MainAgent: a}
+	a.tools.Register(tools.NewTodoWriteTool(store))
+	a.newTurn("")
+	turn := a.turn
+	call := message.ToolCall{ID: "todo", Name: tools.NameTodoWrite, Args: []byte(`{"todos":[{"id":"1","content":"Plan","status":"pending"}]}`)}
+	if !turn.streamingToolExec.Start(call) {
+		t.Fatal("preview did not start")
+	}
+	waitForStreamingToolDone(t, turn.streamingToolExec, call.ID)
+	calls := []message.ToolCall{call}
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: calls})
+	a.promoteStreamingToolBatch(turn, toolExecutionBatch{Calls: calls})
+	for _, want := range []string{EventTurnCancelled, EventToolResult} {
+		evt, ok := a.popQueuedEvent()
+		if !ok || evt.Type != want {
+			t.Fatalf("next event = %q, want %q", evt.Type, want)
+		}
+		a.dispatch(evt)
+	}
+	if results := toolMessagesForCall(t, a.ctxMgr.Snapshot(), call.ID); len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess {
+		t.Fatalf("terminal results = %#v, want one success", results)
+	}
+	updates := 0
+	for _, event := range drainAgentEvents(a.outputCh) {
+		if _, ok := event.(TodosUpdatedEvent); ok {
+			updates++
+		}
+	}
+	journal, err := os.ReadFile(filepath.Join(a.sessionDir, recovery.ToolActivityFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started := strings.Count(string(journal), "\n"); started != 1 || store.updates != 1 || updates != 1 {
+		t.Fatalf("started records = %d, store writes = %d, update events = %d, want one each", started, store.updates, updates)
+	}
+}
+
+func TestStreamingTodoWriteCancelBeforePromotion(t *testing.T) {
+	a := newTestMainAgent(t, t.TempDir())
+	a.tools.Register(tools.NewTodoWriteTool(a))
+	a.newTurn("")
+	turn := a.turn
+	call := message.ToolCall{ID: "todo", Name: tools.NameTodoWrite, Args: []byte(`{"todos":[{"id":"1","content":"Plan","status":"pending"}]}`)}
+	if !turn.streamingToolExec.Start(call) {
+		t.Fatal("preview did not start")
+	}
+	waitForStreamingToolDone(t, turn.streamingToolExec, call.ID)
+	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{call}})
+	turn.recordPendingToolCall(PendingToolCall{CallID: call.ID, Name: call.Name, ArgsJSON: string(call.Args)})
+	if len(a.GetTodos()) != 0 || !a.CancelCurrentTurn() {
+		t.Fatal("expected an uncommitted preview in an active turn")
+	}
+	evt, ok := a.popQueuedEvent()
+	if !ok || evt.Type != EventTurnCancelled {
+		t.Fatalf("next event = %q, want cancellation", evt.Type)
+	}
+	a.dispatch(evt)
+	if items := a.GetTodos(); len(items) != 1 || items[0].Content != "Plan" {
+		t.Fatalf("drained preview did not commit: %#v", items)
+	}
+	if results := toolMessagesForCall(t, a.ctxMgr.Snapshot(), call.ID); len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess {
+		t.Fatalf("terminal results = %#v, want one success", results)
+	}
+}
+
+func TestStreamingTodoWriteCommitFailureIsFinal(t *testing.T) {
+	a := &MainAgent{}
+	call := message.ToolCall{ID: "todo", Name: tools.NameTodoWrite}
+	failure := errors.New("store unavailable")
+	attempts := 0
+	hooks := &speculativeToolHooks{commit: func() error {
+		attempts++
+		return failure
+	}}
+	for range 2 {
+		payload := &ToolResultPayload{speculativeHooks: hooks}
+		if err := a.commitPromotedToolSideEffects(call, payload); !errors.Is(err, failure) {
+			t.Fatalf("commit error = %v, want %v", err, failure)
+		}
+	}
+	if attempts != 1 {
+		t.Fatalf("commit attempts = %d, want 1", attempts)
+	}
+}
+
 func TestStreamingTodoWriteArgsDriftDoesNotCommitPreview(t *testing.T) {
 	store := &streamingTodoStore{}
 	registry := tools.NewRegistry()

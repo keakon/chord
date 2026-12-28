@@ -26,6 +26,7 @@
 - 显示图片的工具卡片（例如 `view_image`）只有点在图片上才会打开图片。单击或双击工具名和参数改为选择文本，不再打开图片；可点击区域也不再比图片向左多出一列。
 - 在 kitty 或 Ghostty 中启动的 GNU `screen` 里，Chord 不再把图片数据发给 `screen`（此前会被显示成窗口状态栏）；与 `tmux`、`zellij` 一样默认禁用图片预览。
 - 同步 hook 返回的 `modify` 现在会生效。此前 `on_tool_call` hook 改写 `args` 后工具仍按原参数执行，`on_before_tool_result_append` 返回的 `display_result` / `context_result` 替换文本也被丢弃，hooks 文档中脱敏 API key 示例这类 hook 实际没有改变工具输出。改写后的工具参数现在会在执行前重新经过权限规则。
+- 流式 `todo_write` 调用正在应用时取消当前回合，不再把待办更新保存两次。
 
 ## 0.9.0 - 2026-12-25
 

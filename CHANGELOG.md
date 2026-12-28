@@ -26,6 +26,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Clicking a tool card that shows an image, such as `view_image`, opens the image only when the click lands on the image. Clicking or double-clicking the tool name or its arguments now selects text instead of opening the image, and the clickable area no longer extends one column left of the image.
 - Inside GNU `screen` started from kitty or Ghostty, Chord no longer sends image data through `screen`, which showed it as the window's status line; image previews are disabled there, as in `tmux` and `zellij`.
 - `modify` results from sync hooks now take effect. Previously the tool still ran with its original arguments when an `on_tool_call` hook rewrote `args`, and replacement `display_result` / `context_result` texts from `on_before_tool_result_append` were dropped, so redaction hooks such as the API key example in the hooks guide left tool output unchanged. Rewritten tool arguments now go through permission rules again before the tool runs.
+- Cancelling a turn while a streamed `todo_write` call is being applied no longer saves the todo update twice.
 
 ## 0.9.0 - 2026-12-25
 
