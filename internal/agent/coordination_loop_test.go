@@ -453,7 +453,6 @@ func TestCoordinationReminderWaitsOutDeliberateHolds(t *testing.T) {
 	t.Parallel()
 	for name, hold := range map[string]func(*MainAgent){
 		"delivery paused": func(a *MainAgent) { a.mailboxDeliveryPaused.Store(true) },
-		"handoff wait":    func(a *MainAgent) { a.handoffWaitActive.Store(true) },
 		"user question":   func(a *MainAgent) { a.questionWaiting.Store(true) },
 	} {
 		t.Run(name, func(t *testing.T) {

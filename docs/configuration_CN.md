@@ -1063,7 +1063,7 @@ ime_switch_target: com.apple.keylayout.ABC
 prevent_sleep: true
 ```
 
-- `desktop_notification`：启用本地 TUI 的终端通知。每次通知都会同时发出通知转义序列（按终端自动选择 OSC 9 或 OSC 777）和一声终端铃声（BEL）。终端聚焦时多数终端会隐藏通知横幅，铃声保证此时也能听到提示。Chord 只在 agent 真正运行过然后停下（回合完成、被取消、loop 结束，或所有 SubAgent 都完成）以及权限、Question、Handoff、loop 决策、notify 协议纠正等待用户输入时通知；会话 / model pool / MCP 切换、空闲型斜杠命令这类用户主动操作导致回到空闲时保持静默。铃声是否出声取决于终端配置，各终端的开启方式见[平台说明](platforms_CN.md)。
+- `desktop_notification`：启用本地 TUI 的终端通知。每次通知都会同时发出通知转义序列（按终端自动选择 OSC 9 或 OSC 777）和一声终端铃声（BEL）。终端聚焦时多数终端会隐藏通知横幅，铃声保证此时也能听到提示。Chord 只在 agent 真正运行过然后停下（回合完成、被取消、loop 结束，或所有 SubAgent 都完成）以及权限、Question、loop 决策、notify 协议纠正等待用户输入时通知；会话 / model pool / MCP 切换、空闲型斜杠命令这类用户主动操作导致回到空闲时保持静默。铃声是否出声取决于终端配置，各终端的开启方式见[平台说明](platforms_CN.md)。
 - `desktop_notification_foreground`：控制 TUI 聚焦时是否发送通知（转义序列和铃声一起），默认值为 `true`；设为 `false` 后仅在终端失焦时通知。
 - `ime_switch_target`：进入 Normal 模式时通过 `im-select`（Windows 为 `im-select.exe`）切换到指定输入法，回到 Insert 模式时恢复。常用于让快捷键在英文键盘布局下工作。
 - `prevent_sleep`：Agent 工作期间申请阻止运行主机休眠，所有 Agent 空闲一秒后释放；TUI、headless、ACP 均适用。默认 `false`，首次运行向导默认 No。支持 macOS、Linux（依赖本地 logind/GNOME 服务）和 Windows，实际覆盖受服务可用性和设备策略限制，不请求保持显示器点亮，也不控制远程客户端或 WSL 宿主机电源。详见[平台说明](platforms_CN.md#prevent_sleep)。
@@ -1570,7 +1570,7 @@ mcp:
 
 ## Agent 配置
 
-内置角色包括 `builder`、`planner`。两者都为 `main` 模式，默认禁用 `delegate`。启用委派需定义至少一个 `mode: subagent` 角色，并在主角色的 `permission` 中将 `delegate` 设为 `allow` 或 `ask`；该权限也可按子角色名称设置规则。可新增自定义 agent 或覆盖内置 agent。Agent 文件可放在：
+内置角色只有 `builder`，为 `main` 模式且默认禁用 `delegate`。启用委派需定义至少一个 `mode: subagent` 角色，并在主角色的 `permission` 中将 `delegate` 设为 `allow` 或 `ask`；该权限也可按子角色名称设置规则。可新增自定义 agent 或覆盖内置 agent；自定义 main 角色可使用任意名称，包括 `planner`。Agent 文件可放在：
 
 - `~/.config/chord/agents/`
 - `.chord/agents/`
@@ -1617,14 +1617,14 @@ prompt: |
 - `mode`：`main` 表示 MainAgent 角色，`subagent` 表示 SubAgent。为空或其他值时按 `main` 处理；`sub_agent` 和 `sub` 也可作为 SubAgent 别名。只有委派角色能看到至少一个 `subagent` 角色，`delegate` 工具才会注册；因此没有任何 subagent 定义的配置根本不存在委派面，这通常就是 `delegate` 看起来消失的原因。
 - `model_pools`：可选的有序池名列表，用于限制该 agent 可使用的池。池定义位于 `config.yaml` 顶层 `model_pools`；省略时，该 agent 可使用所有顶层池并按池名排序。`openai/gpt-5.5@high` 这类 inline variant 写在池定义中。
 - `variant`：model ref 未写 `@variant` 时的默认 variant。
-- `permission`：该 agent 的逐工具权限策略。权限直接保存在 agent 配置文件中；确认弹窗里选择「记住规则」时，`project` 会更新当前项目的 `.chord/agents/<role>.yaml`，`global` 会更新用户配置目录的 `agents/<role>.yaml`（默认 `~/.config/chord/agents/<role>.yaml`），不会写入单独的 permissions 文件夹。部分编排工具有特殊语义（`delegate` 的 pattern 会匹配 `agent_type`，并联动控制委派工作相关能力，如 `cancel`；`handoff` 和 `done` 的 `allow` / `ask` 都表示工作流可用，并由 Chord 自己的确认 gate 控制关键节点）。依赖精细控制工具规则前，请先阅读[权限与安全](./permissions-and-safety_CN.md#特殊权限语义)。
+- `permission`：该 agent 的逐工具权限策略。权限直接保存在 agent 配置文件中；确认弹窗里选择「记住规则」时，`project` 会更新当前项目的 `.chord/agents/<role>.yaml`，`global` 会更新用户配置目录的 `agents/<role>.yaml`（默认 `~/.config/chord/agents/<role>.yaml`），不会写入单独的 permissions 文件夹。`delegate` 的 pattern 会匹配 `agent_type`，并联动控制委派工作相关能力，如 `cancel`；`done` 有单独的 loop 完成确认。依赖精细控制工具规则前，请先阅读[权限与安全](./permissions-and-safety_CN.md#特殊权限语义)。
 - `mcp`：作用域限定在该 agent 的增量、自动启动 MCP 配置。Agent MCP 不能与最终生效的全局/项目 `mcp` server 重名，否则启动时报错；也不能设置 `manual: true`，因为运行时 MCP 控制只管理顶层 server，如需手动启停请改在项目/全局配置中声明。要继承顶层 server，请删除 agent 中的重复项；要使用独立私有 server，请改名；要为整个项目替换顶层 server，请在 `.chord/config.yaml` 中覆盖。不同 agent 可以使用相同的私有 server 名称而互不共享连接，同一 agent 定义的多个实例则会复用连接。
 - `delegation`：本 agent 定义的委派限制；超过上限或使用负数会导致配置报错：
   - `max_children`：该 agent 同一时刻可拥有的直接活跃子任务数上限。默认 `10`，上限 `64`。
   - `max_depth`：嵌套委派可达到的深度。它按**被委派 worker 自己的定义**生效：一个 SubAgent 能否再往下委派，看的是它自己声明的 `delegation.max_depth` 和当前所处深度，而不是父角色或根角色的设置；根角色把 `max_depth` 设为 `1`，挡不住一个声明 `max_depth: 8` 的子角色继续嵌套。默认 `1`（第一层 SubAgent 要往下委派，必须由它自己的定义提高该值），上限 `8`。
   - `child_join`：SubAgent 委派出的子任务是否并入它自己的任务生命周期（默认 `true`）。开启时，owner 不能在有已加入的子任务仍在运行时完成：`complete` 会被延迟，直到这些子任务结束或被显式停止；owner 若被取消或失败，也会连带取消已加入的子任务。关闭时，owner 可以提前收工，仍在运行中的子任务会与它解绑并转由 main agent 继续托管，而不是被连带取消。该选项只影响嵌套委派：main agent 直接委派出的子任务从不并入，因为 main 本身不是任务。
 - `prompt` / `system_prompt`：纯 YAML agent 文件中的 system prompt。设置其中任一个会**整块替换**该角色本来会获得的内置 prompt 块。
-- `prompt_preset`：按能力而非角色名选择内置角色 prompt 块，可选值为 `planning` 和 `none`。`planning` 会注入内置规划块（计划文档命名与格式、直接回答与产出计划的判断、handoff 时序、计划质量要求），同时抑制 bug triage 块，后者与规划工作流自带的调查提纲重复。`none` 表示不注入任何内置块。省略该字段时，无论角色叫什么都不获得内置块，角色名不参与选择，因此自定义的 `planner` 角色需要显式声明 `prompt_preset: planning` 才能保留规划块。填写未知值会导致配置报错。
+- `prompt_preset`：按能力而非角色名选择内置角色 prompt 块，可选值为 `planning` 和 `none`。`planning` 会注入内置规划块，说明计划文档的命名与格式、何时直接回答或创建计划，以及保存后如何由当前角色继续实现；同时抑制与规划流程调查提纲重复的 bug triage 块。`none` 表示不注入任何内置块。省略该字段时，无论角色叫什么都不获得内置块；自定义的 `planner` 角色需声明 `prompt_preset: planning` 才会使用规划块。填写未知值会导致配置报错。
 - `prompt_append`：追加在最终生效的角色 prompt 之后，即 preset 块之后，或角色用 `prompt` / `system_prompt` 替换了基础块时追加在其后。用它可以在不接管整块维护责任的前提下补充项目约定，同时保留 preset 中随角色可见工具自适应的措辞。
 
 复用内置规划块的自定义角色：
@@ -1643,7 +1643,6 @@ permission:
   glob: allow
   write:
     .chord/plans/*: allow
-  handoff: allow
 ```
 
 示例：
@@ -1849,7 +1848,7 @@ maintenance:
 
 设置 `confirm_ask_policy: deny` 后，TUI、ACP 和 headless 会话会立即拒绝适用工具的权限确认。主代理和 Chord 子代理收到说明策略决定的工具错误后，可以换用其他方式继续任务。被拒绝的调用不会弹出确认。headless 客户端可订阅 `tool_ask_policy_denied` 事件。
 
-策略覆盖普通工具及 `delegate`、`handoff`、`cancel`。`compact_context` 的显式确认、`done` 与循环干预确认、问题、外部工作进程的权限请求仍按各自规则处理，会话仍可能在这些位置等待。需要无人值守执行的适用工具应配置为 `allow`。
+策略覆盖普通工具及 `delegate`、`cancel`。`compact_context` 的显式确认、`done` 与循环干预确认、问题、外部工作进程的权限请求仍按各自规则处理，会话仍可能在这些位置等待。需要无人值守执行的适用工具应配置为 `allow`。
 
 默认值为 `wait`，空值也选择 `wait`。有效的项目级配置覆盖用户级配置；无效项目值会产生配置诊断，并保留继承值。`confirm_timeout` 控制交互确认等待多久，`deny` 则跳过适用权限确认的等待。YOLO 权限处理优先，已经由 YOLO 放行的确认不会被此策略拒绝。
 

@@ -124,8 +124,7 @@ func (a *MainAgent) sessionEnvSnapshot() SessionEnvSnapshot {
 // refreshSessionContextReminder captures a snapshot of the current environment,
 // AGENTS.md content, and date into the per-agent cached reminder. It is called
 // from ensureSessionBuilt once all session surfaces are ready, and again after
-// a session-head reset (e.g. /new, /resume, plan execution session, role switch
-// with clearHistory=true).
+// a session-head reset (e.g. /new or /resume).
 func (a *MainAgent) refreshSessionContextReminder() {
 	env := a.sessionEnvSnapshot()
 	content := buildSessionContextReminder(env, nil)

@@ -3,12 +3,9 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/keakon/chord/internal/config"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -140,82 +137,6 @@ func TestSessionTakeoverRejectsUnprovenExternalTermination(t *testing.T) {
 	}
 	if a.SessionDir() != oldPath || a.admissionPaused.Load() {
 		t.Fatal("rejected takeover changed session state")
-	}
-}
-
-func TestPlanExecutionStopsExternalWorkerBeforeSwitch(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	a := newTestMainAgent(t, projectRoot)
-	script := writeFakeClaude(t, "exec sleep 60\n")
-	a.agentConfigs = map[string]*config.AgentConfig{
-		"builder": {Name: "builder", Mode: config.AgentModeMain, Description: "Builder role"},
-		"external-worker": {
-			Name:       "external-worker",
-			Mode:       config.AgentModeSubAgent,
-			Backend:    &config.BackendConfig{Kind: config.BackendKindClaudeCode, Command: script},
-			Permission: parsePermissionNode(t, `"*": allow`),
-		},
-	}
-	a.activeConfig = &config.AgentConfig{Name: "builder", Delegation: config.DelegationConfig{MaxChildren: 10, MaxDepth: 2}}
-	a.rebuildRuleset()
-	a.markAgentsMDReady()
-	a.MarkSkillsReady()
-	a.markMCPReady()
-	oldDir := a.SessionDir()
-	worker := createTestExternalWorker(t, a)
-
-	a.startPlanExecution(planPath, "builder")
-	if a.SessionDir() != oldDir {
-		t.Fatal("plan execution switched before the external worker settled")
-	}
-	dispatchEventsUntil(t, a, func() bool { return a.SessionDir() != oldDir })
-	assertExternalTaskSettledAsCancelled(t, a, oldDir, worker)
-}
-
-func TestHandoffApproveRejectsUnprovenExternalTermination(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := writePlanFile(t, projectRoot)
-	a := newTestMainAgent(t, projectRoot)
-	prepareExecutableHandoffAgent(t, a)
-	script := writeFakeClaude(t, "exit 0\n")
-	a.agentConfigs["external-worker"] = &config.AgentConfig{
-		Name:       "external-worker",
-		Mode:       config.AgentModeSubAgent,
-		Backend:    &config.BackendConfig{Kind: config.BackendKindClaudeCode, Command: script},
-		Permission: parsePermissionNode(t, `"*": allow`),
-	}
-	a.activeConfig = &config.AgentConfig{Name: "planner", Mode: config.AgentModeMain, Delegation: config.DelegationConfig{MaxChildren: 10, MaxDepth: 2}}
-	a.rebuildRuleset()
-	setupHandoffTurn(t, a, planPath)
-	worker := createTestExternalWorker(t, a)
-	select {
-	case <-worker.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("external worker did not finish")
-	}
-	worker.promptMu.Lock()
-	worker.processEnded = false
-	worker.promptMu.Unlock()
-
-	sessionDir := a.SessionDir()
-	requestID := a.pendingHandoff.RequestID
-	a.handleHandoffResolveEvent(Event{Type: EventHandoffResolve, Payload: &handoffResolvePayload{
-		RequestID: requestID,
-		Action:    handoffResolveApprove,
-		AgentName: "builder",
-	}})
-	if a.pendingHandoff != nil {
-		t.Fatalf("pendingHandoff = %#v, want cleared after the rejected execution switch", a.pendingHandoff)
-	}
-	if a.SessionDir() != sessionDir {
-		t.Fatal("handoff switched sessions over an unproven external termination")
-	}
-	if a.admissionPaused.Load() {
-		t.Fatal("rejected handoff left admission paused")
 	}
 }
 

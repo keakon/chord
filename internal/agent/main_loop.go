@@ -209,8 +209,6 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.handleTurnCancelRequested(evt)
 	case EventAgentError:
 		a.handleAgentError(evt)
-	case EventExecutePlan:
-		a.handleExecutePlanEvent(evt)
 	case EventSessionControl:
 		if a.prepareQuestionSessionSwitch(evt) {
 			return
@@ -305,8 +303,6 @@ func (a *MainAgent) dispatch(evt Event) {
 	case EventContinue:
 		a.mailboxDeliveryPaused.Store(false)
 		a.handleContinueFromContext("")
-	case EventHandoffResolve:
-		a.handleHandoffResolveEvent(evt)
 	case EventLoopAssessment:
 		a.handleLoopAssessment(evt)
 	case eventDirectoryInstructionsPrepared:
@@ -637,19 +633,12 @@ func (a *MainAgent) hasQueuedAutomaticWork() bool {
 		strings.TrimSpace(a.pendingRecoveryPrompt) != "" ||
 		strings.TrimSpace(a.pendingAutoContinuePrompt) != "" ||
 		strings.TrimSpace(a.pendingAutoContinueReplayPrompt) != "" ||
-		a.pendingHandoff != nil ||
 		a.IsCompactionRunning() ||
 		a.mcpTransitionActive.Load()
 }
 
 func (a *MainAgent) hasRunnableMailboxWork() bool {
 	if a.mailboxDeliveryPaused.Load() {
-		return false
-	}
-	if a.handoffDeliveryHeld() {
-		// Held messages are queued but not runnable until the handoff decision
-		// releases the hold. pendingHandoff already suppresses global idle, so
-		// this only keeps the predicate honest.
 		return false
 	}
 	// The main-inbox queues, the staged batch, and the owner-queue maps are
@@ -756,7 +745,7 @@ func reliableOutputEventLog(evt AgentEvent) (string, []any, bool) {
 		}, true
 	case WorkflowRunChangedEvent:
 		return "TUI output channel full, waiting to deliver workflow progress", []any{"run_id", e.Progress.RunID}, true
-	case SubAgentDisplayChangedEvent, QuestionWaitStateEvent, QuestionStateEvent, QuestionTranscriptEvent, QuestionOperationResultEvent, ToolCallStartEvent, ToolCallDiscardEvent, ToolCallExecutionEvent, ToolResultEvent, SessionRestoredEvent, MainSessionPersistedEvent, WorkDirChangedEvent, SessionTitleChangedEvent, PendingDraftConsumedEvent, ForkSessionEvent, ErrorEvent, AgentStatusEvent, AgentStartedEvent, AgentNotifyEvent, MailboxQueuedEvent, MailboxDeliveryDroppedEvent, MailboxDeliveryResolvedEvent, MailboxTranscriptAppendedEvent, BackgroundResultAppendedEvent, AgentDoneEvent, GlobalIdleEvent, NotificationEvent, InfoEvent, ToastEvent, AssistantMessageEvent, LoopNoticeEvent, LoopStateChangedEvent, YoloModeChangedEvent, RunningModelChangedEvent, ContextNoticeEvent, ContextNoticeClearedEvent, ProgressNoticeEvent, LSPFollowupEvent, AgentTranscriptRebuiltEvent, HandoffEvent, HandoffCancelledEvent, StreamSegmentEndedEvent, StreamTextCommitEvent, SubAgentInputDeliveryEvent, ConfirmResolvedEvent, ToolAskPolicyDeniedEvent, ModelPoolSelectionChangedEvent:
+	case SubAgentDisplayChangedEvent, QuestionWaitStateEvent, QuestionStateEvent, QuestionTranscriptEvent, QuestionOperationResultEvent, ToolCallStartEvent, ToolCallDiscardEvent, ToolCallExecutionEvent, ToolResultEvent, SessionRestoredEvent, MainSessionPersistedEvent, WorkDirChangedEvent, SessionTitleChangedEvent, PendingDraftConsumedEvent, ForkSessionEvent, ErrorEvent, AgentStatusEvent, AgentStartedEvent, AgentNotifyEvent, MailboxQueuedEvent, MailboxDeliveryDroppedEvent, MailboxDeliveryResolvedEvent, MailboxTranscriptAppendedEvent, BackgroundResultAppendedEvent, AgentDoneEvent, GlobalIdleEvent, NotificationEvent, InfoEvent, ToastEvent, AssistantMessageEvent, LoopNoticeEvent, LoopStateChangedEvent, YoloModeChangedEvent, RunningModelChangedEvent, ContextNoticeEvent, ContextNoticeClearedEvent, ProgressNoticeEvent, LSPFollowupEvent, AgentTranscriptRebuiltEvent, StreamSegmentEndedEvent, StreamTextCommitEvent, SubAgentInputDeliveryEvent, ConfirmResolvedEvent, ToolAskPolicyDeniedEvent, ModelPoolSelectionChangedEvent:
 		return "TUI output channel full, waiting to deliver critical event", []any{
 			"event_type", fmt.Sprintf("%T", evt),
 		}, true

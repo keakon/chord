@@ -1518,6 +1518,16 @@ func (a *MainAgent) availableSubAgentInfosForRuleset(ruleset permission.Ruleset,
 	return infos
 }
 
+func (a *MainAgent) resolveAvailableAgents() []*config.AgentConfig {
+	agents := make([]*config.AgentConfig, 0, len(a.agentConfigs))
+	for _, cfg := range a.agentConfigs {
+		if cfg != nil && cfg.IsSubAgent() {
+			agents = append(agents, cfg)
+		}
+	}
+	return agents
+}
+
 func (a *MainAgent) rebuildCachedSubAgents() {
 	agents := a.resolveAvailableAgents()
 	result := make([]*config.AgentConfig, 0, len(agents))

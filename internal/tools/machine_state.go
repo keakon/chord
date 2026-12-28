@@ -136,12 +136,6 @@ func machineStateCallPaths(toolName string, raw json.RawMessage, baseDir string)
 			return nil, false
 		}
 		return []string{resolveForMachineStateCheck(path, baseDir)}, true
-	case NameHandoff:
-		path := stringArg(raw, "plan_path")
-		if path == "" {
-			return nil, false
-		}
-		return []string{resolveForMachineStateCheck(path, baseDir)}, true
 	default:
 		return nil, false
 	}

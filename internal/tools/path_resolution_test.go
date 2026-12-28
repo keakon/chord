@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -423,29 +422,6 @@ func TestShellToolSupportsTildeWorkdirWithRunInBackground(t *testing.T) {
 	}
 	if string(data) != "backgrounded" {
 		t.Fatalf("marker content = %q, want backgrounded", string(data))
-	}
-}
-
-func TestHandoffToolSupportsTildePlanPath(t *testing.T) {
-	home := t.TempDir()
-	setHomeEnvForTest(t, home)
-	planPath := filepath.Join(home, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# plan\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	out, err := (HandoffTool{}).Execute(context.Background(), mustMarshal(t, map[string]any{
-		"plan_path": tildePathForTest("plan.md"),
-	}))
-	if err != nil {
-		t.Fatalf("HandoffTool.Execute: %v", err)
-	}
-	var result map[string]string
-	if err := json.Unmarshal([]byte(out), &result); err != nil {
-		t.Fatalf("Unmarshal output: %v", err)
-	}
-	if result["plan_path"] != planPath {
-		t.Fatalf("plan_path = %q, want %q", result["plan_path"], planPath)
 	}
 }
 

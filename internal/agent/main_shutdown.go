@@ -170,10 +170,6 @@ func (a *MainAgent) Shutdown(timeout time.Duration) error {
 
 	a.persistQuestionShutdown()
 
-	// The event loop has fully exited: settle any handoff the user never
-	// decided so the transcript does not end on an unresolved tool call.
-	a.settlePendingHandoffAtShutdown()
-
 	if failed := a.checkpointDegradedSubAgents(); len(failed) > 0 {
 		log.Warnf("shutdown leaving SubAgents with degraded persistence agent_ids=%v", failed)
 	}

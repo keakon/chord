@@ -54,7 +54,7 @@ Use this tier for cross-subsystem changes, intermittent failures, concurrency an
 2. GPT-6.2 Astra: invoke for important design decisions, difficult root causes, or an independent investigation.
 3. GPT-6.2 Sol: a cost-conscious candidate starting at `high`. Validate it on project tasks before expanding its responsibilities.
 
-An expert may investigate, implement, and verify a difficult part directly. Forcing a handoff to a cheaper coder before the implementation is unambiguous can add handoff and rework costs.
+An expert may investigate, implement, and verify a difficult part directly. Forcing delegation to a cheaper coder before the implementation is unambiguous can add coordination and rework costs.
 
 ### Intensive: stalled approaches or costly failures
 
@@ -68,7 +68,7 @@ Keep the ordinary coder and explorer; reserve intensive models for the difficult
 
 ## Team roles and model pools
 
-Chord ships `builder` and `planner`. The roles below come from the optional [team example](./examples/examples-team.md); create only those you need. The same model can serve multiple independent sessions. The pools below apply to native agents; external subagents use their backend configuration.
+Chord ships `builder`. The roles below come from the optional [team example](./examples/examples-team.md); create only those you need. The same model can serve multiple independent sessions. The pools below apply to native agents; external subagents use their backend configuration.
 
 | Role | Default pool | Responsibility |
 | --- | --- | --- |

@@ -24,7 +24,6 @@ const (
 	EventTurnCancelled        = "turn_cancelled"
 	EventTurnCancelRequested  = "turn_cancel_requested" // cancel accepted while no turn existed yet (payload: *turnCancelRequestPayload)
 	EventAgentError           = "agent_error"
-	EventExecutePlan          = "execute_plan" // Internal: execute a plan file after user selects target agent (payload: *executePlanPayload)
 	EventSessionControl       = "session_control"
 	EventModelPoolSwitch      = "model_pool_switch"
 	EventMCPControl           = "mcp_control"
@@ -49,7 +48,6 @@ const (
 	EventSubAgentRequestBoundary     = "subagent_request_boundary" // SubAgent LLM request finished; apply deferred routing changes
 	EventJobFinished                 = tools.EventBackgroundObjectFinished
 	EventContinue                    = "continue"              // re-run LLM with existing context (no new user message)
-	EventHandoffResolve              = "handoff_resolve"       // user decision for a pending handoff (payload: *handoffResolvePayload)
 	EventLoopAssessment              = "loop_assessment"       // internal loop-controller decision point after a completed assistant round
 	EventLLMFallbackBoundary         = "llm_fallback_boundary" // update a pending fallback request before provider dispatch
 	EventLLMRetryBoundary            = "llm_retry_boundary"    // update a request before the first target attempt of a retry round
@@ -177,28 +175,6 @@ type acceptedUserMessage struct {
 // between acceptance and turn creation still lands.
 type turnCancelRequestPayload struct {
 	AcceptedUpTo int64
-}
-
-// HandoffResult wraps the data from a Handoff tool invocation.
-type HandoffResult struct {
-	PlanPath string
-	// ArgsJSON is the effective handoff tool arguments (holds plan_path).
-	// Retained so the final ToolResultEvent can be emitted with the original args
-	// once the user confirms or rejects the handoff.
-	ArgsJSON string
-	// CallID is the tool call the deferred result belongs to. The success or
-	// rejection result is delivered against this ID after the user decides.
-	CallID string
-	// Result is the handoff tool's raw execution result before the user decision.
-	Result string
-	// Duration is the handoff tool's actual execution duration. It is recorded
-	// when the tool finishes and replayed with the deferred ToolResultEvent, so
-	// the card's footer shows only the tool execution, never the user wait.
-	Duration time.Duration
-	// RequestID correlates the TUI/headless decision callback back to this
-	// handoff wait. It is assigned when the handoff becomes user-visible and is
-	// used to settle the User wait and ignore stale decisions.
-	RequestID string
 }
 
 type loopExitResult struct {
@@ -635,7 +611,6 @@ const (
 	NotificationReasonUserInputRequired = "user_input_required"
 
 	NotificationWaitKindPermission = "permission"
-	NotificationWaitKindHandoff    = "handoff"
 	NotificationWaitKindLoop       = "loop"
 	NotificationWaitKindNotify     = "notify"
 )
@@ -682,47 +657,6 @@ func (RequestCycleStartedEvent) agentEvent() {}
 type UsageUpdatedEvent struct{}
 
 func (UsageUpdatedEvent) agentEvent() {}
-
-// HandoffEvent signals that plan generation has finished. The TUI prompts
-// the user to select a target agent for execution (default: builder). The handoff
-// tool's terminal result is deferred until the user confirms, rejects, or cancels,
-// so this event also carries enough data to update the originating handoff tool card.
-type HandoffEvent struct {
-	PlanPath string
-	// CallID is the handoff tool call this decision updates.
-	CallID string
-	// ArgsJSON carries the original handoff tool arguments for the tool card.
-	ArgsJSON string
-	// RequestID correlates the TUI/headless decision callback back to this
-	// handoff wait (used for user-wait settlement and stale-decision guarding).
-	RequestID string
-	// AgentID is the instance id of the agent whose handoff tool call triggered
-	// the request, normalized so "main" identifies the main agent. Only the
-	// main agent can call handoff, so this is currently always "main"; it is
-	// carried so the TUI switches focus to the request's origin like it does
-	// for confirm and question dialogs.
-	AgentID string
-}
-
-func (HandoffEvent) agentEvent() {}
-
-// handoffCancelledReasonSuperseded marks a handoff wait discarded because a new
-// turn or session switch replaced it before the user decided.
-const handoffCancelledReasonSuperseded = "superseded"
-
-// HandoffCancelledEvent tells the TUI that a pending handoff was discarded
-// before the user decided, so the selector matching RequestID must be closed.
-// It is only emitted for a wait that was actually shown (a request id exists);
-// dropping a not-yet-promoted handoff has no modal to close. Reason names the
-// cause (currently always handoffCancelledReasonSuperseded). The deferred
-// handoff tool result is settled as cancelled independently. Never emitted at
-// shutdown: the process is exiting and no UI is left to update.
-type HandoffCancelledEvent struct {
-	RequestID string
-	Reason    string
-}
-
-func (HandoffCancelledEvent) agentEvent() {}
 
 // InfoEvent carries an informational message for display in the TUI.
 // Used for non-error status messages (e.g. export/resume success).
@@ -1111,20 +1045,13 @@ func (SessionSelectEvent) agentEvent() {}
 // SessionSwitchStartedEvent signals that a local session-control operation has
 // started and the TUI should show transient loading feedback until the switch
 // either completes (SessionRestoredEvent) or fails (ErrorEvent/IdleEvent).
-// Kind is one of: "resume", "new", "fork", sessionSwitchKindPlanExecution.
+// Kind is one of: "resume", "new", "fork".
 type SessionSwitchStartedEvent struct {
 	Kind      string
 	SessionID string // optional target session ID (for /resume)
 }
 
 func (SessionSwitchStartedEvent) agentEvent() {}
-
-// sessionSwitchKindPlanExecution marks the automatic switch that starts plan
-// execution in a fresh session (the approve branch of a pending handoff). It is
-// not user navigation, but it replaces the planner session just like one, so
-// the TUI must drop the replaced session's scoped state (queued mailbox waiting
-// rows, dead dialogs) instead of keeping it in the execution session.
-const sessionSwitchKindPlanExecution = "plan"
 
 // SessionRestoredEvent signals that the conversation was restored from
 // a persisted session (e.g. after /resume <id>). The TUI should rebuild

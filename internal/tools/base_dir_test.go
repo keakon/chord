@@ -14,7 +14,6 @@ func TestBaseDirToolImplementationsCoverSessionPathTools(t *testing.T) {
 		{name: "delete", tool: DeleteTool{}},
 		{name: "grep", tool: GrepTool{}},
 		{name: "glob", tool: GlobTool{}},
-		{name: "handoff", tool: HandoffTool{}},
 		{name: "shell", tool: NewShellTool("")},
 		{name: "view_image", tool: NewViewImageTool(nil)},
 	}

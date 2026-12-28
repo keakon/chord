@@ -143,11 +143,9 @@ type MainAgent struct {
 	pendingUserMessages []pendingUserMessage
 	// pendingUserDrainSuspended parks the pendingUserMessages queue: its entries
 	// wait for the next request that actually dispatches instead of auto-starting
-	// a turn. Set while the agent waits on a user decision (Handoff) or when the
-	// user interrupted a turn and asked for the queued work to stay put. While
-	// set, the idle drain is suppressed and hasQueuedAutomaticWork ignores the
-	// queue (so global idle is still reportable); the next dispatching request
-	// injects the whole queue in FIFO order and clears the flag. Only the
+	// a turn. While set, the idle drain is suppressed and hasQueuedAutomaticWork
+	// ignores the queue (so global idle is still reportable); the next dispatching
+	// request injects the whole queue in FIFO order and clears the flag. Only the
 	// event-loop goroutine reads/writes.
 	pendingUserDrainSuspended bool
 
@@ -344,10 +342,9 @@ type MainAgent struct {
 	// usage tracking. Model writers
 	// serialize identity, budgets, and event delivery with modelUpdateMu; readers
 	// only take llmMu, which is released before any blocking output delivery.
-	modelUpdateMu        sync.Mutex
-	llmMu                sync.RWMutex
-	installedSysPrompt   string
-	systemPromptOverride string
+	modelUpdateMu      sync.Mutex
+	llmMu              sync.RWMutex
+	installedSysPrompt string
 	// The event-loop goroutine owns the active request and pending model-pool
 	// switch state. Pool switches requested while a main LLM request is in flight
 	// are applied at the next request boundary, so they do not invalidate the
@@ -400,7 +397,6 @@ type MainAgent struct {
 	// NewMainAgent once stoppingCh exists.
 	interaction *interactionBroker
 
-	// Plan execution workflow state.
 	contentRoot string
 	pathLocator *config.PathLocator // resolved startup paths; nil falls back to DefaultPathLocator
 	// pathRootsResolver re-lists the repository's checkouts for policy-root
@@ -412,15 +408,6 @@ type MainAgent struct {
 	pathRootsResolver    PathRootsResolver
 	pathRootsInvalidator func()
 	pathRoots            atomic.Pointer[pathRootsSnapshot]
-	lastPlanPath         string
-	pendingHandoff       *HandoffResult // deferred Handoff action; processed after all sibling tools finish
-	// handoffWaitActive mirrors "pendingHandoff != nil" for mailbox delivery
-	// paths that also run off the event loop (manual delivery, restore). While a
-	// handoff user wait is open, automatic mailbox delivery is held instead of
-	// starting a main turn that would abandon the wait and settle its deferred
-	// result as cancelled. Only the event loop writes it; see setPendingHandoff
-	// and takePendingHandoff.
-	handoffWaitActive atomic.Bool
 	// pendingModelDriven is the armed-but-not-yet-barriered compact_context
 	// checkpoint request (the payload form of the accepted proposal). Armed by
 	// handleToolResult after control-plane validation and consumed at the

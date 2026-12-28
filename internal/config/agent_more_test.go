@@ -196,13 +196,13 @@ func TestLoadAgentConfigsRejectsDuplicateNamesInSameDirectory(t *testing.T) {
 
 func TestBuiltinAndResolvedAgentConfigs(t *testing.T) {
 	builtins := BuiltinAgentConfigs()
-	if builtins["planner"] == nil || builtins["builder"] == nil {
-		t.Fatalf("BuiltinAgentConfigs() = %#v, want planner and builder", builtins)
+	if len(builtins) != 1 || builtins["builder"] == nil || builtins["planner"] != nil {
+		t.Fatalf("BuiltinAgentConfigs() = %#v, want only builder", builtins)
 	}
-	if builtins["planner"].Mode != AgentModeMain || builtins["builder"].Mode != AgentModeMain {
-		t.Fatalf("builtin modes = planner:%q builder:%q", builtins["planner"].Mode, builtins["builder"].Mode)
+	if builtins["builder"].Mode != AgentModeMain {
+		t.Fatalf("builtin builder mode = %q", builtins["builder"].Mode)
 	}
-	if builtins["planner"].Permission.Kind != yaml.MappingNode || builtins["builder"].Permission.Kind != yaml.MappingNode {
+	if builtins["builder"].Permission.Kind != yaml.MappingNode {
 		t.Fatalf("builtin permissions should be mapping nodes")
 	}
 
@@ -222,13 +222,19 @@ prompt: project prompt
 `), 0o644); err != nil {
 		t.Fatalf("WriteFile project reviewer: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(projectDir, "planner.yaml"), []byte(`name: planner
+mode: main
+prompt: custom planner prompt
+`), 0o644); err != nil {
+		t.Fatalf("WriteFile custom planner: %v", err)
+	}
 
 	resolved, err := ResolveAgentConfigs(projectDir, globalDir)
 	if err != nil {
 		t.Fatalf("ResolveAgentConfigs: %v", err)
 	}
-	if resolved["planner"] == nil || resolved["builder"] == nil {
-		t.Fatalf("resolved missing builtins: %#v", resolved)
+	if resolved["builder"] == nil || resolved["planner"] == nil || resolved["planner"].SystemPrompt != "custom planner prompt" {
+		t.Fatalf("resolved builtins and custom planner = %#v", resolved)
 	}
 	reviewer := resolved["reviewer"]
 	if reviewer == nil || len(reviewer.ModelPools) != 2 || reviewer.ModelPools[0] != "fast" || reviewer.ModelPools[1] != "base" || reviewer.SystemPrompt != "project prompt" {

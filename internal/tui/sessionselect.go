@@ -111,9 +111,6 @@ func (m *Model) beginSessionSwitch(kind, sessionID string) {
 		if m.question.prevMode == ModeMemoryPanel {
 			m.question.prevMode = ModeNormal
 		}
-		if m.handoffSelect.prevMode == ModeMemoryPanel {
-			m.handoffSelect.prevMode = ModeNormal
-		}
 	}
 	m.retireImageViewer()
 	m.inputImageClick = inputImageClickState{}

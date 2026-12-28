@@ -62,7 +62,6 @@ func TestMachineStateTargetsInDir(t *testing.T) {
 		{"view image in plans", NameViewImage, `{"path":".chord/plans/diagram.png"}`, true},
 		{"edit plan", NameEdit, `{"path":".chord/plans/x.md"}`, true},
 		{"edit source", NameEdit, `{"path":"src/main.go"}`, false},
-		{"handoff plan", NameHandoff, `{"plan_path":".chord/plans/x.md"}`, true},
 		{"delete plan", NameDelete, `{"paths":[".chord/plans/x.md"],"reason":"stale plan"}`, true},
 		{"delete mixed", NameDelete, `{"paths":[".chord/plans/x.md","src/main.go"],"reason":"cleanup"}`, false},
 		{"patch plan", NameApplyPatch, `{"patch":"*** Begin Patch\n*** Add File: .chord/plans/x.md\n+hi\n*** End Patch"}`, true},

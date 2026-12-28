@@ -42,7 +42,6 @@ var outcomeCardArgs = map[string]string{
 	tools.NameDelegate:       `{"agent_type":"reviewer","description":"review"}`,
 	tools.NameCancel:         `{"reason":"user interrupted"}`,
 	tools.NameNotify:         `{"message":"build finished"}`,
-	tools.NameHandoff:        `{"plan_path":".chord/plans/20260905-x.md","summary":"hand off"}`,
 	tools.NameCompactContext: `{"active_objective":"O","completed":["a"],"next_step":"N"}`,
 }
 

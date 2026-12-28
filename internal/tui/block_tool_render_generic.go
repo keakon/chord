@@ -194,9 +194,6 @@ func (b *Block) renderToolCall(width int, spinnerFrame string) []string {
 	if b.ToolName == tools.NameGrep || b.ToolName == tools.NameGlob {
 		return b.renderSearchResultToolCall(width, spinnerFrame)
 	}
-	if b.ToolName == tools.NameHandoff {
-		return b.renderHandoffCall(width, spinnerFrame)
-	}
 	if b.ToolName == tools.NameQuestion {
 		return b.renderQuestionCall(width, spinnerFrame)
 	}
@@ -1188,21 +1185,6 @@ func (b *Block) renderToolPrefixForExpanded(spinnerFrame string, compactExpanded
 		// toggle, so it must never show a disclosure marker. While the worker
 		// is still spinning up (not running, not yet done, no result yet) it is
 		// simply pending.
-		return pendingToolGlyph
-	}
-	if b.ToolName == tools.NameHandoff {
-		// The handoff card is always expanded and has no detail toggle, so it
-		// must never show a disclosure marker: pending until the user decides,
-		// then the terminal state.
-		if b.ResultDone || strings.TrimSpace(b.ResultContent) != "" {
-			if b.toolResultIsError() || handoffRejectedReason(b.ResultContent) != "" {
-				return "✗"
-			}
-			if b.toolResultIsCancelled() {
-				return "◌"
-			}
-			return "✓"
-		}
 		return pendingToolGlyph
 	}
 	if toolUsesCompactDetailToggle(b.ToolName) {

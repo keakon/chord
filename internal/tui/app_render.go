@@ -413,10 +413,6 @@ func (m *Model) drawOverlayLayers(scr uv.Screen, area image.Rectangle, layout tu
 		m.renderOverlayCached(scr, centeredRect(area, dialog), &m.cachedOverlayRender, dialog)
 	case ModeStatus:
 		m.drawStatusPanel(scr, layout)
-	case ModeHandoffSelect:
-		dialog := m.renderHandoffSelectDialog()
-		dialogRect := centeredRect(area, dialog)
-		m.renderOverlayCached(scr, dialogRect, &m.cachedOverlayRender, dialog)
 	case ModeMCPSelect:
 		dialog := m.renderMCPSelectDialog()
 		dialogRect := centeredRect(area, dialog)

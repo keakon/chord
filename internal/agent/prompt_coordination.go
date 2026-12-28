@@ -124,11 +124,9 @@ func (a *MainAgent) hasDelegateWorkflowAccess() bool {
 }
 
 func (a *MainAgent) executionStartInstruction() string {
-	// The todo-bootstrap sentence has a second source: the "Execution Mode —
-	// Plan Execution" rules in buildExecuteSystemPrompt state it too whenever a
-	// role executes a plan with todo_write visible. Keep the two wordings
-	// consistent if either changes; the hasTodoWriteAccess gate below decides
-	// which variant each source renders.
+	// This guidance is shared by planning prompts when the user asks for
+	// implementation. Keep it capability-neutral; the TodoWrite clause is
+	// rendered only when that tool is available in the current role.
 	if a.hasTodoWriteAccess() {
 		return "then execute the plan using the visible tools and coordination mechanisms available in this role. Initialise todos with " + toolPromptName(tools.NameTodoWrite) + ", begin with tasks that have no unmet dependencies, and keep the todo list aligned with real progress."
 	}
@@ -136,5 +134,7 @@ func (a *MainAgent) executionStartInstruction() string {
 }
 
 func (a *MainAgent) executionPacingInstruction() string {
+	// Keep execution ordering guidance useful for roles with or without
+	// delegation or other coordination tools.
 	return "For independent tasks, use a pragmatic execution order. If this role exposes safe coordination or parallelism mechanisms, you may use them, but do not assume hidden workers or unavailable capabilities."
 }

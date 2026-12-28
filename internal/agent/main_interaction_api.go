@@ -92,7 +92,7 @@ func (a *MainAgent) ResolveConfirmWithRuleIntent(action, finalArgsJSON, editSumm
 }
 
 // ClearPendingInteractions removes requestID mappings for any in-flight
-// confirm and handoff requests. It does not close the per-request channels; any
+// confirmation requests. It does not close the per-request channels; any
 // waiters are expected to exit via ctx cancellation or stoppingCh during
 // shutdown.
 func (a *MainAgent) ClearPendingInteractions() {

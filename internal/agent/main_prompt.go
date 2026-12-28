@@ -22,27 +22,7 @@ func (a *MainAgent) InvalidateDirectoryInstructions() {
 }
 
 func (a *MainAgent) refreshSystemPrompt() {
-	a.llmMu.RLock()
-	override := a.systemPromptOverride
-	a.llmMu.RUnlock()
-	if override != "" {
-		a.installSystemPrompt(override)
-		return
-	}
 	a.installSystemPrompt(a.buildSystemPrompt())
-}
-
-func (a *MainAgent) setSystemPromptOverride(prompt string) {
-	a.llmMu.Lock()
-	a.systemPromptOverride = prompt
-	a.llmMu.Unlock()
-	a.installSystemPrompt(prompt)
-}
-
-func (a *MainAgent) clearSystemPromptOverride() {
-	a.llmMu.Lock()
-	a.systemPromptOverride = ""
-	a.llmMu.Unlock()
 }
 
 func (a *MainAgent) installSystemPrompt(prompt string) {
@@ -350,18 +330,17 @@ func (a *MainAgent) loopCompletionDecisionRequirementLine() string {
 		"- Pass the complete final Markdown completion report in the " + done + " tool's required `report` argument, following the report structure in its tool description"
 }
 
-func (a *MainAgent) plannerPermissionAdjustmentInstruction() string {
+func (a *MainAgent) planningPermissionAdjustmentInstruction() string {
 	if a.questionToolAvailable() {
 		return "use " + toolPromptName(tools.NameQuestion) + " to ask the user to adjust permissions, scope, or approach"
 	}
 	return "ask the user in plain assistant text to adjust permissions, scope, or approach"
 }
 
-func (a *MainAgent) plannerModePromptBlock() string {
+func (a *MainAgent) planningPromptBlock() string {
 	visible := a.mainLLMVisibleToolNames()
 	hasFileCreate := false
 	hasFileEdit := false
-	hasHandoff := false
 	if len(visible) > 0 {
 		// write and apply_patch can create files (`*** Add File:` for the patch
 		// envelope), so a patch-native surface without the write tool can still
@@ -371,35 +350,28 @@ func (a *MainAgent) plannerModePromptBlock() string {
 		_, hasEdit := visible[tools.NameEdit]
 		hasFileCreate = hasWrite || hasPatch
 		hasFileEdit = hasFileCreate || hasEdit
-		_, hasHandoff = visible[tools.NameHandoff]
 	}
-	handoff := toolPromptName(tools.NameHandoff)
-	fileWriteStep := "3. Save the plan document under .chord/plans/ as YYYYMMDD-<slug>.md, using today's date and a short descriptive slug derived from the task title (for example .chord/plans/20260903-session-key-isolation.md). If a file with the same date and slug already exists (a later revision of the same topic), append -2, -3, and so on. When a new plan document replaces an earlier one, declare it with a supersedes: <old file> line near the top; move finished or superseded documents to .chord/plans/archive/ (archive files keep their original names). Write the plan before handing it off or finishing the planning turn."
+	fileWriteStep := "3. Save the plan document under .chord/plans/ as YYYYMMDD-<slug>.md, using today's date and a short descriptive slug derived from the task title (for example .chord/plans/20260903-session-key-isolation.md). If a file with the same date and slug already exists (a later revision of the same topic), append -2, -3, and so on. When a new plan document replaces an earlier one, declare it with a supersedes: <old file> line near the top; move finished or superseded documents to .chord/plans/archive/ (archive files keep their original names). Use the plan to guide implementation in this role. When the user asks to revise an existing plan, revise that file instead of creating a duplicate plan document. When implementation is requested, " + a.executionStartInstruction() + " " + a.executionPacingInstruction()
 	if hasFileCreate {
 		fileWriteStep += " Write the plan document with the visible file tools available in this role."
 	} else if hasFileEdit {
-		fileWriteStep += " This role cannot create a new plan document, but it can revise an existing plan file with " + toolPromptName(tools.NameEdit) + "; when a new plan document is required, explain the limitation and " + a.plannerPermissionAdjustmentInstruction() + "."
+		fileWriteStep += " This role cannot create a new plan document, but it can revise an existing plan file with " + toolPromptName(tools.NameEdit) + "; when a new plan document is required, explain the limitation and " + a.planningPermissionAdjustmentInstruction() + "."
 	} else {
-		fileWriteStep += " If this role cannot write the plan file, explain the limitation and " + a.plannerPermissionAdjustmentInstruction() + "."
+		fileWriteStep += " If this role cannot write the plan file, explain the limitation and " + a.planningPermissionAdjustmentInstruction() + "."
 	}
 	if a.compactContextVisible() {
 		fileWriteStep += " Once saved, this plan document can be listed in the compact_context tool's state_files parameter when a checkpoint is worthwhile, following the tool's file-reference and permission rules."
-	}
-	handoffStep := "4. "
-	if hasHandoff {
-		handoffStep += "Call " + handoff + " only after the plan file exists, and only when the request actually needs execution: never hand off a direct answer or a plan the user only asked to review."
-	} else {
-		handoffStep += "Handoff is unavailable in this role. Return the saved plan path or the plan content needed for the next step, and explain the limitation clearly."
 	}
 	return strings.TrimSpace(`
 
 ## Planning Mode
 
 You are in planning mode: analyse the user's request, explore the codebase as
-needed, and either answer directly or produce a concrete execution plan.
+needed, and either answer directly or produce a concrete implementation plan
+before carrying it out.
 
 ### Decide what to deliver first
-Answer directly and stop — no plan document and no ` + handoff + ` — when the user
+Answer directly and stop — no plan document — when the user
 asks for any of the following:
 - An explanation, recommendation, comparison, or diagnosis
 - A read-only review or analysis — including verification of a report or existing
@@ -407,24 +379,17 @@ asks for any of the following:
 - A change small enough to describe without a task breakdown (a plan with a
   single task is not a plan)
 
-Create a plan document only when the request needs concrete implementation work
-for an execution role, or when the user explicitly asks for a plan. If the user
-asked only for the plan, save the document and return a summary without calling
-` + handoff + `.
+Create a plan document when the request needs concrete implementation work and
+benefits from a task breakdown, or when the user explicitly asks for a plan.
+When implementation is requested, continue with the plan in this role after
+saving it. If the user asked only for a plan, save the document and return a
+summary with its path.
 
 ### Workflow
 1. Explore the codebase using the tools and permissions available in this role.
 2. Analyse the requirements and decompose them into concrete, independently-
    executable tasks.
 ` + fileWriteStep + `
-` + handoffStep + `
-
-### When the user rejects handoff
-The rejection is appended to the conversation as a user message ("Handoff
-rejected: <reason>") and becomes the latest request driving this turn:
-- Revise the existing plan file referenced by that message; do not create a new
-  plan document or rename the existing one for the same plan.
-- Call ` + handoff + ` again only after addressing the rejection reason.
 
 ### Plan Document Format
 Write a Markdown document with this structure:
@@ -470,8 +435,8 @@ Rules:
 func (a *MainAgent) mainAgentRolePromptBlock() string {
 	activeCfg := a.currentActiveConfig()
 	base := ""
-	if a.shouldUsePlannerPrompt(activeCfg) {
-		base = a.plannerModePromptBlock()
+	if a.shouldUsePlanningPrompt(activeCfg) {
+		base = a.planningPromptBlock()
 	}
 	if activeCfg == nil {
 		return base
@@ -517,11 +482,10 @@ func (a *MainAgent) modelDrivenContextPromptBlock() string {
 		"- After a reset, start from the checkpoint and any injected file content. Use the registered task notes as the detail source: read their current handoff first unless already injected, and read other sections only when the next action needs missing or changed details from them, before repeating searches or experiments. Reuse results while their code and conditions remain unchanged and the referenced artifacts remain available. Notes are recovery aids, not proof: current code and verification results take precedence over notes. Read archived history only for exact details unavailable there."
 }
 
-// shouldUsePlannerPrompt reports whether the active role gets the built-in
+// shouldUsePlanningPrompt reports whether the active role gets the built-in
 // planning block. The decision is the role's resolved prompt preset, not its
-// name, so a role named anything can request the block and a role named
-// "planner" can decline it with prompt_preset: none.
-func (a *MainAgent) shouldUsePlannerPrompt(activeCfg *config.AgentConfig) bool {
+// name, so any role can request the block with prompt_preset: planning.
+func (a *MainAgent) shouldUsePlanningPrompt(activeCfg *config.AgentConfig) bool {
 	return activeCfg.ResolvePromptPreset() == config.PromptPresetPlanning
 }
 

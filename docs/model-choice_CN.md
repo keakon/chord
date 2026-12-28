@@ -68,7 +68,7 @@ coder 可以决定局部实现细节；行为、公共接口或安全边界仍�
 
 ## 团队角色与模型池
 
-Chord 自带 `builder` 和 `planner`。下面的角色来自可选的[团队方案](./examples/examples-team_CN.md)，需要时再创建；同一模型可以用于多个独立会话。下面的模型池适用于原生 Agent，外部子 Agent 使用各自的后端配置。
+Chord 自带 `builder`。下面的角色来自可选的[团队方案](./examples/examples-team_CN.md)，需要时再创建；同一模型可以用于多个独立会话。下面的模型池适用于原生 Agent，外部子 Agent 使用各自的后端配置。
 
 | 角色 | 默认池 | 职责 |
 | --- | --- | --- |

@@ -780,7 +780,7 @@ func NewSubAgent(cfg SubAgentConfig) *SubAgent {
 	// when this instance's depth/config does not allow nested delegation.
 	for _, t := range cfg.BaseTools.ListTools() {
 		switch t.Name() {
-		case tools.NameTodoWrite, tools.NameHandoff, tools.NameReadArtifact, tools.NameSaveArtifact, tools.NameCompactContext, tools.NameWorkflow:
+		case tools.NameTodoWrite, tools.NameReadArtifact, tools.NameSaveArtifact, tools.NameCompactContext, tools.NameWorkflow:
 			// Skip MainAgent-only tools.
 		case tools.NameNotify:
 			// SubAgents get a dedicated Notify tool so owner-notify and

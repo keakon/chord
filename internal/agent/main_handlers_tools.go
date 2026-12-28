@@ -698,23 +698,6 @@ func (a *MainAgent) handleToolResult(evt Event) {
 		contextResult = appendModelContextNote(contextResult, note)
 	}
 
-	if payload.Name == tools.NameHandoff && payload.Error == nil {
-		var pcData struct {
-			PlanPath string `json:"plan_path"`
-		}
-		if err := json.Unmarshal([]byte(payload.Result), &pcData); err != nil {
-			log.Errorf("handleToolResult: failed to parse Handoff result error=%v", err)
-		} else {
-			log.Infof("Handoff result received; deferring until sibling tools complete plan_path=%v pending=%v", pcData.PlanPath, a.turn.PendingToolCalls.Load()-1)
-			a.setPendingHandoff(&HandoffResult{
-				PlanPath: pcData.PlanPath,
-				ArgsJSON: payload.ArgsJSON,
-				CallID:   payload.CallID,
-				Result:   contextResult,
-				Duration: payload.Duration,
-			})
-		}
-	}
 	if payload.Name == tools.NameDone && payload.Error == nil {
 		assistantContent := a.assistantContentForToolCall(payload.CallID)
 		a.pendingLoopExitResults = append(a.pendingLoopExitResults, &loopExitResult{CallID: payload.CallID, Reason: strings.TrimSpace(contextResult), AssistantContent: assistantContent, TurnID: a.turn.ID, ArgsJSON: payload.ArgsJSON})
@@ -740,8 +723,8 @@ func (a *MainAgent) handleToolResult(evt Event) {
 
 	notes := appendToolNote(payload.Notes, toolNote)
 	// A compact_context acceptance result is durable before the batch barrier;
-	// only done and handoff defer their results to their respective barriers.
-	deferToolResultEmission := payload.Error == nil && (payload.Name == tools.NameDone || payload.Name == tools.NameHandoff)
+	// only done defers its result to the loop barrier.
+	deferToolResultEmission := payload.Error == nil && payload.Name == tools.NameDone
 	parts := a.toolResultParts(contextResult, payload.Images)
 	var imageEvent ToolResultEvent
 	if !deferToolResultEmission {
@@ -919,24 +902,6 @@ func (a *MainAgent) handleToolResult(evt Event) {
 			if a.maybeStartModelDrivenBarrier() {
 				return
 			}
-		}
-		if a.pendingHandoff != nil {
-			pc := a.pendingHandoff
-			a.lastPlanPath = pc.PlanPath
-			pc.RequestID = makeRequestID()
-			a.interaction.openHandoff(pc.RequestID, a.walltime.captureAt(identity.MainAgentID, a.agentNameForInteraction(identity.MainAgentID), a.currentTurnID()))
-			log.Infof("all sibling tools complete; finalizing Handoff plan_path=%v request_id=%v", pc.PlanPath, pc.RequestID)
-			a.emitToTUI(HandoffEvent{PlanPath: pc.PlanPath, CallID: pc.CallID, ArgsJSON: pc.ArgsJSON, RequestID: pc.RequestID, AgentID: identity.MainAgentID})
-			a.emitToTUI(NotificationEvent{
-				Reason:   NotificationReasonUserInputRequired,
-				Message:  "Chord: Handoff requires your decision",
-				WaitKind: NotificationWaitKindHandoff,
-			})
-			a.markControlAction()
-			a.emitActivity("main", ActivityIdle, "")
-			a.suspendPendingUserDrain()
-			a.setIdleAndDrainPending()
-			return
 		}
 		if len(a.pendingLoopExitResults) > 0 {
 			pendingResults := a.pendingLoopExitResults

@@ -1640,7 +1640,6 @@ func (a *MainAgent) restoreMainRoleFromSession(roleName string) error {
 	if roleName == "" {
 		return nil
 	}
-
 	cfg, ok := a.agentConfigs[roleName]
 	if !ok || cfg == nil {
 		return fmt.Errorf("unknown restored role %q", roleName)
@@ -1649,7 +1648,6 @@ func (a *MainAgent) restoreMainRoleFromSession(roleName string) error {
 	a.stateMu.Lock()
 	a.activeConfig = cfg
 	a.stateMu.Unlock()
-	a.clearSystemPromptOverride()
 	a.rebuildRuleset()
 	a.refreshSystemPrompt()
 
@@ -2557,11 +2555,4 @@ func (a *MainAgent) SessionRoot() string {
 // Used to scope session-specific event subscriptions. Goroutine-safe.
 func (a *MainAgent) SessionID() string {
 	return a.instanceID
-}
-
-func (a *MainAgent) ExecutePlan(planPath, agentName string) {
-	if agentName == "" {
-		agentName = "builder"
-	}
-	a.sendEvent(Event{Type: EventExecutePlan, Payload: &executePlanPayload{PlanPath: planPath, AgentName: agentName}})
 }

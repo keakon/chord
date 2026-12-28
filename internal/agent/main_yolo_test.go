@@ -173,13 +173,11 @@ func TestEvaluateDelegatePermissionMatchesAgentType(t *testing.T) {
 }
 
 // TestYoloAskDowngradeScope pins which tools' ask decisions the SubAgent
-// inheritance relaxes: ordinary tools and the delegate/handoff/cancel mechanism
-// tools relax, while done and compact_context keep their dedicated action
-// semantics.
+// inheritance relaxes: ordinary tools and delegate/cancel mechanism tools
+// relax, while done and compact_context keep their dedicated action semantics.
 func TestYoloAskDowngradeScope(t *testing.T) {
 	for name, want := range map[string]bool{
 		tools.NameDelegate:       true,
-		tools.NameHandoff:        true,
 		tools.NameCancel:         true,
 		tools.NameShell:          true,
 		tools.NameRead:           true,

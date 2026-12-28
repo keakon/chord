@@ -115,7 +115,7 @@ func TestSwitchRoleBuildsTargetPoolWhenHeadAbsentFromOldPool(t *testing.T) {
 		return newRolePoolTestClient(t, providerModel, poolRefs, poolVariant), "model-one", 8192, nil
 	})
 
-	if err := a.switchRole("executor", false); err != nil {
+	if err := a.switchRole("executor"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 	if len(calls) != 1 {
@@ -167,7 +167,7 @@ func TestSwitchRoleSwapsToTargetPoolWhenHeadInOldPool(t *testing.T) {
 		return newRolePoolTestClient(t, providerModel, poolRefs, poolVariant), "shared-model", 8192, nil
 	})
 
-	if err := a.switchRole("executor", false); err != nil {
+	if err := a.switchRole("executor"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 	if len(calls) != 1 {

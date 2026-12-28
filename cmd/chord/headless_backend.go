@@ -36,16 +36,6 @@ func headlessWorkDirPayload(snapshot agent.WorkDirSnapshot) map[string]any {
 	}
 }
 
-type headlessHandoffBackend interface {
-	HandoffAgentOptions() []agent.HandoffAgentOption
-	SetAgentModelPool(agentName, pool string) error
-	// ResolveHandoff delivers the user's decision (approve/deny/cancel) for the
-	// pending handoff. The runtime settles the user-wait, emits the deferred
-	// handoff tool result, and continues the flow (execute plan / reject /
-	// cancel).
-	ResolveHandoff(requestID, action, agentName, denyReason string)
-}
-
 type headlessModelsBackend interface {
 	ModelsStatusText() string
 	SetCurrentModelPool(pool string) error

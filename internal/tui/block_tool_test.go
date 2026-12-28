@@ -1057,23 +1057,6 @@ func TestGenericToolCardHeaderCanUseWideViewport(t *testing.T) {
 	}
 }
 
-func TestHandoffHeaderRecoversInvalidPlanPath(t *testing.T) {
-	block := &Block{
-		ID:            1,
-		Type:          BlockToolCall,
-		ToolName:      tools.NameHandoff,
-		Content:       `{"plan_path":42}`,
-		ResultDone:    true,
-		ResultStatus:  message.ToolStatusError,
-		ResultContent: "arguments do not match handoff schema: args.plan_path must be a string, got number 42",
-	}
-
-	plain := terminaltext.StripANSI(strings.Join(block.renderHandoffCall(140, ""), "\n"))
-	if !strings.Contains(plain, "42") {
-		t.Fatalf("expected handoff header to show the offending plan_path value, got:\n%s", plain)
-	}
-}
-
 func TestRenderConfirmFieldEscapesANSIRichLiteralValue(t *testing.T) {
 	field := newConfirmLiteralField("Command", "\x1b[31mrm -rf /tmp/demo\x1b[0m", true)
 	lines := renderConfirmField(field, 60)

@@ -28,10 +28,8 @@ func (m *Model) focusAgentForRequest(agentID string) {
 // dialogActive reports whether a model-initiated modal dialog is on screen.
 // The TUI renders a single modal at a time, so a request that arrives while one
 // is open waits in pendingDialogs instead of replacing the visible dialog.
-// Handoff counts as active while its plan-content viewer is open on top of it:
-// the decision is still pending.
 func (m *Model) dialogActive() bool {
-	return m.confirm.request != nil || m.question.request != nil || m.handoffSelect.active() || m.stopJobConfirm.active()
+	return m.confirm.request != nil || m.question.request != nil || m.stopJobConfirm.active()
 }
 
 func (m *Model) handleConfirmRequest(msg confirmRequestMsg) tea.Cmd {

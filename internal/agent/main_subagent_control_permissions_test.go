@@ -369,7 +369,7 @@ func TestSubAgentRuleIntentSessionRuleSurvivesMainRoleSwitch(t *testing.T) {
 		t.Fatalf("subagent Write permission = %q, want deny", got)
 	}
 
-	if err := a.switchRole("planner", false); err != nil {
+	if err := a.switchRole("planner"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 

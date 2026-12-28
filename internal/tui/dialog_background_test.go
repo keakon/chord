@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/keakon/bubbletea/v2"
 	"github.com/keakon/lipgloss/v2"
 	uv "github.com/keakon/ultraviolet"
 	"github.com/keakon/x/ansi"
@@ -126,27 +125,6 @@ func TestRulesAddKeepsDialogBg(t *testing.T) {
 		t.Fatalf("missing tool input value: %q", terminaltext.StripANSI(out))
 	}
 	requireCellBg(t, toolLine, "shell", "s", wantBg)
-}
-
-func TestHandoffDenyReasonKeepsDialogBg(t *testing.T) {
-	wantBg := dialogBgColor(t)
-	backend := &sessionControlAgent{availableAgents: []string{"builder", "reviewer"}}
-	m := NewModelWithSize(backend, 120, 32)
-	m.openHandoffSelect("docs/plans/example.md", "req-1", "main", m.mode)
-	_ = m.handleHandoffSelectKey(tea.KeyPressMsg(tea.Key{Text: "r", Code: 'r'}))
-	if !m.handoffSelect.denyingWithReason {
-		t.Fatal("expected handoff deny reason mode")
-	}
-	m.handoffSelect.denyReasonInput.SetValue("use reviewer first")
-	out := m.renderHandoffSelectDialog()
-	if out == "" {
-		t.Fatal("expected non-empty handoff deny dialog")
-	}
-	line := findRenderedLineContaining(out, "use reviewer first")
-	if line == "" {
-		t.Fatalf("missing deny input value: %q", terminaltext.StripANSI(out))
-	}
-	requireCellBg(t, line, "use reviewer first", "u", wantBg)
 }
 
 // requireTextCellsStyle checks every cell of needle in line, so a surface that

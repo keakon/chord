@@ -95,7 +95,6 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 		}
 
 		slices.SortFunc(allQuestions, func(x, y *headlessQuestionPayload) int { return strings.Compare(x.RequestID, y.RequestID) })
-		pendingHandoff := state.pendingHandoff
 		lastError := state.lastError
 		lastOutcome := state.lastOutcome
 		updatedAt := state.updatedAt
@@ -124,7 +123,6 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 				"questions":               allQuestions,
 				"question_binding_id":     questionPage.BindingID,
 				"questions_next_after_id": questionPage.NextAfterID,
-				"pending_handoff":         pendingHandoff,
 				"last_error":              lastError,
 				"last_outcome":            lastOutcome,
 				"current_role":            currentRole,
@@ -182,15 +180,14 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 			emitHeadlessInputRejected(cmd.RequestID, "empty input", state, out)
 			return
 		}
-		// In headless mode, if a confirm_request, question_request, or handoff_request
-		// is pending and the user sends a regular message (not /allow, /deny,
-		// /answer, or handoff), auto-dismiss the pending interaction so the agent
+		// In headless mode, if a confirm_request or question_request is pending
+		// and the user sends a regular message (not /allow, /deny, or /answer),
+		// auto-dismiss the pending interaction so the agent
 		// can continue processing the new user message. Without this, the
 		// interaction blocks forever (default timeout is 0 = infinite) and the user
 		// message is queued but never consumed.
 		state.mu.Lock()
 		pendingConfirm := state.pendingConfirm
-		pendingHandoff := state.pendingHandoff
 		state.mu.Unlock()
 		// Admit input before resolving any blocked interaction. Admission never
 		// waits for consumption, which may itself depend on that resolution.
@@ -212,43 +209,6 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 			}
 			state.mu.Unlock()
 		}
-		if pendingHandoff != nil {
-			log.Infof("headless: auto-cancelling pending handoff for new user message request_id=%v plan_path=%v", pendingHandoff.RequestID, pendingHandoff.PlanPath)
-			if hb, ok := backend.(headlessHandoffBackend); ok {
-				hb.ResolveHandoff(pendingHandoff.RequestID, "cancel", "", "")
-			}
-			// The client still holds this request as pending; tell subscribers it
-			// is gone before the new message starts a fresh turn. The stamp and
-			// the enqueue share one ordered section (see ordered), and the emit
-			// inside it only ever waits on the channel buffer, so stdout
-			// backpressure never stalls state.mu — only other push sections.
-			out.ordered(func() {
-				state.mu.Lock()
-				cleared := false
-				if state.pendingHandoff != nil && state.pendingHandoff.RequestID == pendingHandoff.RequestID {
-					state.pendingHandoff = nil
-					cleared = true
-					state.updatedAt = time.Now()
-				}
-				var cancelled *headlessEnvelope
-				if state.isSubscribed("handoff_cancelled") {
-					cancelled = &headlessEnvelope{Type: "handoff_cancelled", Payload: map[string]string{
-						"request_id": pendingHandoff.RequestID,
-						"reason":     headlessHandoffCancelledReasonSuperseded,
-					}}
-				}
-				if cleared || cancelled != nil {
-					// Bump even without a cancelled envelope: the pending cache
-					// changed, so a status snapshot copied earlier must not restore it.
-					state.stampHeadlessSeq(true, cancelled)
-				}
-				state.mu.Unlock()
-				if cancelled != nil {
-					out.emit(cancelled)
-				}
-			})
-		}
-
 	case "models":
 		modelsBackend, ok := backend.(headlessModelsBackend)
 		if !ok {
@@ -264,59 +224,6 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 			return
 		}
 		handleHeadlessRoleCommand(cmd, roleBackend, state, out)
-
-	case "handoff":
-		handoffBackend, ok := backend.(headlessHandoffBackend)
-		if !ok {
-			out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": "handoff command is not supported by this backend"}})
-			return
-		}
-		state.mu.Lock()
-		pending := state.pendingHandoff
-		state.mu.Unlock()
-		if pending == nil || strings.TrimSpace(pending.RequestID) == "" || (cmd.RequestID != "" && cmd.RequestID != pending.RequestID) {
-			out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": "no matching pending handoff"}})
-			return
-		}
-		switch strings.TrimSpace(cmd.Action) {
-		case "", "accept", "allow":
-			agentName := strings.TrimSpace(cmd.Agent)
-			if agentName == "" {
-				agentName = defaultHandoffAgent(pending.Agents)
-				if agentName == "" {
-					out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": "no eligible handoff agent"}})
-					return
-				}
-			} else if !headlessHandoffAgentAvailable(pending.Agents, agentName) {
-				out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": "handoff target \"" + agentName + "\" is not available; choose one of the offered agents or cancel"}})
-				return
-			}
-			if pool := strings.TrimSpace(cmd.Pool); pool != "" {
-				if err := handoffBackend.SetAgentModelPool(agentName, pool); err != nil {
-					out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": err.Error()}})
-					return
-				}
-			}
-			handoffBackend.ResolveHandoff(pending.RequestID, "approve", agentName, "")
-		case "deny", "reject":
-			reason := strings.TrimSpace(cmd.DenyReason)
-			if reason == "" {
-				reason = "Handoff rejected from headless client."
-			}
-			handoffBackend.ResolveHandoff(pending.RequestID, "deny", "", reason)
-		case "cancel":
-			handoffBackend.ResolveHandoff(pending.RequestID, "cancel", "", "")
-		default:
-			out.emit(headlessEnvelope{Type: "error", Payload: map[string]string{"message": "unsupported handoff action: " + cmd.Action}})
-			return
-		}
-		state.mu.Lock()
-		if state.pendingHandoff != nil && state.pendingHandoff.RequestID == pending.RequestID {
-			state.pendingHandoff = nil
-			state.updatedAt = time.Now()
-			state.stampHeadlessSeq(true)
-		}
-		state.mu.Unlock()
 
 	case "confirm":
 		ruleIntent, err := parseHeadlessRuleIntent(cmd.RulePattern, cmd.RuleTool, cmd.RuleScope, cmd.RuleItems)
@@ -366,35 +273,6 @@ func handleHeadlessCommand(cmd headlessCommand, backend headlessBackend, state *
 			},
 		})
 	}
-}
-
-// headlessHandoffAgentAvailable reports whether name is one of the agents the
-// pending handoff offered. External clients may only pick from the offered
-// list; anything else (unknown role, SubAgent, or the current active role) is
-// rejected before the runtime resolves the handoff.
-func headlessHandoffAgentAvailable(options []agent.HandoffAgentOption, name string) bool {
-	for _, opt := range options {
-		if strings.TrimSpace(opt.Name) == name {
-			return true
-		}
-	}
-	return false
-}
-
-func defaultHandoffAgent(options []agent.HandoffAgentOption) string {
-	for _, opt := range options {
-		if opt.Default && strings.TrimSpace(opt.Name) != "" {
-			return strings.TrimSpace(opt.Name)
-		}
-	}
-	for _, opt := range options {
-		if strings.TrimSpace(opt.Name) != "" {
-			return strings.TrimSpace(opt.Name)
-		}
-	}
-	// No eligible agent was offered: returning an empty name forces the caller
-	// to report an error instead of inventing a target.
-	return ""
 }
 
 func parseHeadlessRuleIntent(pattern, tool, scope string, items []headlessRuleItem) (*agent.ConfirmRuleIntent, error) {

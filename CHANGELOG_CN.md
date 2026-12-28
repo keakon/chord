@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### 不兼容变更
+
+- 内置 `planner` 角色和用于执行计划的 Handoff 工作流已移除。headless 客户端不能再发送 `handoff` 命令，也不能订阅 `handoff_request` 和 `handoff_cancelled` 事件；请删除这些集成。可使用通用 `planning` preset 起草计划，并由当前角色继续实现。用户自定义的 `planner` 角色仍受支持。
+
 ### 新功能
 
 - 支持 OSC 7501 的终端可显示 Chord 的整体状态，包括何时需要你授权或答复。

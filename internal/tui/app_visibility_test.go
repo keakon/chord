@@ -8,7 +8,6 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/tools"
-	"github.com/keakon/chord/internal/tui/overlaylist"
 )
 
 func TestCurrentCadenceReturnsForegroundWhenFocused(t *testing.T) {
@@ -650,15 +649,4 @@ func TestBackgroundIdleSweepRecognizesPendingDialogAsBusy(t *testing.T) {
 		t.Fatal("idle sweep should not schedule while question is pending")
 	}
 
-	m.question.request = nil
-	m.handoffSelect.selector.list = overlaylist.New(handoffItems([]handoffOption{{Name: "reviewer"}}), m.handoffSelectMaxVisible())
-	if cmd := m.updateBackgroundIdleSweepState(); cmd != nil {
-		t.Fatal("pending handoff should keep background from becoming idle")
-	}
-	if !m.backgroundIdleSince.IsZero() {
-		t.Fatal("backgroundIdleSince should stay zero while handoff is pending")
-	}
-	if m.idleSweepScheduled {
-		t.Fatal("idle sweep should not schedule while handoff is pending")
-	}
 }

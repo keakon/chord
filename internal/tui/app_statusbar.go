@@ -458,8 +458,6 @@ func (m *Model) statusBarModeLabel() string {
 		return "SESSION"
 	case ModeSessionDeleteConfirm:
 		return "DELETE"
-	case ModeHandoffSelect:
-		return "HANDOFF"
 	case ModeStatus:
 		return "STATUS"
 	case ModeUsageStats:

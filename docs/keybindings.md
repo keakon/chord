@@ -119,7 +119,7 @@ Search also covers older regions of lazily loaded large sessions. Chord loads a 
 
 ### Mouse text selection
 
-Transcript cards, the composer input, and Done/Handoff Markdown viewers share the same mouse selection gestures: drag to select a range, double-click to select the current word, and triple-click to select the current visible line.
+Transcript cards, the composer input, and the Done Markdown viewer share the same mouse selection gestures: drag to select a range, double-click to select the current word, and triple-click to select the current visible line.
 
 ### Status bar
 
@@ -129,13 +129,13 @@ Double-click the working-directory segment or the session id in the status bar t
 
 Click a visible action label in a confirmation dialog to perform the same action as its displayed keyboard shortcut. Clicking the dialog body or blank space does nothing. Keyboard shortcuts remain available when the terminal does not forward mouse events.
 
-### Content viewer: Done reports and Handoff plans
+### Content viewer: Done reports
 
-Done confirmation dialogs and Handoff plan selectors can open a read-only Markdown viewer with `V`. The viewer keeps the right sidebar visible, supports mouse-wheel scrolling, and shows `esc ⇢ close view` in the status bar.
+Done confirmation dialogs can open a read-only Markdown viewer with `V`. The viewer keeps the right sidebar visible, supports mouse-wheel scrolling, and shows `esc ⇢ close view` in the status bar.
 
 | Key / Mouse              | Action                                                                    |
 | ------------------------ | ------------------------------------------------------------------------- |
-| `Esc` / `q`              | Close the viewer and return to the previous Done or Handoff dialog        |
+| `Esc` / `q`              | Close the viewer and return to the previous Done dialog                   |
 | `j` / `k`, `↓` / `↑`     | Scroll one line                                                           |
 | `Ctrl+F` / `Ctrl+B`      | Scroll one page down / up                                                 |
 | `g` / `G`                | Jump to top / bottom                                                      |
@@ -143,8 +143,6 @@ Done confirmation dialogs and Handoff plan selectors can open a read-only Markdo
 | `Cmd+C` / `Super+C`      | Copy the highlighted range only                                           |
 | `y`                      | Copy the highlighted range and clear the highlight                        |
 | `yy`                     | Copy the full raw Markdown content                                        |
-
-Handoff plan views include the plan path at the top so it can be selected and copied with the same controls.
 
 ### Image viewer
 
@@ -159,7 +157,7 @@ Press `Enter`, `o`, or `Space` on a focused user or tool-result image card in No
 
 ### Questions and selectors
 
-Questions open automatically and share a queue with permission, completion, and Handoff dialogs. Automatic display keeps the timer running. Editing or navigating a question records user activity: required questions reset their five-minute inactivity timer, while default-allowed and optional questions permanently cancel their timer; the change takes effect after acknowledgment.
+Questions open automatically and share a queue with permission and completion dialogs. Automatic display keeps the timer running. Editing or navigating a question records user activity: required questions reset their five-minute inactivity timer, while default-allowed and optional questions permanently cancel their timer; the change takes effect after acknowledgment.
 
 `Tab` switches between custom input and options and keeps the draft. `Enter` submits; `Shift+Enter` / `Ctrl+J` inserts a newline. Numbers submit single choices or toggle multiple choices; Space also toggles. `Esc` cancels the question from the option list; in the custom input of a question with options, `Esc` returns to the options and keeps the draft. The question stays on screen until you submit it or cancel it. A question can only be answered or cancelled — there is no "declined" state that leaves the required decision unresolved. Use `PgUp` / `PgDown` or the wheel for long questions; once the question cannot scroll further they move the conversation behind it, and the wheel follows the pointer.
 

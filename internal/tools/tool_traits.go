@@ -27,7 +27,6 @@ const (
 	NameWorkflow       = toolname.Workflow
 	NameNotify         = toolname.Notify
 	NameSkill          = toolname.Skill
-	NameHandoff        = toolname.Handoff
 	NameEscalate       = toolname.Escalate
 	NameCancel         = toolname.Cancel
 	NameComplete       = toolname.Complete

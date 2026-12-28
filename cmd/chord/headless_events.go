@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -31,24 +30,6 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 		}
 		if current := headlessBackendSessionID(backend); current != "" && status.SessionID != "" && current != status.SessionID {
 			return nil
-		}
-	}
-	// Handoff plan file IO and agent-option lookup stay outside state.mu: both
-	// can block while the event loop and command handlers contend on the lock.
-	var preHandoffAgents []agent.HandoffAgentOption
-	var preHandoffPlanText, preHandoffPlanError string
-	if he, ok := ev.(agent.HandoffEvent); ok {
-		preHandoffAgents = []agent.HandoffAgentOption{}
-		if hb, ok := backend.(headlessHandoffBackend); ok {
-			preHandoffAgents = hb.HandoffAgentOptions()
-		}
-		if preHandoffAgents == nil {
-			preHandoffAgents = []agent.HandoffAgentOption{}
-		}
-		if b, err := os.ReadFile(he.PlanPath); err == nil {
-			preHandoffPlanText = string(b)
-		} else {
-			preHandoffPlanError = err.Error()
 		}
 	}
 	state.mu.Lock()
@@ -380,42 +361,6 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 		if state.isSubscribed(kind) && !(e.Restored && q.Outcome != "") {
 			out = append(out, &headlessEnvelope{Type: kind, Payload: payload})
 		}
-	case agent.HandoffEvent:
-		// Offer exactly the runtime's eligible targets; an empty list means no
-		// legal handoff target exists (the active role is the only main-mode
-		// agent) and must reach the client as-is instead of a fabricated
-		// default the runtime would reject on approval.
-		// Agent options and plan file contents were loaded before acquiring
-		// state.mu; only the cache update runs under the lock.
-		touch()
-		payload := &headlessHandoffPayload{
-			RequestID: e.RequestID,
-			PlanPath:  e.PlanPath,
-			Agents:    preHandoffAgents,
-			PlanText:  preHandoffPlanText,
-			PlanError: preHandoffPlanError,
-		}
-		state.pendingHandoff = payload
-		if state.isSubscribed("handoff_request") {
-			out = append(out, &headlessEnvelope{Type: "handoff_request", Payload: payload})
-		}
-	case agent.HandoffCancelledEvent:
-		touch()
-		// A new turn or session switch discarded the pending handoff before the
-		// client decided. Only clear the cached request when this cancellation
-		// targets it (an empty RequestID cancels whatever is pending); a stale
-		// cancellation for an older request must not drop a newer pending one.
-		if state.pendingHandoff != nil && (e.RequestID == "" || state.pendingHandoff.RequestID == e.RequestID) {
-			state.pendingHandoff = nil
-		}
-		// Forward even when it did not match the cached request: that request is
-		// truly gone, and the client must stop waiting on it.
-		if state.isSubscribed("handoff_cancelled") {
-			out = append(out, &headlessEnvelope{Type: "handoff_cancelled", Payload: map[string]string{
-				"request_id": e.RequestID,
-				"reason":     e.Reason,
-			}})
-		}
 	case agent.AgentDoneEvent:
 		touch()
 		if state.isSubscribed("agent_done") {
@@ -462,8 +407,8 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 			out = append(out, &headlessEnvelope{Type: "toast", Payload: map[string]string{"message": e.Message, "level": e.Level, "agent_id": e.AgentID}})
 		}
 	case agent.SessionRestoredEvent:
-		// An in-band session switch (handoff plan execution, /resume <id>)
-		// replaces the session without restarting the process, so the startup
+		// An in-band session switch (/resume <id>) replaces the session without
+		// restarting the process, so the startup
 		// session snapshot alone would leave status_response and the gateway
 		// pin on the old session. Refresh the tracked id from the backend's
 		// committed state and announce the change explicitly. Restores that

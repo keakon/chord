@@ -725,36 +725,26 @@ func TestRestoreSessionAtStartupRestoresTodoOrderFromSnapshot(t *testing.T) {
 	}
 }
 
-func TestRestoreSessionAtStartupRestoresActiveRoleFromSnapshot(t *testing.T) {
+func TestRestoreSessionAtStartupPreservesCustomPlannerRole(t *testing.T) {
 	projectRoot := t.TempDir()
-	sessionDir := testProjectSessionDir(t, projectRoot, "role-restore")
-
+	sessionDir := testProjectSessionDir(t, projectRoot, "custom-planner-role-restore")
 	persistRestorableSession(t, sessionDir)
-
 	rm := recovery.NewRecoveryManager(sessionDir)
-	if err := rm.SaveSnapshot(&recovery.SessionSnapshot{
-		Todos:      []recovery.TodoState{},
-		ActiveRole: "planner",
-	}); err != nil {
+	if err := rm.SaveSnapshot(&recovery.SessionSnapshot{Todos: []recovery.TodoState{}, ActiveRole: "planner"}); err != nil {
 		t.Fatalf("SaveSnapshot: %v", err)
 	}
 	rm.Close()
 
 	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
 	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": config.DefaultBuilderAgent(),
-		"planner": config.DefaultPlannerAgent(),
+		"builder": {Name: "builder", Mode: config.AgentModeMain},
+		"planner": {Name: "planner", Mode: config.AgentModeMain},
 	})
-	if got := a.CurrentRole(); got != "builder" {
-		t.Fatalf("CurrentRole() before restore = %q, want builder", got)
-	}
-
 	if err := a.RestoreSessionAtStartup(); err != nil {
 		t.Fatalf("RestoreSessionAtStartup: %v", err)
 	}
-
 	if got := a.CurrentRole(); got != "planner" {
-		t.Fatalf("CurrentRole() after restore = %q, want planner", got)
+		t.Fatalf("CurrentRole() after restoring custom planner role = %q, want planner", got)
 	}
 }
 

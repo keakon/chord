@@ -33,14 +33,6 @@ type headlessStdinLine struct {
 	fatal bool
 }
 
-type headlessHandoffPayload struct {
-	RequestID string                     `json:"request_id"`
-	PlanPath  string                     `json:"plan_path"`
-	PlanText  string                     `json:"plan_text,omitempty"`
-	PlanError string                     `json:"plan_error,omitempty"`
-	Agents    []agent.HandoffAgentOption `json:"agents"`
-}
-
 type headlessRuleItem struct {
 	Tool    string `json:"tool,omitempty"`
 	Pattern string `json:"pattern"`
@@ -88,12 +80,6 @@ type headlessQuestionPayload struct {
 	RevisionResult  *tools.QuestionAnswer `json:"revision_result,omitzero"`
 }
 
-// headlessHandoffCancelledReasonSuperseded is the reason carried by a
-// handoff_cancelled event when a pending handoff is discarded without a client
-// decision, mirroring the runtime's own "superseded" reason. Clients use it to
-// tell an overridden handoff apart from a client-driven cancel.
-const headlessHandoffCancelledReasonSuperseded = "superseded"
-
 // headlessState holds mutex-protected state for the headless protocol.
 type headlessState struct {
 	mcpRole        string
@@ -107,7 +93,6 @@ type headlessState struct {
 	phaseDetail    string
 	pendingConfirm *headlessConfirmPayload
 	questions      map[string]*headlessQuestionPayload
-	pendingHandoff *headlessHandoffPayload
 	lastError      string
 	pendingOutcome string // "completed" / "cancelled" / "error" / ""
 	lastOutcome    string // persists across idle; set from pendingOutcome on idle
@@ -124,8 +109,8 @@ type headlessState struct {
 	// sessionID is the active session directory base name reported in
 	// status_response. It is seeded at startup and refreshed when a
 	// SessionRestoredEvent resolves a different backend session: an in-band
-	// switch (handoff plan execution, /resume <id>) replaces the session
-	// without restarting the process. A change is announced with an explicit
+	// restore such as /resume <id> replaces the session without restarting
+	// the process. A change is announced with an explicit
 	// session_switched push; the cached value alone never counts as the
 	// gateway having seen the new session.
 	sessionID    string
@@ -137,8 +122,8 @@ type headlessState struct {
 	// status_response copied before any push still has a nonzero seq on the
 	// wire (uint64 0 would be omitted by json omitempty and look unversioned).
 	// Pushes bump under mu — both the event-loop batches from
-	// filterHeadlessEvent and command-path announcements such as role_change
-	// and handoff_cancelled — and each push's stamp and channel enqueue share
+	// filterHeadlessEvent and command-path announcements such as role_change;
+	// each push's stamp and channel enqueue share
 	// one stdoutWriter.ordered section, so pushes reach the wire in seq order.
 	// Any cached-state mutation bumps the same way,
 	// even when the gateway did not subscribe to the corresponding push (or
@@ -248,8 +233,6 @@ var headlessEventTypes = map[string]bool{
 	"role_change":                true,
 	"notification":               true,
 	"workdir_changed":            true,
-	"handoff_request":            true,
-	"handoff_cancelled":          true,
 	"error":                      true,
 	"agent_started":              true,
 	"agent_notify":               true,

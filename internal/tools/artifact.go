@@ -675,7 +675,7 @@ type readArtifactArgs struct {
 func (ReadArtifactTool) Name() string { return NameReadArtifact }
 
 func (ReadArtifactTool) Description() string {
-	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id is the number a mailbox message, handoff, task result, save_artifact output, or stored hosted-tool result carries for the artifact; copy it exactly. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
+	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id is the number a mailbox message, task result, save_artifact output, or stored hosted-tool result carries for the artifact; copy it exactly. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
 }
 
 func (ReadArtifactTool) Parameters() map[string]any {

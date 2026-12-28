@@ -45,11 +45,10 @@ func emitHeadlessRoleResponse(out *stdoutWriter, ok bool, message string, role s
 }
 
 // handleHeadlessRoleCommand serves the role list/set actions. A set mirrors the
-// TUI Alt+R no-op protection (refusing the current role) and adds the
-// headless-specific pending-handoff guard; target existence/availability is
-// validated by the backend's SwitchRole so the "unknown role" and "not
-// available (SubAgent-only)" answers live next to switchRole instead of being
-// duplicated here.
+// TUI no-op protection (refusing the current role); target
+// existence/availability is validated by the backend's SwitchRole so the
+// "unknown role" and "not available (SubAgent-only)" answers live next to
+// switchRole instead of being duplicated here.
 func handleHeadlessRoleCommand(cmd headlessCommand, backend headlessRoleBackend, state *headlessState, out *stdoutWriter) {
 	switch strings.TrimSpace(cmd.Action) {
 	case "list":
@@ -62,13 +61,6 @@ func handleHeadlessRoleCommand(cmd headlessCommand, backend headlessRoleBackend,
 		}
 		if role == backend.CurrentRole() {
 			emitHeadlessRoleResponse(out, false, "already the active role: "+role, "", nil)
-			return
-		}
-		state.mu.Lock()
-		pendingHandoff := state.pendingHandoff
-		state.mu.Unlock()
-		if pendingHandoff != nil {
-			emitHeadlessRoleResponse(out, false, "resolve the pending handoff before switching role", "", nil)
 			return
 		}
 		// role set commits synchronously and takes effect immediately, even

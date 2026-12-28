@@ -90,18 +90,17 @@ Shell 和后台输出超过 16 KiB 时，结果会显示简短预览及日志文
 | `question` | 向用户提出结构化问题并等待回答。每次模型阻塞等待最长五分钟，超时可能返回 `wait_timed_out` 和仍待回答的问题 ID；问题本身保持开放，模型可以重新评估，或用这些 ID 再次等待。`user_required` 问题在回答入口可用后连续五分钟没有已上报的活动时以 `no_response` 关闭；已上报的活动会重置计时，无法上报活动的客户端则从展示时固定计时五分钟。外部 Agent 的提问和已保存工作流的输入不受模型等待上限限制，但它们也是 `user_required` 问题，同样在五分钟没有活动后关闭；此时外部提问被拒绝，工作流不会启动。该工具的 `ask` 会被归一化为 `allow`。 |
 | `skill` | 按需加载已发现 skill 的内容。 |
 | `save_artifact` | 在会话 artifacts 目录下保存或更新会话产物（报告、任务图、日志等），或保存不可变的机器可读结果。 |
-| `read_artifact` | 按数字 `artifact_id`（由邮箱消息、handoff、任务结果、`save_artifact` 输出或已保存的 hosted 工具结果携带）或会话相对路径读取会话产物。 |
+| `read_artifact` | 按数字 `artifact_id`（由邮箱消息、任务结果、`save_artifact` 输出或已保存的 hosted 工具结果携带）或会话相对路径读取会话产物。 |
 
 `save_artifact` 有两种互斥的参数形态：用 `filename` 加 `content`（必要时配 `mode: create / append / overwrite`）写入或更新会话产物；或者改用 `result_type` 加 `result` 参数对（`result` 必须是 JSON object）把载荷作为不可变、内容寻址的结果存入 `artifacts/results/`。两种形态都会返回 `artifact_id`；结果形态还会返回 ResultRef 的 `id`、`result_type`、`sha256`、`size_bytes` 字段，可以直接作为 `complete` 的 `result_ref` 传入（省略 `rel_path` 时由 `id` 推导）。
 
 ## 编排与控制
 
-这些工具控制的是 agent 工作流而不是本地副作用，YOLO 不改变它们能做什么。模式开启期间，它们的 `ask` 与所有 ask 一样不弹确认框、直接放行，但 `deny` 照常拒绝——包括指名 delegate agent 类型或 skill 的 scoped deny（那是目录成员资格，不是路径摩擦）——通配 `deny` 默认与关闭时判定一致。YOLO 不会授予规则之外的新编排能力。`handoff`、`delegate`、`cancel`、`done`、`compact_context` 在 YOLO 下如何判定，见[权限与安全：特殊权限语义](./permissions-and-safety_CN.md#特殊权限语义)。
+这些工具控制的是 agent 工作流而不是本地副作用，YOLO 不改变它们能做什么。模式开启期间，它们的 `ask` 与所有 ask 一样不弹确认框、直接放行，但 `deny` 照常拒绝——包括指名 delegate agent 类型或 skill 的 scoped deny（那是目录成员资格，不是路径摩擦）——通配 `deny` 默认与关闭时判定一致。YOLO 不会授予规则之外的新编排能力。`delegate`、`cancel`、`done`、`compact_context` 在 YOLO 下如何判定，见[权限与安全：特殊权限语义](./permissions-and-safety_CN.md#特殊权限语义)。
 
 | 工具 | 用途 |
 | --- | --- |
 | `done` | 携带最终 Markdown 报告申请 loop 退出。仅在 loop 运行期间挂载，普通会话看不到它。见[使用指南：持续执行模式](./usage_CN.md#loop持续执行模式)。 |
-| `handoff` | 把计划/工作移交给另一个角色执行。 |
 | `delegate` | 启动子任务并立即返回句柄；worker 的文件与命令能力由角色的权限规则决定，可选的 `result_schema` 声明交付结果必须包含什么。 |
 | `cancel` | 取消一个被委派的 worker；前提是 `delegate` 已启用。 |
 | `complete` | SubAgent 侧：携带摘要完成当前委派任务；`blocked_reason` 非空时以失败收口。 |
@@ -164,7 +163,7 @@ worker 在 `complete.summary` 中汇报实际运行的检查和结果，用 `rem
 
 `done`、`complete` 和 `escalate` 可能携带较长的 Markdown 报告、总结或升级原因。参数仍在流式接收时，TUI 会临时显示 `N chars received`；接收完成后，正文按 Markdown 直接渲染在卡片里。`complete` 还会保留结构化完成信息：修改文件、遗留限制、已知风险、后续建议和 artifact 引用。
 
-这类卡片恒展开，标题行只有工具名：报告本身就是卡片的全部内容。`compact_context`、`delegate`、`question`、`notify`、`write`、`edit`、`apply_patch`、`delete`、`todo_write`、`handoff` 同样如此：没有折叠标记，也不响应折叠键。只有 `read`、`grep`、`glob`、`shell`、`cancel` 以及通用工具调用可以折叠，标题带 `▸` / `▾`。折叠键用法与收起后的样子见[使用指南：TUI 基本交互](./usage_CN.md#tui-基本交互)。
+这类卡片恒展开，标题行只有工具名：报告本身就是卡片的全部内容。`compact_context`、`delegate`、`question`、`notify`、`write`、`edit`、`apply_patch`、`delete`、`todo_write` 同样如此：没有折叠标记，也不响应折叠键。只有 `read`、`grep`、`glob`、`shell`、`cancel` 以及通用工具调用可以折叠，标题带 `▸` / `▾`。折叠键用法与收起后的样子见[使用指南：TUI 基本交互](./usage_CN.md#tui-基本交互)。
 
 `delegate` 只有一个工具结果，即异步启动句柄。后续 `complete` 调用和 mailbox 更新是独立的 runtime 事件，按稳定的 `task_id` 更新已有委派任务/卡片，不会生成额外的 `delegate` 工具结果。每次 `complete` 报告都会在 owner 视图创建一张 **AGENT COMPLETE** 通知卡；worker 终止失败显示为 **AGENT BLOCKED**，并唤醒直接 owner。
 

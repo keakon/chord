@@ -136,15 +136,6 @@ func TestDeriveProgramStatusPriority(t *testing.T) {
 			message: programStatusMessageWaitingForAnswer,
 		},
 		{
-			name: "handoff blocks",
-			model: func() *Model {
-				return &Model{pendingDialogs: []pendingDialog{{handoff: new(handoffSelectRequestMsg)}}}
-			},
-			state:   tea.ProgramStateBlocked,
-			kind:    tea.ProgramStatusKindQuestion,
-			message: programStatusMessageWaitingForAnswer,
-		},
-		{
 			name: "optional question does not block",
 			model: func() *Model {
 				return &Model{questionRecords: map[string]agent.QuestionSnapshot{
@@ -597,38 +588,6 @@ func TestLoopDisableClearsLoopWaitWithoutClearingNotifyWait(t *testing.T) {
 }
 
 func TestModalNotificationsDoNotStickAfterDialogCloses(t *testing.T) {
-	t.Run("late handoff notification after user cancel", func(t *testing.T) {
-		m := NewModelWithSize(nil, 80, 24)
-		m.handoffSelect.requestID = "handoff-1"
-		m.closeHandoffSelect()
-
-		m.handleAgentEvent(agentEventMsg{event: agent.NotificationEvent{
-			Reason:   agent.NotificationReasonUserInputRequired,
-			Message:  "Chord: Handoff requires your decision",
-			WaitKind: agent.NotificationWaitKindHandoff,
-		}})
-		m.handleAgentEvent(agentEventMsg{event: agent.GlobalIdleEvent{}})
-
-		assertProgramStatus(t, deriveProgramStatus(&m), tea.ProgramStateDone, "", programStatusMessageDone)
-	})
-
-	t.Run("handoff rejected with no eligible targets", func(t *testing.T) {
-		m := NewModelWithSize(nil, 80, 24)
-		m.handleAgentEvent(agentEventMsg{event: agent.HandoffEvent{
-			PlanPath:  "/tmp/plan.md",
-			RequestID: "handoff-empty",
-			AgentID:   "main",
-		}})
-		m.handleAgentEvent(agentEventMsg{event: agent.NotificationEvent{
-			Reason:   agent.NotificationReasonUserInputRequired,
-			Message:  "Chord: Handoff requires your decision",
-			WaitKind: agent.NotificationWaitKindHandoff,
-		}})
-		m.handleAgentEvent(agentEventMsg{event: agent.GlobalIdleEvent{}})
-
-		assertProgramStatus(t, deriveProgramStatus(&m), tea.ProgramStateDone, "", programStatusMessageDone)
-	})
-
 	t.Run("late permission notification after confirm resolved", func(t *testing.T) {
 		backend := &sessionControlAgent{}
 		m := NewModelWithSize(backend, 80, 24)
@@ -821,15 +780,4 @@ func TestInteractiveAgentDecisionsClearProgramStatusResult(t *testing.T) {
 		}
 	})
 
-	t.Run("handoff cancellation", func(t *testing.T) {
-		m := NewModelWithSize(loopBusyAgentStub{}, 80, 24)
-		m.programStatusResult = tea.ProgramStateError
-		m.handoffSelect.requestID = "handoff-1"
-
-		m.closeHandoffSelect()
-
-		if m.programStatusResult != "" || m.handoffSelect.active() {
-			t.Fatalf("program status after handoff decision = {result:%q active:%t}, want cleared", m.programStatusResult, m.handoffSelect.active())
-		}
-	})
 }

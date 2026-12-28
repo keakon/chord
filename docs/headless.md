@@ -42,7 +42,7 @@ Every outbound envelope has the shape:
 { "type": "<event-type>", "payload": { ... } }
 ```
 
-State-carrying envelopes (event-loop pushes, command-path announcements such as `role_change` and `handoff_cancelled`, and `status_response` snapshots) also carry a monotonic `seq` (`{ "type": "<event-type>", "seq": 12, "payload": { ... } }`). Pushes leave the process in `seq` order, but a `status_response` snapshot is copied and emitted on the command path, so a snapshot taken before a newer push can arrive after it. Any cached-state mutation bumps `seq`, even when the gateway did not subscribe to the corresponding push or the mutation has no push at all: auto-dismissing a pending confirm or question on `send`, or an explicit `confirm` / `question` / `handoff` reply; so a later `status_response` is strictly newer than one copied before the mutation. Integrations that merge `status_response` into cached state must drop a snapshot whose `seq` is smaller than an already-seen `seq`. Every `status_response`, including one sent before the first push, has a nonzero `seq`. Reset the highest observed version when a new process sends `ready`; versions are local to that process.
+State-carrying envelopes (event-loop pushes, command-path announcements such as `role_change`, and `status_response` snapshots) also carry a monotonic `seq` (`{ "type": "<event-type>", "seq": 12, "payload": { ... } }`). Pushes leave the process in `seq` order, but a `status_response` snapshot is copied and emitted on the command path, so a snapshot taken before a newer push can arrive after it. Any cached-state mutation bumps `seq`, even when the gateway did not subscribe to the corresponding push or the mutation has no push at all: auto-dismissing a pending confirm or question on `send`, or an explicit `confirm` / `question` reply; so a later `status_response` is strictly newer than one copied before the mutation. Integrations that merge `status_response` into cached state must drop a snapshot whose `seq` is smaller than an already-seen `seq`. Every `status_response`, including one sent before the first push, has a nonzero `seq`. Reset the highest observed version when a new process sends `ready`; versions are local to that process.
 
 The first line you receive is always `{"type": "ready", ...}`; wait for it before sending other commands.
 
@@ -53,7 +53,7 @@ After configuring a model, start `chord headless` in a terminal:
 1. Wait for `ready` on stdout before sending commands.
 2. Enter `{"type":"status"}` on stdin and press Enter. Expect a `status_response`.
 3. Enter `{"type":"send","content":"Explain this project without changing files."}` and press Enter to send a read-only task.
-4. Read the returned events. If an approval, question, or handoff needs a response, use its corresponding command below; waiting for your answer is not a stuck task.
+4. Read the returned events. If an approval or question needs a response, use its corresponding command below; waiting for your answer is not a stuck task.
 
 In an integration, keep the process's stdin open, read stdout line by line, and collect stderr separately. You can defer event filtering: before `subscribe` is sent, all subscribable events are forwarded.
 
@@ -114,7 +114,7 @@ Response:
 {"type": "subscribe_response", "payload": {"events": ["activity", "assistant_message", "idle", "done_completion"]}}
 ```
 
-Available event types: `activity`, `assistant_message`, `idle`, `confirm_request`, `confirm_resolved`, `tool_ask_policy_denied`, `question_request`, `question_updated`, `question_resolved`, `notification`, `handoff_request`, `handoff_cancelled`, `role_change`, `error`, `agent_started`, `agent_notify`, `agent_done`, `info`, `toast`, `done_completion`, `local_shell_result`, `assistant_rollback`, `todos`, `compaction_status`, `session_switched`, `workdir_changed`, `background_result`, `context_notice`, `lsp_followup`, `progress_notice`, `image_result`.
+Available event types: `activity`, `assistant_message`, `idle`, `confirm_request`, `confirm_resolved`, `tool_ask_policy_denied`, `question_request`, `question_updated`, `question_resolved`, `notification`, `role_change`, `error`, `agent_started`, `agent_notify`, `agent_done`, `info`, `toast`, `done_completion`, `local_shell_result`, `assistant_rollback`, `todos`, `compaction_status`, `session_switched`, `workdir_changed`, `background_result`, `context_notice`, `lsp_followup`, `progress_notice`, `image_result`.
 
 For pending input changes, also subscribe to `input_queue_changed`; see [Persistent input queue](#persistent-input-queue).
 
@@ -142,7 +142,6 @@ Response:
     "questions": [],
     "question_binding_id": "question-binding",
     "questions_next_after_id": "",
-    "pending_handoff": null,
     "workdir": {
       "path": "/workspace/project",
       "worktree_id": "",
@@ -161,7 +160,7 @@ Response:
 
 A client reconciling previously open questions should include their IDs in `question_ids` (at most 32 per query). Those records are returned even when they lie outside the history page; unknown IDs are omitted. Requested closed records have a separate 6 MiB budget; an oversized query returns an `error` and should be retried with fewer IDs. Merge records by question ID and version, and never infer a terminal outcome from absence in a history page.
 
-`session_id` tracks the active session, not just the startup snapshot. An in-band switch that replaces the session without restarting the process (handoff plan execution, `/resume <id>`, `/new`) updates the tracked id, and the change is announced with an explicit `session_switched` push; the cached value alone never counts as the gateway having seen the new session. Restores that keep the session (startup replay, durable compaction rewrite) only refresh the timestamp and emit nothing. The tracked id moves even without a `session_switched` subscription, so `status_response` always reports the session the runtime actually runs.
+`session_id` tracks the active session, not just the startup snapshot. An in-band switch that replaces the session without restarting the process (for example, `/resume <id>` or `/new`) updates the tracked id, and the change is announced with an explicit `session_switched` push; the cached value alone never counts as the gateway having seen the new session. Restores that keep the session (startup replay, durable compaction rewrite) only refresh the timestamp and emit nothing. The tracked id moves even without a `session_switched` subscription, so `status_response` always reports the session the runtime actually runs.
 
 `workdir` is the checkout currently used by the agent. `path` is the effective working directory, `worktree_id` is empty for the main or unmanaged checkout, and `generation` changes whenever the binding changes. A mid-session worktree switch updates `status_response` and emits `workdir_changed` when subscribed; integrations should use the generation to discard stale snapshots.
 
@@ -177,7 +176,7 @@ The example below uses default next-request delivery. To queue a separate task w
 {"type": "send", "request_id": "input-1", "content": "Please summarize the project structure."}
 ```
 
-A regular `send` retains questions and required decisions, interrupting the current wait so the agent can process new instructions. Pending confirmations are still auto-denied, and handoffs close with `handoff_cancelled`. Resolve questions through targeted answer or cancellation (withdrawal or replacement) operations.
+A regular `send` retains questions and required decisions, interrupting the current wait so the agent can process new instructions. Pending confirmations are still auto-denied. Resolve questions through targeted answer or cancellation (withdrawal or replacement) operations.
 
 An optional `request_id` correlates one `input_result` consumption reply. Replies are always emitted regardless of `subscribe`; inputs without an ID have no correlated reply.
 
@@ -226,14 +225,14 @@ for a later request. `status` is a plain-text snapshot that mirrors `/models sta
 
 ### `role`
 
-Query or switch the active main role: the remote equivalent of changing roles in the TUI. `list` returns the current role and the ordered main-mode role list (builder first, planner second when configured, then custom roles alphabetically); `set` switches roles and keeps the conversation history, just like TUI cycling.
+Query or switch the active main role: the remote equivalent of changing roles in the TUI. `list` returns the current role and the ordered main-mode role list (builder first when available, then custom roles alphabetically); `set` switches roles and keeps the conversation history, just like TUI cycling.
 
 ```json
 {"type": "role", "action": "list"}
 ```
 
 ```json
-{"type": "role", "action": "set", "role": "planner"}
+{"type": "role", "action": "set", "role": "architect"}
 ```
 
 Response:
@@ -243,16 +242,16 @@ Response:
   "type": "role_response",
   "payload": {
     "ok": true,
-    "role": "planner",
+    "role": "architect",
     "roles": [
       {"name": "builder", "current": false},
-      {"name": "planner", "current": true}
+      {"name": "architect", "current": true}
     ]
   }
 }
 ```
 
-`list` puts the active role in `role` and the full list in `roles`, where the entry with `current: true` is the active one. `set` switches to the named role and returns the new state, and the switch takes effect immediately, even while a turn is in flight. A `set` is rejected while a `handoff_request` is pending (`resolve the pending handoff before switching role`), as are switches to the already-active role (`already the active role: <name>`), to unknown names, and to roles that exist only as SubAgent definitions. Failures carry `ok: false` with a human-readable `message`; surface the message verbatim to the user. A successful role switch is also pushed as a `role_change` event when subscribed, and the current role appears in `status_response` as `current_role`. Note that `role_change` and `role_response` are written by different paths, so their arrival order is not guaranteed; treat `role_response` as authoritative.
+`list` puts the active role in `role` and the full list in `roles`, where the entry with `current: true` is the active one. `set` switches to the named role and returns the new state, and the switch takes effect immediately, even while a turn is in flight. A `set` is rejected for the already-active role (`already the active role: <name>`), unknown names, and roles that exist only as SubAgent definitions. Failures carry `ok: false` with a human-readable `message`; surface the message verbatim to the user. A successful role switch is also pushed as a `role_change` event when subscribed, and the current role appears in `status_response` as `current_role`. Note that `role_change` and `role_response` are written by different paths, so their arrival order is not guaranteed; treat `role_response` as authoritative.
 
 ### `confirm`
 
@@ -302,22 +301,6 @@ Operate on a stable question ID. Selections use IDs from `option_ids`; free text
 `user_required` closes with outcome `no_response` after five minutes without user activity once the answer entry is available; reported activity resets its timer. A client that sends `supports_interaction: false` cannot report activity, so its required questions use a fixed five-minute deadline from presentation. The model receives the timeout reason, not consent or authorization. A late answer can be submitted with `revise` and is delivered as a Question Result without rewriting the original timeout outcome. `default_allowed` requires a valid explicit single-choice default; `optional` may close unanswered according to `question_timeout`. Clients cannot submit system outcomes. Core owns deadlines; a local countdown does not establish success. `defaulted` never means user authorization. Core pause suspends timing; client disconnects do not.
 
 `status_response.pending_questions` lists open questions; `questions` also includes historical ones. Entries carry `task_id`, `request_scope_id`, `version`, policy, default, timer, and terminal `reason`. Accept only newer versions per ID and rebuild the projection after a session switch. A historical revision includes `revision_result` with a distinct `result_id` and new answer in `question_updated`; the original `reason` is retained.
-
-### `handoff`
-
-Resolve a pending `handoff_request`. Approving starts executing the saved plan with the selected agent; denying appends the rejection reason to the conversation and lets the planner continue from that context.
-
-```json
-{"type": "handoff", "request_id": "handoff-…", "action": "accept", "agent": "builder", "pool": "thinking"}
-```
-
-```json
-{"type": "handoff", "request_id": "handoff-…", "action": "deny", "deny_reason": "Please add rollout steps first."}
-```
-
-`action` accepts `accept` / `allow` (or an empty action) to approve and `deny` / `reject` to reject with a reason. `cancel` closes the pending handoff without executing the plan and without appending a rejection message. `agent` defaults to the request's default agent, and optional `pool` switches that agent's model pool before execution.
-
-A pending handoff belongs to the turn and session that raised it. Whenever Chord discards it without a client decision (on a session switch, when a superseding turn starts, or when a `send` auto-dismisses it, as described under [`send`](#send)), Chord pushes a `handoff_cancelled` event to subscribed clients, and the following `status_response` reports `pending_handoff: null`, so an integration stops waiting instead of showing an approval prompt the agent has already abandoned.
 
 ### `local_shell`
 
@@ -450,8 +433,6 @@ You receive these on stdout. The list below covers what is emitted by default pl
 | `question_updated` | Timing, interaction, requirement disposition, or historical revision changes | Full question snapshot; historical replies add `revision_result` with a distinct `result_id` |
 | `question_resolved` | A question reaches a terminal outcome | Full snapshot; `reason` is `answered`, `defaulted`, `no_response`, `superseded`, `cancelled`, or `error` |
 | `notification`          | A user-facing reminder for an explicit wait that is not a modal request                       | `reason`, `message` |
-| `handoff_request`       | A planner saved a handoff plan and needs the client to approve or reject execution                 | `request_id`, `plan_path`, `plan_text`, `plan_error`, `agents[]` with `{name, default, model_pools, current_model_pool}`; `agents` is empty when no eligible target exists |
-| `handoff_cancelled`     | A pending handoff was discarded before the client decided — a newer turn, a session switch, or an auto-dismissing `send` superseded it | `request_id`, `reason` (`superseded`)                                                                        |
 | `role_change`          | The active main role switched (via the TUI or a `role set` command)                        | `role`                                                                                                   |
 | `local_shell_result`    | Result for a `local_shell` command                                                                | `command`, `output`, `failed`, `error` |
 | `agent_started`         | A delegated SubAgent runtime started, including an on-demand rehydration of a parked task           | `agent_id`, `previous_agent_id` (set for rehydration), `task_id`, `agent_type`, `description`, `parent_agent_id`, `parent_task_id` |
@@ -462,7 +443,7 @@ You receive these on stdout. The list below covers what is emitted by default pl
 | `toast`                 | Transient notification surfaced to the user in the TUI; safe to ignore in headless                | `agent_id`, `message`, `level` (`info` / `warn` / `error`)                                                   |
 | `todos`                 | Replacement todo list                                                                             | `todos[]` with `{id, content, status, active_form}`. Multiple `in_progress` items can be valid when each maps to a distinct active workstream and uses a unique `active_form`. |
 | `compaction_status`     | Compaction lifecycle events: `started` and terminal outcomes (`succeeded`, `skipped`, `failed`, `cancelled`) | `status`, `trigger` (`manual`, `usage_driven`, `length_recovery`, `oversize_driven`, `model_driven`), `reason`, `plan_id` (bounded compaction plan identifier for correlating the terminal outcome with the plan that produced it). Progress telemetry is not forwarded. |
-| `session_switched`      | The active session changed without restarting the process (handoff plan execution, `/resume <id>`, `/new`) | `session_id` (the new active session) |
+| `session_switched`      | The active session changed without restarting the process (`/resume <id>`, `/new`) | `session_id` (the new active session) |
 | `background_result`     | A finished background job's durable result; the only delivery channel for the JOB RESULT card, which typically lands after the turn is idle so no later `assistant_message` summarizes it | `session_id` (the session Chord had active when it emitted the event), `target_agent_id`, `message_index`, `content` |
 | `context_notice`        | Durable context-pressure warning with no other headless channel | `session_id` (the session Chord had active when it emitted the event), `target_agent_id` (the SubAgent that emitted the notice, or `main` for the main session), `level`, `message`, `message_index` |
 | `lsp_followup`          | Durable LSP diagnostics that a language server reported recently written files after their tool results returned (for example gopls analyzer findings), sent when they add a new error or warning; the model receives the same text with its next request, which may be in a later turn | `session_id` (the session Chord had active when it emitted the event), `message`, `message_index` |
@@ -479,7 +460,7 @@ Silent retry telemetry is never pushed. A retry the TUI only records in the erro
 
 Quiescent SubAgents may release their live runtime while their task and transcript remain durable. A later authorized targeted notification can rehydrate the task with a new `agent_id`; use stable `task_id` for routing and use `previous_agent_id` on `agent_started` to replace runtime-specific labels.
 
-`idle` is a global quiescence signal, not a per-request completion signal. Chord does not emit it while any agent is running, any internal event or actionable mailbox message is queued, a Handoff decision is pending, or a SubAgent has input waiting for its next request. A busy target processes queued messages at the next request boundary; a resumable non-running target is woken first. Progress and notice snapshots bound for the main inbox are actionable rather than informational: while the main is idle, Chord merges the pending undelivered updates into a single delivery batch, delivered in arrival order, and wakes the main for that delivery turn before global idle can fire; every arriving batch therefore costs one extra main turn and LLM request, and the idle event is held back until the batch has been delivered. `suppress_user_notification` does not change the idle state transition; it only tells user-facing integrations not to emit a generic completion reminder when the quiescence was not preceded by real agent work: for example startup, session / model-pool / MCP switches, or other user-initiated navigation. It is `true` unless the agent actually ran (a main turn, loop execution, or active SubAgent work) since the previous idle event. `notification` is the complementary explicit reminder for a runtime state that is waiting for user input; `reason="user_input_required"` currently covers permissions, questions, Handoff, loop decisions, and notify-protocol corrections. Permissions, questions, and Handoff already deliver their own prompt as a card or as chat text, so an integration may drop the reminder while that request is still pending; loop decisions and notify corrections have no other prompt.
+`idle` is a global quiescence signal, not a per-request completion signal. Chord does not emit it while any agent is running, any internal event or actionable mailbox message is queued, or a SubAgent has input waiting for its next request. A busy target processes queued messages at the next request boundary; a resumable non-running target is woken first. Progress and notice snapshots bound for the main inbox are actionable rather than informational: while the main is idle, Chord merges the pending undelivered updates into a single delivery batch, delivered in arrival order, and wakes the main for that delivery turn before global idle can fire; every arriving batch therefore costs one extra main turn and LLM request, and the idle event is held back until the batch has been delivered. `suppress_user_notification` does not change the idle state transition; it only tells user-facing integrations not to emit a generic completion reminder when the quiescence was not preceded by real agent work: for example startup, session / model-pool / MCP switches, or other user-initiated navigation. It is `true` unless the agent actually ran (a main turn, loop execution, or active SubAgent work) since the previous idle event. `notification` is the complementary explicit reminder for a runtime state that is waiting for user input; `reason="user_input_required"` currently covers permissions, questions, loop decisions, and notify-protocol corrections. Permissions and questions already deliver their own prompt as a card or as chat text, so an integration may drop the reminder while that request is still pending; loop decisions and notify corrections have no other prompt.
 
 ## Slash compatibility via `send`
 
@@ -534,7 +515,7 @@ proc.stdin.close()
 proc.wait()
 ```
 
-In production, also handle `confirm_request` (reply via `confirm`), `question_request` (reply via `question`), and `handoff_request` (reply via `handoff`); confirmations and handoffs wait for a decision, while questions may allow independent work to continue.
+In production, also handle `confirm_request` (reply via `confirm`) and `question_request` (reply via `question`); confirmations wait for a decision, while questions may allow independent work to continue.
 
 ## chord-gateway: recommended way to consume headless
 

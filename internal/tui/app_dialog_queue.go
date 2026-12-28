@@ -18,7 +18,6 @@ const (
 // pendingDialog retains each decision until it is presented or invalidated.
 type pendingDialog struct {
 	confirm    *confirmRequestMsg
-	handoff    *handoffSelectRequestMsg
 	questionID string
 	arrivedAt  time.Time
 }
@@ -46,9 +45,6 @@ func (m *Model) dialogPriority(d pendingDialog) int {
 		if toolNameKey(d.confirm.request.ToolName) == tools.NameDone {
 			return dialogPriorityCompletion
 		}
-		return dialogPriorityBlocking
-	}
-	if d.handoff != nil {
 		return dialogPriorityBlocking
 	}
 	q := m.questionRecords[d.questionID]
@@ -101,8 +97,7 @@ func (d pendingDialog) timeout() time.Duration {
 		return d.confirm.request.Timeout
 	}
 	// A Question never expires locally: its deadline is absolute and the
-	// Core closes it with a committed question state update. Handoff prompts
-	// have no timeout either; the agent waits until the user decides.
+	// Core closes it with a committed question state update.
 	return 0
 }
 
@@ -117,12 +112,6 @@ func (m *Model) presentPendingDialog(d pendingDialog, prevMode Mode) tea.Cmd {
 	switch {
 	case d.confirm != nil:
 		return m.presentConfirmRequest(*d.confirm, prevMode, d.arrivedAt)
-	case d.handoff != nil:
-		cmd := m.openHandoffSelect(d.handoff.planPath, d.handoff.requestID, d.handoff.agentID, prevMode)
-		if m.handoffSelect.active() {
-			m.handoffSelect.arrivedAt = d.arrivedAt
-		}
-		return cmd
 	case d.questionID != "":
 		return m.presentQuestionByID(d.questionID, prevMode)
 	}
@@ -130,7 +119,7 @@ func (m *Model) presentPendingDialog(d pendingDialog, prevMode Mode) tea.Cmd {
 }
 
 // resetDialogsOnSessionSwitch drops every dialog tied to the outgoing session:
-// queued requests plus the active confirm/question/handoff modal. The agent
+// queued requests plus the active confirm/question modal. The agent
 // cancels the turn on switch, so those request IDs are already dead; keeping
 // them on screen would answer a gone request and leave dialogActive() true,
 // which suppresses the idle sweep. The mode active before the dropped dialog
@@ -156,11 +145,6 @@ func (m *Model) resetDialogsOnSessionSwitch() tea.Cmd {
 		m.question = questionState{}
 		hadDialog = true
 	}
-	if m.handoffSelect.active() {
-		prevMode = m.handoffSelect.prevMode
-		m.clearHandoffSelect()
-		hadDialog = true
-	}
 	if !hadDialog {
 		return nil
 	}
@@ -183,10 +167,7 @@ func (m *Model) resetDialogsOnSessionSwitch() tea.Cmd {
 // top of prevMode, or restores prevMode (re-focusing the composer in insert
 // mode) once the queue drains. extraCmds carry the caller's channel
 // re-subscription, toasts, and idle-sweep work, and run alongside either
-// branch. A queued request that declines to open (a Handoff with no eligible
-// target cancels itself) is skipped and the next one is tried; prevMode is only
-// restored when nothing is on screen. Commands a skipped dialog returned (its
-// toast tick) are kept instead of dropped.
+// branch. prevMode is only restored when nothing is on screen.
 func (m *Model) finishDialog(prevMode Mode, extraCmds ...tea.Cmd) tea.Cmd {
 	if prevMode != ModeInsert && prevMode != ModeNormal {
 		return tea.Batch(append(extraCmds, m.restoreModeWithIME(prevMode))...)

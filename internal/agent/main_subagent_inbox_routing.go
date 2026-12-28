@@ -159,12 +159,6 @@ func (a *MainAgent) resolveOwnedMailboxRoute(msg SubAgentMailboxMessage) (ownedM
 		return ownedMailboxRouteWakeParkedOwner, nil, rec
 	}
 	if !isNonTerminalTaskState(rec.State) {
-		if a.handoffDeliveryHeld() {
-			// Forwarding to the main inbox is automatic main delivery, so it is
-			// held while a handoff wait is open: the message stays queued under
-			// the terminal owner and the post-decision drain re-routes it.
-			return ownedMailboxRouteNone, nil, rec
-		}
 		return ownedMailboxRouteForwardToMain, nil, rec
 	}
 	return ownedMailboxRouteNone, nil, rec

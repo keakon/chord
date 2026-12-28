@@ -52,7 +52,6 @@ Chord 是一个可读取文件、修改文件、执行命令并调用外部工�
 ```yaml
 permission:
   "*": allow
-  handoff: deny
   delegate: deny
   delete: ask
   web_fetch:
@@ -78,7 +77,7 @@ permission:
     "git tag *": ask
 ```
 
-这套配置的含义：默认允许大多数工具；禁用 `handoff` 与 `delegate`；删除文件、选定的 WebFetch URL pattern、以及常见高风险 shell/git 命令需要确认。权限规则按「最后匹配优先」生效，因此 `web_fetch` 和 `shell` 下更具体的规则会覆盖顶层 `"*": allow`。适合单人、可信工作区；共享仓库、团队服务或自动化 headless 部署应进一步收紧。本页以 `"*": allow` 作为可信工作区基线；若想改用最小授权基线，[配置：Agent 配置](./configuration_CN.md#agent-配置)中的 `builder` agent 从 `"*": deny` 起步，只对角色确需的工具逐项放开。
+这套配置的含义：默认允许大多数工具；禁用 `delegate`；删除文件、选定的 WebFetch URL pattern、以及常见高风险 shell/git 命令需要确认。权限规则按「最后匹配优先」生效，因此 `web_fetch` 和 `shell` 下更具体的规则会覆盖顶层 `"*": allow`。适合单人、可信工作区；共享仓库、团队服务或自动化 headless 部署应进一步收紧。本页以 `"*": allow` 作为可信工作区基线；若想改用最小授权基线，[配置：Agent 配置](./configuration_CN.md#agent-配置)中的 `builder` agent 从 `"*": deny` 起步，只对角色确需的工具逐项放开。
 
 权限匹配会看工具调用与会话所在的仓库。`shell` 只匹配命令字符串，`workdir` 参数不参与。文件类工具（`read`、`write`、`edit`、`apply_patch`、`delete`、`view_image`、`present`）的目标路径会先归一化，再与规则匹配：位于当前仓库任一 checkout 内的路径按仓库相对形式匹配（如 `src/main.go`），因此 `foo.go`、`./foo.go`、`internal/../foo.go` 以及同一文件的绝对拼写都会命中同一条规则，也与当前位于哪个 checkout 或子目录无关；各 checkout 之外的路径保持绝对形式。无法识别仓库时（普通目录，或没有 `git` 二进制），由会话工作目录顶替仓库的位置。
 
@@ -186,7 +185,7 @@ web_fetch:
 
 - `edit` 和 `apply_patch` 属于同一个文件编辑工具族，只是面向模型暴露的编辑格式不同。另一个编辑器没有同名显式规则时，一个编辑器的规则会作用到另一个编辑器。这也包括 `deny`：`*: allow` 后面配置 `edit: deny` 会同时禁用 `edit` 和 `apply_patch`，因为 `apply_patch` 继承了编辑工具族的拒绝规则。如果需要两个格式有不同行为，请同时配置 `edit` 和 `apply_patch`。例如 `edit: allow` 加 `apply_patch: deny` 会禁用 `apply_patch` 但保留 `edit`，补丁原生模型（gpt-5 及之后、`codex-auto-review`）会退回使用 `edit`；反过来，`apply_patch: allow` 加 `edit: deny` 会让默认偏好 `edit` 的模型改用 `apply_patch`。
 - `apply_patch` 还会对同一个补丁内的路径同时考虑 `write` 与 `delete`：新增或修改的文件额外与指名 `write` 的规则比对，删除的文件和移动的源路径额外与指名 `delete` 的规则比对。这些规则只能让判定更严格（`deny` > `ask` > `allow`），`"*": allow` 这类通配默认值不参与；因此 `delete: deny` 不会被「用补丁删文件」绕过。
-- `handoff` 和 `done` 会被当作控制 gate。设为 `deny` 会隐藏或禁用对应工作流；设为 `allow` 或 `ask` 都会让工作流可用，真正交接 / 完成时 Chord 仍可能显示本地确认（例如 loop 的 `done` 确认）。也就是说，`ask` 不是这两个工具的「更强工作流模式」，它主要表示工具保持可见 / 可用，同时保留 Chord 内建确认 gate。这个取舍可以避免模型看到一个可用控制工具却最终无法完成，同时仍防止静默切换角色或过早退出 loop。
+- `done` 是 loop 控制 gate。设为 `deny` 会隐藏工具并阻止启动 loop；设为 `allow` 或 `ask` 时工具保持可用，但 loop 完成时仍由 Chord 自己确认。设置为 `deny` 可将 loop 终止权保留给用户。
 - `done` 是 loop 工作流的退出信号：Chord **只在 loop 运行期间**挂载它；规则拒绝 `done` 时 `/loop on` 会被拒绝并给出 toast，因此 `done: deny` 等于把 loop 的终止权保留给用户。详见[使用指南：持续执行模式](./usage_CN.md#loop持续执行模式)。
 - `delegate` 会匹配调用参数中的 `agent_type`，因此每个角色都可以只允许委派给指定的 SubAgent 定义。例如，下面按声明顺序先拒绝所有目标，再允许 `reviewer`，并要求委派给 `tester` 前先确认：
 
@@ -205,7 +204,7 @@ web_fetch:
 - `question: ask` 会被归一化为 `allow`。`question` 工具本身就是向用户提出结构化问题并等待回答；如果在提问前再加一次权限确认，只会产生重复弹窗，并不能降低最终决策风险。
 - 有两个控制工具不受纯通配规则约束，因为让它们变得可用的那个开关本身就是授权：`compact_context` 和 `done`。allowlist 角色的 `"*": deny` 既不会隐藏它们，也不会拦截其调用，否则用户启用了模型驱动压缩或开启了 loop，却发现毫无反应。只有**指名**该工具的规则才能覆盖这个默认：`deny` 移除工具，`ask` 保留工具但每次调用需确认，`allow` 与默认一致。像 `compact_*` 这样的窄匹配算指名，写成带参数形式的规则也算：这两个工具都不接受用于权限匹配的参数。它们也都没有对外副作用：一个收缩上下文，一个结束 loop，通配规则在这里没有可保护的能力。
 - YOLO 保持配置授予角色的能力范围。主代理的 `ask` 判定不再弹确认框，直接放行。只有工具的有效全范围规则为 `allow` 或 `ask` 时，才解除调用级 `deny`：例如，`shell: allow` 允许 YOLO 解除后面的 `"rm *": deny`。`"git *": allow` 这类窄范围授权不会授予范围之外的能力，只有拒绝规则的配置也不会产生授权。默认拒绝和白名单边界继续生效，工具名通配符及 `edit`/`apply_patch` 继承沿用普通权限检查的规则。只读角色仍然只读；需要更多能力时，修改角色规则或切换角色。关闭 YOLO 即恢复配置中的判定。切换不改变系统提示词、工具描述、参数定义或可见性，也不重建请求前缀。
-  - 目录成员资格不随开关变化：指名 delegate agent 类型或 skill 的 scoped deny 照常拒绝，delegate 与 skill 目录始终与配置一致。`handoff`、`delegate`、`cancel` 与关闭时一样按配置的规则判定：`allow` 照常放行，通配 `deny` 默认与关闭时判定一致，`ask` 与所有 ask 一样不弹确认框、直接放行。所以 YOLO 不会授予规则之外的新编排能力：`builder` 这类单 agent 角色在 YOLO 开启时仍然是单 agent，是因为它自己的规则 deny 了 `handoff` 和 `delegate`。
+  - 目录成员资格不随开关变化：指名 delegate agent 类型或 skill 的 scoped deny 照常拒绝，delegate 与 skill 目录始终与配置一致。`delegate`、`cancel` 与关闭时一样按配置的规则判定：`allow` 照常放行，通配 `deny` 默认与关闭时判定一致，`ask` 与所有 ask 一样不弹确认框、直接放行。所以 YOLO 不会授予规则之外的新编排能力：`builder` 这类单 agent 角色在 YOLO 开启时仍然是单 agent，是因为它自己的规则 deny 了 `delegate`。
   - `done` 保持专门语义：`deny` 仍然移除 loop 出口，`done` 上的显式 `ask` 本来就不弹确认框，loop 完成确认是 YOLO 不触及的独立流程。`compact_context` 走普通 ask 的处理：YOLO 开启期间显式 `ask` 与所有 ask 一样直接放行，`deny` 仍然移除工具或工作流。
   - SubAgent 始终按自己的完整规则集判定，只在执行时继承该模式：YOLO 开启期间，它们需要 `ask` 的调用不再弹共享确认框、直接放行；`deny` 依然拒绝（只读 worker 的 `write: deny` 仍然生效）。关闭 YOLO 后，SubAgent 的后续调用立即恢复确认。与主 agent 的这种不对称是有意为之：SubAgent 的规则集是父角色交给它的委派契约，YOLO 可以去掉 worker 的确认，但不能放宽它被委派时的范围。
 

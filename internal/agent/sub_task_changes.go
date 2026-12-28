@@ -108,7 +108,6 @@ func isFileAttributionNeutralTool(name string) bool {
 		tools.NameTodoWrite,
 		tools.NameQuestion,
 		tools.NameSkill,
-		tools.NameHandoff,
 		tools.NameDone,
 		tools.NameSaveArtifact,
 		tools.NameReadArtifact,

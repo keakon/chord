@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
@@ -29,7 +28,7 @@ func (a *MainAgent) SwitchRole(role string) error {
 		return err
 	}
 	defer finish()
-	if err := a.switchRole(role, false); err != nil {
+	if err := a.switchRole(role); err != nil {
 		log.Warnf("SwitchRole failed role=%v error=%v", role, err)
 		return err
 	}
@@ -39,21 +38,21 @@ func (a *MainAgent) SwitchRole(role string) error {
 
 // AvailableRoles returns the ordered list of roles the user can cycle through.
 // Only main-mode agents are included; subagent-only configs
-// are excluded. builder is always first; planner second (if present); custom
-// roles after that are sorted alphabetically for deterministic Tab cycling.
+// are excluded. builder is first; custom roles after that are sorted
+// alphabetically for deterministic Tab cycling.
 func (a *MainAgent) AvailableRoles() []string {
 	if a.agentConfigs == nil {
 		return []string{"builder"}
 	}
 	names := make([]string, 0, len(a.agentConfigs))
-	for _, name := range []string{"builder", "planner"} {
+	for _, name := range []string{"builder"} {
 		if cfg, ok := a.agentConfigs[name]; ok && cfg != nil && !cfg.IsSubAgent() && !cfg.IsExternalBackend() {
 			names = append(names, name)
 		}
 	}
 	custom := make([]string, 0, len(a.agentConfigs))
 	for name, cfg := range a.agentConfigs {
-		if name == "builder" || name == "planner" || cfg == nil || cfg.IsSubAgent() || cfg.IsExternalBackend() {
+		if name == "builder" || cfg == nil || cfg.IsSubAgent() || cfg.IsExternalBackend() {
 			continue
 		}
 		custom = append(custom, name)
@@ -61,81 +60,6 @@ func (a *MainAgent) AvailableRoles() []string {
 	sort.Strings(custom)
 	names = append(names, custom...)
 	return names
-}
-
-// AvailableAgents returns the names of agent roles available for Handoff selection.
-// Only main-mode agents are eligible, and the current
-// active role is excluded so planner cannot hand off to itself. The result may
-// be empty when the active role is the only configured main-mode agent: handing
-// off to the current role is never offered. Non-builder roles are sorted
-// alphabetically for deterministic selection order.
-func (a *MainAgent) AvailableAgents() []string {
-	if a.agentConfigs == nil {
-		return []string{"builder"}
-	}
-
-	activeName := ""
-	if cfg := a.currentActiveConfig(); cfg != nil {
-		activeName = cfg.Name
-	}
-
-	names := make([]string, 0, len(a.agentConfigs))
-	if cfg, ok := a.agentConfigs["builder"]; ok && cfg != nil && !cfg.IsSubAgent() && !cfg.IsExternalBackend() && cfg.Name != activeName {
-		names = append(names, "builder")
-	}
-	others := make([]string, 0, len(a.agentConfigs))
-	for name, cfg := range a.agentConfigs {
-		if name == "builder" || cfg == nil {
-			continue
-		}
-		if cfg.IsSubAgent() || cfg.IsExternalBackend() || name == activeName {
-			continue
-		}
-		others = append(others, name)
-	}
-	sort.Strings(others)
-	names = append(names, others...)
-	return names
-}
-
-// validHandoffTarget reports whether name names an eligible plan-execution
-// role: configured, main-mode, and different from the active role. It is the
-// single gate shared by the TUI selector and external callers so an invalid or
-// self-targeted handoff can never be marked as executed.
-func (a *MainAgent) validHandoffTarget(name string) bool {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return false
-	}
-	return slices.Contains(a.AvailableAgents(), name)
-}
-
-type HandoffAgentOption struct {
-	Name             string   `json:"name"`
-	Default          bool     `json:"default"`
-	ModelPools       []string `json:"model_pools,omitempty"`
-	CurrentModelPool string   `json:"current_model_pool,omitempty"`
-}
-
-// HandoffAgentOptions returns the agents available for plan handoff with their
-// selectable model pools and effective current pool. The list may be empty
-// when the active role is the only main-mode agent; callers must not invent a
-// fallback target.
-func (a *MainAgent) HandoffAgentOptions() []HandoffAgentOption {
-	names := a.AvailableAgents()
-	options := make([]HandoffAgentOption, 0, len(names))
-	for _, name := range names {
-		cfg := a.agentConfigs[name]
-		opt := HandoffAgentOption{Name: name, Default: name == "builder"}
-		if cfg != nil {
-			opt.ModelPools = cfg.PoolNames()
-			if a.modelPoolPolicy != nil {
-				opt.CurrentModelPool = a.modelPoolPolicy.EffectivePool(name, cfg)
-			}
-		}
-		options = append(options, opt)
-	}
-	return options
 }
 
 // CurrentRole returns the active role name. Goroutine-safe.

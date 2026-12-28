@@ -466,8 +466,8 @@ func (a *MainAgent) suspendPendingUserDrain() {
 }
 
 // resumePendingUserDrain clears the parked state so normal drain semantics
-// apply again. Called by explicit user actions (new input, Handoff decision,
-// continue) and once the parked queue was injected into a dispatching request.
+// apply again. Called by explicit user actions (new input, continue) and once
+// the parked queue was injected into a dispatching request.
 func (a *MainAgent) resumePendingUserDrain() {
 	if a.sessionExecutionPaused() {
 		return
@@ -628,7 +628,6 @@ func (a *MainAgent) newTurn(workID string) {
 	if a.turn != nil {
 		a.interruptCurrentTurnForReplacement()
 	}
-	a.abandonPendingHandoff() // clear stale deferred Handoff from previous turn, settling its user-wait
 	a.nextTurnID++
 	a.turnEpoch++
 	// A fresh turn must not inherit the previous turn's edit-match failure

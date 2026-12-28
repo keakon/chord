@@ -42,11 +42,6 @@ func (t GlobTool) WithBaseDir(baseDir string) Tool {
 	return t
 }
 
-func (t HandoffTool) WithBaseDir(baseDir string) Tool {
-	t.BaseDir = baseDir
-	return t
-}
-
 func (t ShellTool) WithBaseDir(baseDir string) Tool {
 	t.BaseDir = baseDir
 	return t

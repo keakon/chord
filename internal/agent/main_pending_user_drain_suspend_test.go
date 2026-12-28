@@ -47,14 +47,12 @@ func TestParkedUserQueueReportsGlobalIdleWithoutStartingTurn(t *testing.T) {
 }
 
 // TestParkedUserQueueInjectedInArrivalOrderWithNextUserMessage pins the
-// injection contract: messages queued while the Handoff decision was pending are
-// dispatched in FIFO order together with the next user message, in that message's
-// own request.
+// injection contract: queued messages are dispatched in FIFO order together
+// with the next user message, in that message's own request.
 func TestParkedUserQueueInjectedInArrivalOrderWithNextUserMessage(t *testing.T) {
 	t.Parallel()
-	projectRoot := t.TempDir()
-	a := newTestMainAgent(t, projectRoot)
-	setupHandoffTurn(t, a, writePlanFile(t, projectRoot)) // parks the queue while the user decides
+	a := newTestMainAgent(t, t.TempDir())
+	a.suspendPendingUserDrain()
 
 	const (
 		firstQueued  = "first queued while deciding"
@@ -89,37 +87,6 @@ func TestParkedUserQueueInjectedInArrivalOrderWithNextUserMessage(t *testing.T) 
 		if got[i] != want[i] {
 			t.Fatalf("injected user messages = %v, want %v", got, want)
 		}
-	}
-}
-
-// TestHandoffCancelParkedQueueConsumedByNextAction pins the cancel path: a
-// cancelled Handoff keeps the parked message waiting (so global idle is still
-// reportable), and the next user action consumes it into its request.
-func TestHandoffCancelParkedQueueConsumedByNextAction(t *testing.T) {
-	t.Parallel()
-	projectRoot := t.TempDir()
-	a := newTestMainAgent(t, projectRoot)
-	setupHandoffTurn(t, a, writePlanFile(t, projectRoot))
-	reqID := a.pendingHandoff.RequestID
-
-	const parked = "typed while deciding"
-	a.pendingUserMessages = []pendingUserMessage{{Content: parked, FromUser: true}}
-
-	a.handleHandoffResolveEvent(Event{Type: EventHandoffResolve, Payload: &handoffResolvePayload{RequestID: reqID, Action: handoffResolveCancel}})
-
-	if len(a.pendingUserMessages) != 1 || a.pendingUserMessages[0].Content != parked {
-		t.Fatalf("a cancelled Handoff must keep the parked message for the next action, got %#v", a.pendingUserMessages)
-	}
-	if !a.emitGlobalIdleIfReady() {
-		t.Fatal("a cancelled Handoff must still report global idle while the parked message waits")
-	}
-
-	a.handleUserMessage(Event{Payload: "the next action"})
-	if len(a.pendingUserMessages) != 0 {
-		t.Fatalf("the next action must consume the parked message, %d still queued", len(a.pendingUserMessages))
-	}
-	if !conversationContainsUserText(a.ctxMgr.Snapshot(), parked) {
-		t.Fatal("the parked message must be injected by the next action")
 	}
 }
 

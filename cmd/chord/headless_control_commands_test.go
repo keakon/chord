@@ -156,14 +156,11 @@ func TestHeadlessRoleListCommand(t *testing.T) {
 		t.Fatalf("role = %v, want builder", payload["role"])
 	}
 	roles := rolePayloadRoles(t, env)
-	if len(roles) != 2 {
-		t.Fatalf("roles count = %d, want 2", len(roles))
+	if len(roles) != 1 {
+		t.Fatalf("roles count = %d, want 1", len(roles))
 	}
 	if roles[0]["name"] != "builder" || roles[0]["current"] != true {
 		t.Fatalf("roles[0] = %v, want builder/current", roles[0])
-	}
-	if roles[1]["name"] != "planner" || roles[1]["current"] != false {
-		t.Fatalf("roles[1] = %v, want planner/not current", roles[1])
 	}
 }
 
@@ -196,7 +193,7 @@ func TestHeadlessRoleListCommandPreservesBackendOrder(t *testing.T) {
 
 func TestHeadlessRoleSetSwitchesRoleAndUpdatesStatus(t *testing.T) {
 	state := &headlessState{}
-	backend := &mockBackend{}
+	backend := &mockBackend{availableRoles: []string{"builder", "planner"}}
 
 	// role set switches the backend's active role.
 	to := newTestOut(t)
@@ -304,13 +301,6 @@ func TestHeadlessRoleSetFailureBranches(t *testing.T) {
 			wantMessage: "already the active role: builder",
 		},
 		{
-			name:        "pending handoff blocks set",
-			cmd:         headlessCommand{Type: "role", Action: "set", Role: "planner"},
-			backend:     &mockBackend{},
-			state:       &headlessState{pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-1"}},
-			wantMessage: "resolve the pending handoff before switching role",
-		},
-		{
 			name:        "unknown role passthrough",
 			cmd:         headlessCommand{Type: "role", Action: "set", Role: "ghost"},
 			backend:     &mockBackend{switchRoleErr: missingRoleErr},
@@ -411,7 +401,7 @@ func TestHeadlessRoleChangeEventFilteredWithoutSubscriptionButStateUpdated(t *te
 }
 
 // headlessSendOnlyBackend satisfies headlessBackend without any optional
-// capability (models/role/handoff), for testing the capability error envelope.
+// capability (models/role), for testing the capability error envelope.
 type headlessSendOnlyBackend struct{}
 
 func (headlessSendOnlyBackend) SendUserMessage(content string)                        {}

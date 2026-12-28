@@ -168,6 +168,36 @@ func TestPausedSessionRestoreAllowsAvailableRolesAndTerminalMissingRole(t *testi
 	}
 }
 
+func TestPausedSessionRestorePreservesCustomPlannerRole(t *testing.T) {
+	t.Parallel()
+	a := newReadyTestMainAgent(t)
+	path, _ := createPausedTakeoverTarget(t, a, "paused-custom-planner-target")
+	a.agentConfigs = map[string]*config.AgentConfig{
+		"builder": {Name: "builder", Mode: config.AgentModeMain},
+		"planner": {Name: "planner", Mode: config.AgentModeMain},
+	}
+	manager := recovery.NewRecoveryManager(path)
+	snapshot, err := manager.Recover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.ActiveRole = "planner"
+	if err := manager.SaveSnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := a.loadSessionState(path)
+	if err != nil {
+		t.Fatalf("loadSessionState: %v", err)
+	}
+	if loaded.ActiveRole != "planner" {
+		t.Fatalf("loaded ActiveRole = %q, want custom planner", loaded.ActiveRole)
+	}
+}
+
 func writePausedTaskMeta(t *testing.T, path string, meta subAgentMeta) {
 	t.Helper()
 	data, err := json.Marshal(meta)

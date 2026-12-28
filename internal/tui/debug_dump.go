@@ -649,8 +649,6 @@ func debugModeString(mode Mode) string {
 		return "session-select"
 	case ModeSessionDeleteConfirm:
 		return "session-delete-confirm"
-	case ModeHandoffSelect:
-		return "handoff-select"
 	case ModeStatus:
 		return "status"
 	case ModeUsageStats:

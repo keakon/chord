@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,221 +11,6 @@ import (
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/tools"
 )
-
-func TestHeadlessHandoffEventAndCommand(t *testing.T) {
-	planPath := filepath.Join(t.TempDir(), "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\nDo the work."), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state := &headlessState{subscriptions: map[string]bool{"handoff_request": true}}
-	backend := &mockBackend{}
-
-	envs := filterHeadlessEvent(agent.HandoffEvent{PlanPath: planPath, RequestID: "handoff-1"}, state, backend)
-	env := findHeadlessEnvelope(envs, "handoff_request")
-	if env == nil {
-		t.Fatalf("handoff_request envelope not emitted: %v", envs)
-	}
-	payload, ok := env.Payload.(*headlessHandoffPayload)
-	if !ok {
-		t.Fatalf("payload type = %T", env.Payload)
-	}
-	if payload.PlanPath != planPath || payload.PlanText != "# Plan\n\nDo the work." || payload.RequestID != "handoff-1" {
-		t.Fatalf("unexpected payload: %+v", payload)
-	}
-	if len(payload.Agents) != 2 || payload.Agents[0].Name != "builder" || payload.Agents[0].CurrentModelPool != "fast" {
-		t.Fatalf("unexpected agents: %+v", payload.Agents)
-	}
-
-	to := newTestOut(t)
-	handleHeadlessCommand(headlessCommand{Type: "handoff", RequestID: payload.RequestID, Action: "accept", Agent: "reviewer", Pool: "smart"}, backend, state, to.writer())
-
-	state.mu.Lock()
-	pending := state.pendingHandoff
-	state.mu.Unlock()
-	if pending != nil {
-		t.Fatalf("pending handoff not cleared: %+v", pending)
-	}
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	if len(backend.executeCalls) != 0 {
-		t.Fatalf("execute calls = %+v, want 0 (approval goes through ResolveHandoff)", backend.executeCalls)
-	}
-	if len(backend.handoffCalls) != 1 || backend.handoffCalls[0].action != "approve" || backend.handoffCalls[0].agentName != "reviewer" || backend.handoffCalls[0].requestID != payload.RequestID {
-		t.Fatalf("handoff calls = %+v", backend.handoffCalls)
-	}
-	if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "set-agent:reviewer:smart" {
-		t.Fatalf("sent messages = %+v", backend.sentMessages)
-	}
-}
-
-// An empty eligible-target list must reach the client verbatim: fabricating a
-// builder default would offer a target the runtime rejects on approval.
-func TestHeadlessHandoffRequestEmptyAgentsNotFabricated(t *testing.T) {
-	state := &headlessState{subscriptions: map[string]bool{"handoff_request": true}}
-	backend := &mockBackend{handoffOptionsSet: true}
-
-	envs := filterHeadlessEvent(agent.HandoffEvent{PlanPath: "/tmp/plan.md", RequestID: "hand-1"}, state, backend)
-	env := findHeadlessEnvelope(envs, "handoff_request")
-	if env == nil {
-		t.Fatalf("handoff_request envelope not emitted: %v", envs)
-	}
-	payload, ok := env.Payload.(*headlessHandoffPayload)
-	if !ok {
-		t.Fatalf("payload type = %T", env.Payload)
-	}
-	if len(payload.Agents) != 0 {
-		t.Fatalf("agents = %+v, want an empty list without fabricated defaults", payload.Agents)
-	}
-}
-
-func TestHeadlessHandoffCancelledMatchingClearsAndForwards(t *testing.T) {
-	state := &headlessState{
-		subscriptions:  map[string]bool{"handoff_cancelled": true},
-		pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-1", PlanPath: "/tmp/plan.md"},
-	}
-
-	envs := filterHeadlessEvent(agent.HandoffCancelledEvent{RequestID: "handoff-1", Reason: "superseded"}, state)
-
-	env := findHeadlessEnvelope(envs, "handoff_cancelled")
-	if env == nil {
-		t.Fatalf("handoff_cancelled envelope not emitted: %v", envs)
-	}
-	payload, ok := env.Payload.(map[string]string)
-	if !ok {
-		t.Fatalf("payload type = %T", env.Payload)
-	}
-	if payload["request_id"] != "handoff-1" || payload["reason"] != "superseded" {
-		t.Fatalf("payload = %#v, want request_id handoff-1 / reason superseded", payload)
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.pendingHandoff != nil {
-		t.Fatalf("pendingHandoff = %+v, want nil after a matching cancellation", state.pendingHandoff)
-	}
-	if state.updatedAt.IsZero() {
-		t.Fatal("updatedAt should be refreshed by the cancellation")
-	}
-}
-
-func TestHeadlessHandoffCancelledWithoutSubscriptionStillClears(t *testing.T) {
-	state := &headlessState{
-		subscriptions:  map[string]bool{"idle": true},
-		pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-1"},
-	}
-
-	envs := filterHeadlessEvent(agent.HandoffCancelledEvent{RequestID: "handoff-1", Reason: "superseded"}, state)
-	if env := findHeadlessEnvelope(envs, "handoff_cancelled"); env != nil {
-		t.Fatalf("handoff_cancelled should not be forwarded without a subscription: %v", env)
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.pendingHandoff != nil {
-		t.Fatalf("pendingHandoff = %+v, want nil even without a subscription", state.pendingHandoff)
-	}
-}
-
-func TestHeadlessHandoffCancelledMismatchKeepsPendingButForwards(t *testing.T) {
-	state := &headlessState{
-		subscriptions:  map[string]bool{"handoff_cancelled": true},
-		pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-2", PlanPath: "/tmp/newer.md"},
-	}
-
-	envs := filterHeadlessEvent(agent.HandoffCancelledEvent{RequestID: "handoff-1", Reason: "superseded"}, state)
-
-	env := findHeadlessEnvelope(envs, "handoff_cancelled")
-	if env == nil {
-		t.Fatalf("a stale cancellation must still be forwarded: %v", envs)
-	}
-	if payload, ok := env.Payload.(map[string]string); !ok || payload["request_id"] != "handoff-1" {
-		t.Fatalf("payload = %#v, want request_id handoff-1", env.Payload)
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.pendingHandoff == nil || state.pendingHandoff.RequestID != "handoff-2" {
-		t.Fatalf("a newer pendingHandoff must survive a stale cancellation, got %+v", state.pendingHandoff)
-	}
-}
-
-func TestHeadlessHandoffCancelledEmptyRequestIDClears(t *testing.T) {
-	state := &headlessState{
-		subscriptions:  map[string]bool{"handoff_cancelled": true},
-		pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-1"},
-	}
-
-	envs := filterHeadlessEvent(agent.HandoffCancelledEvent{RequestID: "", Reason: "superseded"}, state)
-	if env := findHeadlessEnvelope(envs, "handoff_cancelled"); env == nil {
-		t.Fatalf("handoff_cancelled envelope not emitted: %v", envs)
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.pendingHandoff != nil {
-		t.Fatalf("an empty RequestID should cancel whatever is pending, got %+v", state.pendingHandoff)
-	}
-}
-
-func TestHeadlessHandoffCancelledWithoutPendingDoesNotPanic(t *testing.T) {
-	state := &headlessState{subscriptions: map[string]bool{"handoff_cancelled": true}}
-
-	envs := filterHeadlessEvent(agent.HandoffCancelledEvent{RequestID: "handoff-1", Reason: "superseded"}, state)
-	if env := findHeadlessEnvelope(envs, "handoff_cancelled"); env == nil {
-		t.Fatalf("handoff_cancelled envelope not emitted: %v", envs)
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.pendingHandoff != nil {
-		t.Fatalf("pendingHandoff = %+v, want nil", state.pendingHandoff)
-	}
-}
-
-func TestHeadlessHandoffCancelledClearsStatusPendingHandoff(t *testing.T) {
-	// Mirrors a session switch: the agent discards the pending handoff before the
-	// client decides, and the next status_response must report null.
-	state := &headlessState{subscriptions: map[string]bool{"handoff_cancelled": true}}
-	backend := &mockBackend{}
-	filterHeadlessEvent(agent.HandoffEvent{PlanPath: "/tmp/plan.md", RequestID: "handoff-1"}, state, backend)
-	filterHeadlessEvent(agent.HandoffCancelledEvent{RequestID: "handoff-1", Reason: "superseded"}, state)
-
-	to := newTestOut(t)
-	handleHeadlessCommand(headlessCommand{Type: "status"}, backend, state, to.writer())
-
-	env := findHeadlessEnvelopeValue(to.drain(), "status_response")
-	if env == nil {
-		t.Fatal("status_response not emitted")
-	}
-	data, err := json.Marshal(env.Payload)
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(data, &payload); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
-	if payload["pending_handoff"] != nil {
-		t.Fatalf("pending_handoff = %#v, want null after the handoff was cancelled", payload["pending_handoff"])
-	}
-}
-
-func TestHeadlessHandoffDenyContinuesFromContext(t *testing.T) {
-	state := &headlessState{pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-1", PlanPath: "/tmp/plan.md"}}
-	backend := &mockBackend{}
-	to := newTestOut(t)
-
-	handleHeadlessCommand(headlessCommand{Type: "handoff", RequestID: "handoff-1", Action: "deny", DenyReason: "needs more detail"}, backend, state, to.writer())
-
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	if backend.continueCalls != 0 || len(backend.sentMessages) != 0 {
-		t.Fatalf("deny should only resolve handoff, continue=%d messages=%v", backend.continueCalls, backend.sentMessages)
-	}
-	if len(backend.handoffCalls) != 1 || backend.handoffCalls[0].action != "deny" || !strings.Contains(backend.handoffCalls[0].denyReason, "needs more detail") {
-		t.Fatalf("handoff calls = %+v", backend.handoffCalls)
-	}
-}
 
 func TestHeadlessPendingConfirmClearedAfterConfirm(t *testing.T) {
 	state := &headlessState{
@@ -290,9 +73,8 @@ func TestHeadlessConfirmResolvedMatchingClearsAndForwards(t *testing.T) {
 	}
 }
 
-// TestHeadlessConfirmResolvedWithoutSubscriptionStillClears mirrors the
-// handoff cancellation rule: the cached state drops the stale request even
-// when the client never subscribed to the resolution event.
+// TestHeadlessConfirmResolvedWithoutSubscriptionStillClears verifies that
+// cached state drops the resolved request even without a subscription.
 func TestHeadlessConfirmResolvedWithoutSubscriptionStillClears(t *testing.T) {
 	state := &headlessState{
 		subscriptions: map[string]bool{"idle": true},
@@ -702,19 +484,12 @@ func TestHeadlessRetainsQuestionOnUserMessage(t *testing.T) {
 	}
 }
 
-// A question and a handoff can be pending at the same time: the question is
-// waiting for input while the agent offers a plan. A regular message retains
-// the question and closes the handoff.
-func TestHeadlessSendRetainsQuestionAndClearsHandoff(t *testing.T) {
+func TestHeadlessSendRetainsQuestion(t *testing.T) {
 	state := &headlessState{
 		questions: map[string]*headlessQuestionPayload{"req-2": {
 			ToolName:  "Question",
 			RequestID: "req-2",
 		}},
-		pendingHandoff: &headlessHandoffPayload{
-			RequestID: "handoff-1",
-			PlanPath:  "/tmp/plan.md",
-		},
 	}
 	to := newTestOut(t)
 	backend := &mockBackend{}
@@ -725,194 +500,23 @@ func TestHeadlessSendRetainsQuestionAndClearsHandoff(t *testing.T) {
 	}
 	handleHeadlessCommand(cmd, backend, state, to.writer())
 
-	// The question remains available; the handoff is explicitly closed.
+	// The question remains available after ordinary input.
 	state.mu.Lock()
 	pq := testPendingQuestion(state)
-	ph := state.pendingHandoff
 	state.mu.Unlock()
 	if pq == nil {
 		t.Error("the pending question must remain available after ordinary input")
 	}
-	if ph != nil {
-		t.Errorf("pendingHandoff = %+v, want it cleared by the send", ph)
-	}
 
 	backend.mu.Lock()
-	handoffCalls := append([]handoffCall(nil), backend.handoffCalls...)
 	msgs := append([]string(nil), backend.sentMessages...)
 	order := append([]string(nil), backend.callOrder...)
 	backend.mu.Unlock()
-	if len(handoffCalls) != 1 || handoffCalls[0].action != "cancel" || handoffCalls[0].requestID != "handoff-1" {
-		t.Errorf("handoff calls = %v, want [cancel handoff-1]", handoffCalls)
-	}
 	if len(msgs) != 1 || msgs[0] != "move on" {
 		t.Errorf("sent messages = %v, want [move on]", msgs)
 	}
-	// The handoff cancellation is recorded separately; question submission
-	// is never synthesized from this ordinary input.
 	if len(order) != 1 || order[0] != "send:move on" {
 		t.Errorf("backend call order = %v, want [send:move on]", order)
-	}
-}
-
-func TestHeadlessAutoCancelHandoffOnUserMessage(t *testing.T) {
-	state := &headlessState{
-		pendingHandoff: &headlessHandoffPayload{
-			RequestID: "handoff-1",
-			PlanPath:  "/tmp/plan.md",
-		},
-	}
-	to := newTestOut(t)
-	backend := &mockBackend{}
-
-	cmd := headlessCommand{
-		Type:    "send",
-		Content: "revise the plan instead",
-	}
-	handleHeadlessCommand(cmd, backend, state, to.writer())
-
-	state.mu.Lock()
-	pending := state.pendingHandoff
-	state.mu.Unlock()
-	if pending != nil {
-		t.Errorf("pendingHandoff should be nil after send command auto-cancelled it, got %+v", pending)
-	}
-
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	if backend.continueCalls != 0 {
-		t.Errorf("ContinueFromContext calls = %d, want 0", backend.continueCalls)
-	}
-	if len(backend.executeCalls) != 0 {
-		t.Errorf("execute calls = %v, want none", backend.executeCalls)
-	}
-	if len(backend.sentMessages) != 1 || backend.sentMessages[0] != "revise the plan instead" {
-		t.Errorf("sent messages = %v, want [revise the plan instead]", backend.sentMessages)
-	}
-}
-
-// A send that auto-cancels a pending handoff must push handoff_cancelled to
-// subscribers, exactly like the runtime-initiated supersede path, so a
-// integration drops its stale approval prompt instead of routing the next
-// /handoff to a discarded request.
-func TestHeadlessAutoCancelHandoffOnUserMessageEmitsCancelled(t *testing.T) {
-	state := &headlessState{
-		subscriptions: map[string]bool{"handoff_cancelled": true},
-		pendingHandoff: &headlessHandoffPayload{
-			RequestID: "handoff-1",
-			PlanPath:  "/tmp/plan.md",
-		},
-	}
-	to := newTestOut(t)
-	backend := &mockBackend{}
-
-	handleHeadlessCommand(headlessCommand{Type: "send", Content: "revise the plan instead"}, backend, state, to.writer())
-
-	state.mu.Lock()
-	pending := state.pendingHandoff
-	state.mu.Unlock()
-	if pending != nil {
-		t.Fatalf("pendingHandoff = %+v, want nil after auto-cancel", pending)
-	}
-
-	env := findHeadlessEnvelopeValue(to.drain(), "handoff_cancelled")
-	if env == nil {
-		t.Fatal("handoff_cancelled envelope not emitted")
-	}
-	payload, ok := env.Payload.(map[string]any)
-	if !ok {
-		t.Fatalf("payload type = %T", env.Payload)
-	}
-	if payload["request_id"] != "handoff-1" {
-		t.Errorf("request_id = %v, want handoff-1", payload["request_id"])
-	}
-	if payload["reason"] != headlessHandoffCancelledReasonSuperseded {
-		t.Errorf("reason = %v, want %q", payload["reason"], headlessHandoffCancelledReasonSuperseded)
-	}
-
-	handleHeadlessCommand(headlessCommand{Type: "status"}, backend, state, to.writer())
-	statusEnv := findHeadlessEnvelopeValue(to.drain(), "status_response")
-	if statusEnv == nil {
-		t.Fatal("status_response not emitted")
-	}
-	data, err := json.Marshal(statusEnv.Payload)
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	var status map[string]any
-	if err := json.Unmarshal(data, &status); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
-	if status["pending_handoff"] != nil {
-		t.Fatalf("pending_handoff = %#v, want null after auto-cancel", status["pending_handoff"])
-	}
-}
-
-func TestHeadlessAutoCancelHandoffWithoutSubscriptionDoesNotEmit(t *testing.T) {
-	state := &headlessState{
-		subscriptions: map[string]bool{"idle": true},
-		pendingHandoff: &headlessHandoffPayload{
-			RequestID: "handoff-1",
-			PlanPath:  "/tmp/plan.md",
-		},
-	}
-	to := newTestOut(t)
-	backend := &mockBackend{}
-
-	handleHeadlessCommand(headlessCommand{Type: "send", Content: "next"}, backend, state, to.writer())
-
-	if env := findHeadlessEnvelopeValue(to.drain(), "handoff_cancelled"); env != nil {
-		t.Fatalf("handoff_cancelled should not be forwarded without a subscription: %#v", env)
-	}
-
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.pendingHandoff != nil {
-		t.Fatalf("pendingHandoff = %+v, want nil even without a subscription", state.pendingHandoff)
-	}
-}
-
-func TestHeadlessAutoCancelHandoffWithoutPendingDoesNotEmit(t *testing.T) {
-	state := &headlessState{subscriptions: map[string]bool{"handoff_cancelled": true}}
-	to := newTestOut(t)
-	backend := &mockBackend{}
-
-	handleHeadlessCommand(headlessCommand{Type: "send", Content: "hello"}, backend, state, to.writer())
-
-	if env := findHeadlessEnvelopeValue(to.drain(), "handoff_cancelled"); env != nil {
-		t.Fatalf("handoff_cancelled should not be emitted with no pending handoff: %#v", env)
-	}
-
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	if len(backend.handoffCalls) != 0 {
-		t.Fatalf("handoff calls = %+v, want none", backend.handoffCalls)
-	}
-}
-
-// An explicit handoff command is the client deciding for itself, so it must not
-// manufacture a cancellation event for the client that sent it.
-func TestHeadlessExplicitHandoffCancelDoesNotEmitCancelled(t *testing.T) {
-	state := &headlessState{
-		subscriptions: map[string]bool{"handoff_cancelled": true},
-		pendingHandoff: &headlessHandoffPayload{
-			RequestID: "handoff-1",
-			PlanPath:  "/tmp/plan.md",
-		},
-	}
-	to := newTestOut(t)
-	backend := &mockBackend{}
-
-	handleHeadlessCommand(headlessCommand{Type: "handoff", RequestID: "handoff-1", Action: "cancel"}, backend, state, to.writer())
-
-	if env := findHeadlessEnvelopeValue(to.drain(), "handoff_cancelled"); env != nil {
-		t.Fatalf("explicit handoff cancel must not emit handoff_cancelled: %#v", env)
-	}
-
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	if len(backend.handoffCalls) != 1 || backend.handoffCalls[0].action != "cancel" {
-		t.Fatalf("handoff calls = %+v, want [cancel]", backend.handoffCalls)
 	}
 }
 
@@ -1238,70 +842,5 @@ func TestHeadlessQuestionMismatchedRequestID(t *testing.T) {
 	state.mu.Unlock()
 	if pq == nil {
 		t.Error("pendingQuestion should NOT be nil when request_id doesn't match")
-	}
-}
-
-func TestDefaultHandoffAgent(t *testing.T) {
-	tests := []struct {
-		name    string
-		options []agent.HandoffAgentOption
-		want    string
-	}{
-		{name: "default named option", options: []agent.HandoffAgentOption{{Name: " planner "}, {Name: " builder ", Default: true}}, want: "builder"},
-		{name: "first named fallback", options: []agent.HandoffAgentOption{{Name: " "}, {Name: " planner "}, {Name: "builder"}}, want: "planner"},
-		// No eligible agent was offered: the caller must report an error
-		// instead of inventing a target.
-		{name: "empty fallback", options: []agent.HandoffAgentOption{{Name: " "}}, want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := defaultHandoffAgent(tt.options); got != tt.want {
-				t.Fatalf("defaultHandoffAgent() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-// A handoff approval may only name one of the agents the pending handoff
-// offered. Unknown roles, SubAgents, and the current active role are rejected
-// with an error envelope while the pending handoff stays open for a corrected
-// command or an explicit cancel.
-func TestHeadlessHandoffApproveRejectsUnavailableAgent(t *testing.T) {
-	state := &headlessState{pendingHandoff: &headlessHandoffPayload{
-		RequestID: "handoff-1",
-		PlanPath:  "/tmp/plan.md",
-		Agents: []agent.HandoffAgentOption{
-			{Name: "builder", Default: true},
-			{Name: "reviewer"},
-		},
-	}}
-	backend := &mockBackend{}
-	to := newTestOut(t)
-
-	handleHeadlessCommand(headlessCommand{Type: "handoff", RequestID: "handoff-1", Action: "accept", Agent: "ghost"}, backend, state, to.writer())
-
-	envs := to.drain()
-	if len(envs) != 1 || envs[0].Type != "error" || !strings.Contains(headlessErrorMessage(t, envs[0]), "not available") {
-		t.Fatalf("envelopes = %+v, want a single not-available error", envs)
-	}
-	if state.pendingHandoff == nil {
-		t.Fatal("pending handoff must stay open after a rejected target")
-	}
-	if len(backend.handoffCalls) != 0 {
-		t.Fatalf("handoff calls = %+v, want none (runtime never resolves)", backend.handoffCalls)
-	}
-
-	// The current active role is never selectable either.
-	handleHeadlessCommand(headlessCommand{Type: "handoff", RequestID: "handoff-1", Action: "accept", Agent: "planner"}, backend, state, to.writer())
-	if state.pendingHandoff == nil || len(backend.handoffCalls) != 0 {
-		t.Fatalf("current-role target must also be rejected: pending=%+v calls=%+v", state.pendingHandoff, backend.handoffCalls)
-	}
-
-	// With no eligible agents at all, a bare accept cannot invent a target.
-	state.pendingHandoff = &headlessHandoffPayload{RequestID: "handoff-2", PlanPath: "/tmp/plan.md"}
-	handleHeadlessCommand(headlessCommand{Type: "handoff", RequestID: "handoff-2", Action: "accept"}, backend, state, to.writer())
-	last := to.drain()
-	if len(last) == 0 || last[len(last)-1].Type != "error" || !strings.Contains(headlessErrorMessage(t, last[len(last)-1]), "no eligible") {
-		t.Fatalf("envelopes = %+v, want no-eligible-agent error", last)
 	}
 }

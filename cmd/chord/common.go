@@ -771,7 +771,6 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 	ac.Registry.Register(tools.JobKillTool{})
 	ac.Registry.Register(tools.GrepTool{BaseDir: ac.WorkDir, WorktreeRoot: worktreeRoot})
 	ac.Registry.Register(tools.GlobTool{BaseDir: ac.WorkDir, WorktreeRoot: worktreeRoot})
-	ac.Registry.Register(tools.HandoffTool{BaseDir: ac.WorkDir})
 	ac.Registry.Register(tools.NewWebFetchTool(cfg.WebFetch, cfg.Proxy))
 
 	// MCP servers.

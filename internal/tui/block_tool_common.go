@@ -124,12 +124,12 @@ const pendingToolGlyph = "⧗"
 
 func toolUsesCompactDetailToggle(toolName string) bool {
 	// Listed tools have no compact-detail layer: their dedicated renderers own
-	// the whole card (Write/Read/Edit/ApplyPatch/TodoWrite/Handoff/Delete/
-	// Question/Delegate), while Cancel renders its folded and expanded bodies
+	// the whole card (Write/Read/Edit/ApplyPatch/TodoWrite/Delete/Question/
+	// Delegate), while Cancel renders its folded and expanded bodies
 	// straight from b.Collapsed. Toggling ToolCallDetailExpanded would flip
 	// only the header marker while the card body stayed put.
 	switch toolName {
-	case tools.NameWrite, tools.NameEdit, tools.NameApplyPatch, tools.NameDelete, tools.NameRead, tools.NameTodoWrite, tools.NameHandoff, tools.NameQuestion, tools.NameDelegate, tools.NameCancel, tools.NameGenerateImage, tools.NameViewImage:
+	case tools.NameWrite, tools.NameEdit, tools.NameApplyPatch, tools.NameDelete, tools.NameRead, tools.NameTodoWrite, tools.NameQuestion, tools.NameDelegate, tools.NameCancel, tools.NameGenerateImage, tools.NameViewImage:
 		return false
 	}
 	return true
@@ -140,7 +140,7 @@ func toolUsesCompactDetailToggle(toolName string) bool {
 // the delegation card (delegate), the interactive card (question), the
 // notification card (notify), image cards (generate_image / view_image), and
 // the cards whose body is content the model
-// authored (write / edit / apply_patch / todo_write / handoff / delete). Cards
+// authored (write / edit / apply_patch / todo_write / delete). Cards
 // that render tool output the reader consults on demand — read, grep, glob,
 // shell, cancel and generic calls — fold instead, and start folded.
 // A disclosure marker would only offer to hide content the header cannot
@@ -161,7 +161,7 @@ func toolCardAlwaysExpanded(toolName string) bool {
 	case tools.NameDone, tools.NameComplete, tools.NameEscalate,
 		tools.NameCompactContext, tools.NameDelegate, tools.NameQuestion,
 		tools.NameNotify, tools.NameWrite, tools.NameEdit,
-		tools.NameApplyPatch, tools.NameTodoWrite, tools.NameHandoff,
+		tools.NameApplyPatch, tools.NameTodoWrite,
 		tools.NameDelete, tools.NameGenerateImage, tools.NameViewImage,
 		tools.NamePresent:
 		return true

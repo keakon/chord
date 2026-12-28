@@ -425,7 +425,7 @@ func TestSubAgentToolHeartbeatRefreshesWhileRunningAndStops(t *testing.T) {
 
 // TestStallSweepHoldsQuietWorkersWhileUserInteractionPending pins the
 // user-interaction exemption: while the main agent waits on a user-facing
-// confirm/question/handoff dialog it dispatches no new input, so a healthy
+// confirm/question dialog it dispatches no new input, so a healthy
 // Running worker goes quiet for as long as the user takes to answer. The sweep
 // must treat the wait as activity — refreshing the heartbeat and closing any
 // earlier stall episode — instead of raising AGENT BLOCKED, and must alert
@@ -449,14 +449,6 @@ func TestStallSweepHoldsQuietWorkersWhileUserInteractionPending(t *testing.T) {
 			open: func(a *MainAgent) (close func()) {
 				a.questionWaiting.Store(true)
 				return func() { a.questionWaiting.Store(false) }
-			},
-		},
-		{
-			name: "handoff",
-			open: func(a *MainAgent) (close func()) {
-				req := "adhoc-user-handoff"
-				a.interaction.openHandoff(req, testWalltimeTarget("main"))
-				return func() { a.interaction.settleHandoff(req) }
 			},
 		},
 	}

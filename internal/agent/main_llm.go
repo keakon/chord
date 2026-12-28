@@ -274,12 +274,6 @@ func (a *MainAgent) markRuntimeSurfaceDirty() {
 }
 
 func (a *MainAgent) currentSystemPromptCandidate() string {
-	a.llmMu.RLock()
-	override := a.systemPromptOverride
-	a.llmMu.RUnlock()
-	if override != "" {
-		return override
-	}
 	return a.buildSystemPrompt()
 }
 

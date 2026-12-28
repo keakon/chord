@@ -43,7 +43,6 @@ const (
 	ModeMCPSelect                        // MCP server selector overlay (/mcp)
 	ModeSessionSelect                    // session picker overlay (/resume)
 	ModeSessionDeleteConfirm             // delete-session confirmation overlay from session picker
-	ModeHandoffSelect                    // Handoff agent selector overlay
 	ModeUsageStats                       // stats panel overlay ($, /stats)
 	ModeErrorPanel                       // error panel overlay (ctrl+e)
 	ModeHelp                             // full-screen help overlay
@@ -349,9 +348,6 @@ type Model struct {
 	// operations such as /resume, /new, and fork. It is rendered in the status
 	// bar until the switch completes or fails.
 	sessionSwitch sessionSwitchState
-
-	// Handoff agent selector state
-	handoffSelect handoffSelectState
 
 	// Fullscreen Markdown content viewer state
 	contentViewer contentViewerState
@@ -1277,11 +1273,6 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 			m.recalcViewportSize()
 			return m, nil
 		}
-		if m.mode == ModeHandoffSelect && m.handoffSelect.denyingWithReason {
-			m.handoffSelect.denyReasonInput.InsertString(string(msg))
-			m.recalcViewportSize()
-			return m, nil
-		}
 		return m, nil
 
 	case atMentionFilesLoadedMsg:
@@ -1534,9 +1525,6 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 
 	case confirmTimeoutTickMsg:
 		return m, m.handleConfirmTimeoutTick()
-
-	case handoffSelectRequestMsg:
-		return m, m.handleHandoffSelectRequest(msg)
 
 	case modelSwitchResultMsg:
 		return m, m.handleModelSwitchResult(msg)

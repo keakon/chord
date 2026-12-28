@@ -232,33 +232,6 @@ func (m *Model) handleModalMouseMsg(msg tea.MouseMsg) (tea.Cmd, bool) {
 		return nil, true
 	}
 
-	if m.mode == ModeHandoffSelect {
-		m.clearChordState()
-		switch mouse.Button {
-		case tea.MouseWheelUp:
-			m.handoffSelect.scroll -= mouseWheelScrollStep
-			if m.handoffSelect.scroll < 0 {
-				m.handoffSelect.scroll = 0
-			}
-			return nil, true
-		case tea.MouseWheelDown:
-			m.handoffSelect.scroll += mouseWheelScrollStep
-			return nil, true
-		}
-		if m.handoffSelect.denyingWithReason {
-			return nil, true
-		}
-		if _, isClick := msg.(tea.MouseClickMsg); isClick && mouse.Button == tea.MouseLeft {
-			if idx, ok := m.handoffSelectOptionIndexAt(mouse.X, mouse.Y); ok {
-				if m.handoffSelect.selector.list != nil {
-					m.handoffSelect.selector.list.SetCursor(idx)
-				}
-				return m.confirmHandoff(), true
-			}
-		}
-		return nil, true
-	}
-
 	if m.mode == ModeContentViewer {
 		m.clearChordState()
 		switch mouse.Button {

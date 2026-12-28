@@ -30,7 +30,6 @@ const (
 	Workflow       = "workflow"
 	Notify         = "notify"
 	Skill          = "skill"
-	Handoff        = "handoff"
 	Escalate       = "escalate"
 	Cancel         = "cancel"
 	Complete       = "complete"

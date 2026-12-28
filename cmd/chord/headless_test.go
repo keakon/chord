@@ -100,12 +100,6 @@ type mockBackend struct {
 	confirmCalls  []confirmCall
 	questionCalls []questionCall
 	cancelCalls   int
-	executeCalls  []executePlanCall
-	continueCalls int
-	handoffCalls  []handoffCall
-
-	handoffOptions    []agent.HandoffAgentOption
-	handoffOptionsSet bool
 
 	availableRoles  []string
 	currentRole     string
@@ -121,18 +115,6 @@ type mockBackend struct {
 	// callOrder records mutating backend calls in the order they happened, so
 	// tests can assert sequencing of accepted input and other operations.
 	callOrder []string
-}
-
-type executePlanCall struct {
-	planPath  string
-	agentName string
-}
-
-type handoffCall struct {
-	requestID  string
-	action     string
-	agentName  string
-	denyReason string
 }
 
 type confirmCall struct {
@@ -234,7 +216,7 @@ func (m *mockBackend) AvailableRoles() []string {
 	if m.availableRoles != nil {
 		return append([]string(nil), m.availableRoles...)
 	}
-	return []string{"builder", "planner"}
+	return []string{"builder"}
 }
 
 func (m *mockBackend) CurrentRole() string {
@@ -257,36 +239,8 @@ func (m *mockBackend) SwitchRole(role string) error {
 	return nil
 }
 
-func (m *mockBackend) HandoffAgentOptions() []agent.HandoffAgentOption {
-	if m.handoffOptionsSet {
-		return m.handoffOptions
-	}
-	return []agent.HandoffAgentOption{
-		{Name: "builder", Default: true, ModelPools: []string{"fast", "smart"}, CurrentModelPool: "fast"},
-		{Name: "reviewer", ModelPools: []string{"smart"}, CurrentModelPool: "smart"},
-	}
-}
-
-func (m *mockBackend) ExecutePlan(planPath, agentName string) {
-	m.mu.Lock()
-	m.executeCalls = append(m.executeCalls, executePlanCall{planPath: planPath, agentName: agentName})
-	m.mu.Unlock()
-}
-
-func (m *mockBackend) ResolveHandoff(requestID, action, agentName, denyReason string) {
-	m.mu.Lock()
-	m.handoffCalls = append(m.handoffCalls, handoffCall{requestID: requestID, action: action, agentName: agentName, denyReason: denyReason})
-	m.mu.Unlock()
-}
-
 func (m *mockBackend) AppendContextMessage(msg message.Message) {
 	m.SendUserMessage(msg.Content)
-}
-
-func (m *mockBackend) ContinueFromContext() {
-	m.mu.Lock()
-	m.continueCalls++
-	m.mu.Unlock()
 }
 
 func findHeadlessEnvelope(envs []*headlessEnvelope, typ string) *headlessEnvelope {
@@ -322,16 +276,4 @@ func stringSliceFromAny(t *testing.T, v any) []string {
 		out = append(out, s)
 	}
 	return out
-}
-
-// headlessErrorMessage extracts the "message" field from an error envelope.
-// drain() re-parses envelopes from JSONL, so payloads arrive as map[string]any.
-func headlessErrorMessage(t *testing.T, env headlessEnvelope) string {
-	t.Helper()
-	payload, ok := env.Payload.(map[string]any)
-	if !ok {
-		t.Fatalf("payload = %#v, want a decoded map", env.Payload)
-	}
-	message, _ := payload["message"].(string)
-	return message
 }

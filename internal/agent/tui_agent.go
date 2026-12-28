@@ -72,14 +72,6 @@ type PromptResolver interface {
 	ApplyQuestionOperation(context.Context, QuestionOperation) (QuestionReceipt, error)
 }
 
-// HandoffResolver delivers the user's plan-execution decision back to the
-// pending handoff flow. The decision settles the handoff user-wait and emits
-// the deferred handoff tool result; the runtime then executes the plan
-// (approve), continues from context (deny), or stays idle (cancel).
-type HandoffResolver interface {
-	ResolveHandoff(requestID, action, agentName, denyReason string)
-}
-
 // ModelSelector exposes model identity for the status bar and model pool controls.
 type ModelSelector interface {
 	ProviderModelRef() string
@@ -217,7 +209,7 @@ type ServiceTierReporter interface {
 	SupportedServiceTiers() []config.ServiceTier
 }
 
-// RoleController exposes role/handoff lifecycle for the active agent.
+// RoleController exposes role lifecycle for the active agent.
 type RoleController interface {
 	// SwitchRole requests the agent to switch its active role.
 	// The new role is broadcast as RoleChangedEvent on success; an error is
@@ -228,8 +220,6 @@ type RoleController interface {
 	// through with the Tab key in the main agent view.
 	AvailableRoles() []string
 	CurrentRole() string
-	// AvailableAgents returns the names of agent roles available for Handoff.
-	AvailableAgents() []string
 }
 
 // ContextPayloadStats is one snapshot of the focused agent's context payload:
@@ -310,13 +300,6 @@ type CompactionController interface {
 	CancelCompaction() bool
 }
 
-// PlanExecutor triggers plan-execution workflows.
-type PlanExecutor interface {
-	// ExecutePlan triggers execution of a plan with the specified target agent.
-	// agentName may be empty (defaults to "builder").
-	ExecutePlan(planPath, agentName string)
-}
-
 // WorkDirSnapshot is the display-relevant view of an agent's active checkout:
 // the effective working directory, the chord-managed worktree identity working
 // there (empty when the directory is not a managed checkout), and the
@@ -357,7 +340,6 @@ type AgentForTUI interface {
 
 	MessageSender
 	PromptResolver
-	HandoffResolver
 	ModelSelector
 	TaskModelPoolController
 	SessionController
@@ -368,7 +350,6 @@ type AgentForTUI interface {
 	UsageReporter
 	KeyHealthReporter
 	CompactionController
-	PlanExecutor
 }
 
 // ContextMemoryReporter is an optional capability for the TUI memory breakdown.

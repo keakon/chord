@@ -40,7 +40,7 @@ CLI flag：`-d/--session-dir`、`-c/--continue`、`-r/--resume`、`-w/--worktree
 { "type": "<event-type>", "payload": { ... } }
 ```
 
-携带状态的 envelope（事件循环推送、命令路径上的 `role_change` / `handoff_cancelled` 公告、以及 `status_response` 快照）会多带一个单调递增的 `seq`（`{ "type": "<event-type>", "seq": 12, "payload": { ... } }`）。推送按 `seq` 顺序发出，但 `status_response` 快照是在命令路径上拷贝再发出的，所以它可能比之后更新的推送晚到。任何改了缓存状态的突变都会递增 `seq`，即使网关没订阅对应的推送、或者这次突变根本没有推送（`send` 自动关掉待决 confirm，或显式回复 `confirm` / `question` / `handoff`），因此之后的 `status_response` 一定比突变前拷的那份新。把 `status_response` 合并进缓存状态的集成方，必须丢掉 `seq` 比已见 `seq` 更小的快照。每条 `status_response` 都带非零的 `seq`，包括首次推送前的快照。版本号只在当前进程内有效；新进程发出 `ready` 时，清空已记录的最大版本号。
+携带状态的 envelope（事件循环推送、命令路径上的 `role_change` 公告、以及 `status_response` 快照）会多带一个单调递增的 `seq`（`{ "type": "<event-type>", "seq": 12, "payload": { ... } }`）。推送按 `seq` 顺序发出，但 `status_response` 快照是在命令路径上拷贝再发出的，所以它可能比之后更新的推送晚到。任何改了缓存状态的突变都会递增 `seq`，即使网关没订阅对应的推送、或者这次突变根本没有推送（`send` 自动关掉待决 confirm，或显式回复 `confirm` / `question`），因此之后的 `status_response` 一定比突变前拷的那份新。把 `status_response` 合并进缓存状态的集成方，必须丢掉 `seq` 比已见 `seq` 更小的快照。每条 `status_response` 都带非零的 `seq`，包括首次推送前的快照。版本号只在当前进程内有效；新进程发出 `ready` 时，清空已记录的最大版本号。
 
 你收到的第一行一定是 `{"type": "ready", ...}`；在它之前不要发送其他命令。
 
@@ -51,7 +51,7 @@ CLI flag：`-d/--session-dir`、`-c/--continue`、`-r/--resume`、`-w/--worktree
 1. 等待 stdout 输出 `ready`，确认控制面已就绪。
 2. 在 stdin 输入 `{"type":"status"}` 并回车，确认收到 `status_response`。
 3. 输入 `{"type":"send","content":"Explain this project without changing files."}` 并回车，发送一个只读任务。
-4. 查看返回事件。遇到确认、问题或交接请求时，按下方对应命令回复；不要把“正在等你回答”误判为任务卡住。
+4. 查看返回事件。遇到确认或问题时，按下方对应命令回复；不要把“正在等你回答”误判为任务卡住。
 
 实际集成中，保持进程 stdin 打开，逐行读取 stdout，并单独收集 stderr。无需先实现事件过滤：未发送 `subscribe` 时会收到所有可订阅事件。
 
@@ -112,7 +112,7 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
 {"type": "subscribe_response", "payload": {"events": ["activity", "assistant_message", "idle", "done_completion"]}}
 ```
 
-可订阅事件类型：`activity`、`assistant_message`、`idle`、`confirm_request`、`confirm_resolved`、`tool_ask_policy_denied`、`question_request`、`question_updated`、`question_resolved`、`notification`、`handoff_request`、`handoff_cancelled`、`role_change`、`error`、`agent_started`、`agent_notify`、`agent_done`、`info`、`toast`、`done_completion`、`local_shell_result`、`assistant_rollback`、`todos`、`compaction_status`、`session_switched`、`workdir_changed`、`background_result`、`context_notice`、`lsp_followup`、`progress_notice`、`image_result`。
+可订阅事件类型：`activity`、`assistant_message`、`idle`、`confirm_request`、`confirm_resolved`、`tool_ask_policy_denied`、`question_request`、`question_updated`、`question_resolved`、`notification`、`role_change`、`error`、`agent_started`、`agent_notify`、`agent_done`、`info`、`toast`、`done_completion`、`local_shell_result`、`assistant_rollback`、`todos`、`compaction_status`、`session_switched`、`workdir_changed`、`background_result`、`context_notice`、`lsp_followup`、`progress_notice`、`image_result`。
 
 待处理输入的变化还可通过 `input_queue_changed` 订阅，见[持久输入队列](#持久输入队列)。
 
@@ -140,7 +140,6 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
     "questions": [],
     "question_binding_id": "question-binding",
     "questions_next_after_id": "",
-    "pending_handoff": null,
     "workdir": {
       "path": "/workspace/project",
       "worktree_id": "",
@@ -159,7 +158,7 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
 
 客户端补齐已知待答题目的状态时，应在 `question_ids` 中携带它们的 ID，每次最多 32 个。即使这些题目不在当前历史页，也会返回其记录；不存在的 ID 会被略过。按 ID 查询的已关闭记录另有 6 MiB 上限，超出时返回 `error`，应减少 ID 数量后重试。按题目 ID 和版本合并记录，不要因某题未出现在历史页中就推断它已经结束。
 
-`session_id` 跟的是当前实际会话，不是启动时的快照。进程不重启、直接换会话时（执行 handoff plan、`/resume <id>`、`/new`），Chord 会更新这个跟踪值，并用一条显式的 `session_switched` 推送告诉订阅方；仅凭缓存值变化不能视为网关已看到新会话。会话没换的恢复（启动回放、持久压缩重写）只刷新时间戳，不推送。即使没订阅 `session_switched`，跟踪值照样会更新，所以 `status_response` 永远报实际运行的那个会话。
+`session_id` 跟的是当前实际会话，不是启动时的快照。进程不重启、直接换会话时（例如 `/resume <id>`、`/new`），Chord 会更新这个跟踪值，并用一条显式的 `session_switched` 推送告诉订阅方；仅凭缓存值变化不能视为网关已看到新会话。会话没换的恢复（启动回放、持久压缩重写）只刷新时间戳，不推送。即使没订阅 `session_switched`，跟踪值照样会更新，所以 `status_response` 永远报实际运行的那个会话。
 
 `workdir` 是 agent 当前实际使用的 checkout。`path` 是生效的工作目录；主仓库或非 Chord 管理目录的 `worktree_id` 为空；每次 binding 变化都会递增 `generation`。会话中切换 worktree 时，`status_response` 会更新；订阅了 `workdir_changed` 的客户端还会收到推送，应该用 generation 丢弃过期快照。
 
@@ -175,7 +174,7 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
 {"type": "send", "request_id": "input-1", "content": "请总结一下项目结构。"}
 ```
 
-普通 `send` 保留待答问题与必要决策，只中断当前等待，让 agent 处理新要求。权限确认仍会自动拒绝；Handoff 仍会关闭并推送 `handoff_cancelled`。问题通过指定 ID 的 `answer` 或取消（撤回、替代）操作处理。
+普通 `send` 保留待答问题与必要决策，只中断当前等待，让 agent 处理新要求。权限确认仍会自动拒绝。问题通过指定 ID 的 `answer` 或取消（撤回、替代）操作处理。
 
 可选的 `request_id` 关联一条 `input_result` 消费回执。回执始终发送，不受 `subscribe` 过滤；不带 ID 的输入没有关联回执。
 
@@ -222,14 +221,14 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
 
 ### `role`
 
-查询或切换当前主角色：与在 TUI 中切换角色等价。`list` 返回当前角色与有序的主模式角色列表（builder 恒第一、planner 若配置则第二、自定义角色按字母序）；`set` 切换角色并保留会话上下文，与 TUI 循环一致。
+查询或切换当前主角色：与在 TUI 中切换角色等价。`list` 返回当前角色与有序的主模式角色列表（builder 在前，自定义角色按字母序）；`set` 切换角色并保留会话上下文，与 TUI 循环一致。
 
 ```json
 {"type": "role", "action": "list"}
 ```
 
 ```json
-{"type": "role", "action": "set", "role": "planner"}
+{"type": "role", "action": "set", "role": "architect"}
 ```
 
 响应：
@@ -239,16 +238,16 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
   "type": "role_response",
   "payload": {
     "ok": true,
-    "role": "planner",
+    "role": "architect",
     "roles": [
       {"name": "builder", "current": false},
-      {"name": "planner", "current": true}
+      {"name": "architect", "current": true}
     ]
   }
 }
 ```
 
-`list` 把当前角色放在 `role`，完整列表放在 `roles`，其中 `current: true` 的那一项就是当前角色。`set` 切换到指定角色并返回切换后的状态，切换立即生效，即使还有回合在跑也一样。有 `handoff_request` 待决时 `set` 会被拒绝（`resolve the pending handoff before switching role`），切到已是当前的角色（`already the active role: <name>`）、未知角色名、只作为 SubAgent 定义存在的角色同样会被拒绝。失败响应带 `ok: false` 和面向人的 `message`，原样展示给用户即可。订阅了 `role_change` 时，切换成功还会收到一条 `role_change` 推送；当前角色也会出现在 `status_response` 的 `current_role` 里。注意：`role_change` 事件与 `role_response` 由不同路径写出、先后顺序不定，客户端应以 `role_response` 为准。
+`list` 把当前角色放在 `role`，完整列表放在 `roles`，其中 `current: true` 的那一项就是当前角色。`set` 切换到指定角色并返回切换后的状态，切换立即生效，即使还有回合在跑也一样。切到已是当前的角色（`already the active role: <name>`）、未知角色名、只作为 SubAgent 定义存在的角色同样会被拒绝。失败响应带 `ok: false` 和面向人的 `message`，原样展示给用户即可。订阅了 `role_change` 时，切换成功还会收到一条 `role_change` 推送；当前角色也会出现在 `status_response` 的 `current_role` 里。注意：`role_change` 事件与 `role_response` 由不同路径写出、先后顺序不定，客户端应以 `role_response` 为准。
 
 ### `confirm`
 
@@ -298,22 +297,6 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 `user_required` 在回答入口可用后连续五分钟没有用户活动时，以终态 `no_response` 关闭；可上报活动的客户端会在用户操作后重置计时。传入 `supports_interaction: false` 的客户端无法报告活动，因此必要确认题从展示时固定计时五分钟。模型会收到超时原因，但这不构成同意或授权。迟到回答可用 `revise` 提交，作为普通 Question Result 交给模型，同时保留原 `no_response` 历史。`default_allowed` 仅显式有效单选默认项可采用；`optional` 按 `question_timeout` 可到期无回答关闭。客户端不能提交系统终态。Core 控制期限，客户端本地倒计时不决定成功。`defaulted` 不表示用户授权。暂停 Core 与客户端断连语义不同：只有前者暂停已启用计时。
 
 `status_response.pending_questions` 是当前开放题目数组，`questions` 包含历史题；每题有 `task_id`、`request_scope_id`、`version`、策略、默认项、计时和终态 `reason`。同 ID 只接受更高版本，切会话后重新建立投影。历史修正的 `question_updated.revision_result` 含独立 `result_id` 与新答案，原 `reason` 保持不变。
-
-### `handoff`
-
-处理一个待决的 `handoff_request`。批准会用选定 agent 执行已保存的 plan；拒绝会把拒绝原因追加到对话上下文，并让 planner 基于该上下文继续。
-
-```json
-{"type": "handoff", "request_id": "handoff-…", "action": "accept", "agent": "builder", "pool": "thinking"}
-```
-
-```json
-{"type": "handoff", "request_id": "handoff-…", "action": "deny", "deny_reason": "请先补充发布步骤。"}
-```
-
-`action` 可用 `accept` / `allow`（或空 action）表示批准，`deny` / `reject` 表示带原因拒绝；`cancel` 关闭待决 handoff，不执行 plan，也不追加拒绝消息。`agent` 默认使用请求里的默认 agent；可选的 `pool` 会在执行前切换该 agent 的模型池。
-
-待决 handoff 依附于发起它的回合与会话。只要 Chord 在没有 client 决策的情况下丢弃它，即会话切换、更新的回合开始，或 `send` 新消息时自动关闭（见 [`send`](#send)），都会向订阅了 `handoff_cancelled` 的客户端推送该事件；随后 `status_response.pending_handoff` 为 `null`，集成方据此停止等待，而不是继续展示一个 agent 早已放弃的审批提示。
 
 ### `local_shell`
 
@@ -446,8 +429,6 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 | `question_updated` | 计时、介入、要求处置或历史补答发生变化 | 完整题目快照；历史补答附带含独立 `result_id` 的 `revision_result` |
 | `question_resolved` | 题目进入终态 | 完整快照；`reason` 为 `answered`、`defaulted`、`no_response`、`superseded`、`cancelled` 或 `error` |
 | `notification`       | agent 需要用户注意，但等待点不是标准 modal 请求 | `reason`、`message` |
-| `handoff_request`    | planner 已保存 handoff plan，需要 client 批准或拒绝执行 | `request_id`、`plan_path`、`plan_text`、`plan_error`、`agents[]`，元素包含 `{name, default, model_pools, current_model_pool}`；没有合法目标时 `agents` 为空列表 |
-| `handoff_cancelled`  | 待决 handoff 在 client 决策前被丢弃——更新的回合、会话切换或 `send` 自动关闭接管了它 | `request_id`、`reason`（`superseded`） |
 | `role_change`        | 当前主角色已切换（经 TUI 或 `role set` 命令） | `role` |
 | `local_shell_result` | `local_shell` 命令的执行结果                 | `command`、`output`、`failed`、`error` |
 | `agent_started`      | 某个委托的 SubAgent runtime 开始运行（包括 parked task 的按需 rehydrate） | `agent_id`、`previous_agent_id`（rehydrate 时存在）、`task_id`、`agent_type`、`description`、`parent_agent_id`、`parent_task_id` |
@@ -458,7 +439,7 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 | `toast`              | TUI 中的瞬时通知；headless 可以忽略          | `agent_id`、`message`、`level`（`info` / `warn` / `error`） |
 | `todos`              | 替换当前 todo 列表                           | `todos[]`，元素结构为 `{id, content, status, active_form}`；启用 `todo_write` 时，多个独立且正在处理的工作流可以同时为 `in_progress`，但必须使用唯一的 `active_form`。 |
 | `compaction_status`  | 压缩生命周期事件：`started` 与终态（`succeeded`、`skipped`、`failed`、`cancelled`） | `status`、`trigger`（`manual`、`usage_driven`、`length_recovery`、`oversize_driven`、`model_driven`）、`reason`、`plan_id`（有界压缩计划标识，用于把终态与产生它的具体计划关联）。进度类遥测不转发。 |
-| `session_switched`   | 当前会话换了，但进程没重启（执行 handoff plan、`/resume <id>`、`/new`） | `session_id`（换完之后的新会话） |
+| `session_switched`   | 当前会话换了，但进程没重启（`/resume <id>`、`/new`） | `session_id`（换完之后的新会话） |
 | `background_result`  | 后台任务结束后的持久结果；JOB RESULT 卡片唯一的推送通道——它通常在回合 `idle` 之后才落盘，后面不会再有 `assistant_message` 总结它 | `session_id`（Chord 发出该事件时活动会话）、`target_agent_id`、`message_index`、`content` |
 | `context_notice`     | 持久的上下文压力提醒，headless 没有别的通道能收到它 | `session_id`（Chord 发出该事件时活动会话）、`target_agent_id`（发出该提醒的 SubAgent；主会话为 `main`）、`level`、`message`、`message_index` |
 | `lsp_followup`       | 持久的 LSP 晚到诊断：最近写过的文件在工具结果返回之后，语言服务器又报出的诊断（例如 gopls 的 analyzer 结果），有新的 error 或 warning 时才发出；模型会在下一次请求里收到同样的文字，可能发生在后续回合 | `session_id`（Chord 发出该事件时活动会话）、`message`、`message_index` |
@@ -475,7 +456,7 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 
 进入静止状态的 SubAgent 可能释放 live runtime，但 task 与 transcript 会持久保留。后续获授权的定向通知可用新的 `agent_id` rehydrate 该任务；集成方应使用稳定的 `task_id` 路由，并根据 `agent_started.previous_agent_id` 替换 runtime 级标签。
 
-`idle` 是全局静默信号，不是单次请求完成信号。只要任一 agent 仍在运行、内部事件或需要处理的 mailbox 消息仍在排队、Handoff 决策还没完成，或某个 SubAgent 还有等待下一请求消费的输入，Chord 就不会发出 `idle`。目标 busy 时，排队消息会在下一个请求边界处理；可恢复但未运行的目标会先被唤醒。发往主 inbox 的 progress / notice 快照是可处理的工作，不是纯信息：主代理空闲时，Chord 会把待投递的更新合并成一批、按到达顺序投递，在发出全局 idle 之前先唤醒主代理投递完这批，每来一批都会多一次主回合与 LLM 请求，idle 也要等这批投递收尾才发出。`suppress_user_notification` 不改变 idle 状态收口，只告诉面向用户的集成：当这次静默之前并没有真实的 agent 工作（例如启动、会话 / model pool / MCP 切换或其它用户主动导航）时，不要发出通用完成提醒。除非 agent 在上一次 idle 事件之后确实运行过（主回合、loop 执行或活跃的 SubAgent 工作），否则该字段为 `true`。`notification` 则用于 runtime 明确等待用户输入的提醒；当前 `reason="user_input_required"` 覆盖权限、Question、Handoff、loop 决策和 notify 协议纠正。权限、Question 和 Handoff 各自的请求已经以卡片或聊天文本形式发过提示，集成方可以在该请求仍待处理时丢掉重复的提醒；loop 决策和 notify 纠正没有其它提示通道。
+`idle` 是全局静默信号，不是单次请求完成信号。只要任一 agent 仍在运行、内部事件或需要处理的 mailbox 消息仍在排队，或某个 SubAgent 还有等待下一请求消费的输入，Chord 就不会发出 `idle`。目标 busy 时，排队消息会在下一个请求边界处理；可恢复但未运行的目标会先被唤醒。发往主 inbox 的 progress / notice 快照是可处理的工作，不是纯信息：主代理空闲时，Chord 会把待投递的更新合并成一批、按到达顺序投递，在发出全局 idle 之前先唤醒主代理投递完这批，每来一批都会多一次主回合与 LLM 请求，idle 也要等这批投递收尾才发出。`suppress_user_notification` 不改变 idle 状态收口，只告诉面向用户的集成：当这次静默之前并没有真实的 agent 工作（例如启动、会话 / model pool / MCP 切换或其它用户主动导航）时，不要发出通用完成提醒。除非 agent 在上一次 idle 事件之后确实运行过（主回合、loop 执行或活跃的 SubAgent 工作），否则该字段为 `true`。`notification` 则用于 runtime 明确等待用户输入的提醒；当前 `reason="user_input_required"` 覆盖权限、Question、loop 决策和 notify 协议纠正。权限和 Question 各自的请求已经以卡片或聊天文本形式发过提示，集成方可以在该请求仍待处理时丢掉重复的提醒；loop 决策和 notify 纠正没有其它提示通道。
 
 ## 通过 `send` 兼容 slash 命令
 
@@ -530,7 +511,7 @@ proc.stdin.close()
 proc.wait()
 ```
 
-生产环境中还需要处理 `confirm_request`（通过 `confirm` 回答）、`question_request`（通过 `question` 回答）和 `handoff_request`（通过 `handoff` 回答）；权限与交接审批需要答复；问题允许先继续独立工作。
+生产环境中还需要处理 `confirm_request`（通过 `confirm` 回答）和 `question_request`（通过 `question` 回答）；权限确认需要答复；问题允许先继续独立工作。
 
 ## chord-gateway：推荐的 headless 消费方式
 

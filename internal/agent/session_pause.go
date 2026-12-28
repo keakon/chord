@@ -340,7 +340,7 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 	a.pause.mu.Unlock()
 	if preparing || a.sessionExecutionPaused() && (!a.pause.restored || a.pause.takeover != nil) {
 		switch evt.Type {
-		case EventSessionControl, EventMCPControl, EventModelPoolSwitch, EventExecutePlan:
+		case EventSessionControl, EventMCPControl, EventModelPoolSwitch:
 			a.emitToTUI(ToastEvent{Message: "Session is transferring; finish the transfer before changing its configuration", Level: "warn"})
 			return true
 		}
@@ -352,7 +352,7 @@ func (a *MainAgent) dispatchSessionPause(evt Event) bool {
 		return false
 	}
 	switch evt.Type {
-	case EventContinue, EventExecutePlan, EventSubAgentLifecycleSweep:
+	case EventContinue, EventSubAgentLifecycleSweep:
 		a.emitToTUI(ToastEvent{Message: "Session is transferring; new execution is paused", Level: "warn"})
 		return true
 	}
@@ -375,7 +375,7 @@ func (a *MainAgent) prepareSessionPause(cmd *sessionPauseCommand) {
 		cmd.result <- pauseError("transfer_busy", "source already has a transfer")
 		return
 	}
-	if a.hasPauseBlockingInteraction() || a.pendingHandoff != nil || a.admissionPaused.Load() || a.mcpTransitionActive.Load() {
+	if a.hasPauseBlockingInteraction() || a.admissionPaused.Load() || a.mcpTransitionActive.Load() {
 		cmd.result <- pauseError("interaction_blocked", "finish the current interaction or session transition first")
 		return
 	}
@@ -508,9 +508,6 @@ func (a *MainAgent) pauseTransferID() string {
 }
 
 func (a *MainAgent) captureMainTakeoverContinuation() *recovery.DeliveryWork {
-	if a.pendingHandoff != nil {
-		return nil
-	}
 	workID := a.delivery.currentWorkID
 	if a.turn != nil {
 		if a.turn.Ctx.Err() != nil {
@@ -625,10 +622,7 @@ func (a *MainAgent) hasPauseBlockingInteraction() bool {
 	a.interaction.confirmMapMu.Lock()
 	confirm := len(a.interaction.confirmStart) > 0
 	a.interaction.confirmMapMu.Unlock()
-	a.interaction.handoffMapMu.Lock()
-	handoff := len(a.interaction.handoffStart) > 0
-	a.interaction.handoffMapMu.Unlock()
-	return confirm || handoff
+	return confirm
 }
 
 func (a *MainAgent) captureInitialDeliveryPause(cmd *sessionPauseCommand, frozenAt time.Time) {

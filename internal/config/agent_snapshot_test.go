@@ -25,8 +25,11 @@ func TestResolveAgentConfigsDataUsesCapturedDeclarations(t *testing.T) {
 	if agents["helper"].SystemPrompt != "Captured prompt." {
 		t.Fatalf("prompt=%q", agents["helper"].SystemPrompt)
 	}
-	if agents["builder"] == nil || agents["planner"] == nil {
-		t.Fatal("built-in roles were lost")
+	if agents["builder"] == nil || agents["helper"] == nil {
+		t.Fatal("builder or captured agent was lost")
+	}
+	if agents["planner"] != nil {
+		t.Fatal("planner should not be a built-in role")
 	}
 	agents, err = ResolveAgentConfigsData(map[string][]byte{}, globalDir)
 	if err != nil {

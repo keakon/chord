@@ -132,7 +132,6 @@ model_pools:
   - deep
 permission:
   "*": allow
-  handoff: deny
   delete: ask
   shell:
     "sudo *": ask

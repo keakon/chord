@@ -10,6 +10,24 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
+// deliverMainOwnedMailboxEvent drives the production mailbox-event path for a
+// main-owned (owner-less) message, which is delivered into the main inbox and
+// would otherwise auto-start a mailbox turn when the main is idle.
+func deliverMainOwnedMailboxEvent(a *MainAgent, messageID string) {
+	a.handleSubAgentMailboxEvent(Event{
+		Type: EventSubAgentMailbox,
+		Payload: &SubAgentMailboxMessage{
+			MessageID: messageID,
+			AgentID:   "worker-mailbox-hold",
+			TaskID:    "task-mailbox-hold",
+			Kind:      SubAgentMailboxKindCompleted,
+			Priority:  SubAgentMailboxPriorityNotify,
+			Summary:   "worker finished",
+			Payload:   "worker finished",
+		},
+	})
+}
+
 func TestLiveMailboxWakeAfterRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -58,7 +58,6 @@ shell:
 		name string
 		args string
 	}{
-		{tools.NameHandoff, `{}`},
 		{tools.NameDelegate, `{"agent_type":"worker"}`},
 		{tools.NameCancel, `{}`},
 		{tools.NameShell, `{"command":"ls"}`},
@@ -96,7 +95,7 @@ shell:
 func TestYoloWildcardAllowKeepsMechanismToolsUsable(t *testing.T) {
 	on := yoloGateForRuleset(t, `"*": allow`, true, false)
 	off := yoloGateForRuleset(t, `"*": allow`, false, false)
-	for _, name := range []string{tools.NameDelegate, tools.NameHandoff, tools.NameCancel} {
+	for _, name := range []string{tools.NameDelegate, tools.NameCancel} {
 		if err := permissionErrFor(t, on, name, `{"agent_type":"worker"}`); err != nil {
 			t.Fatalf("YOLO must keep %q usable when its wildcard default allows it, got %v", name, err)
 		}
@@ -120,9 +119,6 @@ delegate: allow
 	}
 	if err := permissionErrFor(t, off, tools.NameDelegate, `{"agent_type":"worker"}`); err != nil {
 		t.Fatalf("baseline: explicit delegate allow must work with YOLO off, got %v", err)
-	}
-	if err := permissionErrFor(t, on, tools.NameHandoff, `{}`); err == nil {
-		t.Fatal("allowing delegate must not also grant handoff")
 	}
 	if err := permissionErrFor(t, on, tools.NameCancel, `{}`); err == nil {
 		t.Fatal("allowing delegate must not also grant cancel")
@@ -200,7 +196,7 @@ func TestYoloUnconfiguredPermissionsStayUnrestricted(t *testing.T) {
 	a := newTestMainAgent(t, t.TempDir())
 	a.yoloEnabled.Store(true)
 	a.newTurn("")
-	for _, name := range []string{tools.NameDelegate, tools.NameHandoff, tools.NameShell} {
+	for _, name := range []string{tools.NameDelegate, tools.NameShell} {
 		args := `{}`
 		if name == tools.NameDelegate {
 			args = `{"agent_type":"worker"}`

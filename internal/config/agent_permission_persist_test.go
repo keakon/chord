@@ -91,8 +91,8 @@ permission:
 }
 
 func TestUpsertAgentPermissionRuleCreatesMissingFileFromBaseAgent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "planner.yaml")
-	base := DefaultPlannerAgent()
+	path := filepath.Join(t.TempDir(), "builder.yaml")
+	base := DefaultBuilderAgent()
 	rule := permission.Rule{Permission: "write", Pattern: "docs/*", Action: permission.ActionAllow}
 
 	changed, err := UpsertAgentPermissionRuleForAgent(path, base, rule)
@@ -108,14 +108,12 @@ func TestUpsertAgentPermissionRuleCreatesMissingFileFromBaseAgent(t *testing.T) 
 	}
 	text := string(data)
 	for _, want := range []string{
-		"name: planner",
-		"description: Planning agent",
+		"name: builder",
+		"description: General-purpose coding agent",
 		"mode: main",
 		"permission:",
-		"read: allow",
-		".chord/plans/*: allow",
+		`"*": allow`,
 		"docs/*: allow",
-		"handoff: allow",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("created agent config missing %q in:\n%s", want, text)

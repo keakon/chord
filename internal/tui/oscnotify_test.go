@@ -34,7 +34,6 @@ func (loopBusyAgentStub) ApplyQuestionOperation(context.Context, agent.QuestionO
 	return agent.QuestionReceipt{Accepted: true}, nil
 }
 
-func (loopBusyAgentStub) ResolveHandoff(string, string, string, string) {}
 func (loopBusyAgentStub) ProviderModelRef() string                      { return "" }
 func (loopBusyAgentStub) RunningModelRef() string                       { return "" }
 func (loopBusyAgentStub) RunningVariant() string                        { return "" }
@@ -104,8 +103,6 @@ func (loopBusyAgentStub) ResumeSession()                                        
 func (loopBusyAgentStub) ResumeSessionID(string)                                    {}
 func (loopBusyAgentStub) NewSession()                                               {}
 func (loopBusyAgentStub) ForkSession(int)                                           {}
-func (loopBusyAgentStub) ExecutePlan(string, string)                                {}
-func (loopBusyAgentStub) AvailableAgents() []string                                 { return nil }
 func (loopBusyAgentStub) SwitchRole(string) error                                   { return nil }
 func (loopBusyAgentStub) AvailableRoles() []string                                  { return nil }
 func (loopBusyAgentStub) InvokedSkills() []*skill.Meta                              { return nil }

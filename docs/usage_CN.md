@@ -29,7 +29,7 @@ Chord 有两条主要使用路径：
 
 工具卡片会用终端安全的方式展示预览。会话工作目录内的文件显示相对路径，外部文件显示绝对路径。工具路径参数支持 `~/...` 前缀，会展开到用户主目录。可折叠的卡片默认收起，只保留行范围、匹配数量、命令意图和终态等关键信息；完整输出、诊断、截断详情和 artifact 引用展开后才显示。终态标记旁的 `▸` / `▾` 表示这张卡可以折叠，聚焦后按 `Space`、`Enter` 或 `o` 切换。
 
-`write`、`edit`、`apply_patch`、`todo_write`、`delete`、`handoff` 这些卡片恒展开，正文（文件内容、diff、todo 列表、错误详情或计划路径）直接可见，标题不带折叠标记。`read`、`grep`、`glob`、成功的 `shell` 输出和通用工具调用可以折叠。无论卡片当前是否展开，`yy` 都会复制底层完整内容。
+`write`、`edit`、`apply_patch`、`todo_write`、`delete` 这些卡片恒展开，正文（文件内容、diff、todo 列表或错误详情）直接可见，标题不带折叠标记。`read`、`grep`、`glob`、成功的 `shell` 输出和通用工具调用可以折叠。无论卡片当前是否展开，`yy` 都会复制底层完整内容。
 
 进度提醒默认关闭。需要时在 `config.yaml` 里设 `progress_reminder: true`（见[进度提醒](./configuration_CN.md#进度提醒)），开启后主代理长时间连续调用工具却没有正文汇报时，Chord 会提醒它简述发现和下一步行动。`PROGRESS REMINDER`（进度提醒）卡片默认折叠，展开可查看提醒内容；代理的进展汇报照常显示为正文。等待你确认或回答问题的时间不计入提醒间隔。
 
@@ -57,7 +57,7 @@ Chord 在后台运行时，当前聚焦的 Agent 从 busy 变为 idle 后，终�
 
 ### 回答问题
 
-问题到来时自动打开回答窗口。有其他弹窗时，问题与权限确认、完成审批、Handoff 决策进入同一个队列。阻塞执行的决策优先，其次是完成审批，最后是非阻塞问题；同一优先级按到达顺序展示。正在阅读或编辑的弹窗不会被新请求替换。非阻塞问题的回答窗口打开时，agent 仍可继续独立工作。agent 接收入队后，提交操作会立即关闭弹窗；答案在持久化成功后进入下一次模型请求。持久化失败时会显示错误，不会把答案当成已保存。
+问题到来时自动打开回答窗口。有其他弹窗时，问题与权限确认和完成审批进入同一个队列。阻塞执行的决策优先，其次是完成审批，最后是非阻塞问题；同一优先级按到达顺序展示。正在阅读或编辑的弹窗不会被新请求替换。非阻塞问题的回答窗口打开时，agent 仍可继续独立工作。agent 接收入队后，提交操作会立即关闭弹窗；答案在持久化成功后进入下一次模型请求。持久化失败时会显示错误，不会把答案当成已保存。
 
 异步回答、答案修订和系统决策会在会话中显示为决策卡。决策卡始终完整显示，不提供折叠操作；问题正文、所选答案和选项说明分行展示。多选答案逐项展示，自定义答案保留换行；系统自动采用默认方案会明确标注来源。Question 工具卡会显示“Questions sent; awaiting answers.”（问题已发送，等待回答）等可读回执；这只表示问题已发送，不代表你已回答或授权执行。
 
@@ -160,7 +160,7 @@ Chord 在后台运行时，当前聚焦的 Agent 从 busy 变为 idle 后，终�
 `TIME` 显示当前聚焦 agent 的墙钟累计时长：`Model`（LLM 流式输出）、`Tools`（工具执行）、`Cooldown`（key/模型冷却）、`User wait`（等待你确认或回答）。这些是各类操作时长的累计，不是把整段经过时间切成互斥区间；并行操作会分别计入对应的桶，所以总和可能超过实际墙钟经过时间。百分比以当前显示的各桶总和为分母。
 
 - 不足 1 秒的桶不显示，也不参与百分比计算；所有桶都不足 1 秒时整个区块隐藏。
-- `Model` 包含压缩草稿的流式时间。等待确认对话框、Question 提问或 Handoff 选择器时，工具卡只显示实际执行时间；确认、回答和 handoff 决策等待只计入 `User wait`，不会重复计入 `Tools`。
+- `Model` 包含压缩草稿的流式时间。等待确认对话框或 Question 提问时，工具卡只显示实际执行时间；确认与回答等待只计入 `User wait`，不会重复计入 `Tools`。
 - 该区块跟随当前聚焦的 agent（主 agent、运行中的 SubAgent 或挂起的 task），会话恢复或 resume 后从 usage ledger 重建。
 
 ## 后台任务
@@ -433,7 +433,7 @@ worktree 命令要求 `PATH` 里有 `git`。找不到 git 时，创建或进入 
 - `/rename <标题>`：设置当前会话的显示标题；单独执行 `/rename` 会清空标题，但不会改变 session ID
 - `/models`：查看模型池状态或切换当前视图对象的模型池（main 视图 = 当前主角色；聚焦的 SubAgent 视图 = 该持久任务）
 - `/models --agent <name> <pool>`：设置该 SubAgent 角色后续新任务的默认池；已有任务不变
-- `/role`：弹出角色对话框并切换当前主角色（builder、planner 与自定义主模式角色），即 TUI 角色切换快捷键的对话框形式；`/role <name>` 直接切换不弹对话框；`/role status` 打印当前角色与可选角色列表
+- `/role`：弹出角色对话框并切换当前主角色（builder 或自定义主模式角色），即 TUI 角色切换快捷键的对话框形式；`/role <name>` 直接切换不弹对话框；`/role status` 打印当前角色与可选角色列表
 - `/mcp`：打开 MCP server 选择器；`/mcp status` 输出状态；`/mcp enable|disable <server>` 可切换手动 server。运行时切换会在下一次 LLM 请求生效，不影响当前正在进行的请求。补全列表会给出 `status`、`enable`、`disable`、`login`、`reauth`、`logout`、`reconnect`、`cancel`。输入 `/mcp disable a` 后，直接按 `Enter` 只停用名为 `a` 的 server；先按 `Tab` 补全为 `all`，再按 `Enter` 才会批量停用。`enable` 同理。server 名与 `--agent <definition>` 不做补全。
 - `/skill <name> [args]`：显式加载技能，包括被 `disable-model-invocation` 挡在模型目录外的技能；只敲 `/skill` 打开技能选择器。详见 [Skills：自己加载 skill](./customization_CN.md#自己加载-skill)。
 - `/compact`：手动触发上下文压缩，将当前对话摘要为结构化归档；agent 正忙且启用 `context.compaction.model_driven` 时，还会要求模型立即 checkpoint，其 checkpoint 可替代运行时结果。可以附加可选的焦点指引参数（`/compact <指引>`），让摘要侧重你指定的内容；超过 500 字符会被拒绝而不是截断，纯空白视为未提供指引。指引不会改变 checkpoint 的必需结构；详见 [上下文管理：上下文压缩](./context-management_CN.md#上下文压缩compaction)

@@ -16,7 +16,7 @@ import (
 )
 
 func TestToolAskPolicyPermissionDecisions(t *testing.T) {
-	for _, name := range []string{tools.NameShell, tools.NameRead, tools.NameDelegate, tools.NameHandoff, tools.NameCancel, tools.NameDone, tools.NameCompactContext} {
+	for _, name := range []string{tools.NameShell, tools.NameRead, tools.NameDelegate, tools.NameCancel, tools.NameDone, tools.NameCompactContext} {
 		for _, policy := range []string{config.ConfirmAskPolicyWait, config.ConfirmAskPolicyDeny} {
 			t.Run(name+"/"+policy, func(t *testing.T) {
 				var events []AgentEvent

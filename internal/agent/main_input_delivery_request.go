@@ -113,7 +113,7 @@ func (a *MainAgent) resumeDeliveryRequest() {
 }
 
 func (a *MainAgent) advanceInputDelivery() {
-	if a.turn != nil || a.pendingUserDrainSuspended || a.pendingHandoff != nil || a.delivery.navigation || a.sessionExecutionPaused() || a.shuttingDown.Load() || a.mcpTransitionActive.Load() || a.questionWaiting.Load() || a.IsCompactionRunning() || a.delivery.persistenceError != nil || a.delivery.inflight != nil || len(a.delivery.pending) > 0 {
+	if a.turn != nil || a.pendingUserDrainSuspended || a.delivery.navigation || a.sessionExecutionPaused() || a.shuttingDown.Load() || a.mcpTransitionActive.Load() || a.questionWaiting.Load() || a.IsCompactionRunning() || a.delivery.persistenceError != nil || a.delivery.inflight != nil || len(a.delivery.pending) > 0 {
 		return
 	}
 	ids := a.runnableDeliveryInputs(true)

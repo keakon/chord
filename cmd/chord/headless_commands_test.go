@@ -165,10 +165,6 @@ func TestHeadlessStatusCommand(t *testing.T) {
 			ToolName:  "Shell",
 			RequestID: "req-1",
 		},
-		pendingHandoff: &headlessHandoffPayload{
-			RequestID: "handoff-1",
-			PlanPath:  "/tmp/plan.md",
-		},
 		lastError: "",
 		updatedAt: time.Date(2026, 4, 12, 10, 0, 0, 0, time.UTC),
 	}
@@ -206,13 +202,6 @@ func TestHeadlessStatusCommand(t *testing.T) {
 	}
 	if payload["last_outcome"] != "completed" {
 		t.Errorf("last_outcome = %v, want completed", payload["last_outcome"])
-	}
-	pendingHandoff, ok := payload["pending_handoff"].(map[string]any)
-	if !ok {
-		t.Fatalf("pending_handoff = %#v, want object", payload["pending_handoff"])
-	}
-	if pendingHandoff["request_id"] != "handoff-1" || pendingHandoff["plan_path"] != "/tmp/plan.md" {
-		t.Errorf("pending_handoff = %#v, want handoff-1 /tmp/plan.md", pendingHandoff)
 	}
 }
 

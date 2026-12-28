@@ -77,15 +77,6 @@ type interactionBroker struct {
 	// answer cannot change a decision that was already made.
 	confirmDecisions map[string]confirmDecision
 
-	// handoffMapMu guards the handoff wait bookkeeping. Unlike confirm/question
-	// there is no waiting goroutine: the handoff tool call completes before the
-	// selector opens, so only the wait start and walltime owner are tracked and
-	// settled when the user's decision arrives (approve/deny/cancel) or when the
-	// wait is abandoned (session switch / shutdown).
-	handoffMapMu   sync.Mutex
-	handoffStart   map[string]time.Time
-	handoffTargets map[string]*walltimeTarget
-
 	// onSettled is invoked once per settled confirm/question wait (resolved,
 	// timed out, cancelled, or cleared). target is the interaction's walltime
 	// owner captured at registration; d is the wait wall clock.
@@ -104,8 +95,6 @@ func newInteractionBroker(stoppingCh <-chan struct{}) *interactionBroker {
 		confirmDelivered:       make(map[string]bool),
 		confirmResolvedClaimed: make(map[string]struct{}),
 		confirmDecisions:       make(map[string]confirmDecision),
-		handoffStart:           make(map[string]time.Time),
-		handoffTargets:         make(map[string]*walltimeTarget),
 	}
 	return b
 }
@@ -139,36 +128,6 @@ func (b *interactionBroker) settleWait(target *walltimeTarget, start time.Time) 
 	}
 	if b.onSettled != nil {
 		b.onSettled(target, time.Since(start))
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Handoff wait
-// ---------------------------------------------------------------------------
-
-// openHandoff records the wall-clock start of a user-visible handoff wait.
-// The wait is settled by settleHandoff when the user decides, or by clearPending
-// when the wait is abandoned (session switch / shutdown).
-func (b *interactionBroker) openHandoff(requestID string, target *walltimeTarget) {
-	if requestID == "" {
-		return
-	}
-	b.handoffMapMu.Lock()
-	b.handoffStart[requestID] = time.Now()
-	b.handoffTargets[requestID] = target
-	b.handoffMapMu.Unlock()
-}
-
-// settleHandoff closes a handoff wait once the user's decision arrives.
-func (b *interactionBroker) settleHandoff(requestID string) {
-	b.handoffMapMu.Lock()
-	start, ok := b.handoffStart[requestID]
-	delete(b.handoffStart, requestID)
-	target := b.handoffTargets[requestID]
-	delete(b.handoffTargets, requestID)
-	b.handoffMapMu.Unlock()
-	if ok {
-		b.settleWait(target, start)
 	}
 }
 
@@ -516,15 +475,15 @@ func (b *interactionBroker) claimCancelledConfirmsLocked() map[string]confirmRes
 // Shared
 // ---------------------------------------------------------------------------
 
-// clearPending removes all in-flight confirm/question/handoff request mappings.
+// clearPending removes all in-flight confirm/question request mappings.
 // It does not close the per-request channels; waiters exit via ctx cancellation
-// or stoppingCh during shutdown. The confirm and handoff waits are settled
-// (counted as user wait) before the mappings are dropped so a shutdown or
-// session switch never leaks an open segment; a question wait is settled by its
-// own waiter, which clearPending wakes with a closed entry rather than counting
-// the segment here. Settlement appends to the usage ledger, which can block on
-// the persistence pump or write to disk, so it runs after the map locks are
-// released: resolveConfirm and registerConfirm contend for the same locks.
+// or stoppingCh during shutdown. Confirm waits are settled (counted as user
+// wait) before the mappings are dropped so a shutdown or session switch never
+// leaks an open segment; a question wait is settled by its own waiter, which
+// clearPending wakes with a closed entry rather than counting the segment here.
+// Settlement appends to the usage ledger, which can block on the persistence
+// pump or write to disk, so it runs after the map locks are released:
+// resolveConfirm and registerConfirm contend for the same locks.
 func (b *interactionBroker) clearPending() {
 	type pendingWait struct {
 		target *walltimeTarget
@@ -548,21 +507,13 @@ func (b *interactionBroker) clearPending() {
 	// or the waiter would emit a second copy after these mappings are dropped.
 	b.confirmMapMu.Unlock()
 
-	b.handoffMapMu.Lock()
-	for requestID, start := range b.handoffStart {
-		pending = append(pending, pendingWait{target: b.handoffTargets[requestID], start: start})
-	}
-	clear(b.handoffStart)
-	clear(b.handoffTargets)
-	b.handoffMapMu.Unlock()
-
 	for _, wait := range pending {
 		b.settleWait(wait.target, wait.start)
 	}
 }
 
 // hasPendingUserInteraction reports whether the main agent is currently
-// waiting on a user-facing modal interaction (confirm, question, or handoff).
+// waiting on a user-facing modal interaction (confirm or question).
 // While such a dialog is open the loop dispatches no new input, so delegated
 // workers legitimately stay silent; the coordination stall sweep consults this
 // to avoid mislabelling the wait as a worker stall.
@@ -576,13 +527,7 @@ func (b *interactionBroker) hasPendingUserInteraction() bool {
 	b.confirmMapMu.Lock()
 	pending := len(b.confirmStart) > 0
 	b.confirmMapMu.Unlock()
-	if pending {
-		return true
-	}
-
-	b.handoffMapMu.Lock()
-	defer b.handoffMapMu.Unlock()
-	return len(b.handoffStart) > 0
+	return pending
 }
 
 func makeRequestID() string {

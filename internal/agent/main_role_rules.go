@@ -60,12 +60,8 @@ func (a *MainAgent) buildSubAgentRuleset(agentDef *config.AgentConfig) permissio
 	return ruleset
 }
 
-// switchRole changes the MainAgent's active role.
-// If clearHistory is true, the conversation history is wiped (used for
-// Handoff-triggered switches where the new role starts fresh).
-// If clearHistory is false, history is preserved (used for user-initiated
-// Tab cycling where the context should carry over).
-func (a *MainAgent) switchRole(roleName string, clearHistory bool) error {
+// switchRole changes the MainAgent's active role while preserving conversation history.
+func (a *MainAgent) switchRole(roleName string) error {
 	cfg, ok := a.agentConfigs[roleName]
 	if !ok {
 		return fmt.Errorf("unknown role %q", roleName)
@@ -91,8 +87,6 @@ func (a *MainAgent) switchRole(roleName string, clearHistory bool) error {
 	a.stateMu.Lock()
 	a.activeConfig = cfg
 	a.stateMu.Unlock()
-	a.clearSystemPromptOverride()
-
 	// Rebuild permissions from active agent config.
 	a.rebuildRuleset()
 
@@ -101,18 +95,6 @@ func (a *MainAgent) switchRole(roleName string, clearHistory bool) error {
 	a.markRuntimeSurfaceDirty()
 	a.NotifyEnvStatusUpdated()
 
-	if clearHistory {
-		// Clear conversation history so the new role starts fresh.
-		if r := a.directoryInstructions.Swap(nil); r != nil {
-			r.cancel()
-		}
-		a.directoryPreparation = nil
-		a.pendingNativeContextAppends = nil
-		a.ctxMgr.RestoreMessages(nil)
-		a.installContextNoticePresence(nil)
-		a.clearEvidenceCandidates()
-	}
-
 	if prepared != nil {
 		a.installPreparedMainModel(prepared)
 	}
@@ -120,7 +102,7 @@ func (a *MainAgent) switchRole(roleName string, clearHistory bool) error {
 	// Keep a lazy rebuild fallback when the role has no explicit model list.
 	a.mainModelPolicyDirty.Store(prepared == nil)
 
-	log.Infof("switched MainAgent role role=%v clear_history=%v model_ref=%v", roleName, clearHistory, a.ProviderModelRef())
+	log.Infof("switched MainAgent role role=%v model_ref=%v", roleName, a.ProviderModelRef())
 	// Persist the active role immediately so a later resume/startup restore does
 	// not fall back to the default builder role.
 	a.saveRecoverySnapshot()

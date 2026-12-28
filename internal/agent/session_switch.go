@@ -231,14 +231,12 @@ func (a *MainAgent) prepareSessionSwitchAfterJobSettlement(afterJobSettlement fu
 	oldRecovery := a.recoveryManager()
 	a.focusedAgent.Store(nil)
 	a.setFocusedTaskID("")
-	a.clearSystemPromptOverride()
 	// A session switch is user-initiated navigation, not task completion:
 	// reset the notification baseline after cancelling the old turn.
 	a.markControlAction()
 	a.pendingUserMessages = nil
 	a.pendingNativeContextAppends = nil
 	a.resumePendingUserDrain()
-	a.abandonPendingHandoff()
 	a.clearUsageDrivenAutoCompactRequest()
 	a.clearManualCompactionIntent()
 	a.resetAutoCompactionFailureState()

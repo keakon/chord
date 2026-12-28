@@ -103,7 +103,7 @@ func (m *Model) handleMemoryPanelResult(msg memoryPanelResultMsg) tea.Cmd {
 		return nil
 	}
 	if m.mode != ModeMemoryPanel {
-		if m.confirm.prevMode == ModeMemoryPanel || m.question.prevMode == ModeMemoryPanel || m.handoffSelect.prevMode == ModeMemoryPanel {
+		if m.confirm.prevMode == ModeMemoryPanel || m.question.prevMode == ModeMemoryPanel {
 			m.memoryPanel.pendingResult = &msg
 		}
 		return nil

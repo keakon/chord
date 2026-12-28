@@ -100,199 +100,6 @@ func (p stubProvider) Complete(
 	return &message.Response{}, nil
 }
 
-func TestStartPlanExecutionKeepsExecutionPromptAcrossRefresh(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
-
-	a := newTestMainAgent(t, projectRoot)
-	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": {Name: "builder", Mode: config.AgentModeMain, Description: "Builder role"},
-	})
-	a.markAgentsMDReady()
-	a.MarkSkillsReady()
-	a.markMCPReady()
-	a.SetModelSwitchFactory(func(providerModel string, _ []string, _ string) (*llm.Client, string, int, error) {
-		providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
-			Type: config.ProviderTypeMessages,
-			Models: map[string]config.ModelConfig{
-				"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
-			},
-		}, []string{"test-key"})
-		client := llm.NewClient(providerCfg, stubProvider{response: &message.Response{Content: "ok", StopReason: "stop"}}, "test-model", 1024, "")
-		return client, "test-model", 8192, nil
-	})
-
-	a.startPlanExecution(planPath, "builder")
-
-	assertExecutionPromptContains(t, a.ctxMgr.SystemPrompt().Content, planPath)
-
-	a.refreshSystemPrompt()
-	assertExecutionPromptContains(t, a.ctxMgr.SystemPrompt().Content, planPath)
-}
-
-func TestStartPlanExecutionPropagatesNewSessionIDToProvider(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
-
-	a := newTestMainAgent(t, projectRoot)
-	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": {Name: "builder", Mode: config.AgentModeMain, Description: "Builder role"},
-	})
-	a.markAgentsMDReady()
-	a.MarkSkillsReady()
-	a.markMCPReady()
-
-	providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
-		Type: config.ProviderTypeMessages,
-		Models: map[string]config.ModelConfig{
-			"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
-		},
-	}, []string{"test-key"})
-	providerImpl := &stubProvider{}
-	a.llmClient = llm.NewClient(providerCfg, providerImpl, "test-model", 1024, "")
-
-	a.startPlanExecution(planPath, "builder")
-	if got, want := a.llmClient.SessionKey(), filepath.Base(a.sessionDir); got != want {
-		t.Fatalf("client sessionID = %q, want %q", got, want)
-	}
-}
-
-func TestStartPlanExecutionResetsTrackedReadState(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	stalePath := filepath.Join(projectRoot, "stale.txt")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
-	if err := os.WriteFile(stalePath, []byte("before"), 0o644); err != nil {
-		t.Fatalf("write stale file: %v", err)
-	}
-
-	a := newTestMainAgent(t, projectRoot)
-	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": {Name: "builder", Mode: config.AgentModeMain, Description: "Builder role"},
-	})
-	a.markAgentsMDReady()
-	a.MarkSkillsReady()
-	a.markMCPReady()
-	a.fileTrack.TrackSnapshot(stalePath, a.instanceID, computeFileHash(stalePath))
-
-	a.startPlanExecution(planPath, "builder")
-
-	if a.fileTrack.HasSnapshot(stalePath, a.instanceID) {
-		t.Fatal("plan execution should reset tracked snapshots from the previous session runtime")
-	}
-}
-
-func TestStartPlanExecutionPromptUsesGenericPlanExecutionModeWithDelegateAvailable(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
-
-	a := newTestMainAgent(t, projectRoot)
-	a.tools.Register(tools.NewTodoWriteTool(nil))
-	a.tools.Register(tools.NewDelegateTool(taskCreatorStub{agents: []tools.AgentInfo{{Name: "coder", Description: "Coder role"}}}))
-	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": {Name: "builder", Mode: config.AgentModeMain, Description: "Builder role"},
-		"coder":   {Name: "coder", Mode: "subagent", Description: "Coder role"},
-	})
-	a.markAgentsMDReady()
-	a.MarkSkillsReady()
-	a.markMCPReady()
-	a.SetModelSwitchFactory(func(providerModel string, _ []string, _ string) (*llm.Client, string, int, error) {
-		providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
-			Type: config.ProviderTypeMessages,
-			Models: map[string]config.ModelConfig{
-				"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
-			},
-		}, []string{"test-key"})
-		client := llm.NewClient(providerCfg, stubProvider{response: &message.Response{Content: "ok", StopReason: "stop"}}, "test-model", 1024, "")
-		return client, "test-model", 8192, nil
-	})
-
-	a.startPlanExecution(planPath, "builder")
-	got := a.ctxMgr.SystemPrompt().Content
-	for _, want := range []string{
-		"## Execution Mode — Plan Execution",
-		"visible tools and coordination mechanisms available in",
-		"this role",
-		"Choose the execution strategy that fits this role",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("execution prompt missing %q in %q", want, got)
-		}
-	}
-}
-
-func TestStartPlanExecutionPromptUsesGenericPlanExecutionModeWhenDelegateUnavailable(t *testing.T) {
-	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
-
-	a := newTestMainAgent(t, projectRoot)
-	a.tools.Register(tools.NewTodoWriteTool(nil))
-	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": {
-			Name:        "builder",
-			Mode:        config.AgentModeMain,
-			Description: "Builder role",
-			Permission:  parsePermissionNode(t, "\"*\": deny\ntodo_write: allow\n"),
-		},
-		"coder": {Name: "coder", Mode: "subagent", Description: "Coder role"},
-	})
-	a.markAgentsMDReady()
-	a.MarkSkillsReady()
-	a.markMCPReady()
-	a.SetModelSwitchFactory(func(providerModel string, _ []string, _ string) (*llm.Client, string, int, error) {
-		providerCfg := llm.NewProviderConfig("test", config.ProviderConfig{
-			Type: config.ProviderTypeMessages,
-			Models: map[string]config.ModelConfig{
-				"test-model": {Limit: config.ModelLimit{Context: 8192, Output: 1024}},
-			},
-		}, []string{"test-key"})
-		client := llm.NewClient(providerCfg, stubProvider{response: &message.Response{Content: "ok", StopReason: "stop"}}, "test-model", 1024, "")
-		return client, "test-model", 8192, nil
-	})
-
-	a.startPlanExecution(planPath, "builder")
-	got := a.ctxMgr.SystemPrompt().Content
-	for _, want := range []string{
-		"## Execution Mode — Plan Execution",
-		"visible tools and coordination mechanisms available in",
-		"this role",
-		"Choose the execution strategy that fits this role",
-		"explain the blocker instead of assuming hidden capabilities",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("direct execution prompt missing %q in %q", want, got)
-		}
-	}
-	msgs := a.GetMessages()
-	if len(msgs) == 0 {
-		t.Fatal("expected execution bootstrap message")
-	}
-	last := msgs[len(msgs)-1].Content
-	if !strings.Contains(last, "Execute the plan at @") || !strings.Contains(last, planPath) {
-		t.Fatalf("bootstrap execution message should @-reference plan path %q: %q", planPath, last)
-	}
-	if len(msgs[len(msgs)-1].Parts) < 2 || !strings.Contains(msgs[len(msgs)-1].Parts[1].Text, `<file path="`+planPath+`" covered_lines=`) {
-		t.Fatalf("bootstrap execution message should include referenced plan file part, got %#v", msgs[len(msgs)-1].Parts)
-	}
-	if !strings.Contains(last, "execute the plan using the visible tools and coordination mechanisms available in this role") {
-		t.Fatalf("bootstrap execution message missing generic execution instruction: %q", last)
-	}
-}
-
 func TestSetAgentConfigsPreservesExistingActiveRole(t *testing.T) {
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
@@ -920,7 +727,7 @@ func TestSwitchRoleAppliesMainRoleModelImmediately(t *testing.T) {
 		}
 	})
 
-	if err := a.switchRole("executor", false); err != nil {
+	if err := a.switchRole("executor"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 	if got := a.ProviderModelRef(); got != "exec/one" {
@@ -1143,30 +950,9 @@ func TestAvailableRolesSortsCustomMainRolesDeterministically(t *testing.T) {
 	})
 
 	got := a.AvailableRoles()
-	want := []string{"builder", "planner", "alpha", "reviewer", "zeta"}
+	want := []string{"builder", "alpha", "planner", "reviewer", "zeta"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("AvailableRoles = %#v, want %#v", got, want)
-	}
-}
-
-func TestAvailableAgentsSortsNonBuilderRolesDeterministically(t *testing.T) {
-	projectRoot := t.TempDir()
-	a := newTestMainAgent(t, projectRoot)
-	a.SetAgentConfigs(map[string]*config.AgentConfig{
-		"builder": {Name: "builder", Mode: config.AgentModeMain},
-		"planner": {Name: "planner", Mode: config.AgentModeMain},
-		"zeta":    {Name: "zeta", Mode: config.AgentModeMain},
-		"alpha":   {Name: "alpha", Mode: config.AgentModeMain},
-		"worker":  {Name: "worker", Mode: "subagent", Models: map[string][]string{"default": {"worker/one"}}},
-	})
-	if err := a.switchRole("planner", false); err != nil {
-		t.Fatalf("switchRole: %v", err)
-	}
-
-	got := a.AvailableAgents()
-	want := []string{"builder", "alpha", "zeta"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("AvailableAgents = %#v, want %#v", got, want)
 	}
 }
 
@@ -1231,7 +1017,7 @@ func TestSwitchRoleRefreshesPermissionDependentToolSurface(t *testing.T) {
 		t.Fatalf("initial tool definitions = %v, want read only", toolDefinitionNames(a.mainLLMToolDefinitions()))
 	}
 
-	if err := a.switchRole("reviewer", false); err != nil {
+	if err := a.switchRole("reviewer"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 	if a.sessionBuilt.Load() || !a.surfaceDirty.Load() {
@@ -1391,7 +1177,7 @@ func TestSwitchRoleUsesAgentVariantForMainRoleModel(t *testing.T) {
 		return execClient, "one", 16384, nil
 	})
 
-	if err := a.switchRole("executor", false); err != nil {
+	if err := a.switchRole("executor"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 	if got := a.ProviderModelRef(); got != "exec/one@high" {
@@ -1420,7 +1206,7 @@ func TestSwitchRoleWithNoModelsLeavesSelectedModelUntouchedAndDefersPolicy(t *te
 		return newRoleSwitchClient(t, "build", "one", 8192, "build-key"), "one", 8192, nil
 	})
 
-	if err := a.switchRole("reviewer", false); err != nil {
+	if err := a.switchRole("reviewer"); err != nil {
 		t.Fatalf("switchRole: %v", err)
 	}
 	if called {
@@ -1544,12 +1330,8 @@ func newRoleSwitchClient(t *testing.T, providerName, modelID string, contextLimi
 	return llm.NewClient(providerCfg, stubProvider{}, modelID, 1024, "")
 }
 
-func TestStartPlanExecutionPromptIncludesOrchestrationRulesWithDelegate(t *testing.T) {
+func TestMainPromptIncludesOrchestrationRulesWithDelegate(t *testing.T) {
 	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
 
 	a := newTestMainAgent(t, projectRoot)
 	a.tools.Register(tools.NewTodoWriteTool(nil))
@@ -1572,7 +1354,7 @@ func TestStartPlanExecutionPromptIncludesOrchestrationRulesWithDelegate(t *testi
 		return client, "test-model", 8192, nil
 	})
 
-	a.startPlanExecution(planPath, "builder")
+	a.refreshSystemPrompt()
 	got := a.ctxMgr.SystemPrompt().Content
 
 	// Verify orchestration rules for parallel dispatch and non-takeover
@@ -1589,12 +1371,8 @@ func TestStartPlanExecutionPromptIncludesOrchestrationRulesWithDelegate(t *testi
 	}
 }
 
-func TestStartPlanExecutionPromptIncludesOrchestrationRulesWithoutTodoWrite(t *testing.T) {
+func TestMainPromptIncludesOrchestrationRulesWithoutTodoWrite(t *testing.T) {
 	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
 
 	a := newTestMainAgent(t, projectRoot)
 	a.tools.Register(tools.NewDelegateTool(taskCreatorStub{agents: []tools.AgentInfo{{Name: "coder", Description: "Coder role"}}}))
@@ -1621,7 +1399,7 @@ func TestStartPlanExecutionPromptIncludesOrchestrationRulesWithoutTodoWrite(t *t
 		return client, "test-model", 8192, nil
 	})
 
-	a.startPlanExecution(planPath, "builder")
+	a.refreshSystemPrompt()
 	got := a.ctxMgr.SystemPrompt().Content
 
 	// Without TodoWrite, the prompt should still include orchestration rules
@@ -1637,12 +1415,8 @@ func TestStartPlanExecutionPromptIncludesOrchestrationRulesWithoutTodoWrite(t *t
 	}
 }
 
-func TestStartPlanExecutionLoopAssessmentWaitsForActiveSubAgentSignals(t *testing.T) {
+func TestLoopAssessmentWaitsForActiveSubAgentSignals(t *testing.T) {
 	projectRoot := t.TempDir()
-	planPath := filepath.Join(projectRoot, "plan.md")
-	if err := os.WriteFile(planPath, []byte("# Plan\n\n- task\n"), 0o644); err != nil {
-		t.Fatalf("write plan: %v", err)
-	}
 
 	a := newTestMainAgent(t, projectRoot)
 	a.tools.Register(tools.NewTodoWriteTool(nil))
@@ -1665,13 +1439,6 @@ func TestStartPlanExecutionLoopAssessmentWaitsForActiveSubAgentSignals(t *testin
 		return client, "test-model", 8192, nil
 	})
 
-	// Execute-plan path should bootstrap a plan execution turn.
-	a.startPlanExecution(planPath, "builder")
-	msgs := a.GetMessages()
-	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "Execute the plan at @") {
-		t.Fatalf("expected execute-plan bootstrap message with @ plan reference, got %#v", msgs)
-	}
-
 	// Simulate a delegated worker still running (no Complete/Escalate/error/blocked signal yet).
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -1688,7 +1455,7 @@ func TestStartPlanExecutionLoopAssessmentWaitsForActiveSubAgentSignals(t *testin
 	a.subs.subAgents[sub.instanceID] = sub
 	a.subs.mu.Unlock()
 
-	a.EnableLoopMode("execute the active plan")
+	a.EnableLoopMode("continue the current task")
 	a.loopState.markProgress()
 	assessment := a.nextLoopAssessmentFromAssistant(message.Message{
 		Role:       "assistant",
@@ -1730,15 +1497,5 @@ func TestStartPlanExecutionLoopAssessmentWaitsForActiveSubAgentSignals(t *testin
 	}
 	if !strings.Contains(assessment.Message, "done") {
 		t.Fatalf("assessment.Message = %q, want missing-done guidance after worker completion", assessment.Message)
-	}
-}
-
-func assertExecutionPromptContains(t *testing.T, prompt, planPath string) {
-	t.Helper()
-	if !strings.Contains(prompt, "## Execution Mode") {
-		t.Fatalf("system prompt missing execution mode block:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, planPath) {
-		t.Fatalf("system prompt missing plan path %q:\n%s", planPath, prompt)
 	}
 }

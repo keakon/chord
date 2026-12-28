@@ -6,17 +6,6 @@ import (
 	"time"
 )
 
-func drainNotificationEvent(t *testing.T, a *MainAgent) NotificationEvent {
-	t.Helper()
-	for len(a.outputCh) > 0 {
-		if evt, ok := (<-a.outputCh).(NotificationEvent); ok {
-			return evt
-		}
-	}
-	t.Fatal("expected NotificationEvent on output channel")
-	return NotificationEvent{}
-}
-
 func TestAwaitConfirmSetsPermissionWaitKind(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
@@ -56,32 +45,5 @@ func TestAwaitConfirmSetsPermissionWaitKind(t *testing.T) {
 	}
 	if notif.Reason != NotificationReasonUserInputRequired || notif.WaitKind != NotificationWaitKindPermission {
 		t.Fatalf("notification = %+v, want reason=%q wait_kind=%q", notif, NotificationReasonUserInputRequired, NotificationWaitKindPermission)
-	}
-}
-
-func TestPendingHandoffSetsHandoffWaitKind(t *testing.T) {
-	t.Parallel()
-	a := newTestMainAgent(t, t.TempDir())
-	a.newTurn("")
-	a.turn.PendingToolCalls.Store(1)
-	a.pendingHandoff = &HandoffResult{
-		CallID:   "call-1",
-		PlanPath: "/tmp/plan.md",
-		ArgsJSON: `{}`,
-		Result:   "ok",
-	}
-
-	a.handleToolResult(Event{
-		Type:   EventToolResult,
-		TurnID: a.turn.ID,
-		Payload: &ToolResultPayload{
-			CallID: "call-1",
-			Name:   "handoff",
-			Result: "ok",
-		},
-	})
-	notif := drainNotificationEvent(t, a)
-	if notif.Reason != NotificationReasonUserInputRequired || notif.WaitKind != NotificationWaitKindHandoff {
-		t.Fatalf("notification = %+v, want reason=%q wait_kind=%q", notif, NotificationReasonUserInputRequired, NotificationWaitKindHandoff)
 	}
 }

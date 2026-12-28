@@ -126,9 +126,9 @@ const (
 	AgentModeSubAgentShort = "sub"
 
 	// PromptPresetPlanning requests the built-in planning prompt block, which
-	// covers plan-document naming, the direct-answer/plan decision, handoff
-	// ordering, and plan quality rules. The block adapts to the role's visible
-	// tools at render time, which a prompt copied into agent YAML cannot do.
+	// covers plan-document naming, the direct-answer/plan decision, and plan
+	// quality rules. The block adapts to the role's visible tools at render time,
+	// which a prompt copied into agent YAML cannot do.
 	PromptPresetPlanning = "planning"
 	// PromptPresetNone suppresses any built-in role prompt block, including the
 	// one an agent would otherwise get from its name.
@@ -143,8 +143,7 @@ var KnownPromptPresets = []string{PromptPresetPlanning, PromptPresetNone}
 //
 // Only an explicit prompt_preset selects a built-in role block. The agent name
 // carries no meaning here: a role that wants the planning block declares
-// prompt_preset: planning whatever it is called, and the built-in planner
-// declares it like any other role.
+// prompt_preset: planning whatever it is called.
 func (c *AgentConfig) ResolvePromptPreset() string {
 	if c == nil {
 		return ""
@@ -464,59 +463,7 @@ func loadAgentConfigs(paths []string, load func(string) (*AgentConfig, error)) (
 // <config-home>/agents/ (global) or .chord/agents/ (project).
 func BuiltinAgentConfigs() map[string]*AgentConfig {
 	return map[string]*AgentConfig{
-		"planner": DefaultPlannerAgent(),
 		"builder": DefaultBuilderAgent(),
-	}
-}
-
-// DefaultPlannerAgent returns the built-in planner agent configuration.
-// The planner agent is specialised for codebase exploration and plan generation:
-// read/grep/glob/shell are allowed, the file-writing tools are limited to plan
-// documents under .chord/plans/ and task notes under .chord/notes/,
-// compact_context is allowed so planning sessions can checkpoint at phase
-// boundaries, and it can use Handoff to signal plan completion.
-//
-// The write restriction covers the writing tools, not the role: shell is
-// unrestricted, so a planner can still change anything through a command. It is
-// a default that keeps ordinary planning work off the working tree, not a
-// sandbox — tighten shell in your own role definition if you need the boundary
-// enforced.
-func DefaultPlannerAgent() *AgentConfig {
-	// Build permission node: read-heavy, free exploration, plan/notes-file changes only.
-	permYAML := fmt.Sprintf(`
-"*": deny
-%s: allow
-%s: allow
-%s: allow
-%s: allow
-%s:
-  .chord/plans/*: allow
-  .chord/notes/*: allow
-%s:
-  .chord/plans/*: allow
-  .chord/notes/*: allow
-%s: allow
-%s: allow
-%s: allow
-%s: allow
-`, toolname.Read, toolname.Grep, toolname.Glob, toolname.Shell, toolname.Write, toolname.Edit, toolname.Handoff, toolname.Skill, toolname.Question, toolname.CompactContext)
-	var permNode yaml.Node
-	_ = yaml.Unmarshal([]byte(permYAML), &permNode)
-
-	// permNode is a document node wrapping the mapping; extract the inner node.
-	inner := permNode
-	if permNode.Kind == yaml.DocumentNode && len(permNode.Content) > 0 {
-		inner = *permNode.Content[0]
-	}
-
-	return &AgentConfig{
-		Name:        "planner",
-		Description: "Planning agent for requirement analysis, codebase exploration, and task decomposition. Explores the codebase, creates a plan document, and calls Handoff when done.",
-		Mode:        AgentModeMain,
-		Permission:  inner,
-		// Declared like any other role: the name "planner" selects nothing on
-		// its own, so the built-in has to ask for the planning block too.
-		PromptPreset: PromptPresetPlanning,
 	}
 }
 
@@ -524,8 +471,8 @@ func DefaultPlannerAgent() *AgentConfig {
 // The builder agent is the MainAgent's default role — the main agent the user
 // interacts with for coding tasks. Its permissions are from the MainAgent's
 // perspective (delegate, todo_write) not SubAgent's (complete, escalate, notify).
-// It defaults to an allow-all baseline, with Handoff and Delegate denied and Delete
-// requiring confirmation.
+// It defaults to an allow-all baseline, with Delegate denied and Delete requiring
+// confirmation.
 //
 // When this config is used to create SubAgents via the Delegate tool, the system
 // automatically adapts: MainAgent-only tools are removed and SubAgent-specific
@@ -534,9 +481,8 @@ func DefaultBuilderAgent() *AgentConfig {
 	permYAML := fmt.Sprintf(`
 "*": allow
 %s: deny
-%s: deny
 %s: ask
-`, toolname.Handoff, toolname.Delegate, toolname.Delete)
+`, toolname.Delegate, toolname.Delete)
 	var permNode yaml.Node
 	_ = yaml.Unmarshal([]byte(permYAML), &permNode)
 

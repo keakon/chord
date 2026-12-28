@@ -143,7 +143,7 @@ func (b modelDrivenBarrierSnapshot) retainedCheckpointRecords(head []message.Mes
 // ------------------------------------------------------------------ barrier ---
 
 // maybeStartModelDrivenBarrier is called at the tool-batch end, after batch
-// hooks and before Handoff/Done control flow. When a model-driven checkpoint
+// hooks and before Done control flow. When a model-driven checkpoint
 // is pending it captures the immutable snapshot bundle, resolves the fixed
 // archival profile, and starts the worker with a model-driven continuation
 // that resumes the same turn. It returns true when a barrier was started; the

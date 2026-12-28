@@ -807,7 +807,7 @@ var builtinToolsForAliasContract = []Tool{
 	SaveArtifactTool{}, ReadArtifactTool{}, DeleteTool{},
 	&DelegateTool{}, &GenerateImageTool{}, SkillTool{}, DoneTool{}, ShellTool{},
 	&TodoWriteTool{}, ToolSearchTool{}, EditTool{}, PresentTool{},
-	&QuestionTool{}, &NotifyTool{}, GrepTool{}, HandoffTool{},
+	&QuestionTool{}, &NotifyTool{}, GrepTool{},
 	WebFetchTool{}, ReadTool{}, GlobTool{}, CompactContextTool{},
 	JobOutputTool{}, JobListTool{}, JobKillTool{}, &EscalateTool{},
 	&CancelTool{}, CompleteTool{}, WriteTool{}, ApplyPatchTool{},

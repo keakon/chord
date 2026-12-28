@@ -73,13 +73,8 @@ func (m *Model) programStatusBlockedKind() (tea.ProgramStatusKind, bool) {
 			return tea.ProgramStatusKindPermission, true
 		}
 	}
-	if m.programStatusLoopWaiting || m.programStatusNotifyWaiting || m.pendingUserRequiredQuestion() || m.handoffSelect.active() {
+	if m.programStatusLoopWaiting || m.programStatusNotifyWaiting || m.pendingUserRequiredQuestion() {
 		return tea.ProgramStatusKindQuestion, true
-	}
-	for _, dialog := range m.pendingDialogs {
-		if dialog.handoff != nil {
-			return tea.ProgramStatusKindQuestion, true
-		}
 	}
 	return "", false
 }
@@ -145,14 +140,14 @@ func isProgramStatusMainAgent(agentID string) bool {
 }
 
 // noteProgramStatusUserInputRequired records non-modal main-agent input waits.
-// Permission and handoff notifications stay backed by their modal dialog state
-// so late notifications cannot stick after the dialog has already closed.
+// Permission notifications stay backed by their modal dialog state so late
+// notifications cannot stick after the dialog has already closed.
 func (m *Model) noteProgramStatusUserInputRequired(evt agent.NotificationEvent) {
 	if evt.Reason != agent.NotificationReasonUserInputRequired {
 		return
 	}
 	switch evt.WaitKind {
-	case agent.NotificationWaitKindPermission, agent.NotificationWaitKindHandoff:
+	case agent.NotificationWaitKindPermission:
 		return
 	case agent.NotificationWaitKindLoop:
 		m.programStatusLoopWaiting = true

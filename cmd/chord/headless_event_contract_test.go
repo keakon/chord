@@ -504,48 +504,6 @@ func (b *delayedCurrentRoleBackend) CurrentRole() string {
 	return b.mockBackend.CurrentRole()
 }
 
-// Auto-cancelling a pending handoff on send is a command-path state mutation.
-// Its handoff_cancelled push must bump seq the same way an event-loop cancel
-// does, so a snapshot copied while the request was still pending is stale.
-func TestHeadlessCommandPathHandoffCancelledSeqOrdersSnapshot(t *testing.T) {
-	backend := &mockBackend{}
-	state := &headlessState{
-		subscriptions:  map[string]bool{"handoff_cancelled": true},
-		pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-1", PlanPath: "/tmp/plan.md"},
-	}
-
-	to := newTestOut(t)
-	handleHeadlessCommand(headlessCommand{Type: "status"}, backend, state, to.writer())
-	stale := findHeadlessEnvelopeValue(to.drain(), "status_response")
-	if stale == nil {
-		t.Fatal("status_response not emitted")
-	}
-
-	handleHeadlessCommand(headlessCommand{Type: "send", Content: "revise"}, backend, state, to.writer())
-	push := findHeadlessEnvelopeValue(to.drain(), "handoff_cancelled")
-	if push == nil {
-		t.Fatal("handoff_cancelled not emitted")
-	}
-	if push.Seq == 0 {
-		t.Fatal("command-path handoff_cancelled must be versioned")
-	}
-	if stale.Seq >= push.Seq {
-		t.Errorf("stale status seq = %d, want < handoff_cancelled seq = %d", stale.Seq, push.Seq)
-	}
-
-	handleHeadlessCommand(headlessCommand{Type: "status"}, backend, state, to.writer())
-	fresh := findHeadlessEnvelopeValue(to.drain(), "status_response")
-	if fresh == nil {
-		t.Fatal("second status_response not emitted")
-	}
-	if fresh.Seq != push.Seq {
-		t.Errorf("fresh status seq = %d, want handoff_cancelled seq = %d", fresh.Seq, push.Seq)
-	}
-	if payload := headlessPayloadMap(t, fresh.Payload); payload["pending_handoff"] != nil {
-		t.Fatalf("pending_handoff = %#v, want null", payload["pending_handoff"])
-	}
-}
-
 // Auto-denying a pending confirm on send has no cancelled envelope, but the
 // cache mutation still bumps seq so a snapshot copied while the request was
 // pending is strictly older than a later status that reports it gone.
@@ -647,41 +605,6 @@ func TestHeadlessConfirmCommandSeqOrdersSnapshot(t *testing.T) {
 	}
 	if payload := headlessPayloadMap(t, fresh.Payload); payload["pending_confirm"] != nil {
 		t.Fatalf("pending_confirm = %#v, want null", payload["pending_confirm"])
-	}
-}
-
-// Auto-cancelling a pending handoff still bumps seq when the client is not
-// subscribed to handoff_cancelled, because the pending cache changed even
-// though no envelope is emitted.
-func TestHeadlessCommandPathAutoCancelHandoffWithoutSubscriptionSeqOrdersSnapshot(t *testing.T) {
-	backend := &mockBackend{}
-	state := &headlessState{
-		subscriptions:  map[string]bool{"idle": true},
-		pendingHandoff: &headlessHandoffPayload{RequestID: "handoff-2", PlanPath: "/tmp/plan.md"},
-	}
-
-	to := newTestOut(t)
-	handleHeadlessCommand(headlessCommand{Type: "status"}, backend, state, to.writer())
-	stale := findHeadlessEnvelopeValue(to.drain(), "status_response")
-	if stale == nil {
-		t.Fatal("status_response not emitted")
-	}
-
-	handleHeadlessCommand(headlessCommand{Type: "send", Content: "revise"}, backend, state, to.writer())
-	if env := findHeadlessEnvelopeValue(to.drain(), "handoff_cancelled"); env != nil {
-		t.Fatalf("handoff_cancelled should not be forwarded without a subscription: %#v", env)
-	}
-
-	handleHeadlessCommand(headlessCommand{Type: "status"}, backend, state, to.writer())
-	fresh := findHeadlessEnvelopeValue(to.drain(), "status_response")
-	if fresh == nil {
-		t.Fatal("second status_response not emitted")
-	}
-	if stale.Seq == 0 || fresh.Seq <= stale.Seq {
-		t.Errorf("stale seq = %d, fresh seq = %d, want fresh strictly newer", stale.Seq, fresh.Seq)
-	}
-	if payload := headlessPayloadMap(t, fresh.Payload); payload["pending_handoff"] != nil {
-		t.Fatalf("pending_handoff = %#v, want null", payload["pending_handoff"])
 	}
 }
 

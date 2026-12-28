@@ -439,8 +439,8 @@ func (a *MainAgent) sweepSubAgentLifecycle() {
 			a.closeStallEpisodeIfAlerted(rt)
 			continue
 		}
-		// While the main agent waits on a user-facing dialog (confirm,
-		// question, or handoff) it dispatches no new input, so a healthy
+		// While the main agent waits on a user-facing dialog (confirm or
+		// question) it dispatches no new input, so a healthy
 		// Running worker legitimately produces no activity for as long as the
 		// user takes to answer. Treat the wait as worker heartbeat: refresh
 		// the activity clock and close any earlier stall episode, so the

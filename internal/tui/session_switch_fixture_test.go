@@ -118,7 +118,6 @@ type sessionControlAgent struct {
 	mainModelPoolNames       []string
 	currentPoolByFocus       map[string]string
 	mainModelPool            string
-	availableAgents          []string
 	availableRoles           []string
 	currentRole              string
 	switchRoleErr            error
@@ -176,17 +175,6 @@ type sessionControlAgent struct {
 	effectiveServiceTier     config.ServiceTier
 	supportedServiceTiers    []config.ServiceTier
 	yoloEnabled              bool
-	executePlanCalls         int
-	executePlanPath          string
-	executePlanAgent         string
-	handoffResolutions       []handoffResolutionCall
-}
-
-type handoffResolutionCall struct {
-	RequestID  string
-	Action     string
-	AgentName  string
-	DenyReason string
 }
 
 func (s *sessionControlAgent) Events() <-chan agent.AgentEvent { return s.events }
@@ -514,19 +502,6 @@ func (s *sessionControlAgent) ResumeSessionID(sessionID string) {
 func (s *sessionControlAgent) NewSession() { s.newSessionCalls++ }
 func (s *sessionControlAgent) ForkSession(msgIndex int) {
 	s.forkMsgIndices = append(s.forkMsgIndices, msgIndex)
-}
-func (s *sessionControlAgent) ExecutePlan(planPath, agentName string) {
-	s.executePlanCalls++
-	s.executePlanPath = planPath
-	s.executePlanAgent = agentName
-}
-func (s *sessionControlAgent) ResolveHandoff(requestID, action, agentName, denyReason string) {
-	s.handoffResolutions = append(s.handoffResolutions, handoffResolutionCall{
-		RequestID: requestID, Action: action, AgentName: agentName, DenyReason: denyReason,
-	})
-}
-func (s *sessionControlAgent) AvailableAgents() []string {
-	return append([]string(nil), s.availableAgents...)
 }
 func (s *sessionControlAgent) SwitchRole(role string) error {
 	if s.switchRoleErr != nil {

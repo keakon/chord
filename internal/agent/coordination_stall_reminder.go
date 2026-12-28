@@ -41,15 +41,15 @@ type stalledOwnerRequest struct {
 //
 // It stays quiet while anything else can move the session (a main turn,
 // running worker, background job, or question waiting for the user) and
-// during the deliberate holds: a restore waiting for the user to continue, a
-// handoff decision, and delivery paused by a user cancel. One reminder covers
+// during the deliberate holds: a restore waiting for the user to continue and
+// delivery paused by a user cancel. One reminder covers
 // one set of pending correlation ids; the same set is not reminded again, a
 // changed set is. That is idempotence over state, not a count or rate budget.
 func (a *MainAgent) remindMainOfStalledRequests() bool {
 	if a.currentTurn() != nil || a.hasActiveSubAgentWork() {
 		return false
 	}
-	if a.mailboxDeliveryPaused.Load() || a.delivery.restoredHeld || a.handoffDeliveryHeld() || a.pendingHandoff != nil {
+	if a.mailboxDeliveryPaused.Load() || a.delivery.restoredHeld {
 		return false
 	}
 	if a.questionWaiting.Load() || a.hasPendingQuestion() {

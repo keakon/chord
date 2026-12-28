@@ -8,7 +8,6 @@ import (
 
 	tea "github.com/keakon/bubbletea/v2"
 
-	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/tui/composer"
 )
@@ -473,25 +472,6 @@ func TestMouseClickInputZoneClearsActiveSearchSession(t *testing.T) {
 	}
 	if model.search.State.Active || model.search.State.Query != "" {
 		t.Fatalf("search state after input-zone click = %+v, want cleared", model.search.State)
-	}
-}
-
-func TestOpenHandoffSelectClearsActiveSearchSession(t *testing.T) {
-	backend := &sessionControlAgent{availableAgents: []string{"builder"}}
-	m := NewModelWithSize(backend, 120, 24)
-	m.mode = ModeNormal
-	m.search.State.Active = true
-	m.search.State.Query = "grep"
-	m.search.State.Matches = []MatchPosition{{BlockIndex: 0}}
-	m.search.State.Current = 0
-
-	m.openHandoffSelect("plan.md", "req-1", identity.MainAgentID, m.mode)
-
-	if m.mode != ModeHandoffSelect {
-		t.Fatalf("mode = %v, want ModeHandoffSelect", m.mode)
-	}
-	if m.search.State.Active || m.search.State.Query != "" {
-		t.Fatalf("search state after openHandoffSelect = %+v, want cleared", m.search.State)
 	}
 }
 

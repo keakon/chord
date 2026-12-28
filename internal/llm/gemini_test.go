@@ -1333,7 +1333,6 @@ func TestAllBuiltInToolSchemasProduceValidGeminiWire(t *testing.T) {
 	add(&tools.GenerateImageTool{})
 	add(tools.GlobTool{})
 	add(tools.GrepTool{})
-	add(tools.HandoffTool{})
 	add(tools.JobKillTool{})
 	add(tools.JobListTool{})
 	add(tools.JobOutputTool{})

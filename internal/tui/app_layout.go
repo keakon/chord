@@ -221,18 +221,6 @@ func (m *Model) poolSelectIndexAt(x, y int) (int, bool) {
 	return idx, true
 }
 
-func (m *Model) handoffSelectOptionIndexAt(x, y int) (int, bool) {
-	dialog := m.renderHandoffSelectDialog()
-	idx, ok := m.handoffSelect.selector.IndexAt(m, dialog, x, y)
-	if !ok {
-		return 0, false
-	}
-	if idx < 0 || idx >= len(m.handoffSelect.options) {
-		return 0, false
-	}
-	return idx, true
-}
-
 func (m *Model) mcpSelectOptionIndexAt(x, y int) (int, bool) {
 	dialog := m.renderMCPSelectDialog()
 	return m.mcpSelect.selector.IndexAt(m, dialog, x, y)

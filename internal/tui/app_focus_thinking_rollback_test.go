@@ -157,7 +157,7 @@ func TestMainThinkingTranslationMatchesRealMainIndexWhileSubAgentFocused(t *test
 // TestMainThinkingStreamNotCutByActivityIdle pins the inverse invariant behind
 // the "main thinking card never settles" concern: ActivityIdle must not settle
 // a main thinking card. The agent emits ActivityIdle on transitions that resume
-// work (compaction continuation, handoff, queued-input drain), where the stream
+// work (compaction continuation, queued-input drain), where the stream
 // keeps flowing, so cutting the card there would split it mid-thought. The main
 // agent's settling signal is IdleEvent/GlobalIdleEvent, which finalizeTurn
 // handles.

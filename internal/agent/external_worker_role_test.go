@@ -18,10 +18,8 @@ func TestExternalBackendCannotBecomeMainRole(t *testing.T) {
 	a.SetAgentConfigs(map[string]*config.AgentConfig{"builder": builder, "external": external})
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "Keep this message."})
 	before := len(a.ctxMgr.Snapshot())
-	for _, clearHistory := range []bool{false, true} {
-		if err := a.switchRole("external", clearHistory); err == nil {
-			t.Fatal("external backend accepted as main role")
-		}
+	if err := a.switchRole("external"); err == nil {
+		t.Fatal("external backend accepted as main role")
 	}
 	if err := a.SwitchRole("external"); err == nil {
 		t.Fatal("SwitchRole accepted an external backend")
@@ -29,7 +27,7 @@ func TestExternalBackendCannotBecomeMainRole(t *testing.T) {
 	if a.currentActiveConfig() != builder || len(a.ctxMgr.Snapshot()) != before {
 		t.Fatal("failed switch mutated the main role or history")
 	}
-	if slices.Contains(a.AvailableRoles(), external.Name) || slices.Contains(a.AvailableAgents(), external.Name) {
+	if slices.Contains(a.AvailableRoles(), external.Name) {
 		t.Fatal("external backend offered as a main role")
 	}
 	a.activeConfig = external

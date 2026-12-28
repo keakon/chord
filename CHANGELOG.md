@@ -4,6 +4,10 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ## Unreleased
 
+### Breaking Changes
+
+- The built-in `planner` role and plan-execution Handoff workflow are removed. Headless clients can no longer issue the `handoff` command or subscribe to `handoff_request` and `handoff_cancelled`; remove those integrations. Use the reusable `planning` preset to draft a plan and continue implementation in the current role. Custom roles named `planner` remain supported.
+
 ### Features
 
 - Terminals that support OSC 7501 can display Chord's overall status, including when it needs permission or an answer.

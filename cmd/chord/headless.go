@@ -59,7 +59,7 @@ Model pool control commands:
 
 Main role control commands:
   {"type":"role","action":"list"}
-  {"type":"role","action":"set","role":"planner"}`,
+  {"type":"role","action":"set","role":"builder"}`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

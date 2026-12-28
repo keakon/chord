@@ -1426,7 +1426,7 @@ prevent_sleep: true
 - `desktop_notification`: enables terminal notifications in local TUI mode,
   regardless of whether the terminal is focused. Each notification pairs the terminal notification escape sequence (auto-selected by terminal, OSC 9 or OSC 777) with a terminal bell (BEL), so it can be heard even where the terminal hides notification banners while focused.
 
-  Chord notifies when the agent actually ran and then stopped (a completed, cancelled, or loop-finished turn, or all SubAgents finishing) and for permission confirmations and questions, Handoff, loop decisions, and notify-protocol corrections waiting for input; user-initiated navigation that settles into idle (session / model-pool / MCP switches, idle slash commands) stays silent. Whether the bell is audible depends on terminal setup; see [Platforms](platforms.md).
+  Chord notifies when the agent actually ran and then stopped (a completed, cancelled, or loop-finished turn, or all SubAgents finishing) and for permission confirmations and questions, loop decisions, and notify-protocol corrections waiting for input; user-initiated navigation that settles into idle (session / model-pool / MCP switches, idle slash commands) stays silent. Whether the bell is audible depends on terminal setup; see [Platforms](platforms.md).
 - `desktop_notification_foreground`: controls whether notifications (both the
   escape sequence and the bell) are sent while the TUI is focused. Defaults to
   `true`; set it to `false` to notify only when the terminal is unfocused.
@@ -1973,11 +1973,12 @@ prefix-cache reuse.
 
 ## Agent config
 
-Built-in roles include `builder` and `planner`. Both are main-mode and deny
-`delegate` by default. To enable delegation, define at least one `mode: subagent`
-role and set the main role's `delegate` permission to `allow` or `ask`. Rules can
-apply to all subagents or specific role names. You can also add custom agents or
-override built-ins. Agent files can live in:
+The built-in `builder` role is main-mode and denies `delegate` by default. To
+enable delegation, define at least one `mode: subagent` role and set the main
+role's `delegate` permission to `allow` or `ask`. Rules can apply to all
+subagents or specific role names. You can also add custom agents or override
+built-ins; custom main roles may use any name, including `planner`. Agent files
+can live in:
 
 - `~/.config/chord/agents/`
 - `.chord/agents/`
@@ -2025,14 +2026,14 @@ Common fields include:
 - `model_pools`: optional ordered list of pool names this agent can use. Pool definitions live in `config.yaml` top-level `model_pools`; when omitted, the agent can use all top-level pools sorted by name.
   Inline variants such as `openai/gpt-5.5@high` are specified in the pool definitions.
 - `variant`: default variant when a model ref does not include `@variant`.
-- `permission`: per-tool permission policy for this agent. Permissions live directly in agent config files; when the confirmation popup remembers a rule, `project` updates the current project's `.chord/agents/<role>.yaml`, and `global` updates the user config directory's `agents/<role>.yaml` (default: `~/.config/chord/agents/<role>.yaml`). Some orchestration tools have special semantics (`delegate` patterns match `agent_type` and also gate delegated-work controls such as `cancel`; `handoff` and `done` treat `allow` and `ask` as workflow-available states with Chord's own confirmation gates). See [Permissions & Safety](./permissions-and-safety.md#special-permission-semantics) before relying on fine-grained control-tool rules.
+- `permission`: per-tool permission policy for this agent. Permissions live directly in agent config files; when the confirmation popup remembers a rule, `project` updates the current project's `.chord/agents/<role>.yaml`, and `global` updates the user config directory's `agents/<role>.yaml` (default: `~/.config/chord/agents/<role>.yaml`). `delegate` patterns match `agent_type` and also gate delegated-work controls such as `cancel`; `done` has its own loop-completion confirmation. See [Permissions & Safety](./permissions-and-safety.md#special-permission-semantics) before relying on fine-grained control-tool rules.
 - `mcp`: additional auto-start MCP servers scoped to this agent. Agent MCP is additive: a server name already present in the effective global/project `mcp` config is a startup error. Agent-scoped servers cannot use `manual: true` because runtime MCP controls manage the top-level server surface; configure a manual server at the project/global level instead. Remove an agent entry to inherit a top-level server, rename it for a separate private server, or override the top-level server in `.chord/config.yaml` for the whole project. Different agents may reuse the same private server name without sharing the connection unless they are instances of the same agent definition.
 - `delegation`: delegation limits for this agent definition. Values above the ceiling or negative values are configuration errors:
   - `max_children`: how many direct, still-active child tasks this agent may have at once. Defaults to `10`; the ceiling is `64`.
   - `max_depth`: how deep nested delegation may go. It is evaluated **per worker, against the worker's own definition**: a SubAgent's ability to delegate further is checked against its own `delegation.max_depth` and its current depth, never against its parent's or the root role's setting, so a root role with `max_depth: 1` cannot stop a child definition that declares `max_depth: 8` from nesting deeper. Defaults to `1` (a first-level SubAgent cannot delegate further until its own definition raises the value); the ceiling is `8`.
   - `child_join`: whether children a SubAgent delegates stay tied to the owner's task. Defaults to `true`: the owner cannot complete while joined children are still running, so its completion is deferred until they finish or are explicitly stopped, and a cancelled or failed owner cancels its joined children with it. With `false`, the owner may finish early and its still-running children detach and continue under the main agent instead of being cancelled. Only nested delegation is affected: children delegated by the main agent never join, because the main agent is not itself a task.
 - `prompt` / `system_prompt`: system prompt for plain YAML files. Setting either one **replaces** any built-in prompt block the role would otherwise get.
-- `prompt_preset`: selects a built-in role prompt block by capability instead of by role name. Accepted values are `planning` and `none`. `planning` injects the built-in planning block (plan-document naming and format, the direct-answer-versus-plan decision, handoff ordering, and plan quality rules); it also suppresses the bug-triage block, which would otherwise duplicate the planning workflow's own investigation outline. `none` suppresses any built-in block. When the field is omitted, the role gets no built-in block whatever it is called: the role name never selects one, so a custom role named `planner` has to declare `prompt_preset: planning` to keep the planning block. Unknown values are a configuration error.
+- `prompt_preset`: selects a built-in role prompt block by capability instead of by role name. Accepted values are `planning` and `none`. `planning` injects the built-in planning block, which explains plan-document naming and format, when to answer directly or create a plan, and how to continue implementation in the current role after saving it. It also suppresses the bug-triage block, which would otherwise duplicate the planning workflow's investigation outline. `none` suppresses any built-in block. When the field is omitted, the role gets no built-in block whatever it is called; a custom role named `planner` must declare `prompt_preset: planning` to use the planning block. Unknown values are a configuration error.
 - `prompt_append`: text appended after the effective role prompt: after the preset block, or after `prompt` / `system_prompt` when the role replaces it. Use this to add project conventions without taking over maintenance of the whole block, which also keeps the preset's tool-aware wording (it adapts to the tools the role can actually see).
 
 A custom planning role that reuses the built-in block:
@@ -2051,7 +2052,6 @@ permission:
   glob: allow
   write:
     .chord/plans/*: allow
-  handoff: allow
 ```
 
 Example:
@@ -2273,7 +2273,7 @@ The full top-level keys of `config.yaml` (both global `~/.config/chord/config.ya
 
 Set `confirm_ask_policy: deny` to refuse permission asks immediately in TUI, ACP, and headless sessions. The main agent and Chord SubAgents receive a tool error identifying a policy decision and can continue with another approach. No approval prompt opens for the refused call. Headless clients can subscribe to `tool_ask_policy_denied`.
 
-The policy covers ordinary tools and `delegate`, `handoff`, and `cancel`. Explicit `compact_context` asks, `done` and loop intervention confirmations, questions, and external-worker permission requests retain their own interaction behavior. A session can still wait at those points. Configure an eligible tool as `allow` when it must run unattended.
+The policy covers ordinary tools and `delegate` / `cancel`. Explicit `compact_context` asks, `done` and loop intervention confirmations, questions, and external-worker permission requests retain their own interaction behavior. A session can still wait at those points. Configure an eligible tool as `allow` when it must run unattended.
 
 `wait` is the default; an empty value also selects `wait`. A valid project-level value overrides the user-level setting. Invalid project values produce a configuration diagnostic and keep the inherited setting. `confirm_timeout` controls how long an interactive confirmation waits; `deny` skips that wait for eligible asks. YOLO permission handling takes precedence, so an ask already allowed by YOLO is not refused by this policy.
 

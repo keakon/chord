@@ -227,12 +227,6 @@ func (km KeyMap) HelpGroups() []HelpGroup {
 				helpBinding([]string{"tab"}, "switch view"),
 			},
 		},
-		{
-			Title: "Handoff Selector",
-			Bindings: []HelpBinding{
-				helpBinding([]string{"enter"}, "confirm handoff"),
-			},
-		},
 	}
 	for i := range groups {
 		groups[i].Bindings = slices.DeleteFunc(groups[i].Bindings, func(b HelpBinding) bool { return len(b.Keys) == 0 })

@@ -133,7 +133,7 @@ func TestRunDoctorSkills_BuiltinRolesNeedNoConfigFile(t *testing.T) {
 	projectRoot, _ := setupDoctorSkillsProject(t)
 	writeDoctorSkill(t, filepath.Join(projectRoot, ".chord", "skills"), "any", "Any skill", "Body\n")
 
-	for _, role := range []string{"builder", "planner"} {
+	for _, role := range []string{"builder"} {
 		report, err := runDoctorSkillsJSONWithAgent(t, role)
 		if err != nil {
 			t.Fatalf("role %q: %v", role, err)

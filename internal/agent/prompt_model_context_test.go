@@ -104,15 +104,12 @@ func TestModelDrivenContextPromptBlockEmptyWhenToolDenied(t *testing.T) {
 	}
 }
 
-func TestPlannerModePromptMentionsStateFilesWhenCompactContextVisible(t *testing.T) {
-	// P1b: planning mode may default to compact_context, so the planning-mode
-	// prompt must tell the model that the plan file it is allowed to write can
-	// be listed in state_files for a durable checkpoint.
+func TestPlanningPromptMentionsStateFilesWhenCompactContextVisible(t *testing.T) {
 	a := modelDrivenPromptTestAgent(t)
-	block := a.plannerModePromptBlock()
+	block := a.planningPromptBlock()
 	for _, want := range []string{"compact_context", "state_files", ".chord/plans/"} {
 		if !strings.Contains(block, want) {
-			t.Fatalf("planning-mode prompt must mention %q when compact_context is visible, got:\n%s", want, block)
+			t.Fatalf("planning prompt must mention %q when compact_context is visible, got:\n%s", want, block)
 		}
 	}
 }

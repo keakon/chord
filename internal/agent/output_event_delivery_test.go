@@ -9,6 +9,12 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
+func TestAgentTranscriptRebuiltEventUsesReliableOutput(t *testing.T) {
+	if _, _, ok := reliableOutputEventLog(AgentTranscriptRebuiltEvent{AgentID: "worker-1"}); !ok {
+		t.Fatal("AgentTranscriptRebuiltEvent must use reliable TUI delivery")
+	}
+}
+
 func TestEmitToTUIToolResultWaitsForSpaceInsteadOfDropping(t *testing.T) {
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
