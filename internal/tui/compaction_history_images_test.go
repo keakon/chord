@@ -112,8 +112,9 @@ func TestCompactionHistoryITerm2ImagesUseHistoryArea(t *testing.T) {
 	imageLine := start + block.ImageParts[0].RenderStartLine
 	area := m.compactionHistoryArea()
 	wantRow := area.Min.Y + max(imageLine, h.viewport.offset) - h.viewport.offset + 1
-	if requests[0].row != wantRow || requests[0].col != area.Min.X+imagePartBodyLeftColumn()+1 {
-		t.Fatalf("iTerm2 image at row %d col %d, want row %d col %d", requests[0].row, requests[0].col, wantRow, area.Min.X+imagePartBodyLeftColumn()+1)
+	wantCol := area.Min.X + block.imageBodyLeftColumn() + 1
+	if requests[0].row != wantRow || requests[0].col != wantCol {
+		t.Fatalf("iTerm2 image at row %d col %d, want row %d col %d", requests[0].row, requests[0].col, wantRow, wantCol)
 	}
 	if !strings.Contains(signature, "history:") {
 		t.Fatalf("history request signature %q does not identify the history surface", signature)

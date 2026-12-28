@@ -356,13 +356,17 @@ func renderPrewrappedCard(style lipgloss.Style, innerWidth int, lines []string, 
 	return out
 }
 
+// toolCardTitleRows is the number of rows renderPrewrappedToolCard draws above
+// the body: the title and a blank separator.
+const toolCardTitleRows = 2
+
 // renderPrewrappedToolCard builds the standard tool card wrapper for content
 // lines that are already wrapped to the target content width. Callers should
 // pass raw logical lines here; this helper owns the final card-bg preservation
 // and delegates width completion to renderPrewrappedCard so selection/copy use
 // the same visible column baseline as the rendered card.
 func renderPrewrappedToolCard(style lipgloss.Style, cardWidth int, title string, body []string, bgColorNum string, railPrefix string) []string {
-	final := make([]string, 0, len(body)+2)
+	final := make([]string, 0, len(body)+toolCardTitleRows)
 	final = append(final, title, "")
 	final = append(final, body...)
 	return renderPrewrappedCard(style, cardWidth, final, bgColorNum, railPrefix)

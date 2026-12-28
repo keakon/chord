@@ -184,7 +184,7 @@ func TestInlineTransportRejectsOldITermPosition(t *testing.T) {
 	requests, _ := m.inlineImageRequests()
 	// Terminal coordinates are one-based; the body offset already includes
 	// the two-column placeholder margin used by layout and hit testing.
-	if len(requests) != 1 || requests[0].col != m.ensureLayout().main.Min.X+imagePartBodyLeftColumn()+1 {
+	if len(requests) != 1 || requests[0].col != m.ensureLayout().main.Min.X+m.viewport.blocks[0].imageBodyLeftColumn()+1 {
 		t.Fatal("image transport is not aligned with the transcript thumbnail")
 	}
 	cmd := m.imageProtocolCmd()

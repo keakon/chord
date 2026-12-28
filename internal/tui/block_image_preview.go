@@ -1,6 +1,10 @@
 package tui
 
-func (b *Block) appendImagePreviewLines(finalLines *[]string, contentWidth int, cardBg string, paddingTop int, needsLeadingBlank bool) bool {
+// appendImagePreviewLines appends the block's image previews to finalLines and
+// records the card rows they occupy. lineOffset is the number of card rows the
+// caller draws above finalLines[0], such as the top padding and a tool card's
+// title rows.
+func (b *Block) appendImagePreviewLines(finalLines *[]string, contentWidth int, cardBg string, lineOffset int, needsLeadingBlank bool) bool {
 	if b == nil || len(b.ImageParts) == 0 || finalLines == nil {
 		return false
 	}
@@ -24,8 +28,9 @@ func (b *Block) appendImagePreviewLines(finalLines *[]string, contentWidth int, 
 			continue
 		}
 		*finalLines = append(*finalLines, imageLines...)
-		b.ImageParts[i].RenderStartLine = startLine + paddingTop
-		b.ImageParts[i].RenderEndLine = len(*finalLines) - 1 + paddingTop
+		b.ImageParts[i].RenderStartLine = startLine + lineOffset
+		b.ImageParts[i].RenderEndLine = len(*finalLines) - 1 + lineOffset
+		b.ImageParts[i].RenderStartCol = b.imageBodyLeftColumn()
 		b.ImageParts[i].RenderCols = renderCols
 		b.ImageParts[i].RenderRows = renderRows
 		imagesRendered = true

@@ -105,8 +105,19 @@ func imagePartLineHit(part BlockImagePart, lineInBlock int) bool {
 	return lineInBlock >= part.RenderStartLine && lineInBlock < part.RenderStartLine+part.RenderRows
 }
 
-func imagePartBodyLeftColumn() int {
-	return currentStyles.UserCardStyle.GetMarginLeft() + currentStyles.UserCardStyle.GetBorderLeftSize() + currentStyles.UserCardStyle.GetPaddingLeft() + imagePlaceholderMargin
+// imageBodyLeftColumn is the card column where the block's image previews
+// start: the card's left margin, its rail when the theme draws one, border and
+// padding, then the preview margin.
+func (b *Block) imageBodyLeftColumn() int {
+	style, rail := currentStyles.ToolBlockStyle, cardRailPrefix("tool", false)
+	if b.Type == BlockUser {
+		style, rail = currentStyles.UserCardStyle, cardRailPrefix("user", false)
+	}
+	left := style.GetMarginLeft() + style.GetBorderLeftSize() + style.GetPaddingLeft() + imagePlaceholderMargin
+	if rail != "" {
+		left += cardRailWidth
+	}
+	return left
 }
 
 func (b *Block) imagePartAtPoint(lineInBlock, viewportCol, width int) (BlockImagePart, bool) {
@@ -114,12 +125,11 @@ func (b *Block) imagePartAtPoint(lineInBlock, viewportCol, width int) (BlockImag
 		return BlockImagePart{}, false
 	}
 	_ = b.Render(width, "")
-	bodyLeft := imagePartBodyLeftColumn()
 	for idx, part := range b.ImageParts {
 		if !imagePartLineHit(part, lineInBlock) || part.RenderCols <= 0 {
 			continue
 		}
-		if viewportCol < bodyLeft || viewportCol >= bodyLeft+part.RenderCols {
+		if viewportCol < part.RenderStartCol || viewportCol >= part.RenderStartCol+part.RenderCols {
 			continue
 		}
 		part.Index = idx

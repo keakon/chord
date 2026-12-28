@@ -23,6 +23,7 @@ type BlockImagePart struct {
 
 	RenderStartLine int
 	RenderEndLine   int
+	RenderStartCol  int // Card column of the preview's first cell.
 	RenderCols      int
 	RenderRows      int
 	RenderImageID   int // ID encoded in the rendered Kitty placeholders.

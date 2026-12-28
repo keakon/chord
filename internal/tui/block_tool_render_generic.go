@@ -1098,7 +1098,7 @@ func (b *Block) renderCompactExpandableToolCall(width int, spinnerFrame string) 
 	}
 
 	if len(b.ImageParts) > 0 {
-		imagesRendered := b.appendImagePreviewLines(&result, contentWidth, toolCardBg, blockStyle.GetPaddingTop(), len(result) > 0)
+		imagesRendered := b.appendImagePreviewLines(&result, contentWidth, toolCardBg, blockStyle.GetPaddingTop()+toolCardTitleRows, len(result) > 0)
 		if !imagesRendered {
 			label := "  📎"
 			if len(b.ImageParts) > 1 {
@@ -1651,7 +1651,7 @@ func (b *Block) renderToolResult(width int) []string {
 				body = append(body, currentStyles.DimStyle.Render(toolResultIndent+w))
 			}
 		}
-		b.appendImagePreviewLines(&body, contentWidth, toolCardBg, style.GetPaddingTop(), len(body) > 0)
+		b.appendImagePreviewLines(&body, contentWidth, toolCardBg, style.GetPaddingTop()+toolCardTitleRows, len(body) > 0)
 		return b.renderToolCardWithIgnoredArgs(style, cardWidth, toolCardTitle("TOOL RESULT", b.displayLabelID()), body, toolCardBg, cardRailPrefix("tool", b.Focused))
 	}
 	headerStyle := currentStyles.ToolResultExpandedStyle
@@ -1678,6 +1678,6 @@ func (b *Block) renderToolResult(width int) []string {
 	for _, line := range terminaltext.Wrap(sanitizeToolDisplayText(b.Content), contentWidth) {
 		result = append(result, "    "+renderBody(line))
 	}
-	b.appendImagePreviewLines(&result, contentWidth, toolCardBg, style.GetPaddingTop(), len(result) > 0)
+	b.appendImagePreviewLines(&result, contentWidth, toolCardBg, style.GetPaddingTop()+toolCardTitleRows, len(result) > 0)
 	return b.renderToolCardWithIgnoredArgs(style, cardWidth, toolCardTitle("TOOL RESULT", b.displayLabelID()), result, toolCardBg, cardRailPrefix("tool", b.Focused))
 }

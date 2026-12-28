@@ -65,7 +65,7 @@ func (b *Block) renderImageToolCard(width int, spinnerFrame string) []string {
 			appendStyledWrappedBody(&body, currentStyles.DimStyle, "    ", note, metrics.contentWidth)
 		}
 	}
-	if !b.appendImagePreviewLines(&body, metrics.contentWidth, metrics.toolCardBg, metrics.blockStyle.GetPaddingTop(), true) && b.ResultDone && !b.IsError && !b.toolResultIsError() && !b.toolResultIsCancelled() && b.RecoveryState != message.ToolRecoveryStateOutcomeUnknown {
+	if !b.appendImagePreviewLines(&body, metrics.contentWidth, metrics.toolCardBg, metrics.blockStyle.GetPaddingTop()+toolCardTitleRows, true) && b.ResultDone && !b.IsError && !b.toolResultIsError() && !b.toolResultIsCancelled() && b.RecoveryState != message.ToolRecoveryStateOutcomeUnknown {
 		body = append(body, toolFieldStandalone(currentStyles.DimStyle, "Image preview unavailable"))
 	}
 	body = appendToolElapsedToHeader(body, b, metrics.cardWidth)

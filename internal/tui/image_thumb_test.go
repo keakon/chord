@@ -107,7 +107,8 @@ func TestImagePartAtPointRequiresHorizontalHitWithinImageBody(t *testing.T) {
 		}},
 	}
 	const width = 80
-	bodyLeft := imagePartBodyLeftColumn()
+	bodyLeft := block.imageBodyLeftColumn()
+	block.ImageParts[0].RenderStartCol = bodyLeft
 	if _, ok := block.imagePartAtPoint(3, bodyLeft-1, width); ok {
 		t.Fatal("click left of image body should not hit")
 	}

@@ -107,7 +107,7 @@ func (m *Model) inlineImageRequests() ([]inlineImageRequest, string) {
 				continue
 			}
 			r.row = surface.area.Min.Y + visibleStart - windowStart + 1
-			r.col = surface.area.Min.X + imagePartBodyLeftColumn() + 1
+			r.col = surface.area.Min.X + part.RenderStartCol + 1
 		}
 		fmt.Fprintf(&signature, "%q:%q:%d:%d:%d:%d:%t;", key, part.FileName, r.cols, r.rows, r.row, r.col, r.alreadySent)
 		requests = append(requests, r)
