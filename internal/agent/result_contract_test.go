@@ -577,6 +577,31 @@ func TestResultContractRehydratesAndRendersPrompt(t *testing.T) {
 	}
 }
 
+func TestResultContractPromptEscapesSchemaDescription(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	sub := newControllableTestSubAgent(t, a, "adhoc-contract-escape")
+	const schema = `{"type":"object","required":["summary"],"properties":{"summary":{"type":"string","description":"Wrap values in <b>tags</b> & entities"}}}`
+	canonical := setTestResultContract(t, sub, schema)
+	if !strings.Contains(string(canonical), "<b>tags</b> & entities") {
+		t.Fatalf("canonical result_schema = %s, want the description preserved verbatim", canonical)
+	}
+
+	prompt := sub.buildSystemPrompt()
+	if !strings.Contains(prompt, `\u003cb\u003etags\u003c/b\u003e \u0026 entities`) {
+		t.Fatalf("system prompt must embed the escaped schema, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "<b>tags</b> & entities") {
+		t.Fatalf("system prompt must not embed raw HTML characters from the schema, got:\n%s", prompt)
+	}
+
+	a.syncTaskRecordFromSub(sub, "")
+	rec := a.taskRecordByTaskID(sub.taskID)
+	if rec == nil || string(rec.ResultSchema) != string(canonical) {
+		t.Fatalf("recorded result_schema = %s, want the original schema %s", rec.ResultSchema, canonical)
+	}
+}
+
 func TestRehydrateDropsUnreadableResultContract(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())

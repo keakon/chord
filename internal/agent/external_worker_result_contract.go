@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/schemaargs"
 )
 
@@ -35,7 +36,7 @@ func (w *externalWorker) externalResultContractPromptBlock() string {
 		"Your final answer must be a single JSON object and nothing else (no prose, no Markdown code fence) satisfying this JSON Schema:",
 		"",
 		"```json",
-		string(w.resultSchemaJSON),
+		string(jsonx.EscapeForPrompt(w.resultSchemaJSON)),
 		"```",
 		"",
 		"The host validates your final result against this contract before accepting the task; a final answer that is not a JSON object satisfying it fails the task.",

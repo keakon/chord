@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/schemaargs"
 	"github.com/keakon/chord/internal/tools"
@@ -269,7 +270,7 @@ func (s *SubAgent) resultContractPromptBlock() string {
 		"For successful completion, call `complete` with top-level summary, result_type and exactly one of result or result_ref. The delivered JSON object must satisfy this schema.",
 		"",
 		"```json",
-		string(s.resultSchemaJSON),
+		string(jsonx.EscapeForPrompt(s.resultSchemaJSON)),
 		"```",
 		"",
 		"Use a short label for result_type. With result_ref, match the reference's result_type.",

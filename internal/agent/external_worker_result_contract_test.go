@@ -97,6 +97,45 @@ func TestExternalWorkerResultContractAcceptsConformingResult(t *testing.T) {
 	}
 }
 
+func TestExternalWorkerResultContractEscapesSchemaInPrompt(t *testing.T) {
+	root := t.TempDir()
+	capture := filepath.Join(root, "init.json")
+	script := writeContractFakeClaude(t, capture, `{"summary":"all good"}`)
+	a := newTestMainAgent(t, root)
+	configureExternalTestRuntime(t, a, script, `"*": allow`)
+
+	const schema = `{"type":"object","required":["summary"],"properties":{"summary":{"type":"string","description":"Report <details> & <summary> tags"}}}`
+	_, canonical, err := tools.CompileResultSchema(json.RawMessage(schema))
+	if err != nil {
+		t.Fatalf("CompileResultSchema: %v", err)
+	}
+	if !strings.Contains(string(canonical), "<details>") {
+		t.Fatalf("canonical result_schema = %s, want the description preserved verbatim", canonical)
+	}
+	handle, err := a.CreateSubAgent(context.Background(), tools.SubAgentRequest{
+		Description:  "review with a contract",
+		AgentType:    "external-worker",
+		ResultSchema: json.RawMessage(schema),
+	})
+	if err != nil {
+		t.Fatalf("CreateSubAgent: %v", err)
+	}
+	record := driveExternalTask(t, a, handle.TaskID)
+	if record.State != string(SubAgentStateCompleted) {
+		t.Fatalf("task state = %q, want completed (closed_reason=%q summary=%q)", record.State, record.ClosedReason, record.LastSummary)
+	}
+	_, prompt := readInitializeFrame(t, capture)
+	if !strings.Contains(prompt, `\u003cdetails\u003e \u0026 \u003csummary\u003e`) {
+		t.Fatalf("initialize prompt must embed the escaped schema, got: %q", prompt)
+	}
+	if strings.Contains(prompt, "<details>") {
+		t.Fatalf("initialize prompt must not embed raw HTML characters from the schema, got: %q", prompt)
+	}
+	if string(record.ResultSchema) != string(canonical) {
+		t.Fatalf("recorded result_schema = %s, want the original schema %s", record.ResultSchema, canonical)
+	}
+}
+
 func TestExternalWorkerResultContractRejectsNonJSONResult(t *testing.T) {
 	root := t.TempDir()
 	script := writeContractFakeClaude(t, filepath.Join(root, "init.json"), "I finished the review; the findings are above.")
