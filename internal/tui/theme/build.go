@@ -423,6 +423,12 @@ func (s *Styles) applyAliasStyles() {
 // and invalidates all of its theme-dependent caches together.
 func Build(p Palette) *Styles {
 	s := &Styles{Palette: p}
+	if p.CanvasBg != "" {
+		s.CanvasBg = lipgloss.Color(p.CanvasBg)
+	}
+	if p.CanvasFg != "" {
+		s.CanvasFg = lipgloss.Color(p.CanvasFg)
+	}
 	s.applyBlockStyles(p)
 	s.applyPanelStyles(p)
 	s.applyDialogStyles(p)

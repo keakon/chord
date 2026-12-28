@@ -1,6 +1,10 @@
 package theme
 
-import "github.com/keakon/lipgloss/v2"
+import (
+	"image/color"
+
+	"github.com/keakon/lipgloss/v2"
+)
 
 // Styles is one complete, read-only palette and derived style snapshot.
 // Build creates a new snapshot; consumers must not mutate it or its Palette.
@@ -9,6 +13,11 @@ import "github.com/keakon/lipgloss/v2"
 // owned by the TUI event loop.
 type Styles struct {
 	Palette Palette
+
+	// CanvasBg and CanvasFg are Palette.CanvasBg / CanvasFg parsed once per
+	// snapshot; nil leaves the terminal's default colour visible.
+	CanvasBg color.Color
+	CanvasFg color.Color
 
 	ViewportLineStyle            lipgloss.Style
 	HeaderStyle                  lipgloss.Style

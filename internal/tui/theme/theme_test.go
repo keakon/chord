@@ -41,16 +41,22 @@ func TestCardSurfacesDistinct(t *testing.T) {
 	assertUnique(t, theme.Name+" surfaces", cardSurfaces(theme))
 }
 
-// TestDarkThemeUserSurfaceNotPureBlack guards the specific regression that
-// motivated this test file: a near-black UserCardBg (#080808) is
-// indistinguishable from iTerm2's default dark profile background (#000000),
-// and the USER card "disappears" into the terminal. Anything from #121212
-// upward is acceptable.
-func TestDarkThemeUserSurfaceNotPureBlack(t *testing.T) {
-	got := Default().UserCardBg
-	r, g, b := parseThemeHex(t, got)
-	if max(r, g, b) < 0x12 {
-		t.Fatalf("DefaultTheme UserCardBg = %q: indistinguishable from pure-black terminal backgrounds; use #121212 or lighter", got)
+// TestCardSurfacesStandOutFromCanvas guards the regression that motivated this
+// test file: a near-black UserCardBg (#080808) is indistinguishable from a
+// pure-black backdrop and the USER card "disappears". Chord paints CanvasBg
+// around every card, so each card surface must keep at least the #000000 →
+// #121212 distance from it.
+func TestCardSurfacesStandOutFromCanvas(t *testing.T) {
+	theme := Default()
+	cr, cg, cb := parseThemeHex(t, theme.CanvasBg)
+	if cr != cg || cg != cb {
+		t.Fatalf("CanvasBg = %q: expected a neutral grey", theme.CanvasBg)
+	}
+	for _, s := range cardSurfaces(theme) {
+		r, _, _ := parseThemeHex(t, s.bg)
+		if gap := r - cr; gap < 0x12 && -gap < 0x12 {
+			t.Errorf("%s = %q is too close to CanvasBg %q: cards need >= 0x12 RGB steps from the canvas", s.name, s.bg, theme.CanvasBg)
+		}
 	}
 }
 
@@ -63,6 +69,21 @@ func TestCodeSurfacesDistinctFromCardSurfaces(t *testing.T) {
 		}
 		if theme.CodeBlockBg == s.bg {
 			t.Errorf("CodeBlockBg (%q) collides with %s (%q); fenced code blocks may become visually indistinct", theme.CodeBlockBg, s.name, s.bg)
+		}
+	}
+}
+
+// TestCanvasForegroundReadable pins the default text colour Chord paints in
+// place of the terminal's: it must stay readable on the canvas and on every
+// card surface, because a light terminal profile's own default text would not.
+func TestCanvasForegroundReadable(t *testing.T) {
+	theme := Default()
+	surfaces := append(cardSurfaces(theme), cardSlot{"CanvasBg", theme.CanvasBg})
+	fg := themeColorLuminance(t, theme.CanvasFg)
+	for _, s := range surfaces {
+		bg := themeColorLuminance(t, s.bg)
+		if contrast := (max(fg, bg) + .05) / (min(fg, bg) + .05); contrast < 4.5 {
+			t.Errorf("CanvasFg %q on %s %q contrast=%.2f, want at least 4.5", theme.CanvasFg, s.name, s.bg, contrast)
 		}
 	}
 }
@@ -91,7 +112,7 @@ func TestCardSurfaceLadderSteps(t *testing.T) {
 }
 
 // TestSecondaryGreysReadable pins the "dim but readable" floor for secondary
-// grey foregrounds rendered on the info panel surface (#262626) or the terminal
+// grey foregrounds rendered on the info panel surface (#262626) or the canvas
 // background. Values below these floors fall under ~3:1 contrast and were
 // effectively unreadable on low-quality displays.
 func TestSecondaryGreysReadable(t *testing.T) {

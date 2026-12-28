@@ -597,6 +597,7 @@ func (m *Model) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.ReportFocus = true
+	v.BackgroundColor = m.canvasTerminalBackground()
 
 	if m.quitting {
 		v.Content = "Goodbye!\n"
@@ -615,11 +616,14 @@ func (m *Model) View() tea.View {
 		// canvas is byte-identical to the previous one, so reuse the cached
 		// render without the full-screen per-cell comparison.
 		v.Content = m.cachedFullView.Content
-	} else if m.cachedFullViewValid && screenLinesEqual(m.cachedScreenLines, canvas.Lines) {
-		v.Content = m.cachedFullView.Content
 	} else {
-		v.Content = canvas.Render()
-		m.cachedScreenLines = cloneScreenLines(m.cachedScreenLines, canvas.Lines)
+		m.paintCanvas(canvas.Lines)
+		if m.cachedFullViewValid && screenLinesEqual(m.cachedScreenLines, canvas.Lines) {
+			v.Content = m.cachedFullView.Content
+		} else {
+			v.Content = canvas.Render()
+			m.cachedScreenLines = cloneScreenLines(m.cachedScreenLines, canvas.Lines)
+		}
 	}
 	v.WindowTitle = m.terminalTitleView
 	v.ProgramStatus = programStatusForView(m)

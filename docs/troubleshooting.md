@@ -356,6 +356,8 @@ Chord sanitizes assistant/thinking streaming replies, tool results, local shell 
 
 ## Colors look wrong or washed out
 
+Chord paints its own black background and default text color instead of using the terminal's colors, so cards and text look the same in every terminal theme, including light ones. While it runs, Chord also sets the terminal's default background to the same black, so the rightmost column and the terminal's window padding match; it restores the terminal's own background when it exits or suspends. If Chord is killed before it can restore it (for example with `kill -9`), run `printf '\e]111\a'` or open a new window. Terminals that ignore this setting show their own background in the rightmost column and the padding. Terminals detected as 16-color keep their own colors.
+
 Chord's dark theme is defined with 24-bit RGB colors. At startup Chord detects how many colors the terminal supports, and if that is fewer than 24-bit it converts every color to the nearest 256-color index or to one of the 16 base colors before drawing. Detection happens on the host where Chord runs:
 
 - `COLORTERM=truecolor` (or `24bit`) selects 24-bit color, except when `TERM` starts with `tmux` or `screen`.

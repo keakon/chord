@@ -30,12 +30,13 @@ package theme
 //  1. No surface may collide with another surface. A collision makes adjacent
 //     cards visually merge.
 //
-//  2. surfaceUser must NOT be near-black (#080808, the darkest xterm
-//     greyscale step). Users running iTerm2's default dark profile (pure
-//     black #000000) cannot distinguish #080808 from the terminal background
-//     and the USER card disappears. Start from #121212 at minimum.
-//     CodeBlockBg is allowed to sit at #080808 because it only renders inside
-//     other cards, never adjacent to the terminal background.
+//  2. Every card surface must stay clearly distinguishable from CanvasBg,
+//     which fills every cell around the cards. With the pure-black canvas,
+//     surfaceUser must not be near-black (#080808, the darkest xterm
+//     greyscale step): #080808 on #000000 is indistinguishable and the USER
+//     card disappears. Start from #121212 at minimum. CodeBlockBg is allowed
+//     to sit at #080808 because it only renders inside other cards, never
+//     adjacent to the canvas.
 //
 //  3. InlineCodeBg / CodeBlockBg should remain visually distinct from the
 //     common card surfaces they render inside so inline and fenced code never
@@ -55,6 +56,16 @@ package theme
 // indicator.
 type Palette struct {
 	Name string
+
+	// CanvasBg replaces the terminal's default background on every screen cell
+	// that does not set its own background, so the card ladder is judged
+	// against the same backdrop in every terminal instead of whatever
+	// background the user's terminal theme picked.
+	CanvasBg string
+	// CanvasFg replaces the terminal's default foreground the same way. It
+	// must be set together with CanvasBg: a light terminal profile's default
+	// black text is invisible on the dark canvas and card surfaces.
+	CanvasFg string
 
 	// Header bar
 	HeaderBg string
@@ -225,14 +236,18 @@ const defaultInfoPanelBg = "#262626"
 // Default returns the built-in dark theme matching the original
 // hardcoded colours.
 func Default() Palette {
-	// Card surface ladder (darkest → lightest).
-	// surfaceUser is deliberately NOT #080808: on iTerm2's default dark profile
-	// (pure black #000000) #080808 is indistinguishable and the USER card
+	// Canvas and card surface ladder (darkest → lightest).
+	// The canvas is painted by Chord rather than inherited from the terminal:
+	// a fixed ladder cannot stay distinct from every terminal theme background
+	// (a #111-ish default swallowed the #121212 USER card), so Chord picks the
+	// backdrop itself. surfaceUser is deliberately NOT #080808: on the
+	// pure-black canvas #080808 is indistinguishable and the USER card
 	// disappears. #121212 keeps enough contrast without losing the "user is the
 	// calmest surface" layering.
 	// Adjacent steps keep a 0x14 (20) RGB gap: 10-step greyscale values
 	// (~1.15:1) are invisible on most terminals, so consecutive tool/thinking
 	// cards visually merged when the ladder was #121212/#262626/#303030/#3a3a3a.
+	canvas := "#000000"
 	surfaceUser := "#121212"
 	surfaceAssistant := "#262626"
 	surfaceTool := "#3a3a3a"
@@ -248,6 +263,8 @@ func Default() Palette {
 
 	return Palette{
 		Name:     "dark",
+		CanvasBg: canvas,
+		CanvasFg: "#d0d0d0",
 		HeaderBg: "#5f5fff",
 		HeaderFg: "#ffffd7",
 		// #eeeeee is the closest 256-colour match to the wordmark ink
@@ -277,7 +294,7 @@ func Default() Palette {
 		DiffAddInlineBg:         "#2d5a2d",
 		DiffDelInlineBg:         "#5a2d2d",
 		InlineCodeBg:            "#626262", // inline code only; keep distinct from common card surfaces (thinking now sits at #4e4e4e) so it reads as an inset surface
-		CodeBlockBg:             "#080808", // darker than any card surface (user=#121212) so fenced blocks read as inset surfaces; only rendered inside cards, never adjacent to the terminal background
+		CodeBlockBg:             "#080808", // darker than any card surface (user=#121212) so fenced blocks read as inset surfaces; only rendered inside cards, never adjacent to the canvas
 		CodeBlockFg:             "#d0d0d0",
 		CodeBlockLabelFg:        "#8a8a8a",
 		ErrorFg:                 "#ff8787",

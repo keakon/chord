@@ -538,6 +538,9 @@ type Model struct {
 	// screen buffer width, so Draw can clear the reused buffer with row copies
 	// instead of per-cell loops.
 	screenBlankLine uv.Line
+	// canvasBgDisabled leaves default-background cells to the terminal
+	// because the detected colour profile cannot carry the canvas colour.
+	canvasBgDisabled bool
 	// renderScratch renders one line of a region's text into cells while a
 	// cachedRenderable is rebuilt. Every region shares it because the cells are
 	// copied out before the next line is rendered; a buffer per region would
@@ -1299,6 +1302,10 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		return m, m.syncAtMentionIfOpen()
 
 	// -- terminal resize -------------------------------------------------
+	case tea.ColorProfileMsg:
+		m.handleColorProfile(msg)
+		return m, nil
+
 	case tea.BlurMsg:
 		return m, m.handleBlurUpdate()
 
