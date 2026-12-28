@@ -416,7 +416,7 @@ func TestOwnedCompletedMailboxReactivatesWaitingDescendantParent(t *testing.T) {
 			if _, ok := artifactIDs[ref.ArtifactID]; !ok {
 				t.Fatalf("delivered SubAgent request omitted artifact_id %q: %+v", ref.ArtifactID, artifactIDs)
 			}
-			if !strings.Contains(text, "artifact_id="+ref.ArtifactID) {
+			if !strings.Contains(text, `artifact_id="`+ref.ArtifactID+`"`) {
 				t.Fatalf("delivered message omitted its artifact citation %q: %q", ref.ArtifactID, text)
 			}
 			ctx := tools.WithArtifactIDs(

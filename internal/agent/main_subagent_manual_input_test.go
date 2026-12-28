@@ -503,7 +503,7 @@ func TestNotifyLongMessageKeepsSummaryArtifactPayload(t *testing.T) {
 	select {
 	case input := <-sub.inputCh:
 		got := pendingUserMessageText(input)
-		if !strings.HasPrefix(got, "[follow_up] Summary: "+truncateMailboxReplySummary(long)+"\nDetailed instruction session artifact artifact_id=") {
+		if !strings.HasPrefix(got, "[follow_up] Summary: "+truncateMailboxReplySummary(long)+"\nDetailed instruction session artifact artifact_id=\"") {
 			t.Fatalf("queued notify message = %q, want summary with alias citation", got)
 		}
 		if input.Mailbox == nil || input.Mailbox.Kind != "follow_up" || input.FromUser {
@@ -523,7 +523,7 @@ func TestNotifyLongMessageKeepsSummaryArtifactPayload(t *testing.T) {
 		for id := range artifactIDs {
 			artifactID = id
 		}
-		if !strings.Contains(got, "artifact_id="+artifactID) {
+		if !strings.Contains(got, `artifact_id="`+artifactID+`"`) {
 			t.Fatalf("queued follow-up artifact citation does not match its structured metadata: %q", got)
 		}
 		ctx := tools.WithArtifactIDs(

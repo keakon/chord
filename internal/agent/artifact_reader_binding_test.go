@@ -72,7 +72,7 @@ func TestMailboxArtifactRefsRestoreRequestArtifactID(t *testing.T) {
 		t.Fatalf("restored artifact_id output = %q, want content without the long path", output)
 	}
 	citation := formatArtifactRefCitation(ref, true)
-	if !strings.Contains(citation, "artifact_id="+artifactID) || strings.Contains(citation, ref.RelPath) {
+	if !strings.Contains(citation, `artifact_id="`+artifactID+`"`) || strings.Contains(citation, ref.RelPath) {
 		t.Fatalf("model-facing citation = %q, want artifact_id without path", citation)
 	}
 }
@@ -107,7 +107,7 @@ func TestSaveArtifactResultPersistsRawRefAndProjectsArtifactID(t *testing.T) {
 	if decodeErr := json.Unmarshal([]byte(rawRef), &ref); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
-	if !tools.ValidArtifactID(ref.ArtifactID) || !strings.Contains(modelContent, "artifact_id="+ref.ArtifactID) {
+	if !tools.ValidArtifactID(ref.ArtifactID) || !strings.Contains(modelContent, `artifact_id="`+ref.ArtifactID+`"`) {
 		t.Fatalf("model-facing SaveArtifact output omitted the artifact_id %q: %s", ref.ArtifactID, modelContent)
 	}
 	history := []message.Message{
@@ -160,7 +160,7 @@ func TestSaveArtifactResultModeProjectsTypedArtifactIDAndRestoresExactPair(t *te
 		t.Fatal(decodeErr)
 	}
 	if !tools.ValidArtifactID(ref.ArtifactID) || strings.Contains(modelContent, "rel_path") || strings.Contains(modelContent, "artifacts/results/") ||
-		!strings.Contains(modelContent, "artifact_id="+ref.ArtifactID) || !strings.Contains(modelContent, "result_type=sample/report") {
+		!strings.Contains(modelContent, `read_artifact {"artifact_id":"`+ref.ArtifactID+`"}`) || !strings.Contains(modelContent, "result_type=sample/report") {
 		t.Fatalf("model-facing ResultRef projection = %s (ref = %#v)", modelContent, ref)
 	}
 	call := message.Message{
@@ -540,7 +540,7 @@ func TestStoredResultRefsRoundTripAndRequestBinding(t *testing.T) {
 		t.Fatalf("invisible reader still received artifact ids: %#v", got)
 	}
 
-	textOnly := message.Message{Role: message.RoleTool, ToolStatus: message.ToolStatusSuccess, Content: "read_artifact artifact_id=" + ref.ArtifactID}
+	textOnly := message.Message{Role: message.RoleTool, ToolStatus: message.ToolStatusSuccess, Content: `read_artifact {"artifact_id":"` + ref.ArtifactID + `"}`}
 	if got := artifactIDsForRequest([]message.Message{textOnly}, visible, nil); len(got) != 0 {
 		t.Fatalf("model-visible text supplied artifact ids: %#v", got)
 	}

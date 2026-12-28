@@ -299,13 +299,13 @@ func (GrepTool) CanRenderBeforeToolUseEnd(json.RawMessage) bool { return true }
 // argumentAliases maps tolerated singular/plural field names to the canonical
 // schema fields so model-generated variants validate without exposing the
 // alternate names in Parameters(). The plural "patterns" mirrors glob's field
-// name and carries an array, which shapeAliasArgument collapses into the
+// name and carries an array, which shapeArgumentValue collapses into the
 // canonical single pattern string before the alias is renamed.
 func (GrepTool) argumentAliases() map[string]string {
 	return map[string]string{"path": "paths", "glob": "includes", "patterns": "pattern"}
 }
 
-// shapeAliasArgument implements aliasArgumentValueShaper for the plural
+// shapeArgumentValue implements argumentValueShaper for the plural
 // "patterns" alias: a list of patterns means "match a line when any of them
 // matches", which for a line-oriented search is exactly the alternation of the
 // individual regexes built by grepPatternAlternation. A list of strings is
@@ -315,8 +315,8 @@ func (GrepTool) argumentAliases() map[string]string {
 // an empty pattern, which the executor reports as a missing pattern. The shaper
 // only fires for the alias key as written by the model: the canonical "pattern"
 // field is never shaped and keeps its declared single-string type.
-func (GrepTool) shapeAliasArgument(aliasKey string, value any) (any, bool) {
-	if aliasKey != "patterns" {
+func (GrepTool) shapeArgumentValue(key string, value any) (any, bool) {
+	if key != "patterns" {
 		return nil, false
 	}
 	items, ok := value.([]any)

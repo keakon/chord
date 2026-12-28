@@ -32,9 +32,11 @@ func formatArtifactRefCitation(ref tools.ArtifactRef, readerVisible bool) string
 	}
 	var b strings.Builder
 	b.WriteString("session artifact ")
-	if readerVisible && ref.ArtifactID != "" {
+	if readerVisible && tools.ValidArtifactID(ref.ArtifactID) {
 		b.WriteString("artifact_id=")
+		b.WriteByte('"')
 		b.WriteString(ref.ArtifactID)
+		b.WriteByte('"')
 	} else {
 		b.WriteString("path=")
 		b.WriteString(relPath)
@@ -44,9 +46,10 @@ func formatArtifactRefCitation(ref tools.ArtifactRef, readerVisible bool) string
 		b.WriteString(ref.Type)
 		b.WriteByte(')')
 	}
-	if readerVisible && ref.ArtifactID != "" {
-		b.WriteString("; read_artifact artifact_id=")
+	if readerVisible && tools.ValidArtifactID(ref.ArtifactID) {
+		b.WriteString(`; read_artifact {"artifact_id":"`)
 		b.WriteString(ref.ArtifactID)
+		b.WriteString(`"}`)
 	}
 	return b.String()
 }
@@ -66,8 +69,8 @@ func formatResultRefCitation(ref *tools.ResultRef, envelopeResultType string, re
 		return ""
 	}
 	citation := fmt.Sprintf("result_type=%s size_bytes=%d (typed ResultRef)", resultType, ref.SizeBytes)
-	if readerVisible {
-		citation += "; read_artifact artifact_id=" + ref.ArtifactID
+	if readerVisible && tools.ValidArtifactID(ref.ArtifactID) {
+		citation += `; read_artifact {"artifact_id":"` + ref.ArtifactID + `"}`
 	}
 	return citation
 }
@@ -77,8 +80,8 @@ func formatResultRefCitation(ref *tools.ResultRef, envelopeResultType string, re
 // when omitted), then the artifact id that reads it.
 func formatResultRefForWorker(ref tools.ResultRef, readerVisible bool) string {
 	citation := fmt.Sprintf("id=%s result_type=%s sha256=%s size_bytes=%d (typed ResultRef)", ref.ID, ref.ResultType, ref.SHA256, ref.SizeBytes)
-	if readerVisible && ref.ArtifactID != "" {
-		citation += "; read_artifact artifact_id=" + ref.ArtifactID
+	if readerVisible && tools.ValidArtifactID(ref.ArtifactID) {
+		citation += `; read_artifact {"artifact_id":"` + ref.ArtifactID + `"}`
 	}
 	return citation
 }

@@ -248,9 +248,9 @@ func TestGrepPluralPatternsShapeMatchesDecoding(t *testing.T) {
 		for _, pattern := range patterns {
 			items = append(items, pattern)
 		}
-		shaped, ok := GrepTool{}.shapeAliasArgument("patterns", items)
+		shaped, ok := GrepTool{}.shapeArgumentValue("patterns", items)
 		if !ok {
-			t.Fatalf("shapeAliasArgument(%v) declined to shape the list", patterns)
+			t.Fatalf("shapeArgumentValue(%v) declined to shape the list", patterns)
 		}
 		raw, _ := json.Marshal(map[string]any{"patterns": patterns})
 		var a grepArgs

@@ -662,20 +662,52 @@ func sanitizeArtifactFilename(s string) string {
 type ReadArtifactTool struct{}
 
 type readArtifactArgs struct {
-	ArtifactID     string `json:"artifact_id,omitempty"`
-	Path           string `json:"path,omitempty"`
-	RelPath        string `json:"rel_path,omitempty"`
-	Offset         *int   `json:"offset,omitzero"`
-	Limit          *int   `json:"limit,omitzero"`
-	ByteOffset     *int   `json:"byte_offset,omitzero"`
-	ByteLimit      *int   `json:"byte_limit,omitzero"`
-	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	ArtifactID     json.RawMessage `json:"artifact_id,omitzero"`
+	Path           string          `json:"path,omitempty"`
+	RelPath        string          `json:"rel_path,omitempty"`
+	Offset         *int            `json:"offset,omitzero"`
+	Limit          *int            `json:"limit,omitzero"`
+	ByteOffset     *int            `json:"byte_offset,omitzero"`
+	ByteLimit      *int            `json:"byte_limit,omitzero"`
+	ExpectedSHA256 string          `json:"expected_sha256,omitempty"`
+}
+
+func parseReadArtifactID(raw json.RawMessage) (string, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "", fmt.Errorf("artifact_id must be a string or positive JSON integer: %w", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		if err != nil {
+			return "", fmt.Errorf("artifact_id must contain one JSON value: %w", err)
+		}
+		return "", fmt.Errorf("artifact_id must contain one JSON value")
+	}
+	switch value := value.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return strings.TrimSpace(value), nil
+	case json.Number:
+		id := value.String()
+		if !ValidArtifactID(id) {
+			return "", fmt.Errorf("artifact_id must be a canonical positive decimal integer")
+		}
+		return id, nil
+	default:
+		return "", fmt.Errorf("artifact_id must be a string or positive JSON integer")
+	}
 }
 
 func (ReadArtifactTool) Name() string { return NameReadArtifact }
 
 func (ReadArtifactTool) Description() string {
-	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id is the number a mailbox message, task result, save_artifact output, or stored hosted-tool result carries for the artifact; copy it exactly. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
+	return "Read a runtime artifact by artifact_id or session-relative path. artifact_id is the decimal ID carried by a mailbox message, task result, save_artifact output, or stored hosted-tool result; pass it as a JSON string (for example, {\"artifact_id\":\"24\"}). A bare positive JSON integer is also accepted and normalized, but prefer the string form. artifact_id cannot be combined with path or rel_path. Line paging uses a 1-based offset (1 = first line) and defaults to 2000 lines. For content with an extremely long single line, supply byte_offset (0-based UTF-8 rune boundary) and optional byte_limit; pages contain complete runes and may exceed byte_limit by up to 3 bytes. The result reports the page range and whole-file SHA-256. expected_sha256 optionally checks content against an ArtifactRef snapshot."
 }
 
 func (ReadArtifactTool) Parameters() map[string]any {
@@ -684,7 +716,7 @@ func (ReadArtifactTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"artifact_id": map[string]any{
 				"type":        "string",
-				"description": "The artifact id carried by an artifact reference in this session. Provide instead of path or rel_path.",
+				"description": "Canonical positive decimal string from an artifact reference. A bare positive JSON integer is also accepted and normalized. Provide instead of path or rel_path.",
 			},
 			"path": map[string]any{
 				"type":        "string",
@@ -704,6 +736,17 @@ func (ReadArtifactTool) Parameters() map[string]any {
 	}
 }
 
+func (ReadArtifactTool) shapeArgumentValue(key string, value any) (any, bool) {
+	if key != "artifact_id" {
+		return nil, false
+	}
+	id, ok := value.(json.Number)
+	if !ok || !ValidArtifactID(id.String()) {
+		return nil, false
+	}
+	return id.String(), true
+}
+
 func (ReadArtifactTool) IsReadOnly() bool { return true }
 
 func (ReadArtifactTool) ConcurrencySafeReadOnly(json.RawMessage) bool { return true }
@@ -720,7 +763,11 @@ func (ReadArtifactTool) ConcurrencyPolicy(args json.RawMessage) ConcurrencyPolic
 	if path == "" {
 		path = strings.TrimSpace(parsed.RelPath)
 	}
-	if artifactID := strings.TrimSpace(parsed.ArtifactID); artifactID != "" {
+	artifactID, err := parseReadArtifactID(parsed.ArtifactID)
+	if err != nil {
+		return ConcurrencyPolicy{}
+	}
+	if artifactID != "" {
 		return ConcurrencyPolicy{Resources: []string{"artifact-id:" + artifactID}, Mode: ConcurrencyModeRead}
 	}
 	if path == "" {
@@ -736,6 +783,10 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
+	artifactID, err := parseReadArtifactID(args.ArtifactID)
+	if err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
 	sessionDir := SessionDirFromContext(ctx)
 	if strings.TrimSpace(sessionDir) == "" {
 		return "", fmt.Errorf("session directory is unavailable")
@@ -744,7 +795,6 @@ func (ReadArtifactTool) Execute(ctx context.Context, raw json.RawMessage) (strin
 	if rel == "" {
 		rel = strings.TrimSpace(args.RelPath)
 	}
-	artifactID := strings.TrimSpace(args.ArtifactID)
 	expected := strings.ToLower(strings.TrimSpace(args.ExpectedSHA256))
 	var boundRef *ArtifactRef
 	if artifactID != "" {

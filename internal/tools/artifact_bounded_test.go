@@ -328,12 +328,29 @@ func TestReadArtifactResultRefByIDValidatesArgumentsAndContent(t *testing.T) {
 	if params["additionalProperties"] != false {
 		t.Fatalf("read_artifact schema additionalProperties = %#v, want false", params["additionalProperties"])
 	}
+	for _, raw := range []string{
+		`{"artifact_id":"` + ref.ArtifactID + `"}`,
+		`{"artifact_id":` + ref.ArtifactID + `}`,
+	} {
+		if err := ValidateToolArgs(ReadArtifactTool{}, json.RawMessage(raw)); err != nil {
+			t.Fatalf("ValidateToolArgs(%s) = %v, want valid artifact ID", raw, err)
+		}
+		out, callErr := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(raw))
+		if callErr != nil || !strings.Contains(out, `"value":"first"`) {
+			t.Fatalf("Execute(%s) = %q, %v; want stored artifact content", raw, out, callErr)
+		}
+	}
+	numericPolicy := (ReadArtifactTool{}).ConcurrencyPolicy(json.RawMessage(`{"artifact_id":` + ref.ArtifactID + `}`))
+	if numericPolicy.Mode != ConcurrencyModeRead || len(numericPolicy.Resources) != 1 || numericPolicy.Resources[0] != "artifact-id:"+ref.ArtifactID {
+		t.Fatalf("numeric artifact id concurrency policy = %#v, want a read on artifact-id:%s", numericPolicy, ref.ArtifactID)
+	}
 	for _, tt := range []struct {
 		name string
 		raw  string
 		want string
 	}{
 		{name: "unknown numeric id", raw: `{"artifact_id":"999"}`, want: "unknown artifact_id 999"},
+		{name: "unknown JSON integer id", raw: `{"artifact_id":999}`, want: "unknown artifact_id 999"},
 		{name: "non-numeric id", raw: `{"artifact_id":"art-1"}`, want: "artifact_id must be the number"},
 		{name: "zero id", raw: `{"artifact_id":"0"}`, want: "artifact_id must be the number"},
 		{name: "padded id", raw: `{"artifact_id":"01"}`, want: "artifact_id must be the number"},
@@ -351,6 +368,20 @@ func TestReadArtifactResultRefByIDValidatesArgumentsAndContent(t *testing.T) {
 				t.Fatalf("Execute(%s) output = %q, want empty", tt.raw, out)
 			}
 		})
+	}
+	for _, raw := range []string{
+		`{"artifact_id":0}`,
+		`{"artifact_id":-1}`,
+		`{"artifact_id":24.0}`,
+		`{"artifact_id":24e0}`,
+		`{"artifact_id":18446744073709551616}`,
+	} {
+		if err := ValidateToolArgs(ReadArtifactTool{}, json.RawMessage(raw)); err == nil {
+			t.Errorf("ValidateToolArgs(%s) succeeded; want non-canonical numeric ID rejected", raw)
+		}
+		if _, err := (ReadArtifactTool{}).Execute(ctx, json.RawMessage(raw)); err == nil {
+			t.Errorf("Execute(%s) succeeded; want non-canonical numeric ID rejected", raw)
+		}
 	}
 
 	path := filepath.Join(dir, filepath.FromSlash(ref.RelPath))

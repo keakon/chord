@@ -669,7 +669,7 @@ func TestCompletionRejectionSnapshotReachesLiveFailureAlert(t *testing.T) {
 		t.Fatalf("rejection snapshot artifact_id = %q, want issued numeric id", snapshot.Ref.ArtifactID)
 	}
 	visibleMailboxText := formatSubAgentMailboxText(mailbox, true)
-	if !strings.Contains(visibleMailboxText, "read_artifact artifact_id="+snapshot.Ref.ArtifactID) || strings.Contains(visibleMailboxText, "expected_sha256") ||
+	if !strings.Contains(visibleMailboxText, `read_artifact {"artifact_id":"`+snapshot.Ref.ArtifactID+`"}`) || strings.Contains(visibleMailboxText, "expected_sha256") ||
 		strings.Contains(visibleMailboxText, snapshot.Ref.RelPath) {
 		t.Fatalf("mailbox text with a visible reader omitted rejection citation:\n%s", visibleMailboxText)
 	}

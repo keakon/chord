@@ -124,7 +124,7 @@ func TestHostedOutputCitationUsesVisibleArtifactReader(t *testing.T) {
 			}
 			citation := after
 			if tt.readerShown {
-				if !strings.Contains(citation, "; read_artifact artifact_id=") || !strings.Contains(citation, "result_type=hosted_tool_output") || strings.Contains(citation, "artifacts/results/") || strings.Contains(citation, "expected_sha256") {
+				if !strings.Contains(citation, `; read_artifact {"artifact_id":"`) || !strings.Contains(citation, "result_type=hosted_tool_output") || strings.Contains(citation, "artifacts/results/") || strings.Contains(citation, "expected_sha256") {
 					t.Fatalf("visible reader citation omitted its ID/type or exposed a path: %s", citation)
 				}
 			} else if strings.Contains(citation, "read_artifact") {

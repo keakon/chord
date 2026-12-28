@@ -81,8 +81,8 @@ func (t HostedTool) renderResult(ctx context.Context, obs *message.HostedObserva
 				sink.AddResultRef(ref)
 			}
 			notice := hostedOutputArtifactPrefix + "result_type=" + ref.ResultType
-			if _, ok := VisibleToolNamesFromContext(ctx)[NameReadArtifact]; ok {
-				notice += fmt.Sprintf("; %s artifact_id=%s", NameReadArtifact, ref.ArtifactID)
+			if _, ok := VisibleToolNamesFromContext(ctx)[NameReadArtifact]; ok && ValidArtifactID(ref.ArtifactID) {
+				notice += fmt.Sprintf(`; %s {"artifact_id":"%s"}`, NameReadArtifact, ref.ArtifactID)
 			}
 			notices = append(notices, notice)
 		} else {

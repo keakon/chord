@@ -18,9 +18,9 @@ func TestFormatArtifactRefCitationScopesSessionPathsAndReader(t *testing.T) {
 	}
 	visible := formatArtifactRefCitation(ref, true)
 	for _, want := range []string{
-		"session artifact artifact_id=7",
+		`session artifact artifact_id="7"`,
 		"(type=research_report)",
-		"read_artifact artifact_id=7",
+		`read_artifact {"artifact_id":"7"}`,
 	} {
 		if !strings.Contains(visible, want) {
 			t.Fatalf("visible citation missing %q: %s", want, visible)
@@ -73,7 +73,7 @@ func TestFormatArtifactRefCitationWithholdsNonCanonicalPaths(t *testing.T) {
 func TestFormatResultRefCitationUsesArtifactIDReaderContract(t *testing.T) {
 	ref := &tools.ResultRef{ArtifactID: "9", ID: "result-1", ResultType: "type/report", RelPath: "artifacts/results/long-path.json", SHA256: "digest", SizeBytes: 10}
 	citation := formatResultRefCitation(ref, "", true)
-	for _, want := range []string{"result_type=type/report", "size_bytes=10", "read_artifact artifact_id=9"} {
+	for _, want := range []string{"result_type=type/report", "size_bytes=10", `read_artifact {"artifact_id":"9"}`} {
 		if !strings.Contains(citation, want) {
 			t.Fatalf("citation missing %q: %q", want, citation)
 		}
@@ -91,7 +91,7 @@ func TestFormatResultRefCitationUsesArtifactIDReaderContract(t *testing.T) {
 		t.Fatalf("envelope result type fallback = %q", fallback)
 	}
 	worker := formatResultRefForWorker(*ref, true)
-	for _, want := range []string{"id=result-1", "result_type=type/report", "sha256=digest", "size_bytes=10", "read_artifact artifact_id=9"} {
+	for _, want := range []string{"id=result-1", "result_type=type/report", "sha256=digest", "size_bytes=10", `read_artifact {"artifact_id":"9"}`} {
 		if !strings.Contains(worker, want) {
 			t.Fatalf("worker citation missing %q: %q", want, worker)
 		}
@@ -129,7 +129,7 @@ func TestCompletionRejectionCitationDefersReaderGuidanceToStructuredRef(t *testi
 	text := formatSubAgentMailboxText(&SubAgentMailboxMessage{
 		ArtifactRefs: mergeCompletionRejectionRef(nil, &rejection),
 	}, true)
-	if !strings.Contains(text, "read_artifact artifact_id=5") || strings.Contains(text, "expected_sha256") || strings.Contains(text, ref.RelPath) {
+	if !strings.Contains(text, `read_artifact {"artifact_id":"5"}`) || strings.Contains(text, "expected_sha256") || strings.Contains(text, ref.RelPath) {
 		t.Fatalf("rejection artifact ref omitted the artifact_id reader citation:\n%s", text)
 	}
 }
@@ -151,7 +151,7 @@ func TestMainMailboxArtifactCitationFollowsMainReaderVisibility(t *testing.T) {
 		t.Fatal("MainAgent read_artifact should be visible for the structured session artifact")
 	}
 	text := visible.formatMainSubAgentMailbox(msg)
-	if !strings.Contains(text, "session artifact artifact_id=5") || !strings.Contains(text, "read_artifact artifact_id=5") || strings.Contains(text, "expected_sha256") || strings.Contains(text, ref.RelPath) {
+	if !strings.Contains(text, `session artifact artifact_id="5"`) || !strings.Contains(text, `read_artifact {"artifact_id":"5"}`) || strings.Contains(text, "expected_sha256") || strings.Contains(text, ref.RelPath) {
 		t.Fatalf("MainAgent mailbox citation omitted its visible reader:\n%s", text)
 	}
 
@@ -180,7 +180,7 @@ func TestSubAgentMailboxCitationUsesOwnerRuleset(t *testing.T) {
 		t.Fatal("MainAgent surface unexpectedly includes read_artifact")
 	}
 	text := parent.formatSubAgentMailboxForOwner(msg)
-	if !strings.Contains(text, "session artifact artifact_id=5") || !strings.Contains(text, "read_artifact artifact_id=5") || strings.Contains(text, "expected_sha256") || strings.Contains(text, "artifacts/subagents/worker-1/report.md") {
+	if !strings.Contains(text, `session artifact artifact_id="5"`) || !strings.Contains(text, `read_artifact {"artifact_id":"5"}`) || strings.Contains(text, "expected_sha256") || strings.Contains(text, "artifacts/subagents/worker-1/report.md") {
 		t.Fatalf("SubAgent mailbox citation omitted its reader:\n%s", text)
 	}
 
