@@ -82,39 +82,10 @@ func (a *MainAgent) Shutdown(timeout time.Duration) error {
 	// shortly after Shutdown's budget expires.
 	defer a.closeSubAgentMCPServersAfterRun()
 
-	backgroundDrained := true
-	if wait := remaining(); wait > 0 {
-		done := make(chan struct{})
-		go func() {
-			a.mcpAuthWg.Wait()
-			a.mcpControlWg.Wait()
-			a.compactionWg.Wait()
-			a.hooksWg.Wait()
-			if responsesSteerCloseDone != nil {
-				<-responsesSteerCloseDone
-			}
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(wait):
-			backgroundDrained = false
-		}
-	} else {
-		backgroundDrained = false
-	}
-	if !backgroundDrained {
-		return a.shutdownTimeoutError(timeout)
-	}
-
-	// The extraction worker was cancelled at the top of Shutdown; confirm it
-	// actually returned before the session files are closed below.
-	if !a.waitMemoryWorkerStopped(remaining()) {
-		return a.shutdownTimeoutError(timeout)
-	}
-
 	// If Run was started, wait until its current handler and output producers
-	// have fully stopped before reading mutable loop state or closing recovery.
+	// have fully stopped before any background Wait. A request producer can
+	// register a hook after its output has been emitted, so waiting on hooks
+	// before Run exits races the registration with WaitGroup.Wait.
 	if a.started.Load() {
 		if wait := remaining(); wait > 0 {
 			select {
@@ -127,11 +98,34 @@ func (a *MainAgent) Shutdown(timeout time.Duration) error {
 		}
 	}
 
+	// Run has stopped registering producers. Drain them in dependency order:
+	// output producers may register hooks or MCP control work, so the later
+	// waits must observe their registrations.
 	producersDone := make(chan struct{})
-	go func() { a.outputWg.Wait(); close(producersDone) }()
-	select {
-	case <-producersDone:
-	case <-time.After(remaining()):
+	go func() {
+		a.outputWg.Wait()
+		a.mcpAuthWg.Wait()
+		a.mcpControlWg.Wait()
+		a.compactionWg.Wait()
+		a.hooksWg.Wait()
+		if responsesSteerCloseDone != nil {
+			<-responsesSteerCloseDone
+		}
+		close(producersDone)
+	}()
+	if wait := remaining(); wait > 0 {
+		select {
+		case <-producersDone:
+		case <-time.After(wait):
+			return a.shutdownTimeoutError(timeout)
+		}
+	} else {
+		return a.shutdownTimeoutError(timeout)
+	}
+
+	// The extraction worker was cancelled at the top of Shutdown; confirm it
+	// actually returned before the session files are closed below.
+	if !a.waitMemoryWorkerStopped(remaining()) {
 		return a.shutdownTimeoutError(timeout)
 	}
 

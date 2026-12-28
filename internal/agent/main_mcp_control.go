@@ -130,8 +130,9 @@ func (a *MainAgent) handleMCPControlEvent(evt Event) {
 		return
 	}
 
-	// Do not start a tracked control goroutine once the agent is stopping;
-	// Shutdown's background drain may already be past its Wait.
+	// Do not start a tracked control goroutine once the agent is stopping.
+	// Shutdown waits for Run to exit before draining tracked goroutines, so a
+	// control started after the event loop stopped would never be joined.
 	select {
 	case <-a.parentCtx.Done():
 		return

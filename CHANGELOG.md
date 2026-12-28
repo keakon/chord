@@ -27,6 +27,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - Inside GNU `screen` started from kitty or Ghostty, Chord no longer sends image data through `screen`, which showed it as the window's status line; image previews are disabled there, as in `tmux` and `zellij`.
 - `modify` results from sync hooks now take effect. Previously the tool still ran with its original arguments when an `on_tool_call` hook rewrote `args`, and replacement `display_result` / `context_result` texts from `on_before_tool_result_append` were dropped, so redaction hooks such as the API key example in the hooks guide left tool output unchanged. Rewritten tool arguments now go through permission rules again before the tool runs.
 - Cancelling a turn while a streamed `todo_write` call is being applied no longer saves the todo update twice.
+- When Chord exits, it waits for hooks started by the final response to finish before closing the session, and exiting while startup output is still being displayed no longer stalls until the shutdown timeout.
 
 ## 0.9.0 - 2026-12-25
 

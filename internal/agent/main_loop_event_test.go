@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/keakon/chord/internal/identity"
@@ -255,6 +256,50 @@ func TestEventOverflowBackpressureStopsOnShutdown(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("producer remained blocked after shutdown")
 	}
+}
+
+func TestRunStopsOnParentContextCancelWhileStartupOutputBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		a.startupConfigIssues = []string{"startup config problem"}
+		for i := 0; i < cap(a.outputCh); i++ {
+			a.outputCh <- StreamTextEvent{Text: "busy"}
+		}
+
+		runDone := make(chan error, 1)
+		runExited := make(chan struct{})
+		go func() {
+			runDone <- a.Run(context.Background())
+			close(runExited)
+		}()
+		t.Cleanup(func() {
+			a.cancel()
+			a.signalStopping()
+			select {
+			case <-runExited:
+			case <-time.After(time.Second):
+			}
+		})
+		synctest.Wait()
+		if !a.started.Load() {
+			t.Fatal("Run did not start")
+		}
+		select {
+		case err := <-runDone:
+			t.Fatalf("Run returned before parent context cancellation: %v", err)
+		default:
+		}
+
+		a.cancel()
+		select {
+		case err := <-runDone:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run error = %v, want context cancellation", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Run did not return after parent context cancellation")
+		}
+	})
 }
 
 func TestShutdownUnblocksReliableOutputFromEventLoop(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/keakon/chord/internal/analytics"
@@ -141,6 +142,92 @@ func TestShutdownClosesResponsesSteerSession(t *testing.T) {
 	if _, err := session.WaitForActiveResponse(context.Background()); err == nil {
 		t.Fatal("Responses steer session remained open after shutdown")
 	}
+}
+
+func TestShutdownWaitsForOutputProducerBeforeHooks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		releaseOutput := make(chan struct{})
+		releaseHook := make(chan struct{})
+		var releaseOutputOnce, releaseHookOnce sync.Once
+		t.Cleanup(func() {
+			releaseOutputOnce.Do(func() { close(releaseOutput) })
+			releaseHookOnce.Do(func() { close(releaseHook) })
+		})
+		a.outputWg.Go(func() {
+			<-releaseOutput
+			a.hooksWg.Go(func() { <-releaseHook })
+		})
+
+		shutdownDone := make(chan error, 1)
+		go func() { shutdownDone <- a.Shutdown(2 * time.Second) }()
+		synctest.Wait()
+		select {
+		case err := <-shutdownDone:
+			t.Fatalf("Shutdown returned before the output producer settled: %v", err)
+		default:
+		}
+
+		releaseOutputOnce.Do(func() { close(releaseOutput) })
+		synctest.Wait()
+		select {
+		case err := <-shutdownDone:
+			t.Fatalf("Shutdown returned while the hook producer was still blocked: %v", err)
+		default:
+		}
+
+		releaseHookOnce.Do(func() { close(releaseHook) })
+		select {
+		case err := <-shutdownDone:
+			if err != nil {
+				t.Fatalf("Shutdown() error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Shutdown did not finish after the hook producer was released")
+		}
+	})
+}
+
+func TestShutdownWaitsForRunBeforeDrainingBackgroundWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestMainAgent(t, t.TempDir())
+		if err := a.admitRun(); err != nil {
+			t.Fatalf("admitRun() error = %v", err)
+		}
+
+		shutdownDone := make(chan error, 1)
+		go func() { shutdownDone <- a.Shutdown(2 * time.Second) }()
+		synctest.Wait()
+		select {
+		case err := <-shutdownDone:
+			t.Fatalf("Shutdown returned before Run exited: %v", err)
+		default:
+		}
+
+		// Register work after Shutdown has reached its first blocking point.
+		// The old order drained this WaitGroup before waiting for Run and
+		// therefore returned without observing it.
+		a.compactionWg.Add(1)
+		var compactionOnce sync.Once
+		t.Cleanup(func() { compactionOnce.Do(a.compactionWg.Done) })
+		close(a.done)
+		synctest.Wait()
+		select {
+		case err := <-shutdownDone:
+			t.Fatalf("Shutdown returned before compaction work drained: %v", err)
+		default:
+		}
+
+		compactionOnce.Do(a.compactionWg.Done)
+		select {
+		case err := <-shutdownDone:
+			if err != nil {
+				t.Fatalf("Shutdown() error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Shutdown did not finish after compaction work was released")
+		}
+	})
 }
 
 func TestShutdownUsesSharedBudgetAcrossStages(t *testing.T) {

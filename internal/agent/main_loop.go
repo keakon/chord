@@ -30,6 +30,17 @@ func (a *MainAgent) Run(ctx context.Context) error {
 	if err := a.admitRun(); err != nil {
 		return err
 	}
+	// Startup output can fill the TUI channel before the loop reaches
+	// nextEvent. Close the stopping signal when either the Run context or the
+	// constructor context is cancelled, or a reliable emit would park Run
+	// before its exit defer can do it.
+	stopRunCancellation := context.AfterFunc(ctx, a.signalStopping)
+	stopParentCancellation := context.AfterFunc(a.parentCtx, a.signalStopping)
+	if ctx.Err() != nil || a.parentCtx.Err() != nil {
+		a.signalStopping()
+	}
+	defer stopRunCancellation()
+	defer stopParentCancellation()
 	log.Debugf("agent event loop started instance=%v model=%v", a.instanceID, a.modelName)
 	if _, err := a.fireHook(ctx, hook.OnSessionStart, 0, map[string]any{}); err != nil {
 		log.Warnf("on_session_start hook error error=%v", err)
