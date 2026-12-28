@@ -96,6 +96,42 @@ func TestRequestBatchesAfterIncludesFailedRequestGaps(t *testing.T) {
 	}
 }
 
+func TestRequestBatchesAfterPairsReusedToolCallIDsInTranscriptOrder(t *testing.T) {
+	messages := []message.Message{
+		{Role: message.RoleAssistant, RequestBatch: 4, ToolCalls: []message.ToolCall{{ID: "reused"}}},
+		{Role: message.RoleTool, ToolCallID: "reused"},
+		{Role: message.RoleAssistant, RequestBatch: 7, ToolCalls: []message.ToolCall{{ID: "reused"}}},
+		{Role: message.RoleTool, ToolCallID: "reused"},
+	}
+	ages := RequestBatchesAfter(messages, 8)
+	if ages[1] != 4 || ages[3] != 1 {
+		t.Fatalf("reused tool ages = %v, want [_, 4, _, 1]", ages)
+	}
+}
+
+func TestRequestBatchesAfterDoesNotUseLaterDeclarationForEarlierResult(t *testing.T) {
+	messages := []message.Message{
+		{Role: message.RoleTool, ToolCallID: "a"},
+		{Role: message.RoleAssistant, RequestBatch: 4, ToolCalls: []message.ToolCall{{ID: "a"}}},
+	}
+	ages := RequestBatchesAfter(messages, 8)
+	if ages[0] != 1 {
+		t.Fatalf("unpaired tool age = %d, want assistant-count fallback 1", ages[0])
+	}
+}
+
+func TestRequestBatchesAfterFallsBackWithoutRequestBatches(t *testing.T) {
+	messages := []message.Message{
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "a"}}},
+		{Role: message.RoleTool, ToolCallID: "a"},
+		{Role: message.RoleAssistant},
+	}
+	ages := RequestBatchesAfter(messages, 8)
+	if ages[1] != 1 {
+		t.Fatalf("legacy tool age = %d, want assistant-count fallback 1", ages[1])
+	}
+}
+
 func TestReduceGoTestSuccessOutputSummaryRejectsFailedOutput(t *testing.T) {
 	ctx := Context{
 		Meta:    ToolCall{Args: `{"command":"go test ./..."}`},

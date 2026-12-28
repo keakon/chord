@@ -93,17 +93,30 @@ func BuildToolCallMeta(messages []message.Message) map[string]ToolCall {
 // RequestBatchesAfter reports tool-result age in main-model request batches.
 // Persisted request IDs preserve failed-request gaps; legacy histories without
 // IDs fall back to counting later assistant responses. All parallel tool calls
-// declared by one assistant message share its request batch.
+// declared by one assistant message share its request batch. Reused tool-call
+// IDs are paired with declarations in transcript order so an earlier result
+// does not inherit the batch of a later request.
 func RequestBatchesAfter(messages []message.Message, currentBatch uint64) []int {
 	ages := make([]int, len(messages))
-	batchByToolCall := make(map[string]uint64)
-	for _, msg := range messages {
-		if msg.Role != message.RoleAssistant || msg.RequestBatch == 0 {
+	batchByToolResult := make(map[int]uint64)
+	pendingBatches := make(map[string]uint64)
+	for i := range messages {
+		msg := &messages[i]
+		if msg.Role == message.RoleAssistant {
+			for _, call := range msg.ToolCalls {
+				pendingBatches[call.ID] = msg.RequestBatch
+			}
 			continue
 		}
-		for _, call := range msg.ToolCalls {
-			batchByToolCall[call.ID] = msg.RequestBatch
+		if msg.Role != message.RoleTool {
+			continue
 		}
+		batch, ok := pendingBatches[msg.ToolCallID]
+		if !ok {
+			continue
+		}
+		batchByToolResult[i] = batch
+		delete(pendingBatches, msg.ToolCallID)
 	}
 	seenAssistants := 0
 	seenUsers := 0
@@ -111,7 +124,7 @@ func RequestBatchesAfter(messages []message.Message, currentBatch uint64) []int 
 		ages[i] = max(seenAssistants, seenUsers)
 		batch := messages[i].RequestBatch
 		if messages[i].Role == message.RoleTool {
-			batch = batchByToolCall[messages[i].ToolCallID]
+			batch = batchByToolResult[i]
 		}
 		if batch > 0 && currentBatch >= batch {
 			ages[i] = int(currentBatch - batch)
