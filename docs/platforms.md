@@ -26,7 +26,7 @@ Chord is developed and tested primarily on macOS. Other platforms work to varyin
 [^im-wsl]: Inside WSL, IM switching usually targets the host (Windows) IM. You typically run `im-select.exe` over interop and may need PATH or wrapper setup.
 [^osc]: Notification support is a terminal capability, not an OS capability. Chord auto-selects a notification escape sequence by terminal (OSC 9 or OSC 777). Some terminals may ignore unsupported sequences; see [Terminal compatibility](#terminal-compatibility) below.
 [^clip]: `Ctrl+V` / `Alt+V` reads the system clipboard through a native backend. Availability still depends on the local display/clipboard environment; remote SSH sessions usually expose the remote host clipboard, not the terminal client's clipboard. Windows Terminal reserves `Ctrl+V`, so use `Alt+V` there and in WSL sessions hosted by it.
-[^img]: Image rendering currently auto-detects Kitty graphics and iTerm2 inline images (Ghostty uses Kitty; WezTerm uses iTerm2). When the terminal does not support those, image attachments are still sent to the model but are not previewed in the TUI. `tmux` / `zellij` are disabled by default for safety.
+[^img]: Image rendering currently auto-detects Kitty graphics and iTerm2 inline images (kitty and Ghostty use Kitty; WezTerm uses iTerm2; other terminals are asked whether they support Kitty graphics). When the terminal does not support those, image attachments are still sent to the model but are not previewed in the TUI. `tmux` / `zellij` are disabled by default for safety.
 [^lsp]: Requires the relevant language server installed locally (e.g. `gopls`, `typescript-language-server`, `rust-analyzer`). Chord does not bundle them.
 [^py-unix]: On Unix-like systems Chord searches upward from the LSP root for the nearest `.venv/bin/python`, `venv/bin/python`, or `env/bin/python`.
 [^py-win]: On Windows Chord probes `.venv\Scripts\python.exe`, `venv\Scripts\python.exe`, `env\Scripts\python.exe`.
@@ -112,16 +112,17 @@ When clipboard attachment access is unavailable, you can still bind `insert_atta
 
 Chord currently auto-detects and enables:
 
-- **Kitty graphics** (kitty, Ghostty)
+- **Kitty graphics**: kitty and Ghostty are recognized from their environment. Any other terminal is asked once at startup whether it supports the Kitty graphics protocol, so terminals such as Rex work without terminal-specific setup.
 - **iTerm2 inline images** (iTerm2, WezTerm)
 
-If neither protocol is available, image attachments are still sent to the model; they just are not previewed in the TUI.
+If neither protocol is available, image attachments are still sent to the model and shown as a one-line label in the TUI; clicking an image opens it with the system's default image viewer.
 
 Notes:
 
 - **Sixel is not currently implemented as a Chord backend**
 - **Inside `tmux` / `zellij`, image preview is conservatively disabled by default** to avoid common passthrough / placeholder issues
 - Advanced users can override auto-detection with `CHORD_IMAGE_BACKEND=kitty|iterm2|none`, plus `CHORD_IMAGE_INLINE=0|1` and `CHORD_IMAGE_FULLSCREEN=0|1`
+- If a terminal answers the Kitty graphics query but shows boxes or stray characters instead of images in messages, set `CHORD_IMAGE_INLINE=0` to keep labels in messages while still opening images in the fullscreen viewer
 
 ### Pyright venv auto-discovery
 

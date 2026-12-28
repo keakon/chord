@@ -514,6 +514,8 @@ type Model struct {
 	instanceID               string
 	statusPath               statusPathState
 	imageCaps                TerminalImageCapabilities
+	imageProbeEnv            map[string]string
+	imageProbe               imageProtocolProbeState
 	imageViewer              imageViewerState
 	imageViewerGeneration    uint64
 	inlineImageGeneration    uint64
@@ -873,6 +875,9 @@ func (m *Model) Init() tea.Cmd {
 		cmds = append(cmds, m.scheduleKeyPoolTick())
 		cmds = append(cmds, m.scheduleStatusBarTick())
 	}
+	if cmd := m.startImageProtocolProbe(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if cmd := m.requestGitStatusRefresh(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -1179,14 +1184,21 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		}
 		return m, nil
 
+	case uv.KittyGraphicsEvent:
+		m.handleImageProtocolProbeReply(msg)
+		return m, nil
+
+	case uv.PrimaryDeviceAttributesEvent:
+		return m, m.finishImageProtocolProbe(false)
+
+	case imageProtocolProbeTimeoutMsg:
+		return m, m.finishImageProtocolProbe(true)
+
 	case tea.EnvMsg:
 		env := mapFromEnvMsg(msg)
-		caps := detectTerminalImageCapabilitiesFromMap(env)
-		setCurrentTerminalImageCapabilities(caps)
-		m.imageCaps = caps
 		m.terminalNotificationProtocol = detectTerminalNotificationProtocolFromMap(env)
 		m.cadenceProfiles = detectCadenceProfilesFromMap(env)
-		return m, m.imageProtocolCmd()
+		return m, m.applyImageEnvironment(env)
 
 	// -- attachment loaded ----------------------------------------------
 	case diagnosticsBundleMsg:

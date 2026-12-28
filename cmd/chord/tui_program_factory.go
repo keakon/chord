@@ -158,6 +158,7 @@ func (f tuiProgramFactory) build(ac *AppContext, resumeReporter *tui.ProgramResu
 			foreground = *ac.Cfg.DesktopNotificationForeground
 		}
 		tuiModel.SetDesktopNotification(osc9, foreground)
+		tuiModel.EnableImageProtocolProbe()
 	}
 
 	if ac != nil && ac.Cfg != nil && ac.PathLocator != nil && ac.ProjectLocator != nil {

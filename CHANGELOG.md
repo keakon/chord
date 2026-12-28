@@ -8,6 +8,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 - Terminals that support OSC 7501 can display Chord's overall status, including when it needs permission or an answer.
 - Terminals that support OSC 7577 can reopen a saved Chord session after a terminal restart. Quitting Chord explicitly clears the restore record.
+- Terminals that support the Kitty graphics protocol, such as Rex, now show image previews and the fullscreen image viewer without terminal-specific setup: Chord asks the terminal once at startup. Terminals that do not answer keep the image label and open images with the system image viewer.
 
 ### Improvements
 

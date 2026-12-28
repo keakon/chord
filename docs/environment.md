@@ -120,7 +120,7 @@ Use these only when diagnosing or intentionally overriding auto-detection:
 Notes:
 
 - Inside `tmux` / `zellij`, Chord conservatively disables image preview by default; these overrides are mainly for debugging or known-good setups.
-- WezTerm currently auto-selects the iTerm2 image protocol; Ghostty / kitty auto-select Kitty graphics.
+- WezTerm currently auto-selects the iTerm2 image protocol; Ghostty / kitty auto-select Kitty graphics. Other terminals are asked once at startup whether they support Kitty graphics, unless `CHORD_IMAGE_BACKEND` is set to something other than `auto`.
 
 ## Memory tuning (GC)
 

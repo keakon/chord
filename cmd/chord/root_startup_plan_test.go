@@ -367,3 +367,50 @@ func TestAPIBaseEnvFallback(t *testing.T) {
 		t.Fatalf("flagAPIBase = %q, want flag value to win", flagAPIBase)
 	}
 }
+
+func TestTUIProgramFactoryEnablesImageProbeOnlyForTerminalOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		terminal bool
+	}{
+		{name: "terminal output", terminal: true},
+		{name: "non-terminal output", terminal: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdin, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatalf("open devnull: %v", err)
+			}
+			defer stdin.Close()
+			stdout, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatalf("open devnull: %v", err)
+			}
+			defer stdout.Close()
+			var model tea.Model
+			factory := tuiProgramFactory{
+				stdin:      stdin,
+				stdout:     stdout,
+				isTerminal: func(uintptr) bool { return tc.terminal },
+				getSize:    func(uintptr) (int, int, error) { return 80, 24, nil },
+				openTTY: func() (*os.File, *os.File, error) {
+					return stdin, stdout, nil
+				},
+				newProgram: func(created tea.Model, _ ...tea.ProgramOption) tuiProgramRunner {
+					model = created
+					return &fakeTUIRunner{}
+				},
+			}
+			if _, err := factory.build(&AppContext{}, nil); err != nil {
+				t.Fatalf("factory.build: %v", err)
+			}
+			field := reflect.ValueOf(model).Elem().FieldByName("imageProbe").FieldByName("enabled")
+			if !field.IsValid() || field.Kind() != reflect.Bool {
+				t.Fatal("tui.Model no longer exposes imageProbe.enabled")
+			}
+			if field.Bool() != tc.terminal {
+				t.Fatalf("image probe enabled = %t, want %t", field.Bool(), tc.terminal)
+			}
+		})
+	}
+}

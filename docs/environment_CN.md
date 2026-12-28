@@ -120,7 +120,7 @@ Chord 会对所有终端禁用终端硬滚动优化，因为这些滚动序列�
 说明：
 
 - `tmux` / `zellij` 内默认会保守禁用图片预览；这些变量主要用于调试或已知兼容环境下的手动覆盖。
-- WezTerm 当前会自动走 iTerm2 图片协议；Ghostty / kitty 自动走 Kitty graphics。
+- WezTerm 当前会自动走 iTerm2 图片协议；Ghostty / kitty 自动走 Kitty graphics。其他终端会在启动时被询问一次是否支持 Kitty graphics，除非 `CHORD_IMAGE_BACKEND` 设为 `auto` 以外的值。
 
 ## 内存调优（GC）
 

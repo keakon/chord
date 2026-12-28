@@ -64,9 +64,7 @@ func detectTerminalImageCapabilitiesFromMap(env map[string]string) TerminalImage
 		return env[key]
 	}
 
-	backendOverride := strings.ToLower(strings.TrimSpace(getenv("CHORD_IMAGE_BACKEND")))
-	inlineOverride, inlineSet := parseImageBoolOverride(getenv("CHORD_IMAGE_INLINE"))
-	fullscreenOverride, fullscreenSet := parseImageBoolOverride(getenv("CHORD_IMAGE_FULLSCREEN"))
+	backendOverride := imageBackendOverride(env)
 
 	finalize := func(backend ImageBackend, reason string) TerminalImageCapabilities {
 		caps := TerminalImageCapabilities{Backend: backend, Reason: reason}
@@ -81,24 +79,7 @@ func detectTerminalImageCapabilitiesFromMap(env map[string]string) TerminalImage
 			caps.SupportsInline = false
 			caps.SupportsFullscreen = false
 		}
-		if inlineSet {
-			if !inlineOverride {
-				caps.SupportsInline = false
-			} else if caps.Backend == ImageBackendNone {
-				caps.SupportsInline = false
-				if caps.Reason == "" {
-					caps.Reason = "inline image override ignored without supported backend"
-				}
-			}
-		}
-		if fullscreenSet {
-			caps.SupportsFullscreen = fullscreenOverride && caps.Backend != ImageBackendNone
-		}
-		if caps.Backend == ImageBackendNone {
-			caps.SupportsInline = false
-			caps.SupportsFullscreen = false
-		}
-		return caps
+		return applyTerminalImageCapabilityOverrides(caps, env)
 	}
 
 	switch backendOverride {
@@ -114,7 +95,7 @@ func detectTerminalImageCapabilitiesFromMap(env map[string]string) TerminalImage
 		return finalize(ImageBackendNone, "invalid CHORD_IMAGE_BACKEND override")
 	}
 
-	if strings.TrimSpace(getenv("TMUX")) != "" || strings.TrimSpace(getenv("ZELLIJ")) != "" {
+	if insideTerminalMultiplexer(env) {
 		return finalize(ImageBackendNone, "disabled inside terminal multiplexer")
 	}
 
@@ -135,6 +116,49 @@ func detectTerminalImageCapabilitiesFromMap(env map[string]string) TerminalImage
 	return finalize(ImageBackendNone, "terminal does not advertise a supported image protocol")
 }
 
+func imageBackendOverride(env map[string]string) string {
+	return strings.ToLower(strings.TrimSpace(env["CHORD_IMAGE_BACKEND"]))
+}
+
+func imageBackendAuto(env map[string]string) bool {
+	override := imageBackendOverride(env)
+	return override == "" || override == "auto"
+}
+
+func insideTerminalMultiplexer(env map[string]string) bool {
+	return strings.TrimSpace(env["TMUX"]) != "" || strings.TrimSpace(env["ZELLIJ"]) != ""
+}
+
+func applyTerminalImageCapabilityOverrides(caps TerminalImageCapabilities, env map[string]string) TerminalImageCapabilities {
+	getenv := func(key string) string {
+		if env == nil {
+			return ""
+		}
+		return env[key]
+	}
+
+	inlineOverride, inlineSet := parseImageBoolOverride(getenv("CHORD_IMAGE_INLINE"))
+	fullscreenOverride, fullscreenSet := parseImageBoolOverride(getenv("CHORD_IMAGE_FULLSCREEN"))
+	if inlineSet {
+		if !inlineOverride {
+			caps.SupportsInline = false
+		} else if caps.Backend == ImageBackendNone {
+			caps.SupportsInline = false
+			if caps.Reason == "" {
+				caps.Reason = "inline image override ignored without supported backend"
+			}
+		}
+	}
+	if fullscreenSet {
+		caps.SupportsFullscreen = fullscreenOverride && caps.Backend != ImageBackendNone
+	}
+	if caps.Backend == ImageBackendNone {
+		caps.SupportsInline = false
+		caps.SupportsFullscreen = false
+	}
+	return caps
+}
+
 func detectTerminalNotificationProtocolFromMap(env map[string]string) terminalNotificationProtocol {
 	if env == nil {
 		return terminalNotificationOSC9
@@ -153,27 +177,15 @@ func detectTerminalNotificationProtocolFromMap(env map[string]string) terminalNo
 }
 
 func detectTerminalNotificationProtocolFromProcessEnv() terminalNotificationProtocol {
-	env := make(map[string]string, len(os.Environ()))
-	for _, kv := range os.Environ() {
-		key, value, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		env[key] = value
-	}
-	return detectTerminalNotificationProtocolFromMap(env)
+	return detectTerminalNotificationProtocolFromMap(processEnvMap())
 }
 
 func detectTerminalImageCapabilitiesFromProcessEnv() TerminalImageCapabilities {
-	env := make(map[string]string, len(os.Environ()))
-	for _, kv := range os.Environ() {
-		key, value, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		env[key] = value
-	}
-	return detectTerminalImageCapabilitiesFromMap(env)
+	return detectTerminalImageCapabilitiesFromMap(processEnvMap())
+}
+
+func processEnvMap() map[string]string {
+	return mapFromEnvMsg(tea.EnvMsg(os.Environ()))
 }
 
 func mapFromEnvMsg(msg tea.EnvMsg) map[string]string {
