@@ -54,39 +54,38 @@ type loadedSessionState struct {
 	// stopped, read from its metadata. The zero value means the main checkout.
 	// An in-process /resume adopts it so the transcript keeps meaning the same
 	// tree.
-	RecordedWorkDir                      WorkDirState
-	Messages                             []message.Message
-	TodoItems                            []tools.TodoItem
-	TaskRecords                          map[string]*DurableTaskRecord
-	TaskSettlements                      map[taskAttemptKey]*TaskSettlement
-	WorkflowRuns                         map[string]*workflow.RunRecord
-	WorkflowRunsErr                      error
-	AgentRequests                        map[string]*DurableAgentRequest
-	AgentRequestsDegraded                bool
-	ActiveRole                           string
-	ModelPoolCurrentModelPool            string
-	ModelPoolAgentOverrides              map[string]string
-	UsageStats                           analytics.SessionStats
-	WalltimeStats                        map[string]*analytics.WalltimeStats
-	AgentModelRefs                       map[string]analytics.AgentModelRefs
-	ContextUsage                         message.TokenUsage
-	ContextReading                       int
-	PendingCompactionResume              *recovery.PendingCompactionResume
-	LastModelDrivenApplyBatch            uint64
-	LastModelDrivenCheckpointFingerprint string
-	AutoCompactRequestGeneration         uint64
-	ModelDrivenProposal                  *recovery.ModelDrivenProposalSnapshot
-	StageCompletionCandidateTurnID       uint64
-	StageCompletionCandidatePending      bool
-	SubAgentStates                       []loadedSubAgentState
-	MailboxMessages                      []SubAgentMailboxMessage
-	MailboxSeqMax                        uint64
-	MailboxWritesBlockedErr              error
-	JobResultOutbox                      []tools.JobResultOutboxEntry
-	JobResultOutboxErr                   error
-	JobOutputReceipts                    []tools.JobResultOutboxKey
-	JobOutputReceiptScanFailures         map[string]error
-	Summary                              *SessionSummary
+	RecordedWorkDir                 WorkDirState
+	Messages                        []message.Message
+	TodoItems                       []tools.TodoItem
+	TaskRecords                     map[string]*DurableTaskRecord
+	TaskSettlements                 map[taskAttemptKey]*TaskSettlement
+	WorkflowRuns                    map[string]*workflow.RunRecord
+	WorkflowRunsErr                 error
+	AgentRequests                   map[string]*DurableAgentRequest
+	AgentRequestsDegraded           bool
+	ActiveRole                      string
+	ModelPoolCurrentModelPool       string
+	ModelPoolAgentOverrides         map[string]string
+	UsageStats                      analytics.SessionStats
+	WalltimeStats                   map[string]*analytics.WalltimeStats
+	AgentModelRefs                  map[string]analytics.AgentModelRefs
+	ContextUsage                    message.TokenUsage
+	ContextReading                  int
+	PendingCompactionResume         *recovery.PendingCompactionResume
+	LastModelDrivenApplyBatch       uint64
+	AutoCompactRequestGeneration    uint64
+	ModelDrivenProposal             *recovery.ModelDrivenProposalSnapshot
+	StageCompletionCandidateTurnID  uint64
+	StageCompletionCandidatePending bool
+	SubAgentStates                  []loadedSubAgentState
+	MailboxMessages                 []SubAgentMailboxMessage
+	MailboxSeqMax                   uint64
+	MailboxWritesBlockedErr         error
+	JobResultOutbox                 []tools.JobResultOutboxEntry
+	JobResultOutboxErr              error
+	JobOutputReceipts               []tools.JobResultOutboxKey
+	JobOutputReceiptScanFailures    map[string]error
+	Summary                         *SessionSummary
 }
 
 type loadedSubAgentState struct {
@@ -521,7 +520,6 @@ func (a *MainAgent) applySessionSnapshot(loaded *loadedSessionState, sessionPath
 	loaded.ContextReading = snap.ContextReading
 	loaded.PendingCompactionResume = clonePendingCompactionResume(snap.PendingCompactionResume)
 	loaded.LastModelDrivenApplyBatch = snap.LastModelDrivenApplyBatch
-	loaded.LastModelDrivenCheckpointFingerprint = snap.LastModelDrivenCheckpointFingerprint
 	loaded.AutoCompactRequestGeneration = snap.AutoCompactRequestGeneration
 	loaded.ModelDrivenProposal = cloneModelDrivenProposalSnapshot(snap.ModelDrivenProposal)
 	loaded.StageCompletionCandidateTurnID = snap.StageCompletionCandidateTurnID
@@ -1082,7 +1080,6 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	}
 	a.setPendingCompactionResume(loaded.PendingCompactionResume)
 	a.lastModelDrivenApplyBatch = loaded.LastModelDrivenApplyBatch
-	a.lastModelDrivenCheckpointFingerprint = loaded.LastModelDrivenCheckpointFingerprint
 	if proposal := loaded.ModelDrivenProposal; proposal != nil {
 		a.modelDrivenProposal = modelDrivenProposalState{
 			requestID: strings.TrimSpace(proposal.RequestID),
@@ -1097,8 +1094,6 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	}
 	a.stageCompletionCandidateTurnID = loaded.StageCompletionCandidateTurnID
 	a.stageCompletionCandidatePending = loaded.StageCompletionCandidatePending
-	a.lastModelDrivenSkipBatch = 0
-	a.lastModelDrivenSkipReason = ""
 	// Restore starts a fresh compaction window for the reminder-class overlay
 	// claims (the session epoch also advances, so the claim keys change
 	// anyway; resetting the generation keeps the two windows consistent).

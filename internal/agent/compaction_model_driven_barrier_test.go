@@ -3,9 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/recovery"
@@ -94,7 +92,7 @@ func TestMaybeStartModelDrivenBarrierOverridesRunningUsageCompaction(t *testing.
 	}
 }
 
-func TestMaybeStartModelDrivenBarrierKeepsUsageCompactionAtHardCeiling(t *testing.T) {
+func TestMaybeStartModelDrivenBarrierOverridesUsageCompactionAtHardCeiling(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"running", "ready"} {
 		t.Run(state, func(t *testing.T) {
@@ -124,25 +122,25 @@ func TestMaybeStartModelDrivenBarrierKeepsUsageCompactionAtHardCeiling(t *testin
 			if _, err := a.tryArmModelDrivenCheckpoint(ccID, args); err != nil {
 				t.Fatalf("tryArm: %v", err)
 			}
-			if a.maybeStartModelDrivenBarrier() {
-				t.Fatal("model checkpoint must not take over usage-driven compaction at the hard ceiling")
+			if !a.maybeStartModelDrivenBarrier() {
+				t.Fatal("accepted model checkpoint must take over usage-driven compaction at the hard ceiling")
 			}
-			if cancelCalled || a.compactionState.planID != planID || a.compactionState.readyDraft != readyDraft {
-				t.Fatalf("usage-driven plan changed: cancelled=%t plan=%d draft=%p", cancelCalled, a.compactionState.planID, a.compactionState.readyDraft)
+			if !cancelCalled || a.compactionState.planID == planID || a.compactionState.readyDraft != nil {
+				t.Fatalf("model-driven plan did not replace usage-driven plan: cancelled=%t old_plan=%d new_plan=%d draft=%p", cancelCalled, planID, a.compactionState.planID, a.compactionState.readyDraft)
 			}
 			if readyDraft != nil {
-				if _, err := os.Stat(readyDraft.AbsHistoryPath); err != nil {
-					t.Fatalf("the ready draft's archive must remain available: %v", err)
+				if _, err := os.Stat(readyDraft.AbsHistoryPath); !os.IsNotExist(err) {
+					t.Fatalf("the displaced draft's archive must be removed, stat err = %v", err)
 				}
 			}
-			if a.pendingModelDriven != nil || a.modelDrivenProposal.status != CompactionStatusSkipped {
-				t.Fatal("the model checkpoint must settle as skipped")
+			if a.pendingModelDriven != nil || a.modelDrivenProposal.status == CompactionStatusSkipped {
+				t.Fatal("the accepted model checkpoint must not settle as skipped")
 			}
-			if !strings.Contains(a.pendingModelDrivenNotice, "automatic compaction is already in progress") {
-				t.Fatalf("the next request must explain the skip, got %q", a.pendingModelDrivenNotice)
+			if a.compactionState.trigger != compactionTriggerModelDriven {
+				t.Fatalf("trigger = %q, want model_driven", a.compactionState.trigger)
 			}
 			if !a.autoCompactRequested.Load() {
-				t.Fatal("the usage-driven safety net must remain armed")
+				t.Fatal("the usage-driven safety net must remain armed if the model checkpoint fails")
 			}
 		})
 	}
@@ -186,140 +184,34 @@ func TestMaybeStartModelDrivenBarrierDiscardsReadyUsageDraft(t *testing.T) {
 	}
 }
 
-func TestMaybeStartModelDrivenBarrierIntervalSkipKeepsRunningUsageCompaction(t *testing.T) {
-	t.Parallel()
-	projectRoot := t.TempDir()
-	a := newTestMainAgent(t, projectRoot)
-	a.newTurn("")
-	for _, msg := range []message.Message{
-		{Role: message.RoleUser, Content: "first request"},
-		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{testToolCall("cc-1", tools.NameCompactContext)}},
-	} {
-		a.ctxMgr.Append(msg)
-	}
-	// A usage-driven compaction owns the slot and a recent model-driven apply
-	// keeps the batch counter inside the 3-batch interval. The policy verdict
-	// rejects the checkpoint request before the slot is touched: the running
-	// automatic compaction must survive, and the settle must be synchronous
-	// (started + skipped on one plan id, no worker, no continuation).
-	cancelCalled := false
-	a.beginCompactionState(7, compactionTarget{turnID: 1, turnEpoch: 1, sessionEpoch: a.sessionEpoch}, compactionTriggerUsageDriven, continuationPlan{kind: compactionResumeAutoContinue, turnID: 1}, 5, func() { cancelCalled = true })
-	a.lastModelDrivenApplyBatch = 4
-	a.requestBatches.mu.Lock()
-	a.requestBatches.sessionEpoch = a.sessionEpoch
-	a.requestBatches.sequence = 5
-	a.requestBatches.mu.Unlock()
-	ccID, args := testCompactContextCall()
-	if _, err := a.tryArmModelDrivenCheckpoint(ccID, args); err != nil {
-		t.Fatalf("tryArm must accept the checkpoint request: %v", err)
-	}
-	if a.maybeStartModelDrivenBarrier() {
-		t.Fatal("barrier must not start a worker for an interval-blocked request")
-	}
-	if cancelCalled {
-		t.Fatal("the running usage compaction must NOT be cancelled for an interval-blocked request")
-	}
-	if !a.IsCompactionRunning() || a.compactionState.trigger != compactionTriggerUsageDriven || a.compactionState.planID != 7 {
-		t.Fatalf("the running usage compaction must stay untouched, running=%v trigger=%q plan=%d", a.IsCompactionRunning(), a.compactionState.trigger, a.compactionState.planID)
-	}
-	if a.pendingModelDriven != nil {
-		t.Fatal("pending request must be consumed by the barrier")
-	}
-	planIDs := map[string]string{}
-	synthetic := false
-	for len(planIDs) < 2 {
-		select {
-		case evt := <-a.outputCh:
-			status, ok := evt.(CompactionStatusEvent)
-			if !ok {
-				continue
-			}
-			if status.Trigger != string(compactionTriggerModelDriven) {
-				t.Fatalf("trigger = %q, want model_driven", status.Trigger)
-			}
-			if status.Status == CompactionStatusStarted && !status.Synthetic {
-				t.Fatal("sync-skip started must be synthetic (the plan never occupies the slot)")
-			}
-			synthetic = synthetic || status.Synthetic
-			planIDs[status.Status] = status.PlanID
-		case <-time.After(2 * time.Second):
-			t.Fatalf("no started+skipped status events, got %v", planIDs)
-		}
-	}
-	if !synthetic {
-		t.Fatal("sync-skip events must carry the synthetic flag for slot-aware consumers")
-	}
-	if planIDs[CompactionStatusStarted] == "" || planIDs[CompactionStatusStarted] != planIDs[CompactionStatusSkipped] {
-		t.Fatalf("started and skipped must share one plan id, got %v", planIDs)
-	}
-	if a.lastModelDrivenSkipReason != "interval" {
-		t.Fatalf("skip reason = %q, want interval", a.lastModelDrivenSkipReason)
-	}
-	if a.pendingModelDrivenNotice == "" {
-		t.Fatal("sync skip must queue the continuation notice for the next request")
-	}
-}
-
-func TestMaybeStartModelDrivenBarrierCooldownSkipIsSynchronous(t *testing.T) {
+func TestMaybeStartModelDrivenBarrierDoesNotThrottleRepeatedRequest(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
 	a.newTurn("")
 	a.ctxMgr.Append(message.Message{Role: message.RoleUser, Content: "first request"})
-	a.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{testToolCall("cc-1", tools.NameCompactContext)}})
-	// The previous request skipped for low_gain two batches ago, so the same
-	// reason is still cooling down: the barrier must short-circuit without
-	// starting a worker or re-running the preflight.
-	a.lastModelDrivenSkipReason = "low_gain"
-	a.lastModelDrivenSkipBatch = 3
+	a.ctxMgr.Append(message.Message{
+		Role:      message.RoleAssistant,
+		ToolCalls: []message.ToolCall{testToolCall("cc-1", tools.NameCompactContext)},
+	})
 	a.requestBatches.mu.Lock()
 	a.requestBatches.sessionEpoch = a.sessionEpoch
-	a.requestBatches.sequence = 4
+	a.requestBatches.sequence = 5
 	a.requestBatches.mu.Unlock()
+	// A request in the same batch as the previous apply is still eligible.
+	a.lastModelDrivenApplyBatch = 5
 	ccID, args := testCompactContextCall()
 	if _, err := a.tryArmModelDrivenCheckpoint(ccID, args); err != nil {
 		t.Fatalf("tryArm must accept the checkpoint request: %v", err)
 	}
-	if a.maybeStartModelDrivenBarrier() {
-		t.Fatal("barrier must not start a worker for a cooldown-blocked request")
+	if !a.maybeStartModelDrivenBarrier() {
+		t.Fatal("barrier must start a worker for a repeated checkpoint request")
 	}
-	if a.IsCompactionRunning() {
-		t.Fatal("no compaction may run for a cooldown skip")
+	if a.pendingModelDriven != nil {
+		t.Fatal("pending request must be consumed by the barrier")
 	}
-	// The cooldown hit must NOT re-stamp the skip batch: the window is
-	// anchored on the original low_gain skip (batch 3) so it can actually
-	// expire; refreshing it here would make a per-batch retry slide the window
-	// forever and the preflight would never run again.
-	if a.lastModelDrivenSkipReason != "low_gain" || a.lastModelDrivenSkipBatch != 3 {
-		t.Fatalf("cooldown skip must keep the original low_gain anchor, got reason=%q batch=%d", a.lastModelDrivenSkipReason, a.lastModelDrivenSkipBatch)
-	}
-	if a.pendingModelDrivenNotice == "" {
-		t.Fatal("sync cooldown skip must queue the continuation notice")
-	}
-	// started + skipped share one plan id and the started is synthetic (the
-	// cooldown skip never occupies the compaction slot).
-	planIDs := map[string]string{}
-	syntheticStarted := false
-	for len(planIDs) < 2 {
-		select {
-		case evt := <-a.outputCh:
-			status, ok := evt.(CompactionStatusEvent)
-			if !ok {
-				continue
-			}
-			if status.Status == CompactionStatusStarted && status.Synthetic {
-				syntheticStarted = true
-			}
-			planIDs[status.Status] = status.PlanID
-		case <-time.After(2 * time.Second):
-			t.Fatalf("no started+skipped status events, got %v", planIDs)
-		}
-	}
-	if !syntheticStarted {
-		t.Fatal("cooldown-skip started must carry the synthetic flag")
-	}
-	if planIDs[CompactionStatusStarted] != planIDs[CompactionStatusSkipped] || planIDs[CompactionStatusSkipped] == "" {
-		t.Fatalf("started and skipped must share one plan id, got %v", planIDs)
+	if !a.IsCompactionRunning() || a.compactionState.trigger != compactionTriggerModelDriven {
+		t.Fatalf("repeated checkpoint must own the compaction slot, running=%v trigger=%q", a.IsCompactionRunning(), a.compactionState.trigger)
 	}
 }
 

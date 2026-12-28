@@ -732,14 +732,6 @@ type CompactionStatusEvent struct {
 	// consumers and the gateway can correlate a terminal outcome with the
 	// specific plan that produced it.
 	PlanID string
-	// Synthetic marks lifecycle events that never occupied the compaction
-	// slot: the synchronous interval/cooldown skip emits a
-	// started + terminal pair on a fresh plan id to keep the control-plane
-	// started/terminal contract, but no worker runs behind it. Single-slot
-	// consumers (the TUI pill, the gateway LastCompaction snapshot) must not
-	// let a synthetic pair overwrite the state of a compaction that is still
-	// running; they may still show it when the slot is idle.
-	Synthetic bool
 }
 
 func (CompactionStatusEvent) agentEvent() {}
@@ -828,7 +820,7 @@ type MailboxTranscriptAppendedEvent struct {
 
 func (MailboxTranscriptAppendedEvent) agentEvent() {}
 
-// ContextNoticeEvent tells the TUI that a context-pressure notice became
+// ContextNoticeEvent tells the TUI that a context notice became
 // durable: the dispatch confirmation point appends the notice text to the
 // agent's transcript before emitting this event, so the card is backed by a
 // real message and a restored session rebuilds the same card from
@@ -836,8 +828,8 @@ func (MailboxTranscriptAppendedEvent) agentEvent() {}
 // is the transcript index of that persisted message.
 //
 // Level separates the runtime states so the card can badge them apart; it is
-// one of contextNoticePressure, contextNoticeImminent or
-// contextNoticeWarning. AgentID attributes the notice to the SubAgent that
+// one of contextNoticePressure, contextNoticeImminent, contextNoticeWarning,
+// or contextNoticeManual. AgentID attributes the notice to the SubAgent that
 // emitted it; the empty string is the main session.
 type ContextNoticeEvent struct {
 	Level        string

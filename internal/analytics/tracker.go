@@ -72,7 +72,7 @@ type SessionStats struct {
 	Untracked        *AgentStats            `json:"untracked,omitzero"`
 	// CompactionLifecycle counts context-compaction lifecycle diagnostic
 	// events keyed by "stage/trigger" (e.g. "applied/model_driven",
-	// "skipped/model_driven"). It powers the /stats compaction-frequency
+	// "failed/model_driven"). It powers the /stats compaction-frequency
 	// view without polluting the LLM-call accounting.
 	CompactionLifecycle map[string]int64 `json:"compaction_lifecycle,omitempty"`
 }

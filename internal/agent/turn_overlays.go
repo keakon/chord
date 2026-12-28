@@ -163,7 +163,7 @@ func (a *MainAgent) buildTurnOverlayMessagesWithArtifactRefs() ([]message.Messag
 		}
 	}
 
-	// Model-driven checkpoint outcome (skip/failure/cancel): request-scoped
+	// Model-driven checkpoint outcome (failure/cancel): request-scoped
 	// overlay so the model learns why the checkpoint did not apply without the
 	// reason becoming a durable user message that a later compaction could
 	// misread as the latest request.

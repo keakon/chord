@@ -99,21 +99,3 @@ func TestMainCompactContextAcceptanceIsDurableBeforeApplyAndSurvivesRestore(t *t
 		t.Fatalf("restored post-rewrite result = %+v, want the original request-accepted success", results)
 	}
 }
-
-func TestMainCompactContextSkipDoesNotReplaceAcceptedToolResult(t *testing.T) {
-	t.Parallel()
-	a := newTestMainAgent(t, t.TempDir())
-	a.newTurn("")
-	callID := acceptMainCompactContextAtOpenBatch(t, a)
-
-	a.settleModelDrivenOutcome(CompactionStatusSkipped, "projected savings too small", nil, 0)
-
-	results := toolResultsForCall(a.ctxMgr.Snapshot(), callID)
-	if len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess || results[0].Content != requestAcceptedToolResult {
-		t.Fatalf("skip replaced the accepted result: %+v", results)
-	}
-	event := awaitToolResultEvent(t, a.Events(), callID)
-	if event.Status != message.ToolStatusSuccess || event.Result != requestAcceptedToolResult {
-		t.Fatalf("tool result event = status %q text %q, want request-accepted success", event.Status, event.Result)
-	}
-}

@@ -11,30 +11,30 @@ import (
 	"github.com/keakon/chord/internal/message"
 )
 
-func TestModelDrivenSkipSettlesWithoutClearingUsageState(t *testing.T) {
+func TestModelDrivenFailureSettlesWithoutClearingUsageState(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
 	a.newTurn("")
 	a.autoCompactRequested.Store(true)
 	a.ctxMgr.RestoreStats(message.TokenUsage{InputTokens: 1000})
-	a.modelDrivenSkipNotice = ""
-	a.settleModelDrivenSkip(&compactionDraft{Skip: true, InfoMessage: "projected savings too small"})
-	if a.modelDrivenProposal.status != string(CompactionStatusSkipped) {
-		t.Fatalf("checkpoint status after skip = %q", a.modelDrivenProposal.status)
+	a.modelDrivenUnappliedReason = ""
+	a.settleModelDrivenFailure(errCompactionWatchdog)
+	if a.modelDrivenProposal.status != string(CompactionStatusFailed) {
+		t.Fatalf("checkpoint status after failure = %q", a.modelDrivenProposal.status)
 	}
 	if !a.autoCompactRequested.Load() {
-		t.Fatal("model-driven skip must NOT clear autoCompactRequested")
+		t.Fatal("model-driven failure must NOT clear autoCompactRequested")
 	}
 	if got := a.ctxMgr.GetStats().InputTokens; got != 1000 {
-		t.Fatalf("model-driven skip must NOT clear LastTokenUsage, got %d", got)
+		t.Fatalf("model-driven failure must NOT clear LastTokenUsage, got %d", got)
 	}
-	if a.modelDrivenSkipNotice == "" {
-		t.Fatal("skip notice should be stored for the continuation")
+	if a.modelDrivenUnappliedReason == "" {
+		t.Fatal("failure reason should be stored for the continuation")
 	}
 	a.appendModelDrivenContinuationNotice()
-	if a.modelDrivenSkipNotice != "" {
-		t.Fatal("skip notice should be consumed after surfacing")
+	if a.modelDrivenUnappliedReason != "" {
+		t.Fatal("failure reason should be consumed after surfacing")
 	}
 	if a.pendingModelDrivenNotice == "" {
 		t.Fatal("continuation notice should be queued as a transient overlay")
@@ -48,17 +48,7 @@ func TestModelDrivenSettleRecordsLifecycleAndTerminalTrigger(t *testing.T) {
 	a.newTurn("")
 	a.beginCompactionState(7, compactionTarget{turnID: 1, turnEpoch: 1, sessionEpoch: a.sessionEpoch}, compactionTriggerModelDriven, continuationPlan{kind: compactionResumeModelDriven, turnID: 1}, 4, nil)
 
-	preflight := &modelDrivenPreflightStats{CurrentTokens: 8000, ProjectedTokens: 5000, SavedTokens: 3000, SavedRatioPct: 37, ContinuationTokens: 90}
-	a.settleModelDrivenSkip(&compactionDraft{Skip: true, InfoMessage: "Context checkpoint skipped: projected savings too small", ModelDrivenPreflight: preflight})
-
-	// Lifecycle analytics: one skipped/model_driven event with the preflight
-	// fields (P2-2 pilot metrics).
-	stats := a.usageTracker.SessionStats()
-	if stats.CompactionLifecycle["skipped/model_driven"] != 1 {
-		t.Fatalf("skipped/model_driven count = %d, want 1; got %+v", stats.CompactionLifecycle["skipped/model_driven"], stats.CompactionLifecycle)
-	}
-
-	// Terminal event trigger comes from the active compaction state (P1-8).
+	// Terminal event trigger comes from the active compaction state.
 	evt := a.compactionStatusEvent(CompactionStatusFailed, "boom")
 	if evt.Trigger != string(compactionTriggerModelDriven) || evt.Reason != "boom" {
 		t.Fatalf("terminal event = %+v, want trigger model_driven + reason boom", evt)
@@ -69,7 +59,7 @@ func TestModelDrivenSettleRecordsLifecycleAndTerminalTrigger(t *testing.T) {
 	if a.modelDrivenProposal.status != string(CompactionStatusFailed) {
 		t.Fatalf("checkpoint status after failure = %q", a.modelDrivenProposal.status)
 	}
-	stats = a.usageTracker.SessionStats()
+	stats := a.usageTracker.SessionStats()
 	if stats.CompactionLifecycle["failed/model_driven"] != 1 {
 		t.Fatalf("failed/model_driven count = %d, want 1", stats.CompactionLifecycle["failed/model_driven"])
 	}
@@ -83,41 +73,50 @@ func TestModelDrivenSettleRecordsLifecycleAndTerminalTrigger(t *testing.T) {
 	}
 }
 
-func TestModelDrivenSkipKeepsUsageDrivenSafetyNetArmed(t *testing.T) {
+func TestModelDrivenApplyFailureKeepsUsageDrivenSafetyNetArmed(t *testing.T) {
 	t.Parallel()
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)
 	a.ctxMgr.SetMaxTokens(1024)
+	a.ctxMgr.Append(message.Message{Role: "user", Content: "head message being compacted"})
 	a.newTurn("")
 	turnID := a.turn.ID
 	a.autoCompactRequested.Store(true)
 	target := compactionTarget{turnID: turnID, turnEpoch: a.turn.Epoch, sessionEpoch: a.sessionEpoch}
 	a.startCompactionState(3, target, compactionTriggerModelDriven, continuationPlan{kind: compactionResumeModelDriven, turnID: turnID, turnEpoch: a.turn.Epoch, agentErrSourceID: "main"})
-	a.modelDrivenSkipNotice = ""
+	a.modelDrivenUnappliedReason = ""
+	// The forged provenance makes the apply fail after the worker finished.
 	draft := &compactionDraft{
-		Skip:        true,
-		InfoMessage: "Context checkpoint skipped: projected savings too small",
-		PlanID:      3,
-		Target:      target,
+		NewMessages:        []message.Message{{Role: "user", Content: "[Context Summary]\ncheckpoint"}},
+		Index:              1,
+		HeadSplit:          1,
+		SourceRefs:         []checkpointSourceRef{{Ordinal: 0, Role: "tool"}},
+		SourceFingerprint:  "forged",
+		AbsHistoryPath:     filepath.Join(projectRoot, "history-1.md"),
+		AbsHistoryMetaPath: filepath.Join(projectRoot, "history-1.md.meta"),
+		SummaryMode:        compactionSummaryModeModelDriven,
+		ModelRef:           "model_declared",
+		PlanID:             3,
+		Target:             target,
 	}
 	prepareMainRequestDirectoryFixture(t, a)
 	a.handleCompactionReady(Event{Type: EventCompactionReady, TurnID: turnID, Payload: draft})
 
-	// The skip settles without clearing the usage-driven request...
+	// The failure settles without clearing the usage-driven request...
 	if !a.autoCompactRequested.Load() {
-		t.Fatal("model-driven skip must keep autoCompactRequested armed")
+		t.Fatal("model-driven failure must keep autoCompactRequested armed")
 	}
 	if a.pendingModelDrivenNotice == "" {
-		t.Fatal("skip resume must queue a transient continuation notice")
+		t.Fatal("failure resume must queue a transient continuation notice")
 	}
 	// ...and the resume re-enters beginMainLLMAfterPreparation, so the
 	// usage-driven gate runs on the old context and starts a real
 	// usage-driven compaction instead of spawning the next request directly.
 	if !a.IsCompactionRunning() {
-		t.Fatal("usage-driven compaction should have started after the skip resume")
+		t.Fatal("usage-driven compaction should have started after the failure resume")
 	}
 	if a.compactionState.trigger != compactionTriggerUsageDriven {
-		t.Fatalf("trigger after skip resume = %q, want usage_driven", a.compactionState.trigger)
+		t.Fatalf("trigger after failure resume = %q, want usage_driven", a.compactionState.trigger)
 	}
 }
 
@@ -131,7 +130,7 @@ func TestModelDrivenApplyFailureSurfacesRealReason(t *testing.T) {
 	turnID := a.turn.ID
 	target := compactionTarget{turnID: turnID, turnEpoch: a.turn.Epoch, sessionEpoch: a.sessionEpoch}
 	a.startCompactionState(5, target, compactionTriggerModelDriven, continuationPlan{kind: compactionResumeModelDriven, turnID: turnID, turnEpoch: a.turn.Epoch, agentErrSourceID: "main"})
-	a.modelDrivenSkipNotice = ""
+	a.modelDrivenUnappliedReason = ""
 
 	// A draft whose apply must fail the provenance gate: the source refs claim
 	// the head is a tool message, but it is a user message.
@@ -153,14 +152,11 @@ func TestModelDrivenApplyFailureSurfacesRealReason(t *testing.T) {
 	// The failure reason is consumed by the resume path into the transient
 	// continuation notice; it must not be the low-gain default.
 	notice := a.pendingModelDrivenNotice
-	if a.modelDrivenSkipNotice != "" {
-		notice = a.modelDrivenSkipNotice
+	if a.modelDrivenUnappliedReason != "" {
+		notice = a.modelDrivenUnappliedReason
 	}
 	if notice == "" {
 		t.Fatal("apply failure must surface a model-driven reason")
-	}
-	if strings.Contains(notice, "projected savings") {
-		t.Fatalf("apply failure misreported as low-gain skip: %q", notice)
 	}
 	if !strings.Contains(notice, "provenance") {
 		t.Fatalf("apply failure reason = %q, want provenance failure wording", notice)
@@ -266,7 +262,7 @@ func TestCancelCompactionForTurnCancellationSettlesParkedDraftWithLiveTrigger(t 
 	if _, err := os.Stat(history); !os.IsNotExist(err) {
 		t.Fatalf("parked draft history archive must be cleaned up, stat err=%v", err)
 	}
-	if a.modelDrivenSkipNotice == "" {
+	if a.modelDrivenUnappliedReason == "" {
 		t.Fatal("cancelling the parked draft must surface the continuation notice")
 	}
 	// Drain events until the terminal status event arrives (newTurn and the

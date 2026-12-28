@@ -307,8 +307,8 @@ func TestHeadlessCompactionStatusTerminalEnvelope(t *testing.T) {
 	if payload["plan_id"] != "17" {
 		t.Errorf("plan_id = %v, want 17", payload["plan_id"])
 	}
-	if payload["synthetic"] != false {
-		t.Errorf("synthetic = %v, want false for a real terminal", payload["synthetic"])
+	if _, ok := payload["synthetic"]; ok {
+		t.Errorf("payload must not carry the removed synthetic flag: %+v", payload)
 	}
 }
 
@@ -316,38 +316,15 @@ func TestHeadlessCompactionStatusSkippedCarriesTriggerAndReason(t *testing.T) {
 	state := &headlessState{}
 	envs := filterHeadlessEvent(agent.CompactionStatusEvent{
 		Status:  agent.CompactionStatusSkipped,
-		Trigger: "model_driven",
-		Reason:  "projected savings too small",
+		Trigger: "usage_driven",
+		Reason:  "Not enough history to compact.",
 	}, state)
 	if len(envs) != 1 {
 		t.Fatalf("envelopes = %d, want 1", len(envs))
 	}
 	payload := envs[0].Payload.(map[string]any)
-	if payload["reason"] != "projected savings too small" {
+	if payload["reason"] != "Not enough history to compact." {
 		t.Errorf("reason = %v", payload["reason"])
-	}
-}
-
-func TestHeadlessCompactionStatusSyntheticStartedCarriesFlag(t *testing.T) {
-	state := &headlessState{}
-	envs := filterHeadlessEvent(agent.CompactionStatusEvent{
-		Status:    agent.CompactionStatusStarted,
-		Trigger:   "model_driven",
-		PlanID:    "9",
-		Synthetic: true,
-	}, state)
-	if len(envs) != 1 {
-		t.Fatalf("envelopes = %d, want 1", len(envs))
-	}
-	payload := envs[0].Payload.(map[string]any)
-	if payload["status"] != agent.CompactionStatusStarted {
-		t.Errorf("status = %v, want started", payload["status"])
-	}
-	if payload["synthetic"] != true {
-		t.Errorf("synthetic = %v, want true for the sync-skip started", payload["synthetic"])
-	}
-	if payload["plan_id"] != "9" {
-		t.Errorf("plan_id = %v, want 9", payload["plan_id"])
 	}
 }
 

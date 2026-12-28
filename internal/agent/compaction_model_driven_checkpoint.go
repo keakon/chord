@@ -17,7 +17,7 @@ import (
 // that are identical on both renders of the same draft: the deterministic
 // summary body, the archival evidence selection, the retained recent messages
 // and the archived-history map of the already-committed chain. The draft
-// renders the checkpoint twice — once for the pre-export low-gain preflight
+// renders the checkpoint twice — once for the pre-export telemetry estimate
 // and once after the archive was written — and only the history map differs
 // between them (by exactly the one line of the just-exported archive). Sharing
 // the builder keeps the expensive parts (anchor resolution over the whole
@@ -78,24 +78,13 @@ func (a *MainAgent) newModelDrivenCheckpointBuilder(ctx context.Context, bundle 
 	}
 }
 
-// coverage reports how much resumable state the submission externalizes. It
-// feeds the low-gain gate: the relative size gate is waived only when the
-// checkpoint points at working-state files and still carries something to
-// resume from.
-func (b *modelDrivenCheckpointBuilder) coverage() modelDrivenCheckpointCoverage {
-	return modelDrivenCheckpointCoverage{
-		StateFiles: len(b.req.Args.StateFiles),
-		OpenIssues: len(b.req.Args.OpenIssues),
-	}
-}
-
 // render renders the deterministic checkpoint the way it will appear in the
 // transcript: the summary sections wrapped in the canonical checkpoint
 // envelope (header, archived history map, evidence artifact) plus the
 // model-driven wrapper copy. exportedArchive, when non-empty, is this
 // draft's freshly written archive: it is appended to the map with its own
 // topics (it is the newest index, so it sorts last). The returned stats
-// describe the checkpoint for the low-gain preflight and lifecycle telemetry.
+// describe the checkpoint for preflight and lifecycle telemetry.
 func (b *modelDrivenCheckpointBuilder) render(exportedArchive string) (string, modelDrivenPreflightStats) {
 	historyRefs := b.historyLines
 	if exportedArchive != "" {

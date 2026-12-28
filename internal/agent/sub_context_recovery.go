@@ -11,6 +11,7 @@ import (
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 const subAgentContextRecoveryHeadroom = 4096
@@ -124,10 +125,10 @@ func (s *SubAgent) compactContextForTarget(messages []message.Message, target in
 // the compressed list, whether the compaction applied, and the skip reason for
 // a not-applied result.
 func (s *SubAgent) compactContextForTargetWithCheckpoint(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder) ([]message.Message, bool, string) {
-	return s.compactContextForTargetWithCheckpointExcludingCall(messages, target, reason, buildContent, "")
+	return s.compactContextForTargetWithCheckpointExcludingCall(messages, target, reason, buildContent, "", false)
 }
 
-func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder, excludedCallID string) ([]message.Message, bool, string) {
+func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages []message.Message, target int, reason string, buildContent subCheckpointContentBuilder, excludedCallID string, forceReset bool) ([]message.Message, bool, string) {
 	// Durable rewrite is the only way compaction may proceed. Fail closed before
 	// any preparation side effects when this worker has no recovery manager it
 	// may write through.
@@ -173,20 +174,31 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	}
 	skillView := s.skillActivationView()
 	consumedBackground := collectConsumedBackgroundResults(messages, s.taskID)
-	compactionMessages := removeSubAgentToolCall(messages, excludedCallID)
+	compactionMessages := removeSettledSubAgentCompactContextCalls(removeSubAgentToolCall(messages, excludedCallID))
 	compactionMessages = consumedBackground.project(compactionMessages)
 	if s.compactionDropsPendingPauseInputs(messages, compactionMessages) {
 		return nil, false, subModelDrivenSkipDropsPauseInput
 	}
 	compressed := ctxmgr.CompressForTarget(compactionMessages, target)
-	if len(compressed) == 0 || len(compressed) >= len(compactionMessages) {
+	// Rows whose tool facts the checkpoint must carry. CompressForTarget keeps
+	// the first row, a generated header, and a tail: carry only the removed
+	// prefix; the retained tail keeps its own tool facts, including file-state
+	// metadata.
+	var removedForEvidence []message.Message
+	if forceReset && (len(compressed) == 0 || s.compactionDropsPendingPauseInputs(messages, compressed)) {
+		// No recent tail fits the budget (or the one that fits would drop
+		// input whose retirement is not durable): reset to the checkpoint plus
+		// those inputs, so an accepted request still shrinks the history.
+		compressed = forcedSubAgentCheckpointReset(compactionMessages, s.pendingPauseInputIDs())
+		removedForEvidence = compactionMessages
+	}
+	if len(compressed) == 0 || !forceReset && len(compressed) >= len(compactionMessages) {
 		return nil, false, subModelDrivenSkipCompression
 	}
-	// CompressForTarget keeps the first row, a generated header, and a tail.
-	// Carry only the removed prefix; the retained tail keeps its own tool
-	// facts, including file-state metadata.
-	removedPrefixEnd := len(compactionMessages) - (len(compressed) - 2)
-	taskEvidence := buildTaskEvidenceCarry(s.taskID, s.effectiveToolBaseDir(), compactionMessages[:removedPrefixEnd])
+	if removedForEvidence == nil {
+		removedForEvidence = compactionMessages[:len(compactionMessages)-(len(compressed)-2)]
+	}
+	taskEvidence := buildTaskEvidenceCarry(s.taskID, s.effectiveToolBaseDir(), removedForEvidence)
 	// A successful compaction ends the pressure window that wrote them, so
 	// the compacted context must not keep replaying pre-apply notices.
 	compressed = dropContextNoticeMessages(compressed)
@@ -230,7 +242,7 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 		return nil, false, subModelDrivenSkipDropsPauseInput
 	}
 	compressed = retainDirectoryInstructionFacts(messages, compressed)
-	if estimateMessagesTokens(s.ctxMgr, compressed) >= estimateMessagesTokens(s.ctxMgr, messages) {
+	if !forceReset && estimateMessagesTokens(s.ctxMgr, compressed) >= estimateMessagesTokens(s.ctxMgr, messages) {
 		return nil, false, subModelDrivenSkipCompression
 	}
 	// Re-resolve at the rewrite boundary so a compaction that replaced the
@@ -290,6 +302,29 @@ func (s *SubAgent) compactContextForTargetWithCheckpointExcludingCall(messages [
 	return compressed, true, ""
 }
 
+// forcedSubAgentCheckpointReset builds the CompressForTarget-shaped result
+// (first row, generated header, kept rows) for an accepted checkpoint whose
+// recent tail cannot fit: only rows carrying a protected pending input survive,
+// everything else is represented by the checkpoint and the archived history.
+func forcedSubAgentCheckpointReset(messages []message.Message, protectedInputIDs map[string]bool) []message.Message {
+	first := message.Message{Role: message.RoleUser}
+	if len(messages) > 0 {
+		first = messages[0]
+	}
+	var kept []message.Message
+	for _, msg := range messages {
+		if msg.InputID != "" && protectedInputIDs[msg.InputID] {
+			kept = append(kept, msg)
+		}
+	}
+	compressed := make([]message.Message, 0, len(kept)+2)
+	compressed = append(compressed, first, message.Message{
+		Role:    message.RoleUser,
+		Content: fmt.Sprintf("[system] Context was compressed to fit a smaller model. %d earlier messages were removed. Recent conversation continues below.", len(messages)-len(kept)),
+	})
+	return append(compressed, kept...)
+}
+
 func removeSubAgentToolCall(messages []message.Message, callID string) []message.Message {
 	if callID == "" {
 		return messages
@@ -308,6 +343,43 @@ func removeSubAgentToolCall(messages []message.Message, callID string) []message
 				}
 			}
 			if declaresCall {
+				continue
+			}
+		}
+		filtered = append(filtered, msg)
+	}
+	return filtered
+}
+
+func removeSettledSubAgentCompactContextCalls(messages []message.Message) []message.Message {
+	successfulResults := make(map[string]struct{})
+	for _, msg := range messages {
+		if msg.Role == message.RoleTool && message.IsToolResultSuccessStatus(msg.ToolStatus) {
+			successfulResults[msg.ToolCallID] = struct{}{}
+		}
+	}
+	removedCalls := make(map[string]struct{})
+	for _, msg := range messages {
+		if msg.Role != message.RoleAssistant || len(msg.ToolCalls) != 1 ||
+			tools.NormalizeName(msg.ToolCalls[0].Name) != tools.NameCompactContext {
+			continue
+		}
+		if _, ok := successfulResults[msg.ToolCalls[0].ID]; ok {
+			removedCalls[msg.ToolCalls[0].ID] = struct{}{}
+		}
+	}
+	if len(removedCalls) == 0 {
+		return messages
+	}
+	filtered := make([]message.Message, 0, len(messages))
+	for _, msg := range messages {
+		if msg.Role == message.RoleTool {
+			if _, ok := removedCalls[msg.ToolCallID]; ok {
+				continue
+			}
+		}
+		if msg.Role == message.RoleAssistant && len(msg.ToolCalls) == 1 {
+			if _, ok := removedCalls[msg.ToolCalls[0].ID]; ok {
 				continue
 			}
 		}
@@ -396,19 +468,7 @@ func (s *SubAgent) archiveContextRecoveryHistory(messages []message.Message) (st
 // A pending checkpoint must retain its transcript identity until input
 // retirement is durable. Otherwise a crash cannot reconcile staged input.
 func (s *SubAgent) compactionDropsPendingPauseInputs(before, after []message.Message) bool {
-	protected := make(map[string]bool)
-	for _, input := range s.stagedPauseInputs {
-		if input.InputID != "" {
-			protected[input.InputID] = true
-		}
-	}
-	if s.parent != nil {
-		for _, input := range s.parent.PendingSessionInputs() {
-			if input.OwnerTaskID == s.taskID {
-				protected[input.InputID] = true
-			}
-		}
-	}
+	protected := s.pendingPauseInputIDs()
 	kept := make(map[string]bool)
 	for _, msg := range after {
 		if msg.InputID != "" {
@@ -421,4 +481,23 @@ func (s *SubAgent) compactionDropsPendingPauseInputs(before, after []message.Mes
 		}
 	}
 	return false
+}
+
+// pendingPauseInputIDs returns the inputs whose retirement is not durable yet:
+// staged pause inputs and session inputs owned by this worker's task.
+func (s *SubAgent) pendingPauseInputIDs() map[string]bool {
+	protected := make(map[string]bool)
+	for _, input := range s.stagedPauseInputs {
+		if input.InputID != "" {
+			protected[input.InputID] = true
+		}
+	}
+	if s.parent != nil {
+		for _, input := range s.parent.PendingSessionInputs() {
+			if input.OwnerTaskID == s.taskID && input.InputID != "" {
+				protected[input.InputID] = true
+			}
+		}
+	}
+	return protected
 }

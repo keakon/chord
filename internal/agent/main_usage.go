@@ -147,10 +147,9 @@ func (a *MainAgent) recordCompactionLifecycleEvent(stage string, diagnostic map[
 
 // recordCompactionAppliedAnalyticsEvent records the "applied" lifecycle event
 // with trigger and plan/turn ids, plus — for model-driven checkpoints — the
-// low-gain preflight estimates, the post-apply evidence candidate count (how
-// much the archival baseline narrowed) and the message-count interval since
-// the previous compaction. The last two are the pilot metrics that decide
-// whether consecutive archival resets need a minimum spacing.
+// preflight estimates, the post-apply evidence candidate count (how much the
+// archival baseline narrowed) and the message-count interval since the
+// previous compaction.
 func (a *MainAgent) recordCompactionAppliedAnalyticsEvent(d *compactionDraft, headSplit int, compactedMessages []message.Message) {
 	diagnostic := map[string]string{
 		"source_ref_count": strconv.Itoa(len(d.SourceRefs)),

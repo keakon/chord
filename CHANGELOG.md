@@ -17,6 +17,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- Accepted `compact_context` checkpoints always apply. Chord no longer skips them for low estimated savings, for coming within three requests of the previous checkpoint, or for repeating an unchanged request, and a checkpoint submitted at 95% usage now takes over a running automatic compaction instead of being skipped. SubAgent checkpoints apply the same way: when no recent messages fit next to the checkpoint, the worker continues from the checkpoint alone instead of keeping its full history. A checkpoint is reported as not applied only when its durable rewrite fails.
 - `chord resume` accepts `--skip-project-config` and `--trust-project-config`, like the default command.
 - The compaction history browser previews image attachments the same way as the live session, instead of showing only their file names.
 - Chord now paints its own black background and default text color instead of using the terminal's colors, so message cards stay distinguishable and text stays readable in every terminal theme. Previously the USER card could blend into dark terminal backgrounds close to its color, and text without its own color was nearly invisible in light terminal themes. While running, Chord also sets the terminal's default background to match and restores it on exit. Terminals detected as 16-color keep their own colors.

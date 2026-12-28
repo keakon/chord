@@ -76,7 +76,7 @@ context:
 | `reserved` | 整数 | `0` | 在 `threshold` 留出的比例余量之外，再为 tokenizer 误差、工具 schema 开销、压缩恢复安全等保留的固定 token 余量。通常建议省略（保持 `0`）；非零值会先从固定压缩预算中扣除，再应用 `threshold`。 |
 | `profile` | 字符串 | `auto` | 压缩策略，一般无需设置。 |
 | `reminder` | 浮点 | `0`（派生） | 上下文压力提醒线（usage 比例）。`0`（默认）按 `min(0.60, threshold × 0.90)` 派生；(0,1] 区间的值显式设置提醒线；`-1` 只关闭压力提醒、自动压缩保持开启（按模型同样可用）。低于 threshold 的 reminder 在 usage 到达 `min(reminder, threshold)`（任一先到）时触发；等于或高于 threshold 的 reminder 不单独触发——usage 只会在已经越线的请求上到达这条线，那些请求本就携带上阈值通知。`threshold: 0` 会一并关闭两者；其它取值（负数、大于 `1`，或 NaN/±Inf）会被拒绝并回退到派生默认值。 |
-| `model_driven` | 布尔 | `true` | 提供 `compact_context`，让模型提前请求 checkpoint。节省空间不足的请求会跳过。压力提醒遵循 `threshold` 和 `reminder`。设为 `false` 会关闭该工具和发给模型的压力提醒，压缩由运行时按配置的阈值触发。 |
+| `model_driven` | 布尔 | `true` | 提供 `compact_context`，让模型提前请求 checkpoint。已接受的请求一律应用，不论预计节省多少。压力提醒遵循 `threshold` 和 `reminder`。设为 `false` 会关闭该工具和发给模型的压力提醒，压缩由运行时按配置的阈值触发。 |
 | `retain_recent_tokens` | 整数 | `4096`（内置） | 每个压缩 checkpoint 内嵌的最近真实用户消息的估计 token 预算（见上文的「保留最近消息」）；`0` 或缺省使用内置默认值。没有关闭用的取值：`0` 不等于关闭，要缩小保留窗口请设置一个较小的正整数。预算只算消息正文，从上个 checkpoint 带过来的消息同样占用这份预算。需要跨压缩保住更多最近轮次就调大（最多保留最新 4 条用户消息），想让压缩多回收上下文就调小；保留段不替代摘要，只把最新指令边界原样钉住（与当前请求完全相同的重复消息只渲染一次）。 |
 
 按模型覆盖写在**模型定义**上（`ModelConfig.compaction`，含 `threshold` 与 `reminder` 两个子字段），可经 `model_templates` 用 `<<:` 共享；**没有** `context.compaction.models` 这张表。
@@ -117,7 +117,7 @@ providers:
 
 自动压缩阈值越线时，Chord 默认**立即启动** usage-driven 压缩。它在后台异步运行，在下一个 continuation barrier 应用，越线之后的那次请求与它并行继续执行。provider 因上下文长度拒绝请求时，按[手动压缩与超长恢复](#手动压缩与超长恢复)中的模型池恢复规则处理。
 
-启用 `model_driven`（`compact_context` 可见）时，同一压缩窗口内的首次越线会把启动推迟两个主模型请求：第一次观察到越线的请求和其后一个请求照常发出，模型借此收口当前阶段、提交 model-driven checkpoint 或把状态外化到文件，然后再启动基于摘要的压缩。推迟的前提是模型收到过早期预警：用量在窗口内未曾送达压力提醒就直接越过阈值（包括提醒被禁用、或提醒线不低于阈值的配置）时，按突变处理，立即启动压缩并只注入一条 warning。SubAgent 只有在同一窗口内已经送达接近提醒后越线，才获得同样的两个请求宽限；突然越线时会发出警告并立即开始确定性压缩。它的确定性压缩本就同步执行，宽限期只是让请求前的压缩先不发生。usage 达到可用输入预算的 95% 时宽限直接跳过或提前结束（单次请求拉入大量工具输出不能借宽限一路顶到 provider oversize 拒绝）；越线后 model-driven 请求收口但未应用（skip / failure / cancel）时宽限立即结束：模型已经出手过，安全网从下一个 gate 接管；越线之前收口的请求不消耗宽限。宽限每个窗口只花一次；任何 durable apply、会话切换、恢复或模型变化都会开启新窗口。
+启用 `model_driven`（`compact_context` 可见）时，同一压缩窗口内的首次越线会把启动推迟两个主模型请求：第一次观察到越线的请求和其后一个请求照常发出，模型借此收口当前阶段、提交 model-driven checkpoint 或把状态外化到文件，然后再启动基于摘要的压缩。推迟的前提是模型收到过早期预警：用量在窗口内未曾送达压力提醒就直接越过阈值（包括提醒被禁用、或提醒线不低于阈值的配置）时，按突变处理，立即启动压缩并只注入一条 warning。SubAgent 只有在同一窗口内已经送达接近提醒后越线，才获得同样的两个请求宽限；突然越线时会发出警告并立即开始确定性压缩。它的确定性压缩本就同步执行，宽限期只是让请求前的压缩先不发生。usage 达到可用输入预算的 95% 时宽限直接跳过或提前结束（单次请求拉入大量工具输出不能借宽限一路顶到 provider oversize 拒绝）；越线后 model-driven 请求收口但未应用（failure / cancel）时宽限立即结束：模型已经出手过，安全网从下一个 gate 接管；越线之前收口的请求不消耗宽限。宽限每个窗口只花一次；任何 durable apply、会话切换、恢复或模型变化都会开启新窗口。
 
 请求面的 reminder / warning overlay 只在启用 `model_driven` 时注入；关闭时自动压缩完全由运行时接管，会话继续运行，直到压缩在 barrier 应用。提醒只在会话继续发出主请求时生效：越线后若 turn 正好收尾，usage-driven 压缩走既有的 end-of-turn 路径。
 
@@ -134,14 +134,13 @@ providers:
 模型应在「用 checkpoint 替换当前历史」比继续携带历史更划算，且后续需要的事实已经充分外化时单独调用它（同一响应里不能有其他工具调用）：这些事实要么写在 `state_files` 指出的文件里，要么完整表达在 `active_objective` / `completed` / `decisions` / `open_issues` / `next_step` 结构化参数中。`completed` 由模型填写：只应记录模型已核验的结果及核验方式，runtime 不会独立验证这些声明。todo 列表由运行时自动快照、无需复述。长任务中，主 agent 把可复用的细节记在任务笔记里（见[系统提示词指引](#系统提示词指引)），checkpoint 前先更新笔记并通过 `state_files` 登记。结构化参数只作简短交接：目标、模型报告的完成工作、当前阻碍、下一步，以及需要读取的笔记小节。恢复信息很少或角色没有文件写入权限时，可以全部使用结构化参数，`state_files` 留空。没有上下文压力时，剩下的提交、交接或最终回复由 agent 直接完成，不为收尾单独调用 checkpoint；存在上下文压力时，即使临近完成也要保留安全的续跑状态。checkpoint 是有成本的状态转移，不是例行保存进度。runtime 校验请求，等工具批次收口后：
 
 1. 快照对话并归档 head（不调用摘要模型，checkpoint 由确定性构造）；
-2. 当预计收益低于保守门槛（2048 tokens 的绝对下限始终生效；占 prepared surface 的 10% 这一相对条件，在 checkpoint 同时登记状态文件和未决问题时不再适用；模型报告的已完成事项本身不解除该门槛）时拒绝 reset；距上次成功 apply 不足 3 个主模型请求批次时同样会跳过；
-3. 原子应用 checkpoint，快照后追加的内容作为 live tail 保留，并在压缩后的上下文上继续同一 turn。
+2. 原子应用 checkpoint，快照后追加的内容作为 live tail 保留，并在压缩后的上下文上继续同一 turn。
 
 checkpoint 还包含两段由运行时生成、长度受限的内容：`## Checkpoint Worklog` 记录上次 checkpoint 以来归档对话中已观察到的文件修改、带终态的 Shell 工具结果和提交记录。工具部分失败时，已经发生的文件修改仍会保留；请求执行的编辑和未开始的命令不会被记成已完成工作。`## Repository State` 记录构建时观察到的分支、HEAD 与工作区状态。两者都是历史快照，后续工具结果和当前运行状态优先。结构化参数与笔记保存任务进展、验证细节、决策、未决问题和下一步；不必仅为同步提交、TODO 状态或完成横幅单独更新笔记。
 
 checkpoint 只保存继续执行所需的状态，不代表任务完成，也不能代替最终回复。TODO 全部结束只是阶段边界；只剩最终汇报时，模型直接回复，不请求 checkpoint。需要用户回答或确认时，走正常提问或等待流程。压缩期间收到的用户输入和后台结果由后续请求继续处理。
 
-参数和运行状态相同，且上次 checkpoint 后没有新工作或输入时，Chord 会跳过重复请求；checkpoint 重试和上下文提醒不算新进展。有新输入或工作后可以重新评估，但仍需满足应用间隔和收益门槛。
+已接受的请求一律应用，包括紧接上次 checkpoint 的重复请求，以及预计节省很小甚至为负的请求。预计节省只记录到 `/stats` 和诊断中。
 
 当前回合里最近几组失败的工具批次会作为真实记录重新挂在 checkpoint 卡片之后：被拒绝的调用（例如 runtime 驳回的 `compact_context` 请求）保留错误卡片，对该代做 fork 时也仍会回放，不会只剩卡片里的摘录。更早的失败只留在归档和 checkpoint 的证据包里。只有失败本身保留原文：同批里顺带成功的结果会换成 `[result elided by checkpoint: N bytes]` 标记，附件也不会被带回新上下文，完整输出在归档里。会话里这条标记会显示成一句「结果已被 checkpoint 归档」的说明；恢复后的 `edit` 卡片在应用 diff 被省略时回退显示请求的替换内容，改动过的文件也仍留在侧栏。
 
@@ -157,13 +156,9 @@ checkpoint 不是取消请求，不会取消、停止或改派独立的委派任
 
 #### 与自动压缩的关系
 
-用量触发的自动压缩正在运行或等待应用时，主模型仍可提交 `compact_context`。如果最近一次用量读数达到可用输入预算的 95%，Chord 会跳过这次 checkpoint，让自动压缩继续。
+用量触发的自动压缩正在运行或等待应用时，主模型仍可提交 `compact_context`，不论用量多高。已接受的 checkpoint 会接管：自动压缩被取消，其尚未应用的归档被删除。若 checkpoint 随后失败，用量触发的安全网仍保持就绪。
 
-读数低于 95% 时，通过初步策略检查的请求可以接管自动压缩，再接受常规的收益检查。在自动压缩启动前提交的 checkpoint 也按常规规则评估。
-
-#### 跳过与上下文提醒
-
-skip 是正常的策略结果：立即用相同请求重试会被短暂冷却，结果不会改变，模型应等待或继续推进。
+#### 上下文提醒
 
 上文的两级压力通知都会要求模型保留续跑所需的状态，但紧迫程度不同：提醒线要求尽快准备 checkpoint；压缩线要求立即准备 checkpoint。两者都不允许继续当前任务或开始无关工作，也都不会取消独立的委派任务和后台任务。只有最新用户请求已全部完成、只差最终回复时，两者才允许跳过 checkpoint。恢复状态可以放在 checkpoint 的结构化参数中，也可以写入角色有权限修改的文件；不要求创建文件。
 
@@ -195,17 +190,17 @@ skip 是正常的策略结果：立即用相同请求重试会被短暂冷却，
 
 原始请求、standing constraints 和已回答的问题会作为会话锚点自动携带。`constraints` 只用于选择你在最近一个 checkpoint 之后新输入的长期指令：模型引用原文，Chord 确认它来自你的消息且完整指令不超过 240 个字符后才携带。引用也可以指向已回答的问题（标题、问题、所选选项或该选项的说明），该回答会连同所选选项的说明作为用户决定携带。匹配不到、匹配到多条指令或过长的引用不会被携带；checkpoint 仍会被接受，结果里会列出被丢弃的条目。`state_files` 只是当前外部状态的路径引用。
 
-这些路径在构建 checkpoint 时不会被 Chord 读取或校验存在性（因此该工具无法绕过 Read 权限，也不可能被当成存在性探针使用），只在 reset 后按当前 read 权限规则决定是否自动载入。实际载入前会再次按解析后的项目根校验路径；指向项目外的符号链接会被拒绝。条目通常写成相对项目根的路径（如 `docs/usage.md`）；绝对路径以及 `~`、`./`、`../` 开头的写法，只要词法解析后落在项目根内也一样接受，并在构建 checkpoint 前统一归一成相对项目根的路径。项目根之外的路径（例如临时 worktree 里的笔记）会被拒绝，错误信息会给出项目根；请把笔记写在项目根下。每个条目始终是模型声明的引用：过期或不存在的路径只在真正读取时才会暴露（read 工具会报告文件缺失），而不是靠 checkpoint 时刻的静默探测。checkpoint 的 `Current User Request` 永远来自你的真实消息，不会采用模型参数。工具 success 只表示请求被接受；之后出现的 model-driven `[Context Summary]` checkpoint 才表示 reset 已应用。请求被跳过或失败后，会话沿用当前上下文，直到另一轮压缩应用。用量触发的自动压缩仍可接手。
+这些路径在构建 checkpoint 时不会被 Chord 读取或校验存在性（因此该工具无法绕过 Read 权限，也不可能被当成存在性探针使用），只在 reset 后按当前 read 权限规则决定是否自动载入。实际载入前会再次按解析后的项目根校验路径；指向项目外的符号链接会被拒绝。条目通常写成相对项目根的路径（如 `docs/usage.md`）；绝对路径以及 `~`、`./`、`../` 开头的写法，只要词法解析后落在项目根内也一样接受，并在构建 checkpoint 前统一归一成相对项目根的路径。项目根之外的路径（例如临时 worktree 里的笔记）会被拒绝，错误信息会给出项目根；请把笔记写在项目根下。每个条目始终是模型声明的引用：过期或不存在的路径只在真正读取时才会暴露（read 工具会报告文件缺失），而不是靠 checkpoint 时刻的静默探测。checkpoint 的 `Current User Request` 永远来自你的真实消息，不会采用模型参数。工具 success 只表示请求被接受；之后出现的 model-driven `[Context Summary]` checkpoint 才表示 reset 已应用。checkpoint 应用失败时，会话沿用当前上下文，直到另一轮压缩应用。用量触发的自动压缩仍可接手。
 
 #### 可观测性
 
-TUI 状态栏会把模型请求的 checkpoint 与 usage-driven 压缩区分开显示（「model checkpoint」），并在跳过/失败时短暂展示原因；`/stats` 的「Context Compaction」分区，按 stage 和 trigger 统计生命周期事件（如 `applied/model_driven`、`skipped/model_driven`），方便观察模型请求重置的频率与实际应用情况。
+TUI 状态栏会把模型请求的 checkpoint 与 usage-driven 压缩区分开显示（「model checkpoint」），并在失败时短暂展示原因；`/stats` 的「Context Compaction」分区，按 stage 和 trigger 统计生命周期事件（如 `applied/model_driven`、`failed/model_driven`），方便观察模型请求重置的频率与实际应用情况。
 
 ### SubAgent 上下文 checkpoint
 
 启用 `model_driven` 且角色的权限规则不拒绝 `compact_context` 时，SubAgent 获得主 agent 同款能力的 worker 变体。变体面向委派任务：去掉跨代 carry 字段（`retired_items`、`open_issues_complete`）和 `constraints`，描述里的「最新用户请求 / 最终回复」换成「委派任务 / 最终报告」。给已删除字段传非空值会被直接拒绝。worker 变体只改变该 SubAgent 的工具面；主 agent 的冻结 prompt 前缀与 prompt cache 不受影响。
 
-worker checkpoint 由模型的结构化参数加上确定性 checkpoint 同款的 runtime 事实（任务、Owner、最新 owner 指示、触及文件、近期失败、未决阻塞）和 skills carry 行组成，归档后在 worker 自己的事件循环上随工具批次收口同步应用——没有后台 worker，也没有 barrier。目标长度按 checkpoint 自身的估算加一小段保留尾部推导，不用固定比例；预计收益低于低收益门槛时跳过 reset，但 checkpoint 同时登记了状态文件与未决问题时，小规模重置仍可继续——2048 tokens 的绝对下限依旧生效。跳过原因会以一次性请求通知加 toast 告知模型。下一次 checkpoint 不合并上一次的模型字段：每轮重新声明它认为仍然成立的目标、进度与决策，更早的内容留在归档里。
+worker checkpoint 由模型的结构化参数加上确定性 checkpoint 同款的 runtime 事实（任务、Owner、最新 owner 指示、触及文件、近期失败、未决阻塞）和 skills carry 行组成，归档后在 worker 自己的事件循环上随工具批次收口同步应用——没有后台 worker，也没有 barrier。目标长度按 checkpoint 自身的估算加一小段保留尾部推导，不用固定比例。已接受的请求不论预计节省多少都会应用；没有任何近期尾部能放进该预算时，重建后的历史只保留 checkpoint 与尚未持久投递的 owner 输入。持久化改写失败时，原因会以一次性请求通知加 toast 告知模型。下一次 checkpoint 不合并上一次的模型字段：每轮重新声明它认为仍然成立的目标、进度与决策，更早的内容留在归档里。
 
 压力通知与主 agent 同构：提醒线和阈值线各在每个压缩窗口投递一条持久通知。只有提醒已经送达后越线，SubAgent 才获得同样的两个请求宽限（请求预算 95% 上限或已应答的 `compact_context` 调用会提前结束宽限）；突然越线时会发出警告并立即开始确定性压缩。每条通知都保存为持久上下文通知，并由归属发出通知的 SubAgent 的卡片展示；集成方收到的 `context_notice` 事件也通过 `target_agent_id` 标识该 SubAgent。压力通知和阈值压缩只使用 provider 实际回报的 usage，本地估算只用于显示；provider 真实返回上下文超限时仍走独立的超限恢复路径。任何压缩都会结束窗口、删除旧通知行并重建 worker 视图；`model_driven` 关闭或工具被拒绝时，SubAgent 压缩完全由运行时接管。
 
@@ -246,7 +241,7 @@ context:
 
 `/compact` 还接受可选的焦点指引参数：`/compact <指引>` 让摘要侧重你指定的内容（例如 `/compact keep the OAuth flow decisions`）。指引最长 500 字符，超长会被拒绝而不是截断，纯空白视为未提供指引。它只影响后台摘要与模型侧 checkpoint 的侧重，不改变 checkpoint 的必需结构，并会记入归档元数据，压缩历史浏览器可据此展示每次归档的侧重来源。
 
-启用 `context.compaction.model_driven` 且 agent 正忙时，`/compact` 还会让模型自己尝试 checkpoint：一条持久指令（显示为 "COMPACT REQUESTED" 卡片）在 checkpoint 应用前随每个请求重放，要求模型立刻单独调用 `compact_context`。先完成的一方生效：模型在后台摘要就绪前提交 checkpoint，则由它替代运行时结果；后台摘要先应用，模型之后的 `compact_context` 调用按新窗口的常规门槛判定。模型侧尝试收口但未应用（被低收益 / 间隔门槛跳过、失败或取消）时，运行时直接重启后台压缩，不再向模型重复提示。手动指令的优先级高于用量类通知：它存续期间，阈值 warning、宽限倒计时和压力提醒都不再新注入（已送达的通知照常重放）。该请求是运行时内存状态：崩溃或恢复后未完成的 `/compact` 不会续跑，残留的通知卡片在下一个 idle 边界撤除。
+启用 `context.compaction.model_driven` 且 agent 正忙时，`/compact` 还会让模型自己尝试 checkpoint：一条持久指令（显示为 "COMPACT REQUESTED" 卡片）在 checkpoint 应用前随每个请求重放，要求模型立刻单独调用 `compact_context`。先完成的一方生效：模型在后台摘要就绪前提交 checkpoint，则由它替代运行时结果；后台摘要先应用，模型之后的 `compact_context` 调用按新窗口的常规门槛判定。模型侧尝试收口但未应用（失败或取消）时，运行时直接重启后台压缩，不再向模型重复提示。手动指令的优先级高于用量类通知：它存续期间，阈值 warning、宽限倒计时和压力提醒都不再新注入（已送达的通知照常重放）。该请求是运行时内存状态：崩溃或恢复后未完成的 `/compact` 不会续跑，残留的通知卡片在下一个 idle 边界撤除。
 
 若某个候选模型明确以超出上下文窗口拒绝请求，Chord 会先尝试模型池中其余可用候选。自动压缩开启时，若所有尝试过的候选都因上下文长度拒绝且没有候选可以再试，Chord 会启动超限恢复压缩，并在压缩应用后重试。若同一请求持续收到明确的上下文长度拒绝，而其他候选反复失败或明确耗尽配额，Chord 会在有界重试轮次后启动恢复。临时冷却或退避中的候选会先获得真实重试机会。普通 HTTP 400 不算上下文长度拒绝。`threshold: 0` 时不启动自动压缩，Chord 会停止当前 turn 并报告明确错误，不再重试同一个超长请求。
 

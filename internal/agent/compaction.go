@@ -28,10 +28,9 @@ const (
 	// estimated-token budget (see parseCompactContextArgs). It is decoupled
 	// from the raw evidence pack tier and deliberately larger: the checkpoint
 	// is the model's only self-described continuation basis under the archival
-	// profile, and the low-gain gate accounts the extra tokens on the
-	// projected side so a marginal reset cannot slip through. cmd/chord wires
-	// the registered validator with this exported constant so both validation
-	// paths share one number.
+	// profile. Preflight telemetry accounts for its projected token cost.
+	// cmd/chord wires the registered validator with this exported constant so
+	// both validation paths share one number.
 	CompactContinuationStateMaxTokens = 4096
 	compactEvidencePercentNumer       = 2 // ~2% of context window
 	compactEvidencePercentDenom       = 100
@@ -64,10 +63,8 @@ const (
 	// runtime TODO snapshot, and compactHistoryMapMaxEntries bounds the
 	// archived history map. Both were unbounded and are the only parts of a
 	// checkpoint that grow monotonically with session length: the map gains a
-	// line per compaction forever, and a long session accumulates todos. That
-	// growth feeds back into the model-driven low-gain gate, which compares
-	// projected against current size, so an ever-larger checkpoint eventually
-	// makes a model-requested reset impossible to justify on a small window.
+	// line per compaction forever, and a long session accumulates todos. These
+	// bounds keep every checkpoint finite as the session grows.
 	compactTodoSnapshotMaxItems  = 24
 	compactTodoSnapshotItemChars = 200
 	compactHistoryMapMaxEntries  = 12
@@ -120,10 +117,9 @@ type compactionDraft struct {
 	Target         compactionTarget
 	// RuntimeGeneration identifies the request-batch state captured at the
 	// model-driven barrier. A changed generation makes that continuation stale.
-	RuntimeGeneration          uint64
-	RuntimeStateFingerprint    string
-	ModelDrivenRequestID       string
-	ModelDrivenArgsFingerprint string
+	RuntimeGeneration       uint64
+	RuntimeStateFingerprint string
+	ModelDrivenRequestID    string
 
 	NewMessages           []message.Message
 	HeadSplit             int // Async mode: snapshot boundary for tail preservation
@@ -143,17 +139,10 @@ type compactionDraft struct {
 	ArchivedCount         int
 	EvidenceCount         int
 	EvidenceArtifacts     int
-	// ModelDrivenPreflight carries the low-gain preflight estimates produced
-	// by the model-driven worker so the event-loop settlement can record them
-	// in lifecycle analytics. Nil for generic drafts and early skips.
+	// ModelDrivenPreflight carries projected reset estimates produced by the
+	// model-driven worker so the event-loop settlement can record them in
+	// lifecycle analytics. Nil for generic drafts.
 	ModelDrivenPreflight *modelDrivenPreflightStats
-	// ModelDrivenSkipReason and ModelDrivenSkipBatch carry the model-driven
-	// policy-skip verdict (low_gain / interval, or the propagated reason of a
-	// cooldown short-circuit) and the request batch it was decided at, so the
-	// event-loop settlement records the skip-cooldown state exactly as the
-	// worker saw it. Empty for non-model-driven and structural skips.
-	ModelDrivenSkipReason string
-	ModelDrivenSkipBatch  uint64
 }
 
 // compactionTodoSubgroupContractLine restates the Todo State subgroup contract

@@ -254,25 +254,25 @@ func TestCompactionGraceEndsWhenModelDrivenSettlesWithoutApply(t *testing.T) {
 	if !a.usageDrivenCompactionGraceDefers(snapshot) {
 		t.Fatal("first crossing must defer")
 	}
-	// The model requested a checkpoint and the runtime skipped it: it took
-	// its shot, so the safety net must not be deferred any further.
-	a.settleModelDrivenOutcome(CompactionStatusSkipped, "projected savings too small", nil, 0)
+	// The model requested a checkpoint and it failed to apply: it took its
+	// shot, so the safety net must not be deferred any further.
+	a.settleModelDrivenOutcome(CompactionStatusFailed, "the checkpoint request failed: durable rewrite failed")
 	if !a.compactionGraceExhausted || a.compactionGraceStartBatch != 0 {
-		t.Fatalf("model-driven skip must end the grace, got exhausted=%v start=%d", a.compactionGraceExhausted, a.compactionGraceStartBatch)
+		t.Fatalf("an unapplied model-driven checkpoint must end the grace, got exhausted=%v start=%d", a.compactionGraceExhausted, a.compactionGraceStartBatch)
 	}
 	if a.usageDrivenCompactionGraceDefers(snapshot) {
-		t.Fatal("after a model-driven skip the compaction must start on the next gate")
+		t.Fatal("after an unapplied model-driven checkpoint the compaction must start on the next gate")
 	}
 }
 
 func TestCompactionGraceSurvivesModelDrivenSettleBelowThreshold(t *testing.T) {
 	t.Parallel()
-	// A low-gain skip early in the window — usage below the line, no grace
-	// active, no usage-driven request armed — is not a shot at the safety net:
+	// An unapplied checkpoint early in the window — usage below the line, no
+	// grace active, no usage-driven request armed — is not a shot at the safety net:
 	// the grace the window has not granted yet must survive, so the later
 	// crossing still gets its deferral and its imminent notice.
 	a := graceTestAgent(t, 0.5)
-	a.settleModelDrivenOutcome(CompactionStatusSkipped, "projected savings too small", nil, 0)
+	a.settleModelDrivenOutcome(CompactionStatusFailed, "the checkpoint request failed: durable rewrite failed")
 	if a.compactionGraceExhausted || a.compactionGraceStartBatch != 0 {
 		t.Fatalf("a settle below the threshold must not touch the grace, got exhausted=%v start=%d", a.compactionGraceExhausted, a.compactionGraceStartBatch)
 	}
@@ -293,7 +293,7 @@ func TestCompactionGraceEndsWhenModelDrivenSettlesAfterArmedCrossing(t *testing.
 	// window's grace is spent and the next gate starts compaction.
 	a := graceTestAgent(t, 0.85)
 	a.autoCompactRequested.Store(true)
-	a.settleModelDrivenOutcome(CompactionStatusSkipped, "projected savings too small", nil, 0)
+	a.settleModelDrivenOutcome(CompactionStatusFailed, "the checkpoint request failed: durable rewrite failed")
 	if !a.compactionGraceExhausted {
 		t.Fatal("a settle after the armed crossing must exhaust the grace")
 	}

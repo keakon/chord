@@ -84,11 +84,9 @@ type SessionSnapshot struct {
 	PendingCompactionResume   *PendingCompactionResume `json:"pending_compaction_resume,omitzero"`
 	// LastModelDrivenApplyBatch is the request batch of the last successful
 	// model-driven apply (currentRequestBatch semantics). It survives crashes
-	// so a restored session keeps enforcing the minimum apply interval; the
-	// current > last comparison guards against uint64 underflow when the
-	// in-memory batch counter restarts at 0 after restore.
-	LastModelDrivenApplyBatch            uint64 `json:"last_model_driven_apply_batch,omitzero"`
-	LastModelDrivenCheckpointFingerprint string `json:"last_model_driven_checkpoint_fingerprint,omitempty"`
+	// so the applied lifecycle event of a restored session still reports the
+	// request-batch distance from the previous model-driven apply.
+	LastModelDrivenApplyBatch uint64 `json:"last_model_driven_apply_batch,omitzero"`
 	// AutoCompactRequestGeneration is the monotonic id of the last armed
 	// usage-driven auto-compact request. It is persisted so a restored session
 	// never reuses a generation (and its externalization-warning claim).

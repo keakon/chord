@@ -424,35 +424,16 @@ type MainAgent struct {
 	// armModelDrivenProposal / transitionModelDrivenProposal, which persist
 	// the recovery snapshot after every change.
 	modelDrivenProposal modelDrivenProposalState
-	// modelDrivenSkipNotice carries the low-gain skip reason from the worker
-	// settle to the continuation, which surfaces it as a transient notice.
-	modelDrivenSkipNotice string
+	// lastModelDrivenApplyBatch is retained for compaction lifecycle diagnostics.
+	lastModelDrivenApplyBatch uint64
+	// modelDrivenUnappliedReason carries an unapplied checkpoint reason from the
+	// worker settle to the continuation, which surfaces it as a transient notice.
+	modelDrivenUnappliedReason string
 	// pendingModelDrivenNotice is a one-shot transient turn overlay that tells
-	// the model a model-driven checkpoint did not apply (skip/failure/cancel)
+	// the model a model-driven checkpoint did not apply (failure/cancel)
 	// and why. It is consumed by buildTurnOverlayMessages and never persisted
 	// to ctxMgr.
 	pendingModelDrivenNotice string
-	// lastModelDrivenApplyBatch is the main request batch of the last
-	// successful model-driven apply, using currentRequestBatch semantics (the
-	// request-batch counter, persisted with the recovery snapshot). The next
-	// model-driven apply must wait minModelDrivenApplyIntervalBatches requests
-	// after it. Session switch clears it so a fresh session starts
-	// unthrottled; restore keeps the persisted value (the current > last
-	// guard prevents uint64 underflow on resumed sessions).
-	lastModelDrivenApplyBatch uint64
-	// lastModelDrivenCheckpointFingerprint identifies the arguments and
-	// post-apply runtime state of the last successful model-driven checkpoint.
-	// It prevents an unchanged continuation from re-arming the same reset
-	// when no new work or input follows the last checkpoint, including after restore.
-	lastModelDrivenCheckpointFingerprint string
-	// lastModelDrivenSkipBatch and lastModelDrivenSkipReason record the most
-	// recent low-gain / interval skip for the same-reason skip cooldown: a
-	// retry within minModelDrivenSkipCooldownBatches of the same reason
-	// short-circuits without re-running preflight. Reasons are
-	// "low_gain"/"interval" (see compaction_model_driven.go); a cooldown skip
-	// propagates the reason it was bound to.
-	lastModelDrivenSkipBatch  uint64
-	lastModelDrivenSkipReason string
 	// compactionGraceStartBatch / compactionGraceExhausted are the threshold
 	// grace period (compaction_grace.go): the request batch at which the
 	// usage-driven crossing was first deferred, and whether this compaction

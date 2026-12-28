@@ -131,14 +131,14 @@ func (a *MainAgent) endCompactionGrace(reason string, current uint64) {
 }
 
 // exhaustCompactionGraceAfterModelDriven ends the grace when a model-driven
-// request settled without applying (skip/failure/cancel) after the window
+// request settled without applying (failure/cancel) after the window
 // crossed the threshold: the model already took its shot at the safety net,
 // so usage-driven compaction takes over on the next gate. "Crossed" means the
 // grace is active, or the usage-driven request is armed because the crossing
 // was observed on the response while the gate has not started the grace yet.
-// A request that settled while usage was still below the line — a low-gain
-// skip early in the window — is not a shot at the safety net and must not
-// forfeit the grace the window has not granted yet.
+// A request that settled while usage was still below the line is not a shot
+// at the safety net and must not forfeit the grace the window has not granted
+// yet.
 func (a *MainAgent) exhaustCompactionGraceAfterModelDriven() {
 	// Idempotent: a settle in a window whose grace already ended must not
 	// re-exhaust it and double-record the stage event.

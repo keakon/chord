@@ -948,15 +948,7 @@ func (a *MainAgent) handleCompactionReady(evt Event) {
 	// Apply immediately
 	applySucceeded := false
 	if !discard {
-		if draft.Skip && modelDriven {
-			// Model-driven skips settle independently: unlike the generic skip
-			// branch they must NOT clear LastTokenUsage, autoCompactRequested,
-			// or the usage-driven failure state — the safety net stays armed.
-			// applySucceeded stays false so the resume path queues the notice
-			// and re-enters beginMainLLMAfterPreparation, letting the
-			// usage-driven gate run normally on the old context.
-			a.settleModelDrivenSkip(draft)
-		} else if err := a.applyCompactionDraft(draft); err != nil {
+		if err := a.applyCompactionDraft(draft); err != nil {
 			// A question commit still in flight blocks history rewrites
 			// transiently: park the draft for the next barrier instead of
 			// failing a paid-for draft. The compaction state keeps its
@@ -1011,7 +1003,7 @@ func (a *MainAgent) handleCompactionReady(evt Event) {
 			cleanupOrphanCompactionFiles(draft.AbsHistoryPath)
 			if modelDriven {
 				// Same-turn continuation with the real reason: the model must
-				// not misread an apply failure as a low-gain skip.
+				// not misread an apply failure as an applied checkpoint.
 				a.settleModelDrivenFailure(err)
 			} else {
 				a.emitToTUI(ToastEvent{

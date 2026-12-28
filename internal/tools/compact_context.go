@@ -406,7 +406,7 @@ func (t CompactContextTool) Description() string {
 		"For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files.\n" +
 		"When recovery state is genuinely small or file writing is unavailable, carry it fully in structured arguments and leave state_files empty.\n" +
 		todoSync +
-		"Acceptance is not application: a later model-driven [Context Summary] checkpoint confirms the reset was applied. A skip is a normal policy result, not an error: continue the work or deliver the final response.\n" +
+		"Acceptance is not application: a later model-driven [Context Summary] checkpoint confirms the reset was applied. Every accepted request is applied regardless of estimated token savings; durable rewrite failures are reported as failures.\n" +
 		budget +
 		"If the arguments are rejected, fix the reported problem and retry; re-submitting the same values cannot succeed, and splitting the checkpoint cannot work."
 }
@@ -428,7 +428,7 @@ func (t CompactContextTool) workerDescription() string {
 		"The runtime records observed file mutations, tool outcomes and the latest owner instruction as the checkpoint's runtime facts, where newer tool results take precedence. Keep your fields for semantic progress, decisions, open problems and next steps rather than restating those mechanical facts.\n" +
 		"For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files.\n" +
 		"When recovery state is genuinely small or file writing is unavailable, carry it fully in structured arguments and leave state_files empty.\n" +
-		"Acceptance is not application: the continued context confirms the reset was applied. A skip is a normal policy result, not an error: continue the work or deliver the final report.\n" +
+		"Acceptance is not application: the continued context confirms the reset was applied. Every accepted request is applied regardless of estimated token savings; durable rewrite failures are reported as failures.\n" +
 		budget +
 		"If the arguments are rejected, fix the reported problem and retry; re-submitting the same values cannot succeed, and splitting the checkpoint cannot work."
 }

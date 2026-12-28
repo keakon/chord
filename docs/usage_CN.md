@@ -581,7 +581,7 @@ OAuth 发现与令牌请求直接访问公网 HTTPS 授权服务器，不使用�
 - **范围（Scope）**：`Session`（当前会话）、`Project`（当前项目的所有会话）或 `Global`（配置的 sessions 目录下所有项目的会话）。按 `s` 键循环切换。
 - **视图（View）**：`Overview`（总览）、`Models`（按模型细分）、`Agents`（按 agent 细分）、`Tasks`（仅 Session 范围，按委派任务展示直接用量）。Project 和 Global 额外支持 `Dates`（按日期细分）。按 `Tab` / `Shift+Tab` 切换视图。
 
-Session Overview 展示：LLM 调用次数、输入/输出 token、缓存读写 token、reasoning token、估算成本；发生过上下文压缩时，还会显示压缩生命周期计数（如 `applied`、`skipped/model_driven`）。Models 和 Agents 视图以表格展示各维度详细拆解。
+Session Overview 展示：LLM 调用次数、输入/输出 token、缓存读写 token、reasoning token、估算成本；发生过上下文压缩时，还会显示压缩生命周期计数（如 `applied`、`failed/model_driven`）。Models 和 Agents 视图以表格展示各维度详细拆解。
 
 Models 视图按提供商、模型和变体显示输出速度（`tok/s`）、首可见输出平均延迟（`TTFT`）和吞吐量样本数（`Samples`）。请求收到可见输出后即使失败，首输出延迟也计入 TTFT；没有可见输出的请求不计入。`tok/s` 用提供商回报的输出 token 总数除以每个已完成请求从首个输出到响应完成的时长总和。缺少有效生成区间或输出 token 计数的请求，以及本地估算 token，都不计入。表格中的速度指标只统计主对话，不计入压缩等辅助调用和子代理流量。`—` 表示尚无可用样本。表格列或模型名放不下时，每个模型分行展示名称、用量和速度指标。
 

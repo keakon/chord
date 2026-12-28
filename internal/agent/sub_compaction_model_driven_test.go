@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/permission"
@@ -139,6 +138,10 @@ func TestSubAgentModelDrivenCheckpointAppliesAtBatchClose(t *testing.T) {
 	sub.ownerAgentID = "main"
 
 	messages := workerCompactionHistory()
+	messages = append(messages,
+		message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "call-prior-checkpoint", Name: tools.NameCompactContext}}},
+		message.Message{Role: message.RoleTool, ToolCallID: "call-prior-checkpoint", ToolStatus: string(message.ToolStatusSuccess), Content: requestAcceptedToolResult},
+	)
 	sub.ctxMgr.RestoreMessages(messages)
 	raw := workerCompactCallJSON(t, "finish the delegated refactor", "run the package tests", nil)
 	callID := armWorkerCompactCall(t, sub, raw)
@@ -163,8 +166,11 @@ func TestSubAgentModelDrivenCheckpointAppliesAtBatchClose(t *testing.T) {
 		if msg.Role == message.RoleTool && msg.ToolCallID == callID {
 			t.Fatal("checkpoint tool result must not survive in the rebuilt history")
 		}
+		if msg.Role == message.RoleTool && msg.ToolCallID == "call-prior-checkpoint" {
+			t.Fatal("a prior accepted checkpoint result must not survive in the rebuilt history")
+		}
 		for _, call := range msg.ToolCalls {
-			if call.ID == callID {
+			if call.ID == callID || call.ID == "call-prior-checkpoint" {
 				t.Fatal("checkpoint tool call must not survive in the rebuilt history")
 			}
 		}
@@ -250,56 +256,157 @@ func TestSubAgentModelDrivenCheckpointAppliesWithLargeArguments(t *testing.T) {
 	}
 }
 
-func TestSubAgentModelDrivenCheckpointLowGainSkipsWithTransient(t *testing.T) {
+func TestSubAgentModelDrivenCheckpointAppliesRegardlessOfLowGainAndCanRepeat(t *testing.T) {
 	t.Parallel()
 	parent, sub := newMixedBatchTestSubAgent(t)
 	t.Cleanup(sub.cancel)
 	parent.modelDrivenCompactionEnabled.Store(true)
 	sub.compactContextRegistered = true
-	// See the apply test: the direct consumer call keeps the LLM continuation
-	// out of the assertion while exercising the same batch-close path.
 	messages := []message.Message{
 		{Role: message.RoleUser, Content: "small task"},
 		{Role: message.RoleAssistant, Content: strings.Repeat("short ", 40)},
 	}
 	sub.ctxMgr.RestoreMessages(messages)
-	raw := workerCompactCallJSON(t, "finish the small task", "report back", nil)
-	callID := armWorkerCompactCall(t, sub, raw)
+	callIDs := []string{"call-cc-low-gain-first", "call-cc-low-gain-second"}
+	for attempt, callID := range callIDs {
+		raw := workerCompactCallJSON(t, "finish the small task", "report back", nil)
+		sub.noteSubRequestDispatched(uint64(attempt + 1))
+		sub.ctxMgr.Append(message.Message{
+			Role:      message.RoleAssistant,
+			ToolCalls: []message.ToolCall{{ID: callID, Name: tools.NameCompactContext, Args: json.RawMessage(raw)}},
+		})
+		acceptSubCompactContextAtOpenBatch(sub, callID, raw)
+		sub.turn.PendingToolCalls.Store(0)
+		sub.consumePendingModelDrivenCompaction()
+		if sub.turn.PendingModelDrivenCompaction != nil {
+			t.Fatalf("attempt %d left a pending checkpoint", attempt+1)
+		}
+		snapshot := sub.ctxMgr.Snapshot()
+		if len(snapshot) == 0 || !snapshot[0].IsCompactionSummary ||
+			snapshot[0].CompactionSummaryMode != message.CompactionSummaryModeModelDriven {
+			t.Fatalf("attempt %d did not reset the history: %+v", attempt+1, snapshot)
+		}
+		if got := countCompactionSummaries(snapshot); got != 1 {
+			t.Fatalf("attempt %d left %d checkpoints, want the new one to replace the previous", attempt+1, got)
+		}
+		for _, entry := range snapshot {
+			if entry.Role == message.RoleTool && entry.ToolCallID == callID {
+				t.Fatalf("attempt %d accepted tool result survived the reset", attempt+1)
+			}
+			for _, call := range entry.ToolCalls {
+				if call.ID == callID {
+					t.Fatalf("attempt %d accepted tool call survived the reset", attempt+1)
+				}
+			}
+		}
+		event := awaitToolResultEvent(t, parent.Events(), callID)
+		if event.Status != message.ToolStatusSuccess || event.Result != requestAcceptedToolResult {
+			t.Fatalf("attempt %d tool result = status %q text %q, want request-accepted success", attempt+1, event.Status, event.Result)
+		}
+		if transient := sub.takeCompactionTransient(); !strings.Contains(transient, "checkpoint was applied") {
+			t.Fatalf("attempt %d continuation = %q, want applied checkpoint guidance", attempt+1, transient)
+		}
+	}
+}
+
+func countCompactionSummaries(messages []message.Message) int {
+	count := 0
+	for _, msg := range messages {
+		if msg.IsCompactionSummary {
+			count++
+		}
+	}
+	return count
+}
+
+// largeTailWorkerHistory ends with a tool result larger than the retained-tail
+// budget, so no recent tail fits next to the checkpoint.
+func largeTailWorkerHistory() []message.Message {
+	messages := []message.Message{{Role: message.RoleUser, Content: "delegated task"}}
+	for _, id := range []string{"call-read-a", "call-read-b", "call-read-c"} {
+		messages = append(messages,
+			message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: id, Name: tools.NameRead, Args: json.RawMessage(`{"path":"a.go"}`)}}},
+			message.Message{Role: message.RoleTool, ToolCallID: id, ToolStatus: string(message.ToolStatusSuccess), Content: strings.Repeat("file line content ", 1500)},
+		)
+	}
+	return messages
+}
+
+func applyWorkerCheckpoint(t *testing.T, sub *SubAgent, callID string, batch uint64) {
+	t.Helper()
+	raw := workerCompactCallJSON(t, "finish", "next", nil)
+	sub.noteSubRequestDispatched(batch)
+	sub.ctxMgr.Append(message.Message{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: callID, Name: tools.NameCompactContext, Args: json.RawMessage(raw)}}})
 	acceptSubCompactContextAtOpenBatch(sub, callID, raw)
 	sub.turn.PendingToolCalls.Store(0)
 	sub.consumePendingModelDrivenCompaction()
+	if transient := sub.takeCompactionTransient(); !strings.Contains(transient, "checkpoint was applied") {
+		t.Fatalf("checkpoint %s continuation = %q, want applied checkpoint guidance", callID, transient)
+	}
+}
 
-	if sub.turn.PendingModelDrivenCompaction != nil {
-		t.Fatal("pending request must be consumed even when skipped")
-	}
-	if got := len(sub.ctxMgr.Snapshot()); got != len(messages)+2 {
-		t.Fatalf("history changed on skip: want the untouched %d plus assistant and result, got %d", len(messages), got)
-	}
-	results := toolResultsForCall(sub.ctxMgr.Snapshot(), callID)
-	if len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess || results[0].Content != requestAcceptedToolResult {
-		t.Fatalf("skip replaced the accepted tool result: %+v", results)
-	}
-	event := awaitToolResultEvent(t, parent.Events(), callID)
-	if event.Status != message.ToolStatusSuccess || event.Result != requestAcceptedToolResult {
-		t.Fatalf("tool result event = status %q text %q, want request-accepted success", event.Status, event.Result)
-	}
-	transient := sub.takeCompactionTransient()
-	if !strings.Contains(transient, "Context checkpoint not applied") || !strings.Contains(transient, "low-gain") {
-		t.Fatalf("skip transient = %q, want the not-applied reason", transient)
-	}
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case evt := <-parent.Events():
-			if toast, ok := evt.(ToastEvent); ok && strings.Contains(toast.Message, "Context checkpoint not applied") {
-				if toast.AgentID != sub.instanceID {
-					t.Fatalf("toast agent = %q, want %q", toast.AgentID, sub.instanceID)
-				}
-				return
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for the skip toast")
+func TestSubAgentModelDrivenCheckpointResetsWhenNoTailFits(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	parent.modelDrivenCompactionEnabled.Store(true)
+	sub.compactContextRegistered = true
+	messages := largeTailWorkerHistory()
+	sub.ctxMgr.RestoreMessages(messages)
+	before := estimateMessagesTokens(sub.ctxMgr, messages)
+
+	for attempt, callID := range []string{"call-cc-large-tail-first", "call-cc-large-tail-second"} {
+		applyWorkerCheckpoint(t, sub, callID, uint64(attempt+1))
+		snapshot := sub.ctxMgr.Snapshot()
+		if after := estimateMessagesTokens(sub.ctxMgr, snapshot); after >= before/4 {
+			t.Fatalf("attempt %d kept %d of %d estimated tokens, want the oversized tail dropped", attempt+1, after, before)
 		}
+		if got := countCompactionSummaries(snapshot); got != 1 || !snapshot[0].IsCompactionSummary {
+			t.Fatalf("attempt %d history = %+v, want exactly one leading checkpoint", attempt+1, snapshot)
+		}
+	}
+}
+
+func TestSubAgentModelDrivenCheckpointResetKeepsPendingInput(t *testing.T) {
+	t.Parallel()
+	parent, sub := newMixedBatchTestSubAgent(t)
+	t.Cleanup(sub.cancel)
+	parent.modelDrivenCompactionEnabled.Store(true)
+	sub.compactContextRegistered = true
+	messages := largeTailWorkerHistory()
+	pending := message.Message{Role: message.RoleUser, Content: "owner follow-up", InputID: "input-pending"}
+	messages = append(messages[:2], append([]message.Message{pending}, messages[2:]...)...)
+	sub.ctxMgr.RestoreMessages(messages)
+	sub.stagedPauseInputs = []pendingUserMessage{{InputID: pending.InputID}}
+
+	applyWorkerCheckpoint(t, sub, "call-cc-pending-input", 1)
+	snapshot := sub.ctxMgr.Snapshot()
+	kept := false
+	for _, msg := range snapshot {
+		kept = kept || msg.InputID == pending.InputID
+	}
+	if !kept || len(snapshot) > 3 {
+		t.Fatalf("history = %+v, want the checkpoint plus the pending input only", snapshot)
+	}
+}
+
+func TestRemoveSettledSubAgentCompactContextCalls(t *testing.T) {
+	messages := []message.Message{
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "accepted", Name: tools.NameCompactContext}}},
+		{Role: message.RoleTool, ToolCallID: "accepted", ToolStatus: string(message.ToolStatusSuccess)},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "rejected", Name: tools.NameCompactContext}}},
+		{Role: message.RoleTool, ToolCallID: "rejected", ToolStatus: string(message.ToolStatusError), Content: "invalid state"},
+		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "read", Name: "read"}}},
+		{Role: message.RoleTool, ToolCallID: "read", ToolStatus: string(message.ToolStatusSuccess), Content: "file contents"},
+	}
+
+	got := removeSettledSubAgentCompactContextCalls(messages)
+	if len(got) != 4 {
+		t.Fatalf("retained %d messages, want the rejected control call and unrelated tool pair only", len(got))
+	}
+	if got[0].ToolCalls[0].ID != "rejected" || got[1].ToolCallID != "rejected" ||
+		got[2].ToolCalls[0].ID != "read" || got[3].ToolCallID != "read" {
+		t.Fatalf("filtered context = %+v, want only the rejected control call and unrelated tool pair", got)
 	}
 }
 

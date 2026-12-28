@@ -463,7 +463,7 @@ func (m *Model) renderCompactionBackgroundPill(now time.Time) string {
 	if status.Terminal == "" && !status.ReadyAt.IsZero() {
 		pillParts = append(pillParts, "ready")
 	}
-	// Terminal reason (e.g. low-gain skip cause) is surfaced during the flush
+	// Terminal reason (e.g. failure cause) is surfaced during the flush
 	// window; the status bar truncates it to the available width.
 	if status.Terminal != "" && status.Reason != "" {
 		pillParts = append(pillParts, status.Reason)

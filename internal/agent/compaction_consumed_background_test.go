@@ -240,10 +240,10 @@ func TestModelDrivenDraftPreflightExcludesConsumedBackgroundResultFromTail(t *te
 		t.Fatalf("produceModelDrivenDraftAsync: %v", err)
 	}
 	if draft.Skip {
-		t.Fatalf("consumed background result tail tripped the low-gain gate: %+v", draft)
+		t.Fatalf("consumed background result unexpectedly skipped the checkpoint: %+v", draft)
 	}
-	if draft.ModelDrivenPreflight == nil || draft.ModelDrivenPreflight.SavedTokens < modelDrivenLowGainMinTokens {
-		t.Fatalf("draft preflight = %+v, want savings above %d", draft.ModelDrivenPreflight, modelDrivenLowGainMinTokens)
+	if draft.ModelDrivenPreflight == nil || draft.ModelDrivenPreflight.CurrentTokens <= 0 {
+		t.Fatalf("draft preflight = %+v, want current surface diagnostics", draft.ModelDrivenPreflight)
 	}
 	for _, msg := range draft.NewMessages {
 		if strings.Contains(msg.Content, marker) {
@@ -392,36 +392,6 @@ func TestSubAgentModelDrivenCheckpointFiltersConsumedBackgroundResult(t *testing
 	}
 	if !strings.Contains(string(archived), marker) {
 		t.Fatal("raw model-driven SubAgent archive lost the pre-checkpoint background result")
-	}
-}
-
-func TestModelDrivenDuplicateCheckIgnoresConsumedBackgroundResultProgress(t *testing.T) {
-	const jobID = "job-duplicate-consumed-bg"
-	runtime := modelDrivenRuntimeInputFingerprint(modelDrivenRuntimeInput{})
-	args := tools.CompactContextArgs{ActiveObjective: "finish the refactor", NextStep: "verify"}
-	req := &modelDrivenCheckpointRequest{
-		Args:            args,
-		ArgsFingerprint: modelDrivenArgsFingerprint(args),
-	}
-	prefix := []message.Message{
-		{Role: message.RoleUser, Content: "work before checkpoint"},
-		{Role: message.RoleAssistant, ToolCalls: []message.ToolCall{{ID: "call-dup-bg", Name: tools.NameJobOutput}}},
-		jobOutputReceiptRow("call-dup-bg", jobID, "", 0),
-		{Role: message.RoleUser, Content: "checkpoint", IsCompactionSummary: true, CompactionSummaryMode: compactionSummaryModeModelDriven},
-	}
-	bundle := modelDrivenBarrierSnapshot{
-		snapshot:                             append(append([]message.Message(nil), prefix...), consumedMainBackgroundResultRow(jobID, "already consumed")),
-		runtimeStateFingerprint:              runtime,
-		lastModelDrivenCheckpointFingerprint: modelDrivenCheckpointFingerprint(req.ArgsFingerprint, runtime),
-	}
-	if _, skipReason, skip := (&MainAgent{}).modelDrivenCheckpointSkipVerdict(bundle, req); !skip || skipReason != modelDrivenSkipReasonDuplicate {
-		t.Fatalf("consumed background result after the checkpoint must not count as progress: skip_reason=%q skip=%v", skipReason, skip)
-	}
-
-	fresh := bundle
-	fresh.snapshot = append(append([]message.Message(nil), prefix...), consumedMainBackgroundResultRow("job-fresh-bg", "not consumed yet"))
-	if _, skipReason, skip := (&MainAgent{}).modelDrivenCheckpointSkipVerdict(fresh, req); skip || skipReason == modelDrivenSkipReasonDuplicate {
-		t.Fatalf("unconsumed background result must still count as progress: skip_reason=%q skip=%v", skipReason, skip)
 	}
 }
 

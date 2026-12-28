@@ -845,22 +845,12 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr erro
 	// Earlier` section is deliberately not counted: it records names, not
 	// instructions, and a name is not what "invoked" claims.
 	a.resetInvokedSkillsFromMessages(compactedMessages)
-	// The applied analytics record runs before the interval anchor advances
-	// below: it reports request_batches_since_last_apply against the previous
-	// anchor, which is exactly what the reset just made history.
+	// The applied analytics record runs before the batch marker advances
+	// below, so it reports the distance from the preceding model-driven apply.
 	a.recordCompactionAppliedAnalyticsEvent(d, headSplit, compactedMessages)
 	if d.SummaryMode == compactionSummaryModeModelDriven {
-		if d.ModelDrivenArgsFingerprint != "" {
-			runtimeFingerprint := modelDrivenRuntimeInputFingerprint(a.captureModelDrivenRuntimeInput())
-			a.lastModelDrivenCheckpointFingerprint = modelDrivenCheckpointFingerprint(d.ModelDrivenArgsFingerprint, runtimeFingerprint)
-		}
-		// A successful model-driven apply records its request batch as the new
-		// interval anchor: the next model-driven request must wait
-		// minModelDrivenApplyIntervalBatches batches. The anchor is assigned
-		// BEFORE the applied transition persists its recovery snapshot, so the
-		// snapshot that marks the proposal applied also carries the new anchor
-		// — a crash between "applied saved" and "anchor saved" could otherwise
-		// leave an applied record with the previous anchor on disk.
+		// Record the successful apply batch before the applied transition
+		// persists its recovery snapshot.
 		a.lastModelDrivenApplyBatch = applyBatch
 		a.transitionModelDrivenProposal(modelDrivenProposalApplied, "durable checkpoint applied")
 	}
@@ -881,11 +871,7 @@ func (a *MainAgent) applyCompactionDraftAsync(d *compactionDraft) (applyErr erro
 	// still running (or was discarded) stay on the pre-apply window claim.
 	a.compactionWindowGeneration++
 	// Every durable apply — model-driven, usage-driven, or manual — clears the
-	// skip-cooldown state and the threshold grace window: the prepared surface
-	// the last low-gain verdict was computed on no longer exists, and the new
-	// window re-derives its own grace from a fresh crossing.
-	a.lastModelDrivenSkipBatch = 0
-	a.lastModelDrivenSkipReason = ""
+	// threshold grace window.
 	a.clearCompactionGrace()
 	a.resetContextReductionStats()
 	a.clearPreparedReductionCache()

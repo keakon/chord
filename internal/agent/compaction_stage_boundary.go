@@ -18,15 +18,6 @@ func (a *MainAgent) snapshotStageBoundaryRequest() stageBoundaryRequest {
 		a.pendingModelDriven != nil || a.pendingModelDrivenNotice != "" {
 		return stageBoundaryRequest{}
 	}
-	bundle := modelDrivenBarrierSnapshot{
-		currentRequestBatch:       a.currentRequestBatch(nil),
-		lastModelDrivenApplyBatch: a.lastModelDrivenApplyBatch,
-		lastModelDrivenSkipBatch:  a.lastModelDrivenSkipBatch,
-		lastModelDrivenSkipReason: a.lastModelDrivenSkipReason,
-	}
-	if _, _, skip := a.modelDrivenIntervalCooldownVerdict(bundle); skip {
-		return stageBoundaryRequest{}
-	}
 	return stageBoundaryRequest{
 		eligible:      true,
 		todoCandidate: a.stageCompletionCandidatePending && !a.stageCompletionCandidatePromptDelivered,

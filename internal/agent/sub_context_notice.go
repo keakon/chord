@@ -35,8 +35,8 @@ type subContextNoticeState struct {
 	// ccCalled records a compact_context request accepted while the grace was
 	// active: whatever the attempt settles to, the countdown has been
 	// answered, so the grace no longer defers the deterministic compaction. A
-	// call below the threshold (a low-gain skip early in the window) is not a
-	// shot at the safety net and must not forfeit a grace not yet granted.
+	// call below the threshold is not a shot at the safety net and must not
+	// forfeit a grace not yet granted.
 	ccCalled bool
 	// dispatchCount counts logical requests this worker actually dispatched.
 	// The request-start callback runs for every admitted transport retry, so
@@ -240,9 +240,10 @@ func (s *SubAgent) advanceSubNoticeWindow() {
 // restoreContextNoticeState rebuilds the delivery marks from a restored
 // transcript: durable KindContextNotice rows after the newest compaction
 // summary mark their levels delivered in the fresh window, so a restored
-// worker does not re-notice what its transcript already shows. Rows before
-// the summary belonged to windows that already ended.
-func (s *SubAgent) restoreContextNoticeState(messages []message.Message) {
+// worker does not re-notice what its transcript already shows. The
+// rows before the summary belonged to windows that already ended.
+func (s *SubAgent) restoreContextNoticeState() {
+	messages := s.ctxMgr.Snapshot()
 	st := &s.subNotices
 	st.mu.Lock()
 	defer st.mu.Unlock()

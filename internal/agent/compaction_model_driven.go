@@ -1,16 +1,13 @@
 package agent
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/keakon/golog/log"
 
-	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/tools"
 )
@@ -22,9 +19,6 @@ import (
 type modelDrivenCheckpointRequest struct {
 	ToolCallID string
 	Args       tools.CompactContextArgs
-	// ArgsFingerprint is the canonical argument fingerprint used with the
-	// post-apply runtime fingerprint to reject an unchanged checkpoint request.
-	ArgsFingerprint string
 	// CarriedOpenIssues is the authoritative historical open-issue set when it
 	// is set: the open issues an earlier generation confirmed that this
 	// submission did not restate. Rendering reads it instead of rebuilding
@@ -47,43 +41,21 @@ const (
 	// model-driven checkpoints (mirrors model_summary / structured_fallback /
 	// truncate_only).
 	compactionSummaryModeModelDriven = message.CompactionSummaryModeModelDriven
-	// modelDrivenLowGainMinTokens and modelDrivenLowGainMinRatio are the fixed
-	// conservative low-gain gates: a reset must save at least this many
-	// estimated tokens and this fraction of the prepared surface. Both must
-	// hold; the tool description tells the model the runtime rejects
-	// low-gain resets, so a skip is an expected outcome, not an error.
-	modelDrivenLowGainMinTokens = 2048
-	modelDrivenLowGainMinRatio  = 0.10
 	// modelDrivenPostResetOverlayTokens is a conservative fixed allowance for
 	// request-local overlays that a durable rewrite re-injects on the next
 	// request (session reminder, MCP mount skeleton, key-file overlay, turn
 	// overlays, thinking replay prefix). They cannot be serialized exactly at
-	// preflight time, so the projected side is overestimated rather than
-	// ignored: a reset is only allowed when the net gain survives the
-	// re-injection cost.
+	// preflight time, so the projected side is overestimated for lifecycle
+	// diagnostics rather than ignored.
 	modelDrivenPostResetOverlayTokens = 1500
 	// Keep ordinary task specifications intact. The bound prevents a pasted
 	// document from dominating every subsequent checkpoint; oversized requests
 	// retain an explicit recovery instruction instead of looking complete.
 	modelDrivenAnchorMaxRunes = 8192
-	// minModelDrivenApplyIntervalBatches is the conservative first-version
-	// spacing between durable model-driven applies: a reset is only allowed
-	// after at least this many main-model request batches since the last
-	// successful model-driven apply (currentRequestBatch semantics, not call
-	// counts). It prevents immediately re-resetting from a thin evidence
-	// baseline right after an archival apply.
-	minModelDrivenApplyIntervalBatches = 3
-	// minModelDrivenSkipCooldownBatches is the fixed same-reason skip cooldown:
-	// a retry within this many batches of the previous skip with the same
-	// reason short-circuits without re-running the low-gain preflight (which
-	// would otherwise re-run prepareMessagesForLLM for an outcome that cannot
-	// change). Different reasons are never cooled down by each other.
-	minModelDrivenSkipCooldownBatches = 2
 	// modelDrivenCacheRebuildDeltaNumer/Denom carry the prompt-cache
 	// write-read delta (1.15) as integer math: the rewritten checkpoint prefix
 	// is cache-written once (write ≈ 1.25×) where the kept prefix would only
-	// have been cache-read (≈ 0.1×); only the delta is charged, and it is
-	// amortized over the minimum apply interval.
+	// have been cache-read (≈ 0.1×); only the one-time delta is charged.
 	modelDrivenCacheRebuildDeltaNumer = 115
 	modelDrivenCacheRebuildDeltaDenom = 100
 )
@@ -180,9 +152,8 @@ func (a *MainAgent) tryArmModelDrivenCheckpoint(callID string, rawArgs string) (
 		return "", err
 	}
 	a.pendingModelDriven = &modelDrivenCheckpointRequest{
-		ToolCallID:      callID,
-		Args:            args,
-		ArgsFingerprint: modelDrivenArgsFingerprint(args),
+		ToolCallID: callID,
+		Args:       args,
 	}
 	auditJSON := marshalCompactContextArgsForAudit(args)
 	a.armModelDrivenProposal(callID, args, auditJSON, "accepted by runtime validation")
@@ -205,23 +176,4 @@ func (a *MainAgent) tryArmModelDrivenCheckpoint(callID string, rawArgs string) (
 	// surfaced by the continuation notice).
 	a.markReminderCompactContextCalled()
 	return result, nil
-}
-
-func modelDrivenArgsFingerprint(args tools.CompactContextArgs) string {
-	data, err := jsonx.Marshal(args)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(data)
-	return fmt.Sprintf("%x", sum[:])
-}
-
-func modelDrivenCheckpointFingerprint(argsFingerprint, runtimeFingerprint string) string {
-	argsFingerprint = strings.TrimSpace(argsFingerprint)
-	runtimeFingerprint = strings.TrimSpace(runtimeFingerprint)
-	if argsFingerprint == "" || runtimeFingerprint == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(argsFingerprint + "\x00" + runtimeFingerprint))
-	return fmt.Sprintf("%x", sum[:])
 }

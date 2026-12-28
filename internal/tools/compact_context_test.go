@@ -464,11 +464,14 @@ func TestCompactContextDescriptionRetainsCallConstraintsWithoutDelegation(t *tes
 		"Call it alone",
 		"sync drifted entries with todo_write",
 		"a later model-driven [Context Summary] checkpoint confirms the reset was applied",
-		"normal policy result, not an error",
+		"applied regardless of estimated token savings",
 	} {
 		if !strings.Contains(description, want) {
 			t.Errorf("missing call constraint %q", want)
 		}
+	}
+	if strings.Contains(description, "skip") {
+		t.Fatal("main description must not describe checkpoint skips that no longer exist")
 	}
 	if strings.Contains(strings.ToLower(description), NameDelegate) {
 		t.Fatal("compaction tool must not route to a possibly unavailable delegate")
@@ -746,6 +749,7 @@ func TestCompactContextWorkerDescriptionIsTaskScoped(t *testing.T) {
 		"about 2048 estimated tokens",
 		"report to the owner and wait",
 		"For a long task with reusable findings, update the task notes before checkpointing and include their path in state_files.",
+		"Every accepted request is applied regardless of estimated token savings",
 	} {
 		if !strings.Contains(description, want) {
 			t.Errorf("worker description must mention %q, got:\n%s", want, description)

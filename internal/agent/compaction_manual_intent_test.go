@@ -271,9 +271,9 @@ func TestModelSettleKeepsIntentAndWithdrawsNotice(t *testing.T) {
 		t.Fatal("premise: the notice row is durable")
 	}
 
-	// The model's checkpoint settled with a skip: the imperative was answered,
+	// The model's checkpoint failed to apply: the imperative was answered,
 	// so the row withdraws while the intent stays armed for the restart.
-	a.settleModelDrivenOutcome(CompactionStatusSkipped, "projected savings too small", nil, 0)
+	a.settleModelDrivenOutcome(CompactionStatusFailed, "the checkpoint request failed: durable rewrite failed")
 	if !a.manualNoticeActive() {
 		t.Fatal("a model settle without apply must keep the armed intent")
 	}

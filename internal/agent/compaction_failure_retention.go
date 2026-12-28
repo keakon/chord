@@ -35,11 +35,9 @@ const (
 // message carries Parts) plus the assistant call's ToolCalls[].Args, so the
 // cap has to count both as well — otherwise a batch with a huge call argument
 // would slip past a byte budget that claims to cover it.
-// Retention must not argue against the checkpoint that triggered it: the
-// low-gain preflight weighs the projected surface against
-// modelDrivenLowGainMinTokens, and a batch of large successful results — kept
-// only because it shares the turn with a failure — would otherwise eat that
-// margin and turn a worthwhile checkpoint into a skip.
+// Retention must preserve failure context without letting successful result
+// bodies inflate the projected surface unnecessarily; successful bodies are
+// elided below and this cap bounds the remaining tool arguments and failures.
 // Successful bodies are elided below; this cap is the backstop for what
 // elision does not touch (tool-call arguments and the failure bodies that are
 // the whole reason the batch stays). Batches yield oldest-first like the count

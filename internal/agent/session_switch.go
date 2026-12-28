@@ -446,15 +446,9 @@ func (a *MainAgent) advanceSessionIdentity(sessionDir string) {
 func (a *MainAgent) installSessionTarget(sessionDir string) {
 	tools.ResumeJobSession(sessionDir)
 	a.contextDiagnostics.reset()
-	// Session switch invalidates the batch-relative model-driven gates: the
-	// request-batch counter restarts in the new session, so the last apply /
-	// skip anchors from the old epoch are meaningless (and could otherwise
-	// underflow against a freshly resumed counter). The new session's first
-	// model-driven request is treated as interval-satisfied.
+	// Session switch resets the diagnostic apply marker because request batches
+	// start over in the new session.
 	a.lastModelDrivenApplyBatch = 0
-	a.lastModelDrivenCheckpointFingerprint = ""
-	a.lastModelDrivenSkipBatch = 0
-	a.lastModelDrivenSkipReason = ""
 	// A session switch starts a fresh compaction window for the
 	// reminder-class overlay claims too.
 	a.compactionWindowGeneration = 0

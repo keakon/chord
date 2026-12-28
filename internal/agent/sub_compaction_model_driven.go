@@ -33,17 +33,9 @@ type subModelDrivenRequest struct {
 // messages kept verbatim alongside a model-driven checkpoint.
 const subModelDrivenCheckpointTailTokens = 2048
 
-// subCheckpointArchiveRefPlaceholder stands in for the archive reference while
-// estimating the checkpoint body before the archive exists. Its length is
-// close to a real reference path, so the target derived from it does not
-// systematically under- or over-reserve.
-const subCheckpointArchiveRefPlaceholder = "context-recovery-artifacts/reference-placeholder.json"
-
-// subModelDrivenSkipReason carries why an accepted checkpoint request was not
+// subModelDrivenSkipReason carries why a checkpoint request could not be
 // applied, for the one-shot transient notice.
 const (
-	subModelDrivenSkipShortHistory    = "the session history is too short to compact"
-	subModelDrivenSkipLowGain         = "projected savings %d tokens is below the low-gain gate (%d tokens and %d%% of the current context)"
 	subModelDrivenSkipCompression     = "the history cannot be compacted to the target size"
 	subModelDrivenSkipDropsPauseInput = "compression would drop inputs whose delivery is not durable yet"
 	subModelDrivenSkipArchiveFailed   = "the pre-checkpoint history could not be archived"
@@ -147,38 +139,18 @@ func (s *SubAgent) discardPendingModelDrivenCompactionOnTurn(turn *Turn) {
 	turn.PendingModelDrivenCompaction = nil
 }
 
-// applyModelDrivenCheckpoint compacts this worker's history to the
-// model-authored checkpoint. The target is derived from the checkpoint body's
-// own estimate plus a minimal retained tail — never a fixed ratio — so the
-// result always fits the checkpoint the model wrote. Skip and failure leave
-// the accepted tool result intact and publish a transient notice and toast;
-// success leaves verification guidance for the next request.
+// applyModelDrivenCheckpoint rebuilds this worker's history around the
+// model-authored checkpoint regardless of projected token savings. The target
+// is derived from the checkpoint body's own estimate plus a minimal retained
+// tail — never a fixed ratio. When no recent tail fits, the rebuilt history
+// keeps only the checkpoint and inputs whose retirement is not durable yet.
 func (s *SubAgent) applyModelDrivenCheckpoint(req *subModelDrivenRequest) {
 	messages := s.ctxMgr.Snapshot()
 	visibleMessages := collectConsumedBackgroundResults(messages, s.taskID).project(messages)
-	if len(visibleMessages) <= 2 {
-		s.settleModelDrivenSkip(subModelDrivenSkipShortHistory)
-		return
-	}
-	compactionMessages := removeSubAgentToolCall(visibleMessages, req.CallID)
-	estimated := message.EstimateMessagesTokens(visibleMessages)
+	compactionMessages := removeSettledSubAgentCompactContextCalls(removeSubAgentToolCall(visibleMessages, req.CallID))
 	checkpoint := newSubModelDrivenCheckpointContent(s, compactionMessages, req.Args, subModelDrivenApplyReason)
-	checkpointTokens := message.EstimateMessageTokens(message.Message{
-		Role:    message.RoleUser,
-		Content: checkpoint.build(0, subCheckpointArchiveRefPlaceholder),
-	})
 	target := modelDrivenCheckpointTarget(compactionMessages)
-	projected := target + checkpointTokens
-	savings := estimated - projected
-	coverage := modelDrivenCheckpointCoverage{
-		StateFiles: len(req.Args.StateFiles),
-		OpenIssues: len(req.Args.OpenIssues),
-	}
-	if _, skip := modelDrivenLowGainCheck(estimated, savings, coverage); skip {
-		s.settleModelDrivenSkip(fmt.Sprintf(subModelDrivenSkipLowGain, savings, modelDrivenLowGainMinTokens, int(modelDrivenLowGainMinRatio*100)))
-		return
-	}
-	if _, ok, skipReason := s.compactContextForTargetWithCheckpointExcludingCall(messages, target, subModelDrivenApplyReason, checkpoint.build, req.CallID); !ok {
+	if _, ok, skipReason := s.compactContextForTargetWithCheckpointExcludingCall(messages, target, subModelDrivenApplyReason, checkpoint.build, req.CallID, true); !ok {
 		s.settleModelDrivenSkip(skipReason)
 		return
 	}
@@ -204,6 +176,7 @@ func (s *SubAgent) settleModelDrivenSkip(reason string) {
 	if reason == "" {
 		reason = subModelDrivenSkipCompression
 	}
+	log.Infof("SubAgent model-driven checkpoint not applied agent=%v reason=%q", s.instanceID, reason)
 	if !strings.HasSuffix(reason, ".") {
 		reason += "."
 	}

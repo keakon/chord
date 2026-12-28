@@ -136,16 +136,6 @@ func TestStageBoundaryPressureConditions(t *testing.T) {
 		{"already_observed", func(a *MainAgent) { a.ctxMgr.UpdateFromUsage(message.TokenUsage{InputTokens: 700}) }},
 		{"checkpoint_pending", func(a *MainAgent) { a.pendingModelDriven = &modelDrivenCheckpointRequest{} }},
 		{"checkpoint_outcome", func(a *MainAgent) { a.pendingModelDrivenNotice = "The checkpoint was skipped." }},
-		{"apply_interval", func(a *MainAgent) {
-			a.requestBatches.reserve(a.sessionEpoch, 0)
-			a.lastModelDrivenApplyBatch = a.currentRequestBatch(nil)
-		}},
-		{"skip_cooldown", func(a *MainAgent) {
-			a.requestBatches.reserve(a.sessionEpoch, 0)
-			a.lastModelDrivenSkipBatch = a.currentRequestBatch(nil)
-			a.lastModelDrivenSkipReason = modelDrivenSkipReasonLowGain
-			a.requestBatches.reserve(a.sessionEpoch, 1)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := stageBoundaryTestAgent(t)

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/keakon/golog/log"
@@ -40,14 +39,13 @@ type modelDrivenBarrierSnapshot struct {
 	prepareReducedRequest func([]message.Message) []message.Message
 	// fixedRequestTokens is the estimated per-request fixed surface (system
 	// prompt + tool definitions) that is paid on both sides of a reset. It is
-	// included in the low-gain ratio base so the 10% gate is measured against
-	// the full prepared request, not just the message payload.
+	// included in preflight estimates so telemetry reflects the full prepared
+	// request, not just the message payload.
 	fixedRequestTokens int
 	// queuedUserMessages are the user messages waiting in the queue that the
 	// next request would merge into the conversation (slash commands that
 	// stay deferred are excluded). They are part of the real prepared surface
-	// on both sides of a reset, so the low-gain gate counts them in its
-	// denominator instead of understating the current side.
+	// on both sides of a reset and belong in preflight estimates.
 	queuedUserMessages []message.Message
 	// postResetFixedRequestTokens is the fixed surface the next request pays
 	// after the reset applies: applyCompactionDraft resets the MCP mount
@@ -59,23 +57,11 @@ type modelDrivenBarrierSnapshot struct {
 	postResetFixedRequestTokens int
 	// currentRequestBatch is the main-model request batch at the barrier
 	// (currentRequestBatch semantics: the request-batch counter falling back
-	// to maxRequestBatch(messages) after a process restart). The interval and
-	// cooldown verdicts and their settlement recording all use this one
-	// number, captured once on the event loop.
-	currentRequestBatch                  uint64
-	runtimeStateFingerprint              string
-	lastModelDrivenCheckpointFingerprint string
-	// lastModelDrivenApplyBatch / lastModelDrivenSkipBatch /
-	// lastModelDrivenSkipReason are the event-loop-owned apply/skip records at
-	// the barrier. The worker decides the interval and cooldown verdicts from
-	// these snapshots; the settlement writes the verdict batch back on the
-	// event loop.
-	lastModelDrivenApplyBatch uint64
-	lastModelDrivenSkipBatch  uint64
-	lastModelDrivenSkipReason string
+	// to maxRequestBatch(messages) after a process restart).
+	currentRequestBatch     uint64
+	runtimeStateFingerprint string
 	// promptCacheCapable reports whether the running model supports prompt
-	// caching, so the low-gain gate can charge the projected side the cache
-	// rewrite cost of replacing the archived prefix.
+	// caching, so preflight can record the projected cache rewrite cost.
 	promptCacheCapable bool
 	// calibratedRatio is the usage-calibrated tokens/bytes ratio snapshot at
 	// the barrier. Preflight and the post-export re-check both estimate
@@ -174,30 +160,6 @@ func (a *MainAgent) maybeStartModelDrivenBarrier() bool {
 	}
 	snapshot := a.ctxMgr.Snapshot()
 	bundle := a.captureModelDrivenBarrierSnapshot(snapshot)
-	reason, skipReason, skip := a.modelDrivenCheckpointSkipVerdict(bundle, req)
-	// At the hard ceiling, replacing an active usage-driven plan with a
-	// checkpoint that could still fail preflight would delay the safety net.
-	if !skip && a.compactionState.isRunning() && !a.compactionState.discard &&
-		a.compactionState.trigger.isUsageDriven() && compactionGraceHardCeilingReached(a.ctxMgr.AutoCompactDecision()) {
-		reason, skip = "context usage has reached the safety limit and automatic compaction is already in progress", true
-	}
-	if skip {
-		// Settle under a separate plan ID without touching the compaction slot.
-		planID, target := a.nextCompactionPlan()
-		a.recordCompactionLifecycleEvent("started", map[string]string{
-			"trigger":        compactionTriggerModelDriven.analyticsName(),
-			"plan_id":        strconv.FormatUint(planID, 10),
-			"turn_id":        strconv.FormatUint(target.turnID, 10),
-			"message_count":  strconv.Itoa(len(bundle.snapshot)),
-			"state_file_cnt": strconv.Itoa(len(req.Args.StateFiles)),
-			"max_tokens":     strconv.Itoa(bundle.maxTokens),
-		})
-		a.emitToTUI(CompactionStatusEvent{Status: CompactionStatusStarted, Trigger: string(compactionTriggerModelDriven), PlanID: strconv.FormatUint(planID, 10), Synthetic: true})
-		draft := modelDrivenSkipDraft(planID, target, reason, skipReason, modelDrivenPolicySkipRecordBatch(skipReason, bundle.currentRequestBatch), nil)
-		a.settleModelDrivenSkip(draft)
-		a.appendModelDrivenContinuationNotice()
-		return false
-	}
 	planID, target := a.nextCompactionPlan()
 	log.Debugf("model-driven checkpoint barrier start plan_id=%v request_id=%v messages=%v batch=%v work_active=%v queued_inputs=%v", planID, req.ToolCallID, len(bundle.snapshot), bundle.currentRequestBatch, bundle.recentWorkActive(), len(bundle.queuedUserMessages))
 	continuation := continuationPlan{
@@ -254,32 +216,28 @@ func (a *MainAgent) captureModelDrivenBarrierSnapshot(snapshot []message.Message
 	// the evidence pack: the live record already shows it verbatim.
 	retainedFailures := retainedFailureCallIDs(checkpointRetainedFailureRecords(snapshot))
 	bundle := modelDrivenBarrierSnapshot{
-		snapshot:                             snapshot,
-		evidenceItems:                        excludeRetainedFailureEvidence(a.evidenceItemsForCompaction(a.ctxMgr.GetMaxTokens()), retainedFailures),
-		todos:                                a.GetTodos(),
-		subAgents:                            a.taskInfosForCompaction(),
-		backgroundObjects:                    jobStatesForSnapshot(a.SessionDir()),
-		maxTokens:                            a.ctxMgr.GetMaxTokens(),
-		sessionDir:                           a.sessionDir,
-		originalRequest:                      a.captureOriginalFirstUserHint(),
-		responsesState:                       a.currentTurnResponsesState(),
-		prepareReducedRequest:                a.compactionReductionScratch().prepareMessagesForLLM,
-		fixedRequestTokens:                   a.estimateFixedRequestTokens(),
-		queuedUserMessages:                   a.pendingUserMessagesForPreflight(),
-		postResetFixedRequestTokens:          a.estimatePostResetFixedRequestTokens(),
-		currentRequestBatch:                  a.currentRequestBatch(snapshot),
-		lastModelDrivenApplyBatch:            a.lastModelDrivenApplyBatch,
-		lastModelDrivenCheckpointFingerprint: a.lastModelDrivenCheckpointFingerprint,
-		lastModelDrivenSkipBatch:             a.lastModelDrivenSkipBatch,
-		lastModelDrivenSkipReason:            a.lastModelDrivenSkipReason,
-		promptCacheCapable:                   a.currentModelPromptCacheCapable(),
-		calibratedRatio:                      a.ctxMgr.CalibratedRatio(),
-		retainRecentTokens:                   a.effectiveCompactionRetainRecentTokens(),
-		archiveMeta:                          a.captureCompactionArchiveMeta(),
-		workDir:                              a.workDir(),
-		lastPreparedTurnID:                   lastPreparedTurnID,
-		lastPreparedSource:                   lastPreparedSource,
-		lastPreparedPrefix:                   lastPreparedPrefix,
+		snapshot:                    snapshot,
+		evidenceItems:               excludeRetainedFailureEvidence(a.evidenceItemsForCompaction(a.ctxMgr.GetMaxTokens()), retainedFailures),
+		todos:                       a.GetTodos(),
+		subAgents:                   a.taskInfosForCompaction(),
+		backgroundObjects:           jobStatesForSnapshot(a.SessionDir()),
+		maxTokens:                   a.ctxMgr.GetMaxTokens(),
+		sessionDir:                  a.sessionDir,
+		originalRequest:             a.captureOriginalFirstUserHint(),
+		responsesState:              a.currentTurnResponsesState(),
+		prepareReducedRequest:       a.compactionReductionScratch().prepareMessagesForLLM,
+		fixedRequestTokens:          a.estimateFixedRequestTokens(),
+		queuedUserMessages:          a.pendingUserMessagesForPreflight(),
+		postResetFixedRequestTokens: a.estimatePostResetFixedRequestTokens(),
+		currentRequestBatch:         a.currentRequestBatch(snapshot),
+		promptCacheCapable:          a.currentModelPromptCacheCapable(),
+		calibratedRatio:             a.ctxMgr.CalibratedRatio(),
+		retainRecentTokens:          a.effectiveCompactionRetainRecentTokens(),
+		archiveMeta:                 a.captureCompactionArchiveMeta(),
+		workDir:                     a.workDir(),
+		lastPreparedTurnID:          lastPreparedTurnID,
+		lastPreparedSource:          lastPreparedSource,
+		lastPreparedPrefix:          lastPreparedPrefix,
 	}
 	bundle.runtimeStateFingerprint = modelDrivenRuntimeStateFingerprint(bundle)
 	return bundle
@@ -369,9 +327,9 @@ func (a *MainAgent) captureLastPreparedSurfaceForPreflight() (turnID uint64, sou
 }
 
 // currentModelPromptCacheCapable reports whether the running model supports
-// prompt caching, so the low-gain gate can charge the projected side the
-// cache-rewrite cost of replacing the archived prefix. Read on the event loop
-// at the barrier; the verdict rides inside the snapshot.
+// prompt caching, so preflight telemetry can account for the cache-rewrite
+// cost of replacing the archived prefix. Read on the event loop at the
+// barrier; the result rides inside the snapshot.
 func (a *MainAgent) currentModelPromptCacheCapable() bool {
 	if a == nil {
 		return false
@@ -386,9 +344,9 @@ func (a *MainAgent) currentModelPromptCacheCapable() bool {
 }
 
 // pendingUserMessagesForPreflight converts the queued user messages that the
-// next request would merge into plain user messages for the low-gain gate's
-// denominator. The deferred slash commands (idle-only /loop*, /resume*, /new,
-// /mcp*) are excluded, mirroring consumePendingUserMessagesForRequest.
+// next request would merge into plain user messages for preflight estimates.
+// The deferred slash commands (idle-only /loop*, /resume*, /new, /mcp*) are
+// excluded, mirroring consumePendingUserMessagesForRequest.
 func (a *MainAgent) pendingUserMessagesForPreflight() []message.Message {
 	if len(a.pendingUserMessages) == 0 {
 		return nil
@@ -421,9 +379,9 @@ func (a *MainAgent) estimateFixedRequestTokens() int {
 // next request pays after a model-driven reset applies. applyCompactionDraft
 // resets the MCP mount bookkeeping, and the rebuilt frozen surface re-baselines
 // every currently enabled manual MCP tool at top level. The re-baselined
-// surface is computed directly here (it does not depend on mount state) so the
-// projected side of the low-gain gate reflects the larger post-reset tool
-// surface rather than the cache-friendly subset captured for the current side.
+// surface is computed directly here (it does not depend on mount state) so
+// preflight telemetry reflects the larger post-reset tool surface rather than
+// the cache-friendly subset captured for the current side.
 func (a *MainAgent) estimatePostResetFixedRequestTokens() int {
 	a.llmMu.RLock()
 	sysPrompt := a.installedSysPrompt

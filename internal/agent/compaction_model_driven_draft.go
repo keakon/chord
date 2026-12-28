@@ -92,33 +92,18 @@ func (a *MainAgent) startModelDrivenCompactionAsync(bundle modelDrivenBarrierSna
 // ------------------------------------------------------------------ draft ---
 
 // produceModelDrivenDraftAsync builds the checkpoint draft without any
-// summarization model call. Steps mirror produceCompactionDraftAsync: size
-// gates, evidence/profile application, anchors, history export, deterministic
-// checkpoint construction. The low-gain preflight runs before history export
-// so a skip never leaves orphan history/metadata files. All inputs come from
-// the immutable barrier snapshot; no live MainAgent state is read here.
+// summarization model call. Steps mirror produceCompactionDraftAsync: evidence
+// and profile application, anchors, history export, and deterministic
+// checkpoint construction. Preflight records projected savings but never
+// rejects an accepted checkpoint for low gain. All inputs come from the
+// immutable barrier snapshot; no live MainAgent state is read here.
 func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle modelDrivenBarrierSnapshot, planID uint64, target compactionTarget, headSplit int, req *modelDrivenCheckpointRequest) (*compactionDraft, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	snapshot := bundle.snapshot
-	if len(snapshot) < 4 {
-		return &compactionDraft{
-			Skip:        true,
-			InfoMessage: "Not enough history to compact.",
-			Manual:      false,
-			PlanID:      planID,
-			Target:      target,
-		}, nil
-	}
-	if headSplit <= 0 {
-		return &compactionDraft{
-			Skip:         true,
-			SmallContext: true,
-			InfoMessage:  "Cannot find a safe compaction boundary; nothing to compact.",
-			PlanID:       planID,
-			Target:       target,
-		}, nil
+	if headSplit <= 0 || headSplit > len(snapshot) {
+		return nil, fmt.Errorf("model-driven checkpoint has no safe compaction boundary (head split %d of %d messages)", headSplit, len(snapshot))
 	}
 
 	rawHeadSnapshot := snapshot[:headSplit]
@@ -133,34 +118,14 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 	evidenceItems := filterCompactionEvidenceForArchival(bundle.evidenceItems)
 	head, evidenceMsgs := splitMessagesForCompactionWithSelections(rawHeadSnapshot, nil, evidenceItems)
 	if len(head) == 0 {
-		return &compactionDraft{
-			Skip:         true,
-			SmallContext: true,
-			InfoMessage:  "Current context is already small enough; nothing to compact.",
-			PlanID:       planID,
-			Target:       target,
-		}, nil
+		head = append([]message.Message(nil), rawHeadSnapshot...)
 	}
 
-	// Apply-interval and same-reason skip-cooldown verdicts. Both
-	// are decided before the low-gain preflight: an interval skip never enters
-	// preflight (savings are meaningless while the apply spacing has not
-	// elapsed) and a cooldown short-circuit avoids re-running
-	// prepareMessagesForLLM for a request whose outcome cannot change. The
-	// verdict batch/reason ride on the draft so the event-loop settlement
-	// records exactly the numbers the worker decided on.
-	if reason, skipReason, ok := a.modelDrivenCheckpointSkipVerdict(bundle, req); ok {
-		return modelDrivenSkipDraft(planID, target, reason, skipReason, modelDrivenPolicySkipRecordBatch(skipReason, bundle.currentRequestBatch), nil), nil
-	}
-
-	// Low-gain preflight BEFORE history export. A skip here must not produce
-	// orphan history-*.md / metadata / backup files. The preflight stats ride
-	// on the returned draft so the event-loop settlement records them once.
+	// Preflight BEFORE history export records the projected surface without
+	// gating the accepted reset. Keeping the estimate here still lets lifecycle
+	// telemetry compare projected savings with the applied result.
 	checkpointBuilder := a.newModelDrivenCheckpointBuilder(ctx, bundle, visibleSnapshot, visibleHeadSplit, req)
-	skipReason, skip, preflight := a.modelDrivenLowGainPreflight(bundle, visibleHeadSplit, visibleSnapshot, checkpointBuilder)
-	if skip {
-		return modelDrivenSkipDraft(planID, target, skipReason, modelDrivenSkipReasonLowGain, bundle.currentRequestBatch, &preflight), nil
-	}
+	preflight := a.modelDrivenPreflight(bundle, visibleHeadSplit, visibleSnapshot, checkpointBuilder)
 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -197,10 +162,7 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 
 	// The post-export build refines the checkpoint: the history map references
 	// the just-written archive file, so the projected checkpoint is slightly
-	// larger than the pre-export preflight estimate. Re-run the low-gain gate
-	// on the refined numbers — a threshold-edge reset must not be approved on
-	// the smaller estimate. A skip here cleans up the exported archive (the
-	// pre-export gate exists to keep this the rare path).
+	// larger than the pre-export estimate.
 	checkpointContent, contentStats := checkpointBuilder.render(absHistoryPath)
 	// The build is the worker's heaviest step; honour a cancellation that
 	// landed during it so the deferred cleanup above removes the archive
@@ -229,9 +191,6 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 	if preflight.CurrentTokens > 0 {
 		preflight.SavedRatioPct = saved * 100 / preflight.CurrentTokens
 	}
-	if reason, skip := modelDrivenLowGainCheck(preflight.CurrentTokens, saved, checkpointBuilder.coverage()); skip {
-		return modelDrivenSkipDraft(planID, target, reason, modelDrivenSkipReasonLowGain, bundle.currentRequestBatch, &preflight), nil
-	}
 	contextSummaryMsg := message.Message{
 		Role:                     "user",
 		Content:                  checkpointContent,
@@ -245,26 +204,25 @@ func (a *MainAgent) produceModelDrivenDraftAsync(ctx context.Context, bundle mod
 	newMessages = append(newMessages, retainedRecords...)
 	historyCommitted = true
 	return &compactionDraft{
-		PlanID:                     planID,
-		Target:                     target,
-		ModelDrivenArgsFingerprint: req.ArgsFingerprint,
-		NewMessages:                newMessages,
-		HeadSplit:                  headSplit,
-		Index:                      index,
-		AbsHistoryPath:             absHistoryPath,
-		AbsHistoryMetaPath:         absHistoryMetaPath,
-		SourceRefs:                 sourceRefs,
-		SourceFingerprint:          sourceFingerprint,
-		TransactionID:              transactionID,
-		TransactionSessionDir:      bundle.archiveMeta.sessionDir,
-		SummaryMode:                compactionSummaryModeModelDriven,
-		Backend:                    CompactionBackendGeneric,
-		Profile:                    string(compactionProfileArchival),
-		ModelRef:                   "model_declared",
-		Manual:                     false,
-		ArchivedCount:              len(head),
-		EvidenceCount:              len(evidenceItems),
-		EvidenceArtifacts:          len(evidenceMsgs),
-		ModelDrivenPreflight:       &preflight,
+		PlanID:                planID,
+		Target:                target,
+		NewMessages:           newMessages,
+		HeadSplit:             headSplit,
+		Index:                 index,
+		AbsHistoryPath:        absHistoryPath,
+		AbsHistoryMetaPath:    absHistoryMetaPath,
+		SourceRefs:            sourceRefs,
+		SourceFingerprint:     sourceFingerprint,
+		TransactionID:         transactionID,
+		TransactionSessionDir: bundle.archiveMeta.sessionDir,
+		SummaryMode:           compactionSummaryModeModelDriven,
+		Backend:               CompactionBackendGeneric,
+		Profile:               string(compactionProfileArchival),
+		ModelRef:              "model_declared",
+		Manual:                false,
+		ArchivedCount:         len(head),
+		EvidenceCount:         len(evidenceItems),
+		EvidenceArtifacts:     len(evidenceMsgs),
+		ModelDrivenPreflight:  &preflight,
 	}, nil
 }

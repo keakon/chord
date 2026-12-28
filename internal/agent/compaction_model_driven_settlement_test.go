@@ -54,17 +54,17 @@ func deferredCompactContextPayload(callID string) *ToolResultPayload {
 	}
 }
 
-func TestModelDrivenSkippedCheckpointDoesNotReplaceAcceptedToolResult(t *testing.T) {
+func TestModelDrivenFailedCheckpointDoesNotReplaceAcceptedToolResult(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	a.newTurn("")
 	callID := acceptMainCompactContextAtOpenBatch(t, a)
 
-	a.settleModelDrivenOutcome(CompactionStatusSkipped, "projected savings too small", nil, 0)
+	a.settleModelDrivenOutcome(CompactionStatusFailed, "the checkpoint request failed: durable rewrite failed")
 
 	results := toolResultsForCall(a.ctxMgr.Snapshot(), callID)
 	if len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess || results[0].Content != requestAcceptedToolResult {
-		t.Fatalf("skip replaced the accepted tool result: %+v", results)
+		t.Fatalf("failure replaced the accepted tool result: %+v", results)
 	}
 
 	event := awaitToolResultEvent(t, a.Events(), callID)
@@ -96,7 +96,7 @@ func TestModelDrivenLateSettlementCannotReplaceAppliedSuccess(t *testing.T) {
 	a.newTurn("")
 	callID := acceptMainCompactContextAtOpenBatch(t, a)
 	a.transitionModelDrivenProposal(modelDrivenProposalApplied, "durable checkpoint applied")
-	a.settleModelDrivenOutcome(CompactionStatusCancelled, "late cancellation", nil, 0)
+	a.settleModelDrivenOutcome(CompactionStatusCancelled, "late cancellation")
 
 	results := toolResultsForCall(a.ctxMgr.Snapshot(), callID)
 	if len(results) != 1 || results[0].ToolStatus != message.ToolStatusSuccess || results[0].Content != requestAcceptedToolResult {

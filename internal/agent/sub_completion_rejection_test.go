@@ -1702,7 +1702,7 @@ func TestCompactionIsBlockedByUnsettledCompletionRejection(t *testing.T) {
 	const reason = "summary is required"
 	a, sub := newPendingCompletionSubAgent(t, "task-compaction-gate", callID, reason)
 	before := sub.ctxMgr.MessageCount()
-	compressed, ok, skip := sub.compactContextForTargetWithCheckpointExcludingCall(sub.ctxMgr.Snapshot(), 1, "proactive context budget protection", nil, "")
+	compressed, ok, skip := sub.compactContextForTargetWithCheckpointExcludingCall(sub.ctxMgr.Snapshot(), 1, "proactive context budget protection", nil, "", false)
 	if ok || skip != subModelDrivenSkipRewriteFailed {
 		t.Fatalf("compaction = (%d messages, %v, %q), want it blocked with %q", len(compressed), ok, skip, subModelDrivenSkipRewriteFailed)
 	}

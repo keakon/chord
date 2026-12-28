@@ -184,9 +184,8 @@ func TestSubAgentContextPressureCallBelowThresholdKeepsGrace(t *testing.T) {
 	t.Parallel()
 	_, sub := noticeTestSubAgent(t, 0.4)
 	deliverSubPressureReminder(t, sub, 1)
-	// A call answered while usage is still below the threshold (for example a
-	// low-gain skip after the approaching notice) is not a reply to the
-	// countdown: the later crossing must still grant the grace.
+	// A call made before the threshold crossing does not consume the grace
+	// that is only granted when the threshold is reached.
 	if sub.observeSubContextPressure("", 4500, 10000, 0.5, 8000) {
 		t.Fatal("approaching usage must not defer compaction")
 	}
@@ -257,7 +256,8 @@ func TestSubAgentContextNoticeRestoreRebuildsDeliveryMarks(t *testing.T) {
 		{Role: message.RoleUser, Kind: message.KindContextNotice, NoticeLevel: contextNoticePressure, Content: "current pressure"},
 		{Role: message.RoleUser, Kind: message.KindContextNotice, NoticeLevel: contextNoticeImminent, Content: "current"},
 	}
-	sub.restoreContextNoticeState(messages)
+	sub.ctxMgr.RestoreMessages(messages)
+	sub.restoreContextNoticeState()
 	// The fresh window grants grace because its transcript contains the
 	// approaching notice, and neither delivered level is repeated.
 	if !sub.observeSubContextPressure("", 6000, 10000, 0.5, 8000) {
@@ -271,11 +271,12 @@ func TestSubAgentContextNoticeRestoreRebuildsDeliveryMarks(t *testing.T) {
 	}
 	// A pre-summary row belongs to an ended window and must not suppress the
 	// fresh window's pressure level.
-	sub.restoreContextNoticeState([]message.Message{
+	sub.ctxMgr.RestoreMessages([]message.Message{
 		{Role: message.RoleUser, Content: "task"},
 		{Role: message.RoleUser, Kind: message.KindContextNotice, NoticeLevel: contextNoticePressure, Content: "old"},
 		{Role: message.RoleUser, IsCompactionSummary: true, Content: "[system] SubAgent context checkpoint"},
 	})
+	sub.restoreContextNoticeState()
 	if sub.observeSubContextPressure("", 4500, 10000, 0.5, 6000) {
 		t.Fatal("approaching usage must not defer")
 	}

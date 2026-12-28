@@ -91,7 +91,7 @@ Verbatim retention is bounded, and summaries can miss details. Put important req
 | `reserved` | int | `0` | Fixed token headroom added on top of the proportional headroom left by `threshold`, for tokenizer drift, tool schema overhead, and compaction/recovery safety. Usually omit it (leave it at `0`); a non-zero value is subtracted from the fixed compaction budget before applying `threshold`. |
 | `profile` | string | `auto` | Compaction strategy. Usually unnecessary. |
 | `reminder` | float | `0` (derived) | Context-pressure reminder line as a usage ratio. `0` (the default) derives the line as `min(0.60, threshold × 0.90)`; a fraction in `(0,1]` sets it explicitly; `-1` disables the pressure reminder while keeping automatic compaction on (per model as well). A reminder below the threshold fires when usage reaches it (`min(reminder, threshold)` — whichever line comes first); one at or above the threshold does not fire separately, because usage only reaches it on requests that already crossed the threshold, which carry the upper-threshold notice instead. `threshold: 0` disables both. Any other value (negative, above `1`, or NaN/±Inf) is rejected with a warning and falls back to the derived default. |
-| `model_driven` | bool | `true` | Give the model `compact_context` to request an early checkpoint. Requests with insufficient savings are skipped. Pressure notices follow `threshold` and `reminder`. Set `model_driven: false` for runtime-managed compaction at the configured threshold, with the tool and its pressure notices disabled. |
+| `model_driven` | bool | `true` | Give the model `compact_context` to request an early checkpoint. Every accepted request is applied, whatever its estimated savings. Pressure notices follow `threshold` and `reminder`. Set `model_driven: false` for runtime-managed compaction at the configured threshold, with the tool and its pressure notices disabled. |
 | `retain_recent_tokens` | int | `4096` (built-in) | Estimated-token budget for the newest real user messages kept verbatim inside every compaction checkpoint (see [Retained recent messages](#retained-recent-messages)); `0` or omitted uses the built-in default. There is no disable value: `0` is not "off", so set a small positive value to shrink the retained window. Only the message text counts toward the budget, and messages carried from the previous checkpoint consume the same budget. Set it higher to keep more of the latest turns across a compaction (at most the four newest user messages), or lower to reclaim more context; the retained section never replaces the summary — it pins the newest instruction boundary verbatim (an exact repeat of the current request is rendered once). |
 
 Per-model overrides live on the model definition (`ModelConfig.compaction`,
@@ -190,7 +190,7 @@ Pressure notifications have two thresholds: the reminder line and the automatic-
 
 Request reduction only permits reconsidering a notice when it changes the prefix before that notice. Chord then re-derives the notice levels from the current usage reading; changes after a notice leave it in place. When switching or falling back to a different model, Chord withdraws notices based on the previous model's reading and does not issue a reminder or `COMPACT WARNING` from that reading. Pressure remains unknown until the new model reports actual usage; Chord then evaluates notices against that usage and the new model's thresholds. A missing usage field in the new model's first response leaves pressure unknown. A restored session follows its separate display-only handling below. Estimates do not select pressure notices or trigger automatic compaction.
 
-The grace is skipped or cut short once usage reaches 95% of the usable input budget (a single batch that pulled in large tool output cannot ride the grace into a provider oversize rejection) and ends as soon as a model-driven request settles without applying (skip / failure / cancel) after the crossing: the model already took its shot, so the safety net takes over on the next gate. A request that settled while usage was still below the threshold does not spend the grace. The grace is spent once per window; any durable apply, session switch, restore, or model change starts a fresh window.
+The grace is skipped or cut short once usage reaches 95% of the usable input budget (a single batch that pulled in large tool output cannot ride the grace into a provider oversize rejection) and ends as soon as a model-driven request settles without applying (failure / cancel) after the crossing: the model already took its shot, so the safety net takes over on the next gate. A request that settled while usage was still below the threshold does not spend the grace. The grace is spent once per window; any durable apply, session switch, restore, or model change starts a fresh window.
 
 The request-side reminder and warning overlays only fire while model-driven compaction is enabled; with it off, automatic compaction is fully runtime-owned, and the session keeps running until the compaction applies at the barrier. The reminder only applies while the session keeps issuing main requests; if the turn ends right at the crossing, the usage-driven compaction runs through the normal end-of-turn path instead.
 
@@ -208,13 +208,7 @@ For long tasks, the main agent keeps reusable details in task notes (see [System
 
 1. snapshots the conversation and archives the head (no summarization model
    call; the checkpoint is deterministic),
-2. refuses the reset when the projected savings are below a conservative
-   low-gain gate (the 2048-token floor always applies; the 10%-of-prepared-surface
-   part is waived when the checkpoint registers a state file together with
-   open issues to resume from; model-reported completed items alone do not waive
-   it), or when fewer than three
-   main-model requests have passed since the last applied checkpoint,
-3. applies the checkpoint atomically, preserves anything appended after the
+2. applies the checkpoint atomically, preserves anything appended after the
    snapshot as a live tail, and continues the same turn on the compacted
    context.
 
@@ -226,10 +220,9 @@ remains, the agent delivers it without requesting a checkpoint. Questions and
 confirmation use the normal waiting mechanism. New user input and background
 results received during the reset are processed by the continuation.
 
-An identical request is skipped when its runtime state is unchanged and no
-new work or input follows the last checkpoint. Checkpoint retries and context
-reminders do not count as progress. New inputs and work make the request
-eligible for evaluation again; the interval and savings gates still apply.
+Every accepted request is applied, including a repeated request right after a
+previous checkpoint and a request whose estimated savings are small or
+negative. The estimated savings are recorded for `/stats` and diagnostics only.
 
 The newest failed tool batches of the current turn are re-attached as real records directly behind the checkpoint card, so a rejected call (for example a `compact_context` request the runtime declined) keeps its error card, and a fork of that generation still replays it, instead of surviving only as the card's excerpt. Older failures stay in the archive and the checkpoint's evidence pack.
 
@@ -258,13 +251,9 @@ requires it.
 
 #### Interaction with automatic compaction
 
-The main model can submit `compact_context` while usage-driven compaction is running or waiting to apply. If the latest usage reading is at least 95% of the usable input budget, Chord skips the competing checkpoint and lets the automatic compaction continue.
+The main model can submit `compact_context` while usage-driven compaction is running or waiting to apply, at any usage level. The accepted checkpoint takes over: the automatic compaction is cancelled and its unapplied archive is removed. If the checkpoint then fails, the usage-driven safety net stays armed.
 
-Below 95%, a request that passes the initial policy checks can take over from usage-driven compaction and proceeds to the usual savings checks. A checkpoint requested before automatic compaction starts also follows the usual checks.
-
-#### Skips and context reminders
-
-A skip is a normal policy result: retrying the same request immediately is cooled down briefly and does not change the outcome. The model should wait or move on.
+#### Context reminders
 
 The two pressure notices described above ask the model to preserve the state needed to continue, but with different urgency: the reminder line asks it to prepare the checkpoint as soon as possible; the compaction line asks it to prepare the checkpoint immediately. Neither lets it continue the current task or begin unrelated work, and neither cancels independent delegated tasks or background jobs. Both skip the checkpoint only when every part of the latest user request is done and only the final response remains. Recovery state can live in structured checkpoint arguments or files the role is allowed to write; creating a file is not required.
 
@@ -308,16 +297,16 @@ The original request, standing constraints and answered questions carry automati
 
 Entries are normally workspace-relative paths such as `docs/usage.md`; absolute, `~`-prefixed, `./`- or `../`-prefixed spellings are also accepted when they lexically resolve inside the project root, and are normalized to workspace-relative form before the checkpoint is built. A path outside the project root, such as notes in a temporary worktree, is rejected with the project root in the error; write the notes under the project root instead. Each entry stays a model-declared reference: a stale or missing path is surfaced only when the file is actually read (the read tool reports the missing file), rather than by a silent checkpoint-time probe.
 
-The checkpoint's `Current User Request` always comes from your real messages, never from the model's arguments. A success result only means the request was accepted; a later model-driven `[Context Summary]` checkpoint confirms the reset applied. If the request is skipped or fails, the session uses the current context until another compaction applies. The usage-driven fallback remains available.
+The checkpoint's `Current User Request` always comes from your real messages, never from the model's arguments. A success result only means the request was accepted; a later model-driven `[Context Summary]` checkpoint confirms the reset applied. If applying the checkpoint fails, the session uses the current context until another compaction applies. The usage-driven fallback remains available.
 
 #### Observability
 
 The TUI status bar labels a model-requested checkpoint
 distinctly from a usage-driven compaction ("model checkpoint") and briefly
-shows the skip/failure reason, and `/stats` includes a "Context Compaction"
+shows the failure reason, and `/stats` includes a "Context Compaction"
 section that counts lifecycle events per stage and trigger (for example
-`applied/model_driven`, `skipped/model_driven`) so you can gauge how often the
-model requests resets and how many are accepted.
+`applied/model_driven`, `failed/model_driven`) so you can gauge how often the
+model requests resets and how many apply.
 
 ### SubAgent context checkpoints
 
@@ -337,11 +326,11 @@ owner instruction, touched files, recent failures, open blocker) and the
 skills-carry line, then archived and applied synchronously on the worker's own
 event loop when the tool batch closes — no background worker, no barrier. The
 target size follows the checkpoint's own estimate plus a small retained tail,
-never a fixed ratio; a projected saving below the low-gain gate skips the
-reset, except that a checkpoint naming a state file together with open issues
-keeps a small reset eligible — the 2048-token floor still applies. The skip
-reason reaches the model as a one-shot request notice plus
-a toast. A second checkpoint does not merge the previous checkpoint's
+never a fixed ratio. Every accepted request is applied regardless of the
+estimated savings; when no recent tail fits that budget, the rebuilt history
+keeps only the checkpoint and owner input that is not durably delivered yet.
+If the durable rewrite fails, the reason reaches the model as a one-shot
+request notice plus a toast. A second checkpoint does not merge the previous checkpoint's
 model-authored fields: each round re-states the objective, progress and
 decisions it considers current, and everything earlier stays recoverable in
 the archived history files.
@@ -433,8 +422,7 @@ immediately. Whichever side finishes first wins: if the model submits a
 checkpoint before the background summary is ready, its checkpoint replaces the
 runtime result; if the background summary applies first, the model's later
 `compact_context` call is judged against the new window as usual. If the
-model's attempt settles without applying (skipped by the low-gain or interval
-gates, failed, or cancelled), the runtime restarts the background compaction
+model's attempt settles without applying (failed or cancelled), the runtime restarts the background compaction
 without asking the model again. The manual instruction outranks the
 usage-driven notices: while it is active, threshold warnings, grace
 countdowns, and pressure reminders are not injected anew (already-delivered

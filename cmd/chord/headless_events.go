@@ -122,11 +122,10 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 		}
 		if state.isSubscribed("compaction_status") {
 			out = append(out, &headlessEnvelope{Type: "compaction_status", Payload: map[string]any{
-				"status":    e.Status,
-				"trigger":   e.Trigger,
-				"reason":    e.Reason,
-				"plan_id":   e.PlanID,
-				"synthetic": e.Synthetic,
+				"status":  e.Status,
+				"trigger": e.Trigger,
+				"reason":  e.Reason,
+				"plan_id": e.PlanID,
 			}})
 		}
 	case agent.AssistantMessageEvent:

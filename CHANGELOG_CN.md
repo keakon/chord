@@ -17,6 +17,7 @@
 
 ### 改进
 
+- 已接受的 `compact_context` checkpoint 现在一律应用。Chord 不再因预计节省过少、距上次 checkpoint 不足三个请求或重复提交未变化的请求而跳过它；用量达到 95% 时提交的 checkpoint 也会接管正在运行的自动压缩，而不是被跳过。SubAgent 的 checkpoint 同样如此：没有近期消息能与 checkpoint 一起保留时，worker 只从 checkpoint 继续，不再保留完整历史。只有持久化改写失败时，checkpoint 才会报告为未应用。
 - `chord resume` 与默认命令一样接受 `--skip-project-config` 和 `--trust-project-config`。
 - 压缩历史浏览器中的图片附件与实时会话一样显示预览，不再只显示文件名。
 - Chord 现在自己绘制黑色背景和默认文字颜色，不再使用终端的配色，消息卡片在任何终端主题下都能区分，文字也都看得清。此前在背景色与 USER 卡片接近的深色终端中，USER 卡片会和背景混在一起；在浅色终端主题下，没有单独设置颜色的文字几乎看不见。运行期间 Chord 还会把终端的默认背景设为一致的颜色，退出时恢复。检测为 16 色的终端保留终端自己的配色。
