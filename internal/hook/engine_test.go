@@ -177,15 +177,63 @@ func TestCommandEngine_SyncModifyCarriesData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Action != ActionContinue {
-		t.Fatalf("expected continue, got %q", result.Action)
+	if result.Action != ActionModify {
+		t.Fatalf("expected modify, got %q", result.Action)
 	}
 	m, ok := result.Data.(map[string]any)
 	if !ok {
 		t.Fatalf("expected modified map data, got %T", result.Data)
 	}
-	if m["display_result"] != "masked" || m["context_result"] != "masked-ctx" {
+	if m[DataKeyDisplayResult] != "masked" || m[DataKeyContextResult] != "masked-ctx" {
 		t.Fatalf("unexpected modified data: %#v", m)
+	}
+	if m[DataKeyToolName] != "Shell" {
+		t.Fatalf("runtime-owned tool_name was not preserved: %#v", m)
+	}
+}
+
+func TestCommandEngine_ResultAppendModifyKeepsLaterFilters(t *testing.T) {
+	e := NewCommandEngineFromList([]HookDef{
+		shellHook("mask", OnBeforeToolResultAppend, `echo '{"action":"modify","data":{"display_result":"masked","tool_name":"Other"}}'`),
+		{
+			Name:    "shell-only",
+			Point:   OnBeforeToolResultAppend,
+			Command: Command{Shell: `echo '{"action":"modify","data":{"context_result":"masked-ctx"}}'`},
+			Tools:   []string{"Shell"},
+		},
+	})
+
+	result, err := e.Fire(context.Background(), testEnv(OnBeforeToolResultAppend, map[string]any{
+		DataKeyToolName:      "Shell",
+		DataKeyDisplayResult: "raw",
+		DataKeyContextResult: "raw",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Action != ActionModify {
+		t.Fatalf("expected modify, got %q", result.Action)
+	}
+	m, _ := result.Data.(map[string]any)
+	if m[DataKeyDisplayResult] != "masked" || m[DataKeyContextResult] != "masked-ctx" || m[DataKeyToolName] != "Shell" {
+		t.Fatalf("unexpected chained data: %#v", m)
+	}
+}
+
+func TestCommandEngine_ResultAppendModifyWithoutResultTextsContinues(t *testing.T) {
+	e := NewCommandEngineFromList([]HookDef{
+		shellHook("noop", OnBeforeToolResultAppend, `echo '{"action":"modify","data":{"display_result":1,"other":"x"}}'`),
+	})
+
+	result, err := e.Fire(context.Background(), testEnv(OnBeforeToolResultAppend, map[string]any{
+		DataKeyToolName:      "Shell",
+		DataKeyDisplayResult: "raw",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Action != ActionContinue || result.Data != nil {
+		t.Fatalf("expected continue without data, got %+v", result)
 	}
 }
 

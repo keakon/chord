@@ -25,6 +25,7 @@
 - 在会重映射扩展 256 色调色板的终端里（例如开启「Use extended theme palette」的 Rex），只要终端被检测为支持 24-bit 颜色（例如设置了 `COLORTERM=truecolor`），界面就不再发灰、饱和度偏低。暗色主题改用 24-bit 颜色，不再使用 256 色索引。被检测为 256 色的终端（例如未设置 `COLORTERM` 的 SSH 会话）仍会收到索引色，启用 24-bit 颜色或关闭该调色板选项的方法见排障文档。
 - 显示图片的工具卡片（例如 `view_image`）只有点在图片上才会打开图片。单击或双击工具名和参数改为选择文本，不再打开图片；可点击区域也不再比图片向左多出一列。
 - 在 kitty 或 Ghostty 中启动的 GNU `screen` 里，Chord 不再把图片数据发给 `screen`（此前会被显示成窗口状态栏）；与 `tmux`、`zellij` 一样默认禁用图片预览。
+- 同步 hook 返回的 `modify` 现在会生效。此前 `on_tool_call` hook 改写 `args` 后工具仍按原参数执行，`on_before_tool_result_append` 返回的 `display_result` / `context_result` 替换文本也被丢弃，hooks 文档中脱敏 API key 示例这类 hook 实际没有改变工具输出。改写后的工具参数现在会在执行前重新经过权限规则。
 
 ## 0.9.0 - 2026-12-25
 

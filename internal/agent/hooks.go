@@ -35,7 +35,7 @@ func newHookEnvelope(
 	runningModel string,
 	data map[string]any,
 ) hook.Envelope {
-	return hook.Envelope{
+	env := hook.Envelope{
 		Point:         point,
 		Timestamp:     time.Now().UTC(),
 		SessionID:     hookSessionID(sessionDir),
@@ -47,6 +47,13 @@ func newHookEnvelope(
 		RunningModel:  runningModel,
 		Data:          data,
 	}
+	if point == hook.OnToolCall {
+		toolName, _ := data[hook.DataKeyToolName].(string)
+		env.DeriveToolPaths = func(args json.RawMessage) []string {
+			return extractHookToolFilePaths(toolName, args, workDir)
+		}
+	}
+	return env
 }
 
 func extractHookFilePath(args json.RawMessage) string {
@@ -139,10 +146,10 @@ func toolArgsAuditHookData(audit *message.ToolArgsAudit) map[string]any {
 
 func buildBeforeToolResultAppendData(tcName string, argsJSON string, rawResult string, displayResult string, contextResult string, err error, audit *message.ToolArgsAudit, fileState *message.ToolFileState) map[string]any {
 	data := map[string]any{
-		hook.DataKeyToolName: tcName,
-		"raw_result":         rawResult,
-		"display_result":     displayResult,
-		"context_result":     contextResult,
+		hook.DataKeyToolName:      tcName,
+		"raw_result":              rawResult,
+		hook.DataKeyDisplayResult: displayResult,
+		hook.DataKeyContextResult: contextResult,
 	}
 	if argsJSON != "" {
 		data["args"] = json.RawMessage(argsJSON)
@@ -168,10 +175,10 @@ func applyBeforeToolResultAppendHook(currentDisplay string, currentContext strin
 	if !ok {
 		return currentDisplay, currentContext
 	}
-	if v, ok := modified["display_result"].(string); ok {
+	if v, ok := modified[hook.DataKeyDisplayResult].(string); ok {
 		currentDisplay = v
 	}
-	if v, ok := modified["context_result"].(string); ok {
+	if v, ok := modified[hook.DataKeyContextResult].(string); ok {
 		currentContext = v
 	}
 	return currentDisplay, currentContext

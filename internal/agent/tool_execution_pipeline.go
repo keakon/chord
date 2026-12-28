@@ -1379,7 +1379,10 @@ func (p *toolExecutionPipeline) applyPermission(ctx context.Context, tc *message
 			}
 			approvedRules = ruleset
 		}
-		originalArgs := append(json.RawMessage(nil), tc.Args...)
+		originalArgs := append(json.RawMessage(nil), execResult.EffectiveArgsJSON...)
+		if len(originalArgs) == 0 {
+			originalArgs = append(json.RawMessage(nil), tc.Args...)
+		}
 		editedBinding := *p
 		if strings.TrimSpace(resp.FinalArgsJSON) != "" {
 			candidate := *tc
@@ -1391,9 +1394,13 @@ func (p *toolExecutionPipeline) applyPermission(ctx context.Context, tc *message
 			return err
 		}
 		*p = editedBinding
+		argsChanged := string(editedArgs) != string(tc.Args)
 		tc.Args = editedArgs
+		if argsChanged {
+			execResult.originalArgsForValidation = nil
+		}
 		execResult.EffectiveArgsJSON = string(tc.Args)
-		execResult.Audit = buildToolArgsAudit(originalArgs, tc.Args, resp.EditSummary)
+		execResult.Audit = mergeConfirmedToolArgsAudit(execResult.Audit, originalArgs, tc.Args, resp.EditSummary)
 		p.notePendingToolCall(*tc, execResult)
 	case permission.ActionAllow:
 		// no-op
@@ -1429,12 +1436,25 @@ func (p toolExecutionPipeline) applyToolHook(ctx context.Context, tc *message.To
 		if !ok {
 			return false, nil
 		}
-		raw, err := jsonx.Marshal(newArgs)
-		if err != nil {
-			return false, nil
+		var raw json.RawMessage
+		if v, ok := newArgs.(json.RawMessage); ok {
+			raw = append(json.RawMessage(nil), v...)
+		} else {
+			var err error
+			raw, err = jsonx.Marshal(newArgs)
+			if err != nil {
+				return false, nil
+			}
 		}
-		originalArgs := append(json.RawMessage(nil), tc.Args...)
+		originalArgs := append(json.RawMessage(nil), execResult.EffectiveArgsJSON...)
+		if len(originalArgs) == 0 {
+			originalArgs = append(json.RawMessage(nil), tc.Args...)
+		}
+		argsChanged := string(raw) != string(tc.Args)
 		tc.Args = raw
+		if argsChanged {
+			execResult.originalArgsForValidation = nil
+		}
 		execResult.EffectiveArgsJSON = string(tc.Args)
 		execResult.Audit = syncAuditEffectiveArgs(execResult.Audit, originalArgs, tc.Args)
 		p.notePendingToolCall(*tc, execResult)

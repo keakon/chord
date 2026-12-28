@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,10 @@ const (
 const (
 	DataKeyCallID   = "call_id"
 	DataKeyToolName = "tool_name"
+	// DataKeyDisplayResult and DataKeyContextResult are the result texts an
+	// on_before_tool_result_append modify may replace.
+	DataKeyDisplayResult = "display_result"
+	DataKeyContextResult = "context_result"
 )
 
 const (
@@ -153,6 +158,9 @@ type Envelope struct {
 	SelectedModel string    `json:"selected_model,omitempty"`
 	RunningModel  string    `json:"running_model,omitempty"`
 	Data          any       `json:"data,omitzero"`
+	// DeriveToolPaths rebuilds the path/paths filter fields after an
+	// on_tool_call hook replaces data.args. It stays in-process only.
+	DeriveToolPaths func(json.RawMessage) []string `json:"-"`
 }
 
 // Result is the outcome of a synchronous interceptor hook.
@@ -299,6 +307,9 @@ func (e *CommandEngine) RunAutomation(ctx context.Context, env Envelope) ([]Auto
 }
 
 func (e *CommandEngine) fireSync(ctx context.Context, env Envelope, hooks []HookDef) (*Result, error) {
+	if env.Point == OnToolCall {
+		return e.fireToolCallSync(ctx, env, hooks)
+	}
 	modified := false
 	data := env.Data
 	var input hookInput
@@ -336,8 +347,9 @@ func (e *CommandEngine) fireSync(ctx context.Context, env Envelope, hooks []Hook
 		case ActionBlock:
 			return result, nil
 		case ActionModify:
-			if result.Data != nil {
-				data = result.Data
+			next, ok := applySyncModifyData(env.Point, data, result.Data)
+			if ok {
+				data = next
 				modified = true
 				inputReady = false
 			}
@@ -347,11 +359,126 @@ func (e *CommandEngine) fireSync(ctx context.Context, env Envelope, hooks []Hook
 		}
 	}
 
-	result := &Result{Action: ActionContinue}
+	// Consumers apply replacement data only for ActionModify, so a chain with
+	// at least one effective modify must report it as such.
 	if modified {
-		result.Data = data
+		return &Result{Action: ActionModify, Data: data}, nil
 	}
-	return result, nil
+	return &Result{Action: ActionContinue}, nil
+}
+
+// applySyncModifyData folds one hook's modify data into the payload the rest
+// of the chain sees. For on_before_tool_result_append only the result texts are
+// replaceable; runtime-owned fields such as tool_name stay intact so later
+// hooks keep matching their filters.
+func applySyncModifyData(point string, current any, replacement any) (any, bool) {
+	if replacement == nil {
+		return current, false
+	}
+	if point != OnBeforeToolResultAppend {
+		return replacement, true
+	}
+	patch, ok := replacement.(map[string]any)
+	if !ok {
+		return current, false
+	}
+	base, _ := current.(map[string]any)
+	next := make(map[string]any, len(base)+2)
+	maps.Copy(next, base)
+	changed := false
+	for _, key := range []string{DataKeyDisplayResult, DataKeyContextResult} {
+		if v, ok := patch[key].(string); ok {
+			next[key] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return current, false
+	}
+	return next, true
+}
+
+// fireToolCallSync runs on_tool_call hooks as an argument rewriting chain.
+// Every valid modify replaces the pending arguments and rebuilds the payload
+// seen by later hooks; the final result carries only the last valid
+// replacement. A block stops the chain immediately.
+func (e *CommandEngine) fireToolCallSync(ctx context.Context, env Envelope, hooks []HookDef) (*Result, error) {
+	data, _ := env.Data.(map[string]any)
+	toolName, _ := data[DataKeyToolName].(string)
+	var (
+		modified   bool
+		args       json.RawMessage
+		dataDirty  bool
+		input      hookInput
+		inputReady bool
+	)
+
+	for _, h := range hooks {
+		if dataDirty {
+			env.Data = rebuildToolCallHookData(toolName, args, env.DeriveToolPaths)
+			dataDirty = false
+		}
+		if ok, reason := shouldRunHook(h, env); !ok {
+			logHook(h, env, statusSkipped, "", 0, reason, nil)
+			continue
+		}
+		if !inputReady {
+			input = marshalHookInput(env)
+			inputReady = true
+		}
+
+		output, duration, timedOut, err := executeHookWithInput(ctx, h, env, input)
+		if err != nil {
+			status := statusFailed
+			if timedOut {
+				status = statusTimedOut
+			}
+			logHook(h, env, status, "", duration, "", err)
+			continue
+		}
+
+		result, parseErr := parseToolCallSyncResult(output)
+		if parseErr != nil {
+			logHook(h, env, statusFailed, "", duration, "", parseErr)
+			continue
+		}
+		logHook(h, env, statusExecuted, result.Action, duration, "", nil)
+
+		switch result.Action {
+		case ActionBlock:
+			return &Result{Action: ActionBlock, Message: result.Message}, nil
+		case ActionModify:
+			modified = true
+			args = append(json.RawMessage(nil), result.Args...)
+			dataDirty = true
+			inputReady = false
+		case "", ActionContinue:
+		default:
+			log.Warnf("unknown hook action, treating as continue point=%v hook_name=%v action=%v", env.Point, h.Name, result.Action)
+		}
+	}
+
+	if modified {
+		return &Result{Action: ActionModify, Data: map[string]any{"args": args}}, nil
+	}
+	return &Result{Action: ActionContinue}, nil
+}
+
+// rebuildToolCallHookData starts from runtime-owned fields only. Anything a
+// hook returned besides data.args (metadata, stale path/paths) is discarded,
+// and paths are derived lazily from the replacement arguments.
+func rebuildToolCallHookData(toolName string, args json.RawMessage, derivePaths func(json.RawMessage) []string) map[string]any {
+	data := map[string]any{
+		DataKeyToolName: toolName,
+		"args":          append(json.RawMessage(nil), args...),
+	}
+	if derivePaths != nil {
+		if paths := derivePaths(args); len(paths) > 0 {
+			data["paths"] = append([]string(nil), paths...)
+			data["path"] = paths[0]
+		}
+	}
+	return data
 }
 
 func (e *CommandEngine) fireObserver(ctx context.Context, env Envelope, hooks []HookDef) {
@@ -441,6 +568,68 @@ func parseSyncResult(output []byte) (*Result, error) {
 		result.Action = ActionContinue
 	}
 	return &result, nil
+}
+
+type rawToolCallHookResult struct {
+	Action  string          `json:"action"`
+	Message string          `json:"message,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+type toolCallHookResult struct {
+	Action  string
+	Message string
+	Args    json.RawMessage
+}
+
+func parseToolCallSyncResult(output []byte) (*toolCallHookResult, error) {
+	output = bytes.TrimSpace(output)
+	if len(output) == 0 {
+		return &toolCallHookResult{Action: ActionContinue}, nil
+	}
+
+	var raw rawToolCallHookResult
+	if err := json.Unmarshal(output, &raw); err != nil {
+		return nil, fmt.Errorf("parse hook sync result: %w", err)
+	}
+	action := raw.Action
+	if action == "" {
+		action = ActionContinue
+	}
+	result := &toolCallHookResult{Action: action, Message: raw.Message}
+	if action != ActionModify {
+		return result, nil
+	}
+	args, err := parseToolCallModifyArgs(raw.Data)
+	if err != nil {
+		return nil, err
+	}
+	result.Args = args
+	return result, nil
+}
+
+func parseToolCallModifyArgs(data json.RawMessage) (json.RawMessage, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return nil, fmt.Errorf("hook %s result data.args must be a JSON object", ActionModify)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, fmt.Errorf("parse hook %s data: %w", ActionModify, err)
+	}
+	rawArgs, ok := payload["args"]
+	if !ok {
+		return nil, fmt.Errorf("hook %s result missing data.args object", ActionModify)
+	}
+	args := bytes.TrimSpace(rawArgs)
+	if len(args) == 0 || args[0] != '{' {
+		return nil, fmt.Errorf("hook %s result data.args must be a JSON object", ActionModify)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(args, &object); err != nil {
+		return nil, fmt.Errorf("parse hook %s data.args: %w", ActionModify, err)
+	}
+	return append(json.RawMessage(nil), args...), nil
 }
 
 func parseAutomationResult(output []byte) (AutomationResult, error) {
@@ -592,6 +781,9 @@ func executeHookWithInput(ctx context.Context, h HookDef, env Envelope, input ho
 		}
 		return stdout.Bytes(), duration, timedOut, fmt.Errorf("hook %q failed: %w (stderr: %s)",
 			h.Name, runErr, stderrText)
+	}
+	if env.Point == OnToolCall && stdout.Truncated() {
+		return stdout.Bytes(), duration, false, fmt.Errorf("hook %q stdout truncated at %d bytes", h.Name, MaxHookOutputBytes)
 	}
 	return stdout.Bytes(), duration, false, nil
 }

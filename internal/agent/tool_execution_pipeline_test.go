@@ -990,10 +990,17 @@ func TestSpeculativeExecutionRejectsEmptyArgsForRequiredParams(t *testing.T) {
 }
 
 func newToolPipelineConsistencyAgents(t *testing.T) (*MainAgent, *SubAgent) {
+	return newToolPipelineConsistencyAgentsWithTools(t, nil)
+}
+
+func newToolPipelineConsistencyAgentsWithTools(t *testing.T, registerExtra func(*tools.Registry)) (*MainAgent, *SubAgent) {
 	t.Helper()
 	parent := newTestMainAgent(t, t.TempDir())
 	reg := tools.NewRegistry()
 	reg.Register(requiredValueTool{})
+	if registerExtra != nil {
+		registerExtra(reg)
+	}
 	parent.tools = reg
 	sub := NewSubAgent(SubAgentConfig{
 		InstanceID:   "worker-1",

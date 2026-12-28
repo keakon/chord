@@ -162,7 +162,10 @@ stdout 不是合法 JSON 时记录为解析失败；非零退出码记录为执�
 
 - `continue`（stdout 为空时的默认）：让动作继续。
 - `block`：终止动作；`message` 显示给用户。
-- `modify`：替换下游数据。`on_tool_call` 需返回 `{"args": {...}}` 形式的新参数；`on_before_tool_result_append` 返回字符串字段 `display_result` 和/或 `context_result`；`on_before_llm_call` 不支持 `modify`。
+- `modify`：替换下游数据。同一触发点的多个 hook 按配置顺序执行，后面的 hook 看到的是此前修改后的数据。
+  - `on_tool_call`：以 `{"args": {...}}` 返回完整的新参数，`data` 中其他字段会被忽略。工具按最终参数执行，且最终参数会重新经过权限规则，因此改写后仍可能被拒绝或需要确认。后续 hook 的 `tools` / `paths` 过滤按新参数匹配。
+  - `on_before_tool_result_append`：返回字符串字段 `display_result` 和/或 `context_result`，`data` 中其他字段会被忽略。
+  - `on_before_llm_call` 不支持 `modify`。
 - `on_before_tool_result_append` 的 `block` 只对 `present` 生效，其他工具会忽略。
 
 ### Automation hook（`on_tool_batch_complete`）

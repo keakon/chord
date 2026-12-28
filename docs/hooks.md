@@ -162,7 +162,10 @@ Anything you put under the hook's `environment:` map is also passed through verb
 
 - `continue` (default if stdout is empty): let the action proceed.
 - `block`: abort the action; `message` is shown to the user.
-- `modify`: replace downstream data. For `on_tool_call`, return the new arguments as `{"args": {...}}`. For `on_before_tool_result_append`, return `display_result` and/or `context_result` strings. `on_before_llm_call` does not support `modify`.
+- `modify`: replace downstream data. Hooks at the same point run in configuration order, and each later hook sees the data as modified so far.
+  - `on_tool_call`: return the complete new arguments as `{"args": {...}}`; other `data` fields are ignored. The tool runs with the final arguments, and they go through permission rules again, so a rewrite can still be denied or need confirmation. Later hooks match `tools` / `paths` filters against the new arguments.
+  - `on_before_tool_result_append`: return `display_result` and/or `context_result` strings; other `data` fields are ignored.
+  - `on_before_llm_call` does not support `modify`.
 - `block` on `on_before_tool_result_append` only takes effect for `present`; for other tools it is ignored.
 
 ### Automation hooks (`on_tool_batch_complete`)

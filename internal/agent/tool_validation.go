@@ -121,3 +121,32 @@ func syncAuditEffectiveArgs(audit *message.ToolArgsAudit, original json.RawMessa
 	cloned.UserModified = strings.TrimSpace(cloned.EffectiveArgsJSON) != strings.TrimSpace(cloned.OriginalArgsJSON)
 	return cloned
 }
+
+// mergeConfirmedToolArgsAudit folds a confirmation edit into the audit already
+// recorded for the call. The first model declaration and any earlier edit
+// summary survive a later confirmation; only the effective arguments advance.
+func mergeConfirmedToolArgsAudit(audit *message.ToolArgsAudit, original json.RawMessage, effective json.RawMessage, editSummary string) *message.ToolArgsAudit {
+	summary := strings.TrimSpace(editSummary)
+	if audit == nil {
+		return buildToolArgsAudit(original, effective, summary)
+	}
+	merged := audit.Clone()
+	if strings.TrimSpace(merged.OriginalArgsJSON) == "" {
+		merged.OriginalArgsJSON = strings.TrimSpace(string(original))
+	}
+	if summary != "" {
+		existing := strings.TrimSpace(merged.EditSummary)
+		switch {
+		case existing == "":
+			merged.EditSummary = summary
+		case existing != summary:
+			merged.EditSummary = existing + "; " + summary
+		}
+	}
+	merged.EffectiveArgsJSON = strings.TrimSpace(string(effective))
+	if merged.EffectiveArgsJSON == "" {
+		merged.EffectiveArgsJSON = merged.OriginalArgsJSON
+	}
+	merged.UserModified = strings.TrimSpace(merged.EffectiveArgsJSON) != strings.TrimSpace(merged.OriginalArgsJSON)
+	return merged
+}
