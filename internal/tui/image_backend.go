@@ -125,8 +125,13 @@ func imageBackendAuto(env map[string]string) bool {
 	return override == "" || override == "auto"
 }
 
+// insideTerminalMultiplexer reports tmux, Zellij and GNU screen. They keep the
+// outer terminal's TERM_PROGRAM and similar markers, but image sequences do not
+// pass through them as-is; GNU screen takes an APC string as the window's
+// hardstatus line.
 func insideTerminalMultiplexer(env map[string]string) bool {
-	return strings.TrimSpace(env["TMUX"]) != "" || strings.TrimSpace(env["ZELLIJ"]) != ""
+	return strings.TrimSpace(env["TMUX"]) != "" || strings.TrimSpace(env["ZELLIJ"]) != "" ||
+		strings.TrimSpace(env["STY"]) != ""
 }
 
 func applyTerminalImageCapabilityOverrides(caps TerminalImageCapabilities, env map[string]string) TerminalImageCapabilities {

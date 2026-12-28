@@ -19,6 +19,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Fixes
 
 - The interface no longer looks washed out or grayish in terminals that remap the extended 256-color palette, such as Rex with "Use extended theme palette" enabled, when the terminal is detected as supporting 24-bit color (for example through `COLORTERM=truecolor`). The dark theme now uses 24-bit color instead of 256-color indices. Terminals detected as 256-color, such as SSH sessions without `COLORTERM`, still receive indexed colors; see the troubleshooting guide for how to enable 24-bit color or turn off the palette option.
+- Inside GNU `screen` started from kitty or Ghostty, Chord no longer sends image data through `screen`, which showed it as the window's status line; image previews are disabled there, as in `tmux` and `zellij`.
 
 ## 0.9.0 - 2026-12-25
 

@@ -26,7 +26,7 @@ Chord 主要在 macOS 上开发和测试。其他平台不同程度可用：大�
 [^im-wsl]: WSL 内通常希望切换 Windows 端的 IM；一般通过 interop 调 `im-select.exe`，可能需要配 PATH 或 wrapper。
 [^osc]: 通知能力取决于终端而非 OS。Chord 会按终端自动选择通知转义序列（OSC 9 或 OSC 777）；不支持的终端通常会忽略该序列。详见下文 [终端兼容](#终端兼容)。
 [^clip]: `Ctrl+V` / `Alt+V` 通过原生后端读取系统剪贴板。是否可用仍取决于本机 display/clipboard 环境；远程 SSH 会话通常读取远端主机剪贴板，而不是终端客户端剪贴板。Windows Terminal 会占用 `Ctrl+V`，因此 Windows 及其承载的 WSL 会话请使用 `Alt+V`。
-[^img]: 图片渲染当前自动检测 Kitty graphics 与 iTerm2 inline images（kitty、Ghostty 走 Kitty，WezTerm 走 iTerm2，其他终端会被询问是否支持 Kitty graphics；macOS 自带终端、Linux 控制台和 GNU screen 无法正确处理这条查询，不会被询问）。都不支持时，图片附件仍可发给模型，但 TUI 内无预览。`tmux` / `zellij` 内默认保守禁用。
+[^img]: 图片渲染当前自动检测 Kitty graphics 与 iTerm2 inline images（kitty、Ghostty 走 Kitty，WezTerm 走 iTerm2，其他终端会被询问是否支持 Kitty graphics；macOS 自带终端和 Linux 控制台无法正确处理这条查询，不会被询问）。都不支持时，图片附件仍可发给模型，但 TUI 内无预览。`tmux` / `zellij` / GNU `screen` 内默认保守禁用。
 [^lsp]: 需要本地装好对应 language server（如 `gopls`、`typescript-language-server`、`rust-analyzer`）。Chord 不打包它们。
 [^py-unix]: 类 Unix 下 Chord 从 LSP root 向上查找最近的 `.venv/bin/python`、`venv/bin/python`、`env/bin/python`。
 [^py-win]: Windows 下 Chord 探测 `.venv\Scripts\python.exe`、`venv\Scripts\python.exe`、`env\Scripts\python.exe`。
@@ -120,7 +120,7 @@ Chord 当前自动检测并启用：
 说明：
 
 - **Sixel 目前未实现为 Chord 后端**
-- **`tmux` / `zellij` 内默认保守禁用图片预览**，避免常见 passthrough / 占位符兼容问题
+- **`tmux` / `zellij` / GNU `screen` 内默认保守禁用图片预览**，避免常见 passthrough / 占位符兼容问题
 - 高级用户可用环境变量覆盖自动检测：`CHORD_IMAGE_BACKEND=kitty|iterm2|none`，以及 `CHORD_IMAGE_INLINE=0|1`、`CHORD_IMAGE_FULLSCREEN=0|1`
 - 如果终端响应了 Kitty graphics 查询，但消息里的图片显示成方块或乱码，可设置 `CHORD_IMAGE_INLINE=0`：消息里改为显示标签，仍可在全屏查看器中打开图片
 
@@ -150,7 +150,7 @@ WSL 自动探测不会选 `Scripts\python.exe` 里的 Windows venv。WSL 内开�
 
 按键区分提示：在 `tmux` / `zellij` 这类终端复用器里，`Shift+Enter` 这类「带修饰键的 Enter」可能会丢失或被改写（取决于外层终端与复用器的 extended keys 配置）。不确定时请直接用 `Ctrl+J` 换行（所有终端都可用）。
 
-`tmux`、`screen` 在 Chord 与终端之间又多一层；部分功能（终端通知、某些图片流程）需要显式配置 pass-through，而且 Chord 当前默认会在 `tmux` / `zellij` 内禁用图片预览。
+`tmux`、`screen` 在 Chord 与终端之间又多一层；部分功能（终端通知、某些图片流程）需要显式配置 pass-through，而且 Chord 当前默认会在 `tmux` / `zellij` / `screen` 内禁用图片预览。
 
 ## Windows 用户须知
 

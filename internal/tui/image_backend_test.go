@@ -39,6 +39,16 @@ func TestDetectTerminalImageCapabilities(t *testing.T) {
 			want: TerminalImageCapabilities{Backend: ImageBackendNone, SupportsInline: false, SupportsFullscreen: false, Reason: "disabled inside terminal multiplexer"},
 		},
 		{
+			name: "zellij disables images",
+			env:  map[string]string{"TERM_PROGRAM": "ghostty", "ZELLIJ": "0"},
+			want: TerminalImageCapabilities{Backend: ImageBackendNone, SupportsInline: false, SupportsFullscreen: false, Reason: "disabled inside terminal multiplexer"},
+		},
+		{
+			name: "GNU screen disables images inherited from the outer terminal",
+			env:  map[string]string{"TERM": "screen-256color", "TERM_PROGRAM": "ghostty", "KITTY_WINDOW_ID": "1", "STY": "1234.pts-0.host"},
+			want: TerminalImageCapabilities{Backend: ImageBackendNone, SupportsInline: false, SupportsFullscreen: false, Reason: "disabled inside terminal multiplexer"},
+		},
+		{
 			name: "forced none override",
 			env:  map[string]string{"TERM": "xterm-kitty", "CHORD_IMAGE_BACKEND": "none"},
 			want: TerminalImageCapabilities{Backend: ImageBackendNone, SupportsInline: false, SupportsFullscreen: false, Reason: "disabled by CHORD_IMAGE_BACKEND=none"},

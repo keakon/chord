@@ -26,7 +26,7 @@ Chord is developed and tested primarily on macOS. Other platforms work to varyin
 [^im-wsl]: Inside WSL, IM switching usually targets the host (Windows) IM. You typically run `im-select.exe` over interop and may need PATH or wrapper setup.
 [^osc]: Notification support is a terminal capability, not an OS capability. Chord auto-selects a notification escape sequence by terminal (OSC 9 or OSC 777). Some terminals may ignore unsupported sequences; see [Terminal compatibility](#terminal-compatibility) below.
 [^clip]: `Ctrl+V` / `Alt+V` reads the system clipboard through a native backend. Availability still depends on the local display/clipboard environment; remote SSH sessions usually expose the remote host clipboard, not the terminal client's clipboard. Windows Terminal reserves `Ctrl+V`, so use `Alt+V` there and in WSL sessions hosted by it.
-[^img]: Image rendering currently auto-detects Kitty graphics and iTerm2 inline images (kitty and Ghostty use Kitty; WezTerm uses iTerm2; other terminals are asked whether they support Kitty graphics, except macOS Terminal, the Linux console, and GNU screen, which mishandle the query). When the terminal does not support those, image attachments are still sent to the model but are not previewed in the TUI. `tmux` / `zellij` are disabled by default for safety.
+[^img]: Image rendering currently auto-detects Kitty graphics and iTerm2 inline images (kitty and Ghostty use Kitty; WezTerm uses iTerm2; other terminals are asked whether they support Kitty graphics, except macOS Terminal and the Linux console, which mishandle the query). When the terminal does not support those, image attachments are still sent to the model but are not previewed in the TUI. `tmux` / `zellij` / GNU `screen` are disabled by default for safety.
 [^lsp]: Requires the relevant language server installed locally (e.g. `gopls`, `typescript-language-server`, `rust-analyzer`). Chord does not bundle them.
 [^py-unix]: On Unix-like systems Chord searches upward from the LSP root for the nearest `.venv/bin/python`, `venv/bin/python`, or `env/bin/python`.
 [^py-win]: On Windows Chord probes `.venv\Scripts\python.exe`, `venv\Scripts\python.exe`, `env\Scripts\python.exe`.
@@ -120,7 +120,7 @@ If neither protocol is available, image attachments are still sent to the model 
 Notes:
 
 - **Sixel is not currently implemented as a Chord backend**
-- **Inside `tmux` / `zellij`, image preview is conservatively disabled by default** to avoid common passthrough / placeholder issues
+- **Inside `tmux` / `zellij` / GNU `screen`, image preview is conservatively disabled by default** to avoid common passthrough / placeholder issues
 - Advanced users can override auto-detection with `CHORD_IMAGE_BACKEND=kitty|iterm2|none`, plus `CHORD_IMAGE_INLINE=0|1` and `CHORD_IMAGE_FULLSCREEN=0|1`
 - If a terminal answers the Kitty graphics query but shows boxes or stray characters instead of images in messages, set `CHORD_IMAGE_INLINE=0` to keep labels in messages while still opening images in the fullscreen viewer
 
@@ -150,7 +150,7 @@ Most "this works on macOS but not on my Linux box" reports really come down to t
 
 Key disambiguation note: in terminal multiplexers like `tmux` / `zellij`, modified keys such as `Shift+Enter` can be lost or rewritten unless the host chain is configured for extended keys. When in doubt, use `Ctrl+J` for newline (it works everywhere).
 
-`tmux` and `screen` add a layer between Chord and your terminal; some features (terminal notifications, certain image flows) require explicit pass-through configuration, and Chord currently disables image preview by default inside `tmux` / `zellij`.
+`tmux` and `screen` add a layer between Chord and your terminal; some features (terminal notifications, certain image flows) require explicit pass-through configuration, and Chord currently disables image preview by default inside `tmux` / `zellij` / `screen`.
 
 ## What Windows users should expect
 

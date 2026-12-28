@@ -62,12 +62,10 @@ func imageProtocolProbeEligible(env map[string]string) bool {
 
 // kittyImageProbeUnsafe reports terminals that do not discard the APC string
 // carrying the Kitty query. macOS Terminal and the Linux console print its
-// payload as text, which can scroll the screen under the renderer; GNU screen
-// takes it as the window's hardstatus line, which a Chord repaint cannot clear.
+// payload as text, which can scroll the screen under the renderer.
 func kittyImageProbeUnsafe(env map[string]string) bool {
 	return strings.TrimSpace(env["TERM_PROGRAM"]) == "Apple_Terminal" ||
-		strings.TrimSpace(env["TERM"]) == "linux" ||
-		strings.TrimSpace(env["STY"]) != ""
+		strings.TrimSpace(env["TERM"]) == "linux"
 }
 
 // kittyImageProtocolProbeSequence is a Kitty graphics query for a valid 1x1
