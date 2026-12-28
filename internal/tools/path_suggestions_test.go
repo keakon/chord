@@ -276,6 +276,34 @@ func TestPathSuggestionsFindsDirectoryTypoWithinBoundedAncestor(t *testing.T) {
 	}
 }
 
+func TestPathSuggestionsIgnoresProjectMarkerAboveHome(t *testing.T) {
+	outer := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outer, "go.mod"), []byte("module example.test\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile go.mod: %v", err)
+	}
+	home := filepath.Join(outer, "home")
+	setHomeEnvForTest(t, home)
+	goodDir := filepath.Join(home, "proj", "internal", "llm")
+	if err := os.MkdirAll(goodDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(goodDir, "responses.go"), []byte("package llm\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	missingPath := filepath.Join(home, "proj", "internal", "lmm", "responses.go")
+	got := suggestExistingToolPathsWithOptionsInDir(missingPath, "", PathTargetRegularFile, pathSuggestionOptions{
+		Timeout:        time.Second,
+		MaxVisited:     100,
+		MaxCandidates:  100,
+		MaxSuggestions: 3,
+		MinScore:       pathSuggestionMinScore,
+	})
+	if len(got) == 0 || got[0] != filepath.ToSlash(filepath.Join("~", "proj", "internal", "llm", "responses.go")) {
+		t.Fatalf("suggestExistingToolPathsWithOptionsInDir() = %#v, want first ~/proj/internal/llm/responses.go", got)
+	}
+}
+
 func TestPathSuggestionsFindsTopLevelRelativeTypoFromProjectRoot(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {

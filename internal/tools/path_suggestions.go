@@ -167,7 +167,7 @@ func suggestExistingToolPathsWithOptionsInDir(path string, baseDir string, kind 
 	}
 
 	if len(candidates) == 0 {
-		ancestor, ok := pathSuggestionSearchRoot(path, resolved, baseDir)
+		ancestor, ok := pathSuggestionSearchRoot(path, resolved, baseDir, roots)
 		if ok && pathWithinSuggestionRoots(ancestor, roots) && shouldWalkForPathSuggestions(ancestor) {
 			matcher := filefilter.NewGitIgnoreMatcher(ancestor)
 			_ = filepath.WalkDir(ancestor, func(candidate string, d fs.DirEntry, err error) error {
@@ -435,7 +435,7 @@ func canonicalPathForSuggestionBoundary(path string) (string, bool) {
 	return filepath.Clean(filepath.Join(canonicalExisting, suffix)), true
 }
 
-func pathSuggestionSearchRoot(requested, resolved, baseDir string) (string, bool) {
+func pathSuggestionSearchRoot(requested, resolved, baseDir string, roots []string) (string, bool) {
 	requestedResolved, _ := resolveToolPath(requested)
 	relativeRequest := !filepath.IsAbs(requestedResolved)
 	if relativeRequest && strings.TrimSpace(baseDir) != "" {
@@ -459,9 +459,12 @@ func pathSuggestionSearchRoot(requested, resolved, baseDir string) (string, bool
 	// tree the model legitimately targets and a safe walk root; an unmarked
 	// ancestor (/etc, /Users, ...) must never be walked for suggestions. An
 	// absolute request inside the user's home directory is similarly allowed.
+	// The climb stops at the allowed roots: a marker above them (for example a
+	// stray go.mod above the home directory) names a root that can never be
+	// walked and must not hide the bounded home ancestor.
 	if ancestor, ok := nearestExistingAncestor(resolved); ok {
 		cur := ancestor
-		for {
+		for pathWithinSuggestionRoots(cur, roots) {
 			if directoryLooksLikeProjectRoot(cur) {
 				return cur, true
 			}
