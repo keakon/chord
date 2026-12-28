@@ -39,6 +39,7 @@ chord [全局 flag] [命令] [命令 flag] [参数]
 | `chord import <source> [file]`    | 把外部 agent 会话导入 Chord；可识别工具会在参数能标准化时转换为结构化 Chord 工具卡 |
 | `chord sessions list`           | 只读列出最近会话及占用状态 |
 | `chord sessions project <id>`     | 把已落盘会话投影成每 turn 一行的 JSONL 事实（只读）               |
+| `chord notify`                    | 从 Shell job 向启动它的 Agent 报告状态事件，见 [Shell job 通知](./usage_CN.md#shell-job-通知) |
 | `chord completion <shell>`        | 为 `bash`、`fish`、`powershell` 或 `zsh` 生成 shell completion 脚本 |
 | `chord help [command]`            | 显示命令帮助                                                      |
 

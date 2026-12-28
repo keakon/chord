@@ -170,6 +170,9 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 		fileBackups:             a.fileBackups,
 		runtimeStartedAt:        a.runtimeStartedAt,
 		eventSender:             a,
+		notifyIssuer:            a.scriptNotifyIssuer,
+		notifyRuntimeID:         a.scriptNotifyRuntimeID,
+		notifySessionEpoch:      sessionEpoch,
 		emit:                    a.emitToTUI,
 		// MainAgent owns every job; its own instance id both stamps its jobs and
 		// lets it reach jobs started by any SubAgent.

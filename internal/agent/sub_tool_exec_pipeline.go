@@ -7,6 +7,7 @@ import (
 
 	"github.com/keakon/chord/internal/filelock"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
@@ -31,7 +32,13 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 	var requestRuleset permission.Ruleset
 	var requestPathScope permission.PathScope
 	hasRequestBinding := false
+	var notifyIssuer notify.Issuer
+	notifyRuntimeID := ""
+	notifySessionEpoch := uint64(0)
 	if s.parent != nil {
+		notifyIssuer = s.parent.scriptNotifyIssuer
+		notifyRuntimeID = s.parent.scriptNotifyRuntimeID
+		notifySessionEpoch = s.parent.currentSessionEpoch()
 		fileTrack = s.parent.fileTrack
 		fileBackups = s.parent.fileBackups
 		eventSender = s.parent
@@ -76,6 +83,9 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 		fileBackups:             fileBackups,
 		runtimeStartedAt:        runtimeStartedAt,
 		eventSender:             eventSender,
+		notifyIssuer:            notifyIssuer,
+		notifyRuntimeID:         notifyRuntimeID,
+		notifySessionEpoch:      notifySessionEpoch,
 		emit:                    emit,
 		// A SubAgent may reach its own jobs, the main agent's jobs, and jobs
 		// started by its direct owner (the worker-reads-owner's-job case).

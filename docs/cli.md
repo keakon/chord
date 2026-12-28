@@ -39,6 +39,7 @@ Without a command, `chord` runs the local TUI in the current directory.
 | `chord import <source> [file]`   | Import an external session into Chord's session store and convert recognizable external tools to current Chord tool cards |
 | `chord sessions list`            | List recent sessions and ownership without writing session files |
 | `chord sessions project <id>`    | Project a persisted session into per-turn JSONL facts (read-only) |
+| `chord notify`                   | Report a status event from a Shell job to the agent that started it. See [Shell job notifications](./usage.md#shell-job-notifications) |
 | `chord completion <shell>`       | Generate shell completion scripts for `bash`, `fish`, `powershell`, or `zsh` |
 | `chord help [command]`           | Show command help                                                |
 

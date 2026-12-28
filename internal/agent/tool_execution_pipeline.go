@@ -22,6 +22,7 @@ import (
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tooloutput"
@@ -59,6 +60,9 @@ type toolExecutionPipeline struct {
 	fileBackups             *fileBackupManager
 	runtimeStartedAt        time.Time // runtime start; drift warnings omit mtimes predating it
 	eventSender             tools.EventSender
+	notifyIssuer            notify.Issuer
+	notifyRuntimeID         string
+	notifySessionEpoch      uint64
 	emit                    func(AgentEvent)
 	jobAccess               tools.JobAccess
 	guidance                string
@@ -480,6 +484,16 @@ func appendUniqueString(values []string, value string) []string {
 	return append(values, value)
 }
 
+// withScriptNotify gives Shell jobs started by this call what they need to
+// issue a script notification capability. notifySessionEpoch is the MainAgent
+// session epoch that persistScriptNotification checks; a SubAgent's recovery
+// epoch must not stand in for it.
+func (p toolExecutionPipeline) withScriptNotify(ctx context.Context) context.Context {
+	ctx = tools.WithNotifyIssuer(ctx, p.notifyIssuer)
+	ctx = tools.WithRuntimeID(ctx, p.notifyRuntimeID)
+	return tools.WithSessionEpoch(ctx, p.notifySessionEpoch)
+}
+
 func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall) (execResult ToolExecutionResult, returnedErr error) {
 	p = p.directoryAttemptSnapshot()
 	finalized, _ := ctx.Value(finalizedToolBatchKey{}).(bool)
@@ -601,6 +615,7 @@ func (p toolExecutionPipeline) execute(ctx context.Context, tc message.ToolCall)
 	}
 
 	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactIDs, p.eventSender, p.jobAccess, p.emit)
+	agentCtx = p.withScriptNotify(agentCtx)
 	agentCtx = tools.WithArtifactEditAccessEvaluator(agentCtx, p.artifactEditAccessEvaluator())
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())
@@ -880,6 +895,7 @@ func (p toolExecutionPipeline) executeSpeculative(ctx context.Context, tc messag
 	}
 
 	agentCtx := buildToolExecContext(ctx, tc, p.agentID, p.taskID, p.taskAttempt, p.sessionDir, p.projectSessionsDir, p.effectiveToolBaseDir(), p.requestVisibleToolNames, p.requestArtifactIDs, p.eventSender, p.jobAccess, p.emit)
+	agentCtx = p.withScriptNotify(agentCtx)
 	agentCtx = tools.WithArtifactEditAccessEvaluator(agentCtx, p.artifactEditAccessEvaluator())
 	if p.currentTurnID != nil {
 		agentCtx = tools.WithTurnID(agentCtx, p.currentTurnID())

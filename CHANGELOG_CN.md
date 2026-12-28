@@ -13,6 +13,7 @@
 - 支持 OSC 7501 的终端可显示 Chord 的整体状态，包括何时需要你授权或答复。
 - 支持 OSC 7577 的终端重启后可重新打开已保存的 Chord 会话。主动退出 Chord 会清除恢复记录。
 - 支持 Kitty graphics 协议的终端（例如 Rex）无需专门配置即可显示图片预览和全屏图片查看器：Chord 会在启动时询问终端一次。没有响应的终端仍显示图片标签，并用系统图片程序打开图片。
+- Shell 工具启动的脚本可用 `chord notify` 向启动它的 Agent 报告进展（`notice`、`needs_attention` 或 `blocked`）。事件以 JOB 卡片显示，会唤醒空闲的 owner，并以 `script_notification` 推送给 headless 集成。结果未知（退出码 `75`）时用同一 event ID 重试是安全的；可选的 `--path` 只作为不可信文本显示，不会授予文件读取权限。
 
 ### 改进
 

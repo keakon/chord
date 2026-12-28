@@ -195,6 +195,22 @@ pill 和 `x` 都只认鼠标，没有鼠标上报的终端点不到。任何宽�
 
 只有后台 job 在跑时，终端标题的 spinner 照样转。支持 OSC 7501 的终端还可以显示 Chord 的整体状态：空闲、工作中、等待授权或答复、完成、出错。切换查看其他 Agent 不会改变报告范围。状态消息只用固定短句，不含对话原文或工具参数。桌面通知独立生效。
 
+## Shell job 通知
+
+Chord 自有 Shell job 的子进程可以使用 `chord notify` 向其 owner 报告状态事件：
+
+```bash
+"${CHORD_BIN:-chord}" notify --event-id "build-checkpoint-1" --kind notice --summary "Build reached the test stage" --path "artifacts/build-report.txt" || true
+```
+
+Chord 会向每个 Shell job 注入 `CHORD_NOTIFY_ENDPOINT`、`CHORD_NOTIFY_TOKEN` 和当前可执行文件的绝对路径 `CHORD_BIN`。只有使用该环境中的 endpoint 和 token，命令才会获得授权。重试同一事件时，`--event-id` 必须保持不变。event ID 最长 128 字节；摘要和可选路径各最长 4 KiB。
+
+事件仅用于报告状态。路径只作为不可信文本传递，不会授予文件读取权限；Agent 需要读取文件时，仍须使用普通读取工具并经过原有权限检查。邮箱接受事件后命令以退出码 `0` 成功，且不输出事件正文；明确拒绝的事件以 `1` 退出，不会写入。超时或连接中断以 `75` 退出，事件可能已经送达，可用同一 `event_id` 安全重试。Chord 不会自动重试；通知失败不应中断脚本时，可在命令后加 `|| true`。
+
+owner 是启动该 job 的 Agent。owner 忙时，会在下一个请求边界读到事件；owner 空闲时会被唤醒。正在等待自己的后台 job、等待它委派的任务或等待其 owner 回复的 SubAgent 会继续等待，恢复运行后再读到事件。会话中以 JOB NOTICE、JOB NEEDS ATTENTION 或 JOB BLOCKED 卡片显示，后两种还会弹出提示。headless 集成可订阅 [`script_notification`](./headless_CN.md)。job 结束或切换 session 后，凭证失效。
+
+只有 Chord 的 Shell 工具启动的进程会获得这些凭证。在 Chord 之外、由其他工具或宿主运行的命令无法发送通知。
+
 ## 输入框选区编辑
 
 在主输入框中用鼠标拖选文字，按 `Backspace` 或 `Delete` 删除整段选区；输入文字、插入换行或粘贴文本会替换选区。`Enter` 仍用于发送，换行使用 `Shift+Enter` 或 `Ctrl+J`。左右方向键分别把光标收起到选区开头或结尾，`Esc` 清除选区并退出输入模式。

@@ -136,6 +136,10 @@ type SubAgentMailboxMessage struct {
 	Subtype        string                  `json:"subtype,omitempty"`
 	SourceTaskID   string                  `json:"source_task_id,omitempty"`
 	SourceAttempt  uint64                  `json:"source_attempt,omitzero"`
+	SourceJob      string                  `json:"source_job,omitempty"`
+	SourcePath     string                  `json:"source_path,omitempty"`
+	EventID        string                  `json:"event_id,omitempty"`
+	Fingerprint    string                  `json:"fingerprint,omitempty"`
 	TargetTaskID   string                  `json:"target_task_id,omitempty"`
 	TargetAttempt  uint64                  `json:"target_attempt,omitzero"`
 	CorrelationID  string                  `json:"correlation_id,omitempty"`
@@ -308,7 +312,7 @@ func mailboxMessageBytes(msg SubAgentMailboxMessage) int {
 	return total + perMessageOverhead + len(msg.MessageID) + len(msg.AgentID) +
 		len(msg.TaskID) + len(msg.OwnerAgentID) + len(msg.OwnerTaskID) +
 		len(msg.InReplyTo) + len(msg.Subtype) + len(msg.SourceTaskID) +
-		len(msg.TargetTaskID) + len(msg.CorrelationID)
+		len(msg.TargetTaskID) + len(msg.CorrelationID) + len(msg.SourcePath)
 }
 
 func (a *MainAgent) mailboxMemoryLimits() (int, int) {

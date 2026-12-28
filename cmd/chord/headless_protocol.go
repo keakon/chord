@@ -24,6 +24,7 @@ const (
 	// taken before that push is strictly older.
 	headlessGenesisSeq         uint64 = 1
 	headlessWorkflowRunChanged        = "workflow_run_changed"
+	headlessScriptNotification        = "script_notification"
 )
 
 type headlessStdinLine struct {
@@ -252,4 +253,5 @@ var headlessEventTypes = map[string]bool{
 	headlessMCPStatusChanged:     true,
 	"input_queue_changed":        true,
 	headlessWorkflowRunChanged:   true,
+	headlessScriptNotification:   true,
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/permission"
 )
 
@@ -227,7 +228,57 @@ const (
 	turnIDKey
 	jobAccessKey
 	webFetchAuthorizerKey
+	notifyIssuerKey
+	runtimeIDKey
+	sessionEpochKey
 )
+
+// WithNotifyIssuer binds the runtime-local script notification capability
+// issuer to a tool execution context. Shell jobs use it to mint a capability
+// scoped to the job they start.
+func WithNotifyIssuer(ctx context.Context, issuer notify.Issuer) context.Context {
+	if issuer == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, notifyIssuerKey, issuer)
+}
+
+// NotifyIssuerFromContext extracts the script notification capability issuer.
+func NotifyIssuerFromContext(ctx context.Context) notify.Issuer {
+	if v, ok := ctx.Value(notifyIssuerKey).(notify.Issuer); ok {
+		return v
+	}
+	return nil
+}
+
+// WithRuntimeID binds the Chord runtime identity to a tool execution context.
+func WithRuntimeID(ctx context.Context, id string) context.Context {
+	if strings.TrimSpace(id) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, runtimeIDKey, strings.TrimSpace(id))
+}
+
+// RuntimeIDFromContext extracts the Chord runtime identity.
+func RuntimeIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(runtimeIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithSessionEpoch binds the current session epoch to a tool execution
+// context, allowing per-job capabilities to become stale after a switch.
+func WithSessionEpoch(ctx context.Context, epoch uint64) context.Context {
+	return context.WithValue(ctx, sessionEpochKey, epoch)
+}
+
+// SessionEpochFromContext extracts the bound session epoch. ok is false when
+// none was bound, which is distinct from epoch 0.
+func SessionEpochFromContext(ctx context.Context) (epoch uint64, ok bool) {
+	epoch, ok = ctx.Value(sessionEpochKey).(uint64)
+	return epoch, ok
+}
 
 // WithAgentID returns a new context that carries the given agent ID.
 func WithAgentID(ctx context.Context, id string) context.Context {

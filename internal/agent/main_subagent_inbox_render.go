@@ -25,6 +25,12 @@ func truncateMailboxPayloadText(s string) string {
 }
 
 func (a *MainAgent) emitSubAgentMailboxUI(msg SubAgentMailboxMessage) {
+	if msg.IsScriptNotification() {
+		if toast, ok := scriptNotificationToast(&msg); ok {
+			a.emitToTUI(toast)
+		}
+		return
+	}
 	if strings.TrimSpace(msg.AgentID) == "" {
 		return
 	}
@@ -97,6 +103,9 @@ func (a *MainAgent) refreshSubAgentInboxSummary() {
 func formatSubAgentMailboxText(msg *SubAgentMailboxMessage, readerVisible bool) string {
 	if msg == nil {
 		return ""
+	}
+	if isScriptNotificationMailbox(msg) {
+		return formatScriptNotificationText(msg)
 	}
 	var b strings.Builder
 	b.WriteString("SubAgent mailbox update:\n")
@@ -305,6 +314,8 @@ func mailboxMetadata(msg *SubAgentMailboxMessage) *message.MailboxMetadata {
 		Subtype:       strings.TrimSpace(msg.Subtype),
 		SourceTaskID:  strings.TrimSpace(msg.SourceTaskID),
 		SourceAttempt: msg.SourceAttempt,
+		SourceJob:     strings.TrimSpace(msg.SourceJob),
+		EventID:       strings.TrimSpace(msg.EventID),
 		TargetTaskID:  strings.TrimSpace(msg.TargetTaskID),
 		TargetAttempt: msg.TargetAttempt,
 		CorrelationID: strings.TrimSpace(msg.CorrelationID),

@@ -64,6 +64,9 @@ const (
 	// ownedMailboxRouteWakeOwnJob wakes a parked task for a background job
 	// result that belongs to the task itself (not to a descendant owner).
 	ownedMailboxRouteWakeOwnJob
+	// ownedMailboxRouteWakeOwnJobNotification wakes a parked idle task for a
+	// Shell job notification from one of its own jobs.
+	ownedMailboxRouteWakeOwnJobNotification
 	ownedMailboxRouteForwardToMain
 	ownedMailboxRouteDiscard
 )
@@ -123,6 +126,12 @@ func (a *MainAgent) resolveOwnedMailboxRoute(msg SubAgentMailboxMessage) (ownedM
 		}
 	}
 	if owner := unsettledMailboxOwner(a.subAgentByID(ownerAgentID)); owner != nil {
+		if scriptNotificationFromOtherAttempt(&msg, owner) {
+			return ownedMailboxRouteForwardToMain, nil, nil
+		}
+		if scriptNotificationHeldByWait(&msg, owner) {
+			return ownedMailboxRouteNone, nil, nil
+		}
 		return ownedMailboxRouteLiveOwner, owner, nil
 	}
 	rec := a.taskRecordByInstanceID(ownerAgentID)
@@ -148,8 +157,33 @@ func (a *MainAgent) resolveOwnedMailboxRoute(msg SubAgentMailboxMessage) (ownedM
 	if !rec.RuntimeParked {
 		// The owner may have been rehydrated under a new instance ID.
 		if owner := unsettledMailboxOwner(a.subAgentByTaskID(rec.TaskID)); owner != nil {
+			if scriptNotificationFromOtherAttempt(&msg, owner) {
+				return ownedMailboxRouteForwardToMain, nil, rec
+			}
+			if scriptNotificationHeldByWait(&msg, owner) {
+				return ownedMailboxRouteNone, nil, rec
+			}
 			return ownedMailboxRouteLiveOwner, owner, rec
 		}
+	}
+	// A Shell job notification wakes a parked task only when the task is idle
+	// and the job is its own. Any other parked nonterminal state is a wait the
+	// notification must not clear (waiting_job, waiting_descendant) or a
+	// deliberate pause (waiting_owner): the row stays queued and drains on the
+	// next activation. A job left by an earlier attempt reports to main, like
+	// that attempt's job result; a terminal owner falls through to main too.
+	if isScriptNotificationMailbox(&msg) && rec.RuntimeParked && isNonTerminalTaskState(rec.State) {
+		if msg.SourceAttempt != rec.Attempt {
+			return ownedMailboxRouteForwardToMain, nil, rec
+		}
+		// Rehydration loads the whole transcript before it asks for a runtime
+		// slot, so a full pool would repeat that work on every drain. Without a
+		// free slot the row is not deliverable yet and stays queued.
+		if SubAgentState(strings.TrimSpace(rec.State)) == SubAgentStateIdle && scriptNotificationFromOwnTask(&msg, rec) &&
+			a.subAgentRuntimeSlotFree() {
+			return ownedMailboxRouteWakeOwnJobNotification, nil, rec
+		}
+		return ownedMailboxRouteNone, nil, rec
 	}
 	// A parked owner may be woken by a descendant mailbox (child completion or
 	// child decision request); only genuine descendant messages wake it, so
@@ -207,6 +241,15 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 			owner.armStartupWatchdog()
 			a.persistWaitingJobState(owner)
 			a.saveRecoverySnapshot()
+		}
+	case ownedMailboxRouteWakeOwnJobNotification:
+		var err error
+		// Activation only restores the runtime; enqueueForProcessing below
+		// reserves the input and moves it to running, as for a parked owner
+		// woken by a descendant mailbox.
+		if owner, _, _, err = a.activateTask(rec, ""); err != nil {
+			log.Warnf("failed to wake task for shell job notification task_id=%v source_job=%v error=%v", rec.TaskID, msg.SourceJob, err)
+			return false
 		}
 	case ownedMailboxRouteForwardToMain:
 		// Forward to main as a main-owned message: clear both owner fields so
@@ -327,6 +370,9 @@ func (a *MainAgent) routeOwnedSubAgentMailbox(msg SubAgentMailboxMessage) bool {
 			live.armStartupWatchdog()
 			return true
 		})
+	}
+	if isScriptNotificationMailbox(&msg) {
+		return enqueueForProcessing(text, scriptNotificationResumeReason)
 	}
 	switch msg.Kind {
 	case SubAgentMailboxKindBackgroundResult:
@@ -672,7 +718,12 @@ func (a *MainAgent) drainOwnedSubAgentMailboxes(ownerAgentID string) bool {
 				continue
 			}
 			remaining = append(remaining, msg)
-			blocked = true
+			// A held Shell job notification is report-only and has no ordering
+			// obligation, so it must not hold back the job result or child
+			// completion that ends the owner's wait.
+			if !msg.IsScriptNotification() {
+				blocked = true
+			}
 		}
 		queue = remaining
 		spoolRemaining = spooled[:0]
@@ -710,7 +761,9 @@ func (a *MainAgent) drainOwnedSubAgentMailboxes(ownerAgentID string) bool {
 				continue
 			}
 			spoolRemaining = append(spoolRemaining, messageID)
-			blocked = true
+			if !msg.IsScriptNotification() {
+				blocked = true
+			}
 		}
 		spooled = spoolRemaining
 		if !passProgress {

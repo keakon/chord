@@ -373,6 +373,7 @@ func (a *MainAgent) resetSessionRuntimeState() {
 	// spool ids, memory budget) must not flow into the next session — see
 	// resetSubAgentMailboxRuntime.
 	a.resetSubAgentMailboxRuntime()
+	a.scriptNotifyFingerprints = nil
 	loopWasEnabled := a.loopState.Enabled
 	a.loopState.disable()
 	a.setPendingLoopContinuation(nil)
@@ -428,6 +429,9 @@ func (a *MainAgent) resetSessionRuntimeState() {
 }
 
 func (a *MainAgent) advanceSessionIdentity(sessionDir string) {
+	// Every session identity change passes here, so this is the one place that
+	// revokes the replaced session's Shell job capabilities.
+	a.revokeScriptNotifySession()
 	generation := a.historyGeneration()
 	a.stateMu.Lock()
 	a.sessionEpoch++

@@ -195,6 +195,22 @@ Cancelling a turn does not mute the jobs it left behind either. When one finishe
 
 The terminal title spinner keeps turning while only background jobs are running. Terminals that support OSC 7501 can also show the overall state of Chord, regardless of which agent you focus: idle, working, waiting for permission or an answer, done, or failed. The status uses fixed messages, never conversation text or tool arguments. Desktop notifications work independently.
 
+## Shell job notifications
+
+A child process of a Chord-owned Shell job can report a status event to its owner with `chord notify`:
+
+```bash
+"${CHORD_BIN:-chord}" notify --event-id "build-checkpoint-1" --kind notice --summary "Build reached the test stage" --path "artifacts/build-report.txt" || true
+```
+
+Chord supplies `CHORD_NOTIFY_ENDPOINT`, `CHORD_NOTIFY_TOKEN`, and the absolute path to its executable in `CHORD_BIN` to each Shell job. The command is authorized only with the endpoint and token from that environment. Keep `--event-id` stable when retrying the same event. Event IDs are limited to 128 bytes; summaries and optional paths are limited to 4 KiB each.
+
+Notifications are report-only. A path is passed as untrusted text and does not grant file access. The agent must use its normal read tools and permission checks to inspect a file. A successful command exits `0` without printing the event body, after the mailbox accepts the event. A rejected event exits `1` and is not written. A timeout or interrupted connection exits `75`; the event may already have been delivered, so retry with the same `event_id`. Chord does not retry automatically. Use `|| true` when a notification failure should not stop the script.
+
+The owner is the agent that started the job. A busy owner reads the event at its next request boundary, and an idle owner is woken. A SubAgent that is waiting for its own background jobs, for a task it delegated, or for a reply from its owner keeps waiting; it reads the event when it resumes. The transcript shows the event as a JOB NOTICE, JOB NEEDS ATTENTION, or JOB BLOCKED card, and the last two also show a toast. Headless integrations can subscribe to [`script_notification`](./headless.md). Credentials stop working when the job ends or when you switch sessions.
+
+Only processes started by Chord's Shell tool receive these credentials. Commands run outside Chord, or by another tool or host, cannot send notifications.
+
 ## Editing a composer selection
 
 Drag to select text in the main composer. `Backspace` or `Delete` removes the entire selection; typing, inserting a newline, or pasting text replaces it. `Enter` still sends the message; use `Shift+Enter` or `Ctrl+J` for a newline. Left and Right collapse the selection to its start and end, respectively. `Esc` clears it and leaves Insert mode.

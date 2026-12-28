@@ -855,8 +855,7 @@ func messagesToBlocksWithThinkingTranslations(msgs []message.Message, nextID *in
 				continue
 			}
 			if msg.Kind == message.KindSubAgentMailbox && msg.Mailbox != nil {
-				block := newSubAgentMailboxBlock(*nextID, msg.Mailbox.Kind, msg.Mailbox.Subtype, msg.Mailbox.AgentID, msg.Mailbox.TaskID, msg.Content, "")
-				block.MailboxMessageID = strings.TrimSpace(msg.Mailbox.MessageID)
+				block := newMailboxTranscriptBlock(*nextID, msg.Mailbox, msg.Content, "")
 				block.MsgIndex = msgIdx
 				*nextID++
 				blocks = append(blocks, block)

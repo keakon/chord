@@ -112,7 +112,7 @@ Chord 持久保存激活状态后才接续中断的工作，并发出 `session_t
 {"type": "subscribe_response", "payload": {"events": ["activity", "assistant_message", "idle", "done_completion"]}}
 ```
 
-可订阅事件类型：`activity`、`assistant_message`、`idle`、`confirm_request`、`confirm_resolved`、`tool_ask_policy_denied`、`question_request`、`question_updated`、`question_resolved`、`notification`、`role_change`、`error`、`agent_started`、`agent_notify`、`agent_done`、`info`、`toast`、`done_completion`、`local_shell_result`、`assistant_rollback`、`todos`、`compaction_status`、`session_switched`、`workdir_changed`、`background_result`、`context_notice`、`lsp_followup`、`progress_notice`、`image_result`。
+可订阅事件类型：`activity`、`assistant_message`、`idle`、`confirm_request`、`confirm_resolved`、`tool_ask_policy_denied`、`question_request`、`question_updated`、`question_resolved`、`notification`、`role_change`、`error`、`agent_started`、`agent_notify`、`agent_done`、`info`、`toast`、`done_completion`、`local_shell_result`、`assistant_rollback`、`todos`、`compaction_status`、`session_switched`、`workdir_changed`、`background_result`、`context_notice`、`lsp_followup`、`progress_notice`、`image_result`、`script_notification`。
 
 待处理输入的变化还可通过 `input_queue_changed` 订阅，见[持久输入队列](#持久输入队列)。
 
@@ -441,6 +441,7 @@ Chord 收到带 request ID 的规则意图后，会在尝试写入规则后发�
 | `compaction_status`  | 压缩生命周期事件：`started` 与终态（`succeeded`、`skipped`、`failed`、`cancelled`） | `status`、`trigger`（`manual`、`usage_driven`、`length_recovery`、`oversize_driven`、`model_driven`）、`reason`、`plan_id`（有界压缩计划标识，用于把终态与产生它的具体计划关联）。进度类遥测不转发。 |
 | `session_switched`   | 当前会话换了，但进程没重启（`/resume <id>`、`/new`） | `session_id`（换完之后的新会话） |
 | `background_result`  | 后台任务结束后的持久结果；JOB RESULT 卡片唯一的推送通道——它通常在回合 `idle` 之后才落盘，后面不会再有 `assistant_message` 总结它 | `session_id`（Chord 发出该事件时活动会话）、`target_agent_id`、`message_index`、`content` |
+| `script_notification` | Shell job 的子进程执行了 `chord notify`；通知持久化后立即推送，不等 owner 读取。投递至少一次（恢复会话或压缩上下文时，会重新推送尚未读取的通知），请按 `message_id` 去重。`summary` 是脚本自己写的文字，不可信 | `session_id`、`message_id`、`source_job`、`event_id`、`kind`（`notice` / `needs_attention` / `blocked`）、`summary`、`target_agent_id`（所属 SubAgent，或 `main`）、`source_task_id` 和 `source_attempt`（仅当 job 由 SubAgent 任务启动）、`path`（仅当脚本传了 `--path`） |
 | `context_notice`     | 持久的上下文压力提醒，headless 没有别的通道能收到它 | `session_id`（Chord 发出该事件时活动会话）、`target_agent_id`（发出该提醒的 SubAgent；主会话为 `main`）、`level`、`message`、`message_index` |
 | `lsp_followup`       | 持久的 LSP 晚到诊断：最近写过的文件在工具结果返回之后，语言服务器又报出的诊断（例如 gopls 的 analyzer 结果），有新的 error 或 warning 时才发出；模型会在下一次请求里收到同样的文字，可能发生在后续回合 | `session_id`（Chord 发出该事件时活动会话）、`message`、`message_index` |
 | `progress_notice`    | 持久的进度提醒，请主代理在长工具链中汇报进展；仅在配置 `progress_reminder: true` 时推送；代理的实际汇报通过 `assistant_message` 发送 | `session_id`、`message`、`message_index` |

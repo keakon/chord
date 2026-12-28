@@ -109,6 +109,13 @@ func appendEnvOverride(env []string, key, kv string) []string {
 	return append(env, kv)
 }
 
+// removeEnvKeys returns env without entries for keys.
+func removeEnvKeys(env []string, keys ...string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
+		return slices.Contains(keys, envKey(kv))
+	})
+}
+
 func envKey(kv string) string {
 	for i, r := range kv {
 		if r == '=' {

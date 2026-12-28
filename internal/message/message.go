@@ -458,6 +458,8 @@ type Message struct {
 
 // MailboxMetadata identifies a durable SubAgent mailbox message in an agent's
 // conversation. Content remains the exact user message sent to the model.
+// SourceJob and EventID identify a Shell job notification sent with `chord
+// notify`; both are empty for agent-to-agent mailbox messages.
 type MailboxMetadata struct {
 	MessageID     string          `json:"message_id,omitempty"`
 	ArtifactRefs  json.RawMessage `json:"artifact_refs,omitzero"`
@@ -470,6 +472,8 @@ type MailboxMetadata struct {
 	Subtype       string          `json:"subtype,omitempty"`
 	SourceTaskID  string          `json:"source_task_id,omitempty"`
 	SourceAttempt uint64          `json:"source_attempt,omitzero"`
+	SourceJob     string          `json:"source_job,omitempty"`
+	EventID       string          `json:"event_id,omitempty"`
 	TargetTaskID  string          `json:"target_task_id,omitempty"`
 	TargetAttempt uint64          `json:"target_attempt,omitzero"`
 	CorrelationID string          `json:"correlation_id,omitempty"`

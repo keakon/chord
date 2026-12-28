@@ -451,6 +451,21 @@ func filterHeadlessEvent(ev agent.AgentEvent, state *headlessState, backends ...
 		if state.isSubscribed("workdir_changed") {
 			out = append(out, &headlessEnvelope{Type: "workdir_changed", Payload: headlessWorkDirPayload(snapshot)})
 		}
+	case agent.MailboxQueuedEvent:
+		// A Shell job notification sent with `chord notify` is pushed once its
+		// mailbox row is durable, ahead of the owner consuming it: a busy or
+		// waiting owner may hold the row for a long time, and needs_attention or
+		// blocked is meant to reach the user promptly. Restore re-queues
+		// unconsumed rows and compaction requeues undelivered ones, so delivery
+		// is at least once; message_id is stable. Other mailbox kinds already
+		// have producer-side events.
+		if !e.Message.IsScriptNotification() {
+			break
+		}
+		touch()
+		if state.isSubscribed(headlessScriptNotification) {
+			out = append(out, &headlessEnvelope{Type: headlessScriptNotification, Payload: headlessScriptNotificationPayload(state.sessionID, e.Message)})
+		}
 	case agent.BackgroundResultAppendedEvent:
 		// A finished background job's result is durable now, and this event is
 		// the only delivery channel for the JOB RESULT card: background output

@@ -32,6 +32,7 @@ const (
 	// Multi-agent orchestration event types.
 	EventAgentDone               = "agent_done" // SubAgent completed its task
 	EventAgentNotify             = tools.EventAgentNotify
+	EventScriptNotification      = "script_notification"
 	EventEscalate                = tools.EventEscalate // SubAgent requests owner/MainAgent intervention
 	EventSubAgentMailbox         = "subagent_mailbox"  // structured mailbox message from or about a SubAgent
 	EventSubAgentStateChanged    = "subagent_state_changed"

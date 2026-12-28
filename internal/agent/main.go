@@ -21,6 +21,7 @@ import (
 	"github.com/keakon/chord/internal/mcp"
 	"github.com/keakon/chord/internal/memory"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/ratelimit"
 	"github.com/keakon/chord/internal/recovery"
@@ -117,7 +118,9 @@ type MainAgent struct {
 
 	// confirmFn is called when permission evaluates to "ask". It must be set
 	// before Run whenever the active ruleset can yield ActionAsk.
-	confirmFn ConfirmFunc
+	confirmFn             ConfirmFunc
+	scriptNotifyIssuer    notify.Issuer
+	scriptNotifyRuntimeID string
 
 	// Internal event bus. Goroutines that perform async work (LLM calls,
 	// tool execution) send results here; the single-threaded Run loop
@@ -689,6 +692,7 @@ type MainAgent struct {
 	mailboxAckMu                 sync.Mutex                    // serializes ack state checks and durable appends
 	subAgentMailboxIDs           map[string]struct{}           // session-scoped idempotency keys for persisted and live mailbox events
 	subAgentMailboxConsumed      map[string]struct{}           // consumed mailbox IDs loaded once and updated with ack writes
+	scriptNotifyFingerprints     map[string]string             // session-scoped source-job/event idempotency keys; event-loop owned
 	answeredMailboxAcks          map[string]answeredMailboxAck // answered mailbox IDs whose consumed ack write failed; protected by subAgentMailboxIDsMu
 	mailboxDurabilityNoticeShown atomic.Bool                   // the mailbox persistence toast was shown for the current failure episode
 	mailboxDeliveryPaused        atomic.Bool

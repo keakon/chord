@@ -1229,11 +1229,17 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.subAgentMailboxIDsMu.Lock()
 	a.subAgentMailboxIDs = make(map[string]struct{}, len(loaded.MailboxMessages))
 	a.subAgentMailboxConsumed = make(map[string]struct{})
+	a.scriptNotifyFingerprints = make(map[string]string)
 	for _, msg := range loaded.MailboxMessages {
 		if messageID := strings.TrimSpace(msg.MessageID); messageID != "" {
 			a.subAgentMailboxIDs[messageID] = struct{}{}
 			if msg.Consumed {
 				a.subAgentMailboxConsumed[messageID] = struct{}{}
+			}
+		}
+		if key := scriptNotificationKey(msg.SourceJob, msg.EventID); key != "" && msg.Fingerprint != "" {
+			if _, exists := a.scriptNotifyFingerprints[key]; !exists {
+				a.scriptNotifyFingerprints[key] = msg.Fingerprint
 			}
 		}
 	}

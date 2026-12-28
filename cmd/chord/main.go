@@ -190,7 +190,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.Flags().BoolVar(&flagTrustProjectConfig, "trust-project-config", false,
 		"Apply this directory's project-level configuration for this run without saving an authorization")
 
-	rootCmd.AddCommand(newMCPCmd(), newTakeoverCmd(), newAuthCmd(), newConfigCmd(), newHeadlessCmd(), newACPCmd(), newDoctorCmd(), newCleanupCmd(), newWorktreeCmd(), newResumeCmd(), newImportCmd(), newSessionsCmd(), newExternalSupervisorCmd())
+	rootCmd.AddCommand(newMCPCmd(), newTakeoverCmd(), newAuthCmd(), newConfigCmd(), newHeadlessCmd(), newACPCmd(), newDoctorCmd(), newCleanupCmd(), newWorktreeCmd(), newResumeCmd(), newImportCmd(), newSessionsCmd(), newExternalSupervisorCmd(), newNotifyCmd())
 	return rootCmd
 }
 

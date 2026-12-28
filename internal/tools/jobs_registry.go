@@ -16,6 +16,8 @@ import (
 
 	"github.com/keakon/golog/log"
 
+	"github.com/keakon/chord/internal/identity"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/shell"
 	"github.com/keakon/chord/internal/shellanalysis"
 )
@@ -143,15 +145,17 @@ type job struct {
 	// job. They are immutable for the job's life and let a SubAgent wait on
 	// exact jobs across park/rehydrate: AgentID names a runtime instance and
 	// changes on every rehydration, so it must not decide ownership.
-	TaskID        string
-	TaskAttempt   uint64
-	SessionDir    string
-	eventSender   EventSender
-	Command       string
-	Description   string
-	LogFile       string
-	StartedAt     time.Time
-	MaxRuntimeSec int
+	TaskID           string
+	TaskAttempt      uint64
+	SessionDir       string
+	eventSender      EventSender
+	notifyCapability *notify.Capability
+	notifyIssuer     notify.Issuer
+	Command          string
+	Description      string
+	LogFile          string
+	StartedAt        time.Time
+	MaxRuntimeSec    int
 	// searchKind is the standalone-search shape resolved at start; it is
 	// immutable for the job's life and never derived from j.detached, because a
 	// foreground search may be promoted after it was started.
@@ -343,6 +347,14 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	chordBin, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("resolve Chord executable for Shell job: %w", err)
+	}
+	chordBin, err = filepath.Abs(chordBin)
+	if err != nil {
+		return nil, fmt.Errorf("resolve absolute Chord executable for Shell job: %w", err)
+	}
 	taskID := strings.TrimSpace(TaskIDFromContext(ctx))
 	taskAttempt := TaskAttemptFromContext(ctx)
 	// The session directory the job belongs to scopes cancellation state and
@@ -441,9 +453,6 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	if req.Workdir != "" {
 		cmd.Dir = req.Workdir
 	}
-	// Jobs are intentionally non-interactive. Leaving Stdin nil makes Go
-	// connect the child process to the null device instead of the TUI stdin.
-	cmd.Env = shellSpawnEnv(req.ReadOnlyShell)
 	outputBuf := newTailWriter(maxOutputBytes)
 	j.output = outputBuf
 	// The job owns the command's combined output pipe instead of handing the
@@ -463,6 +472,47 @@ func (r *JobRegistry) start(ctx context.Context, req jobStartRequest) (*job, err
 	j.outputPipeWrite = pipeWrite
 	cmd.Stdout = pipeWrite
 	cmd.Stderr = pipeWrite
+	// Jobs are intentionally non-interactive. Leaving Stdin nil makes Go
+	// connect the child process to the null device instead of the TUI stdin.
+	cmd.Env = shellSpawnEnv(req.ReadOnlyShell)
+	cmd.Env = appendEnvOverride(cmd.Env, notify.BinaryEnv, notify.BinaryEnv+"="+chordBin)
+	if issuer := NotifyIssuerFromContext(ctx); issuer != nil {
+		ownerID := strings.TrimSpace(taskID)
+		if ownerID == "" {
+			ownerID = identity.MainAgentID
+		}
+		sessionEpoch, hasEpoch := SessionEpochFromContext(ctx)
+		var capability notify.Capability
+		issueErr := errors.New("tool context carries no session epoch")
+		if hasEpoch {
+			capability, issueErr = issuer.Issue(notify.CapabilityBinding{
+				RuntimeID:    RuntimeIDFromContext(ctx),
+				SessionDir:   jobSessionDir,
+				SessionEpoch: sessionEpoch,
+				OwnerID:      ownerID,
+				TaskID:       taskID,
+				Attempt:      taskAttempt,
+				SourceJob:    id,
+			})
+		}
+		if issueErr != nil {
+			j.closeOutputPipes()
+			r.mu.Unlock()
+			if logWriter != nil {
+				_ = logWriter.Close()
+				_ = os.Remove(logPath)
+			}
+			return nil, fmt.Errorf("issue script notification capability: %w", issueErr)
+		}
+		j.notifyCapability = &capability
+		j.notifyIssuer = issuer
+		cmd.Env = appendEnvOverride(cmd.Env, notify.EndpointEnv, notify.EndpointEnv+"="+capability.Endpoint)
+		cmd.Env = appendEnvOverride(cmd.Env, notify.TokenEnv, notify.TokenEnv+"="+capability.Token)
+	} else {
+		// Without an issuer this runtime cannot receive notifications; an
+		// inherited endpoint and token would point the job at another runtime.
+		cmd.Env = removeEnvKeys(cmd.Env, notify.EndpointEnv, notify.TokenEnv)
+	}
 	j.cmd = cmd
 	r.jobs[keyForJob(jobSessionDir, id)] = j
 	r.mu.Unlock()
@@ -941,6 +991,10 @@ func (r *JobRegistry) finish(j *job, status jobStatus, detail string, exitErr er
 		return
 	}
 	defer j.finishSettlement()
+	if j.notifyIssuer != nil && j.notifyCapability != nil {
+		j.notifyIssuer.Revoke(*j.notifyCapability)
+		j.notifyCapability = nil
+	}
 	j.finished = true
 	j.finishedAt = time.Now()
 	j.status = status

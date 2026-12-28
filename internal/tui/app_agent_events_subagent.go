@@ -8,6 +8,7 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/notify"
 )
 
 const (
@@ -34,6 +35,36 @@ func subAgentMailboxCardTitle(kind, subtype string) string {
 		return "AGENT BLOCKED"
 	}
 	return "AGENT MESSAGE"
+}
+
+// Shell job notification badges. They name the job instead of an agent
+// because the sender is a script run by a Shell job, not a worker.
+const (
+	shellJobNoticeCardTitle         = "JOB NOTICE"
+	shellJobNeedsAttentionCardTitle = "JOB NEEDS ATTENTION"
+	shellJobBlockedCardTitle        = "JOB BLOCKED"
+)
+
+func shellJobNotificationCardTitle(kind string) string {
+	switch notify.Kind(strings.TrimSpace(kind)) {
+	case notify.KindNeedsAttention:
+		return shellJobNeedsAttentionCardTitle
+	case notify.KindBlocked:
+		return shellJobBlockedCardTitle
+	}
+	return shellJobNoticeCardTitle
+}
+
+// newMailboxTranscriptBlock builds the card for a durable mailbox transcript
+// message. Live and restored paths share it so a resumed session badges each
+// card exactly as the run it replays.
+func newMailboxTranscriptBlock(id int, meta *message.MailboxMetadata, content, targetAgentID string) *Block {
+	block := newSubAgentMailboxBlock(id, meta.Kind, meta.Subtype, meta.AgentID, meta.TaskID, content, targetAgentID)
+	if strings.TrimSpace(meta.SourceJob) != "" {
+		block.StatusTitle = shellJobNotificationCardTitle(meta.Subtype)
+	}
+	block.MailboxMessageID = strings.TrimSpace(meta.MessageID)
+	return block
 }
 
 // Live and restored cards use the model's transcript text as their entire body.
@@ -78,8 +109,7 @@ func (m *Model) handleSubAgentEvent(event agent.AgentEvent) (bool, agentEventEff
 			targetAgentID = ""
 		}
 		if block := m.findBlockByMailboxMessageID(evt.Message.Mailbox); block == nil {
-			block := newSubAgentMailboxBlock(m.nextBlockID, evt.Message.Mailbox.Kind, evt.Message.Mailbox.Subtype, evt.Message.Mailbox.AgentID, evt.Message.Mailbox.TaskID, evt.Message.Content, targetAgentID)
-			block.MailboxMessageID = strings.TrimSpace(evt.Message.Mailbox.MessageID)
+			block := newMailboxTranscriptBlock(m.nextBlockID, evt.Message.Mailbox, evt.Message.Content, targetAgentID)
 			block.MsgIndex = evt.MessageIndex
 			m.nextBlockID++
 			m.appendViewportBlock(block)

@@ -200,6 +200,10 @@ func (a *MainAgent) dispatch(evt Event) {
 		a.handleResponsesSteerLifecycle(evt.Payload.(responsesSteerLifecycleResult))
 	case EventAppendContext:
 		a.handleAppendContext(evt)
+	case EventScriptNotification:
+		if payload, ok := evt.Payload.(scriptNotificationEvent); ok {
+			a.handleScriptNotificationEvent(payload)
+		}
 	case EventLLMResponse:
 		a.handleLLMResponse(evt)
 	case EventLLMFallbackBoundary:

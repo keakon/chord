@@ -12,8 +12,212 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keakon/chord/internal/identity"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/shellanalysis"
 )
+
+type recordingNotifyIssuer struct {
+	mu       sync.Mutex
+	issued   []notify.CapabilityBinding
+	revoked  []notify.Capability
+	issueErr error
+}
+
+func (i *recordingNotifyIssuer) Issue(binding notify.CapabilityBinding) (notify.Capability, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.issueErr != nil {
+		return notify.Capability{}, i.issueErr
+	}
+	i.issued = append(i.issued, binding)
+	return notify.Capability{Endpoint: "127.0.0.1:43210", Token: "test-token", Binding: binding}, nil
+}
+
+func (i *recordingNotifyIssuer) Revoke(capability notify.Capability) {
+	i.mu.Lock()
+	i.revoked = append(i.revoked, capability)
+	i.mu.Unlock()
+}
+
+func TestJobRegistryInjectsAndRevokesNotificationCapability(t *testing.T) {
+	issuer := &recordingNotifyIssuer{}
+	sessionDir := t.TempDir()
+	t.Setenv(notify.EndpointEnv, "outer-endpoint")
+	t.Setenv(notify.TokenEnv, "outer-token")
+	t.Setenv(notify.BinaryEnv, "outer-chord")
+	ctx := WithNotifyIssuer(
+		WithRuntimeID(
+			WithSessionEpoch(
+				WithTaskAttempt(
+					WithTaskID(
+						WithAgentID(WithSessionDir(context.Background(), sessionDir), "owner-1"),
+						"task-1",
+					),
+					2,
+				),
+				7,
+			),
+			"runtime-1",
+		),
+		issuer,
+	)
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
+	j, err := registry.start(ctx, jobStartRequest{
+		Command: `printf '%s\n' "$CHORD_NOTIFY_ENDPOINT" "$CHORD_NOTIFY_TOKEN" "$CHORD_BIN"`,
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	select {
+	case <-j.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not finish before timeout")
+	}
+	chordBin, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	chordBin, err = filepath.Abs(chordBin)
+	if err != nil {
+		t.Fatalf("filepath.Abs: %v", err)
+	}
+	if got, want := j.output.String(), "127.0.0.1:43210\ntest-token\n"+chordBin+"\n"; got != want {
+		t.Fatalf("job environment output = %q, want %q", got, want)
+	}
+	issuer.mu.Lock()
+	defer issuer.mu.Unlock()
+	if len(issuer.issued) != 1 {
+		t.Fatalf("issued capabilities = %d, want 1", len(issuer.issued))
+	}
+	wantBinding := notify.CapabilityBinding{
+		RuntimeID: "runtime-1", SessionDir: sessionDir, SessionEpoch: 7,
+		OwnerID: "task-1", TaskID: "task-1", Attempt: 2, SourceJob: j.ID,
+	}
+	if issuer.issued[0] != wantBinding {
+		t.Fatalf("issued binding = %+v, want %+v", issuer.issued[0], wantBinding)
+	}
+	if len(issuer.revoked) != 1 || issuer.revoked[0].Token != "test-token" {
+		t.Fatalf("revoked capabilities = %+v, want one test-token capability", issuer.revoked)
+	}
+}
+
+func TestJobRegistryMainNotificationCapabilityUsesMainIdentity(t *testing.T) {
+	issuer := &recordingNotifyIssuer{}
+	sessionDir := t.TempDir()
+	ctx := WithNotifyIssuer(
+		WithRuntimeID(
+			WithSessionEpoch(
+				WithAgentID(WithSessionDir(context.Background(), sessionDir), identity.MainAgentID),
+				9,
+			),
+			"runtime-1",
+		),
+		issuer,
+	)
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
+	j, err := registry.start(ctx, jobStartRequest{Command: "true"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	select {
+	case <-j.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not finish before timeout")
+	}
+	issuer.mu.Lock()
+	defer issuer.mu.Unlock()
+	want := notify.CapabilityBinding{
+		RuntimeID: "runtime-1", SessionDir: sessionDir, SessionEpoch: 9,
+		OwnerID: identity.MainAgentID, SourceJob: j.ID,
+	}
+	if len(issuer.issued) != 1 || issuer.issued[0] != want {
+		t.Fatalf("issued capability bindings = %+v, want one %+v", issuer.issued, want)
+	}
+}
+
+func TestJobRegistryCapabilityIssueFailureDoesNotStartJob(t *testing.T) {
+	issuer := &recordingNotifyIssuer{issueErr: errors.New("issue failed")}
+	sessionDir := t.TempDir()
+	ctx := WithNotifyIssuer(WithSessionDir(context.Background(), sessionDir), issuer)
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
+	if _, err := registry.start(ctx, jobStartRequest{Command: "touch should-not-run"}); err == nil {
+		t.Fatal("start error = nil, want notification capability issue failure")
+	}
+	if _, err := os.Stat(filepath.Join(sessionDir, "should-not-run")); !os.IsNotExist(err) {
+		t.Fatalf("shell command ran after capability issue failed: %v", err)
+	}
+	if len(registry.jobs) != 0 {
+		t.Fatalf("registry jobs = %d, want 0", len(registry.jobs))
+	}
+}
+
+func TestScriptNotifyShellChildHelper(t *testing.T) {
+	if os.Getenv("CHORD_NOTIFY_TEST_CHILD") != "1" {
+		return
+	}
+	if err := notify.SendFromEnv(t.Context(), notify.Request{
+		EventID: "shell-event-1",
+		Kind:    notify.KindNotice,
+		Summary: "Shell checkpoint",
+	}); err != nil {
+		t.Fatalf("SendFromEnv: %v", err)
+	}
+}
+
+func TestJobRegistryShellCanSendNotificationWithIssuedCapability(t *testing.T) {
+	received := make(chan notify.Request, 1)
+	receiver, err := notify.NewReceiver(t.Context(), notify.ReceiverOptions{
+		RuntimeID: "runtime-1",
+		Handler: func(_ context.Context, _ notify.CapabilityBinding, request notify.Request) (notify.DeliveryResult, error) {
+			received <- request
+			return notify.DeliveryResult{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	defer receiver.Close()
+	oldValue, hadValue := os.LookupEnv("CHORD_NOTIFY_TEST_CHILD")
+	if err := os.Setenv("CHORD_NOTIFY_TEST_CHILD", "1"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if hadValue {
+			_ = os.Setenv("CHORD_NOTIFY_TEST_CHILD", oldValue)
+		} else {
+			_ = os.Unsetenv("CHORD_NOTIFY_TEST_CHILD")
+		}
+	}()
+	sessionDir := t.TempDir()
+	ctx := WithNotifyIssuer(
+		WithRuntimeID(WithSessionEpoch(WithAgentID(WithSessionDir(context.Background(), sessionDir), "owner-1"), 4), "runtime-1"),
+		receiver,
+	)
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
+	j, err := registry.start(ctx, jobStartRequest{
+		Command: fmt.Sprintf("%q -test.run=%q", os.Args[0], "^TestScriptNotifyShellChildHelper$"),
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	select {
+	case <-j.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shell job did not finish before timeout")
+	}
+	select {
+	case request := <-received:
+		if request.EventID != "shell-event-1" || request.Summary != "Shell checkpoint" {
+			t.Fatalf("received request = %+v", request)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shell child did not send a notification before timeout")
+	}
+	if j.status != jobStatusCompleted {
+		t.Fatalf("Shell job status = %q, want completed", j.status)
+	}
+}
 
 func TestMaybePruneJobLogsRateLimitsSweep(t *testing.T) {
 	r := &JobRegistry{jobs: make(map[jobKey]*job)}
@@ -1115,5 +1319,42 @@ func TestStopAllForSessionRetainsJobWhenProcessMayStillRun(t *testing.T) {
 	}
 	if _, retired := r.retiredSessions[sessionDir]; retired {
 		t.Fatal("failed session switch left job admission paused")
+	}
+}
+
+func TestJobRegistryWithoutIssuerDropsInheritedNotificationCapability(t *testing.T) {
+	t.Setenv(notify.EndpointEnv, "127.0.0.1:1")
+	t.Setenv(notify.TokenEnv, "outer-token")
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
+	j, err := registry.start(WithSessionDir(context.Background(), t.TempDir()), jobStartRequest{
+		Command: `printf '[%s][%s]\n' "${CHORD_NOTIFY_ENDPOINT-unset}" "${CHORD_NOTIFY_TOKEN-unset}"`,
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	select {
+	case <-j.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not finish before timeout")
+	}
+	if got := j.output.String(); got != "[unset][unset]\n" {
+		t.Fatalf("job environment output = %q, want no inherited notification capability", got)
+	}
+}
+
+func TestJobRegistryCapabilityIssueRequiresSessionEpoch(t *testing.T) {
+	issuer := &recordingNotifyIssuer{}
+	ctx := WithNotifyIssuer(WithRuntimeID(WithSessionDir(context.Background(), t.TempDir()), "runtime-1"), issuer)
+	registry := &JobRegistry{jobs: make(map[jobKey]*job)}
+	if _, err := registry.start(ctx, jobStartRequest{Command: "true"}); err == nil || !strings.Contains(err.Error(), "session epoch") {
+		t.Fatalf("start error = %v, want a missing session epoch to fail the job", err)
+	}
+	issuer.mu.Lock()
+	defer issuer.mu.Unlock()
+	if len(issuer.issued) != 0 {
+		t.Fatalf("issued capabilities = %+v, want none", issuer.issued)
+	}
+	if len(registry.jobs) != 0 {
+		t.Fatalf("registry jobs = %d, want the job not started", len(registry.jobs))
 	}
 }

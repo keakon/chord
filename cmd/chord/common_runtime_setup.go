@@ -14,6 +14,7 @@ import (
 	"github.com/keakon/chord/internal/lsp"
 	"github.com/keakon/chord/internal/mcp"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/permission"
 	"github.com/keakon/chord/internal/power"
 	"github.com/keakon/chord/internal/recovery"
@@ -23,8 +24,9 @@ import (
 // Runtime owns local-mode wiring around a MainAgent. The AppContext still owns
 // the agent lifecycle and remains responsible for shutdown via ac.Close().
 type Runtime struct {
-	Agent    *agent.MainAgent
-	powerMgr *power.Manager // nil if prevent_sleep not enabled
+	Agent          *agent.MainAgent
+	powerMgr       *power.Manager // nil if prevent_sleep not enabled
+	notifyReceiver *notify.Receiver
 }
 
 func createRuntime(ac *AppContext) (*Runtime, error) {
@@ -34,6 +36,15 @@ func createRuntime(ac *AppContext) (*Runtime, error) {
 	if ac.Registry == nil {
 		return nil, fmt.Errorf("runtime requires an initialized tool registry")
 	}
+	notifyRuntimeID := ac.MainAgent.InputDeliveryTarget().RuntimeID
+	notifyReceiver, err := notify.NewReceiver(ac.Ctx, notify.ReceiverOptions{
+		RuntimeID: notifyRuntimeID,
+		Handler:   ac.MainAgent.HandleScriptNotification,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ac.MainAgent.SetScriptNotifyIssuer(notifyReceiver, notifyRuntimeID)
 
 	ensureRuntimeLSP(ac)
 	configureRuntimeStateProviders(ac)
@@ -60,7 +71,7 @@ func createRuntime(ac *AppContext) (*Runtime, error) {
 	startRuntimeMCP(ac)
 	startRuntimeWarmups(ac)
 
-	return &Runtime{Agent: ac.MainAgent, powerMgr: powerMgr}, nil
+	return &Runtime{Agent: ac.MainAgent, powerMgr: powerMgr, notifyReceiver: notifyReceiver}, nil
 }
 
 func wireMainAgentRuntime(ctx context.Context, mainAgent *agent.MainAgent, reg *tools.Registry, confirmTimeout time.Duration, modelDrivenCompaction, acpMode bool) {
@@ -111,6 +122,12 @@ func wireMainAgentRuntime(ctx context.Context, mainAgent *agent.MainAgent, reg *
 func (rt *Runtime) Close() {
 	if rt == nil {
 		return
+	}
+	if rt.notifyReceiver != nil {
+		if err := rt.notifyReceiver.Close(); err != nil {
+			log.Warnf("script notification runtime cleanup failed: %v", err)
+		}
+		rt.notifyReceiver = nil
 	}
 	if rt.powerMgr != nil {
 		if err := rt.powerMgr.Close(); err != nil {

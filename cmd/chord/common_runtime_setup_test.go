@@ -17,8 +17,10 @@ import (
 
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/config"
+	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/mcp"
+	"github.com/keakon/chord/internal/notify"
 	"github.com/keakon/chord/internal/power"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/tools"
@@ -56,6 +58,18 @@ func TestCreateRuntimeWiresConfirmAndQuestionTools(t *testing.T) {
 	if rt.Agent != ac.MainAgent {
 		t.Fatal("runtime agent does not reference app context main agent")
 	}
+	if rt.notifyReceiver == nil || rt.notifyReceiver.Endpoint() == "" {
+		t.Fatal("runtime did not start a script notification receiver")
+	}
+	target := ac.MainAgent.InputDeliveryTarget()
+	capability, err := rt.notifyReceiver.Issue(notify.CapabilityBinding{
+		RuntimeID: target.RuntimeID, SessionDir: ac.MainAgent.SessionDir(),
+		SessionEpoch: ac.MainAgent.SessionEpoch(), OwnerID: identity.MainAgentID, SourceJob: "runtime-test",
+	})
+	if err != nil {
+		t.Fatalf("notify receiver does not use MainAgent runtime ID %q: %v", target.RuntimeID, err)
+	}
+	rt.notifyReceiver.Revoke(capability)
 	if _, ok := ac.Registry.Get(tools.NameQuestion); !ok {
 		t.Fatal("question tool was not registered into runtime registry")
 	}
