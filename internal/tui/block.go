@@ -13,12 +13,11 @@ import (
 
 // BlockImagePart stores render metadata for an attached image preview.
 type BlockImagePart struct {
-	FileName     string
-	ImagePath    string
-	MimeType     string
-	Data         []byte
-	Index        int
-	MetadataOnly bool // Historical attachments never enter the image pipeline.
+	FileName  string
+	ImagePath string
+	MimeType  string
+	Data      []byte
+	Index     int
 
 	cacheKey string // Immutable source key captured by a background image command.
 

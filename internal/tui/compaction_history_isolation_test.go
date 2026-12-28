@@ -198,7 +198,7 @@ func TestCompactionHistoryRejectsLateLiveImageTransport(t *testing.T) {
 	}
 }
 
-func TestCompactionHistoryAttachmentMetadataSurvivesSpill(t *testing.T) {
+func TestCompactionHistoryAttachmentPreviewSurvivesSpill(t *testing.T) {
 	m := inlineImageTestModel(t, ImageBackendKitty)
 	t.Cleanup(func() { _ = m.Close() })
 	m.agent = &compactionHistorySessionAgent{
@@ -219,8 +219,8 @@ func TestCompactionHistoryAttachmentMetadataSurvivesSpill(t *testing.T) {
 	}))
 	block := m.compactionHistoryBlocks()[0]
 	part := block.ImageParts[0]
-	if !part.MetadataOnly || part.RenderImageID != 0 || part.RenderRows > 1 || len(part.Data) != 0 || part.ImagePath != "" {
-		t.Fatalf("history attachment retained image rendering state: %#v", part)
+	if part.RenderImageID <= 0 || part.RenderRows <= 1 || len(part.Data) == 0 || part.ImagePath != "/sample/image.jpg" {
+		t.Fatalf("history attachment lost its image preview: %#v", part)
 	}
 	if currentImageCapabilities() != caps {
 		t.Fatal("history attachment rendering changed global terminal capabilities")
@@ -239,7 +239,7 @@ func TestCompactionHistoryAttachmentMetadataSurvivesSpill(t *testing.T) {
 		t.Fatal(err)
 	}
 	rendered := terminaltext.StripANSI(strings.Join(restored.Render(80, ""), "\n"))
-	if !restored.ImageParts[0].MetadataOnly || restored.ImageParts[0].RenderImageID != 0 || !strings.Contains(rendered, "sample.jpg") {
-		t.Fatalf("spilled attachment did not remain metadata:\n%s", rendered)
+	if restored.ImageParts[0].RenderImageID != part.RenderImageID || restored.ImageParts[0].RenderRows != part.RenderRows || !strings.Contains(rendered, "sample.jpg") {
+		t.Fatalf("spilled attachment did not keep its preview:\n%s", rendered)
 	}
 }

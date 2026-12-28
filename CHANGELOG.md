@@ -13,6 +13,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 ### Improvements
 
 - `chord resume` accepts `--skip-project-config` and `--trust-project-config`, like the default command.
+- The compaction history browser previews image attachments the same way as the live session, instead of showing only their file names.
 - Chord now paints its own black background and default text color instead of using the terminal's colors, so message cards stay distinguishable and text stays readable in every terminal theme. Previously the USER card could blend into dark terminal backgrounds close to its color, and text without its own color was nearly invisible in light terminal themes. While running, Chord also sets the terminal's default background to match and restores it on exit. Terminals detected as 16-color keep their own colors.
 
 ### Fixes

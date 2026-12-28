@@ -11,9 +11,6 @@ func (b *Block) appendImagePreviewLines(finalLines *[]string, contentWidth int, 
 	for i := range b.ImageParts {
 		startLine := len(*finalLines)
 		caps := currentImageCapabilities()
-		if b.ImageParts[i].MetadataOnly {
-			caps = TerminalImageCapabilities{}
-		}
 		label := imageDisplayLabel(b.ImageParts[i])
 		if b.Type == BlockUser {
 			label = imageReferenceDisplayLabel(b.ImageParts[i], contentWidth)

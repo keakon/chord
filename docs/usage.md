@@ -479,7 +479,7 @@ Keys inside the browser:
 - `/`: search inside the current snapshot
 - `n` / `N`: jump to the next / previous match
 
-Drag across the cards to select text. Double-click selects a word, and triple-click selects a line. Image attachments appear as metadata placeholders.
+Drag across the cards to select text. Double-click selects a word, and triple-click selects a line. Image attachments are previewed the same way as in the live session; clicking a card in the browser selects text and does not open the image viewer.
 
 The search field's placeholder is `search this snapshot`. Inside the search field, `q` and the arrow keys belong to the query text; `Alt+←` / `Alt+→` move the cursor by word. `Esc` leaves the search first, keeping you in the browser. The history shortcuts also leave the live session's search fields and dialogs to handle their own keys.
 

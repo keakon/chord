@@ -13,10 +13,17 @@ import (
 // Nothing it receives reaches the live session: no message is sent, no queue
 // entry is changed, and no request is answered.
 
-// handleCompactionHistoryKey routes a key to the history layer. Navigation
-// bindings follow the live KeyMap so custom bindings and counted jumps behave
-// the same way in both views; actions that change live state stay out.
+// handleCompactionHistoryKey routes a key to the history layer and redraws the
+// snapshot images the key scrolled into view.
 func (m *Model) handleCompactionHistoryKey(msg tea.KeyMsg) tea.Cmd {
+	before := m.compactionHistoryImageView()
+	return m.refreshHistoryImagesIfMoved(before, m.routeCompactionHistoryKey(msg))
+}
+
+// routeCompactionHistoryKey handles a history key. Navigation bindings follow
+// the live KeyMap so custom bindings and counted jumps behave the same way in
+// both views; actions that change live state stay out.
+func (m *Model) routeCompactionHistoryKey(msg tea.KeyMsg) tea.Cmd {
 	h := &m.compactionHistory
 	if !h.active {
 		return nil
@@ -357,8 +364,14 @@ func (m *Model) copyCompactionHistoryBlock() tea.Cmd {
 	return m.copyViewportBlock(h.viewport, h.focusedBlockID, "History card copied to clipboard")
 }
 
-// handleCompactionHistoryMouse routes a mouse event to the history layer.
+// handleCompactionHistoryMouse routes a mouse event to the history layer and
+// redraws the snapshot images it scrolled into view.
 func (m *Model) handleCompactionHistoryMouse(msg tea.MouseMsg) tea.Cmd {
+	before := m.compactionHistoryImageView()
+	return m.refreshHistoryImagesIfMoved(before, m.routeCompactionHistoryMouse(msg))
+}
+
+func (m *Model) routeCompactionHistoryMouse(msg tea.MouseMsg) tea.Cmd {
 	h := &m.compactionHistory
 	if !h.active {
 		return nil

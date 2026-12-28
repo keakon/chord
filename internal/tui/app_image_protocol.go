@@ -69,7 +69,7 @@ func (m *Model) resetKittyPlacements() {
 }
 
 func (m *Model) refreshInlineImagesIfViewportMoved(prevOffset int, extra ...tea.Cmd) tea.Cmd {
-	if m.viewport != nil && m.viewport.offset != prevOffset && m.imageCaps.Backend != ImageBackendNone && m.imageCaps.SupportsInline {
+	if !m.compactionHistoryActive() && m.viewport != nil && m.viewport.offset != prevOffset && m.imageCaps.Backend != ImageBackendNone && m.imageCaps.SupportsInline {
 		extra = append(extra, m.imageProtocolCmdWithReason("viewport-moved"))
 	}
 	return tea.Batch(extra...)
@@ -80,15 +80,14 @@ func (m *Model) imageProtocolCmd() tea.Cmd {
 }
 
 func (m *Model) imageProtocolCmdWithReason(reason string) tea.Cmd {
-	if m.compactionHistoryActive() {
-		return nil
-	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		reason = "unspecified"
 	}
 	var cmds []tea.Cmd
-	if m.mode == ModeImageViewer && m.imageViewer.Open {
+	// The history layer covers the live image viewer; only its own transcript
+	// images are drawn while it is open.
+	if !m.compactionHistoryActive() && m.mode == ModeImageViewer && m.imageViewer.Open {
 		m.cancelInlineImages()
 		m.lastImageProtocolAt = time.Now()
 		m.lastImageProtocolReason = reason
@@ -99,13 +98,14 @@ func (m *Model) imageProtocolCmdWithReason(reason string) tea.Cmd {
 		}
 		return tea.Batch(cmds...)
 	}
-	visibleInline := m.viewport != nil && m.viewport.HasVisibleInlineImage()
-	if m.viewport == nil || !m.imageCaps.SupportsInline || !visibleInline || !m.inlineImagesAllowed() {
+	surface, allowed := m.inlineImageSurface()
+	visibleInline := allowed && surface.viewport.HasVisibleInlineImage()
+	if !allowed || !m.imageCaps.SupportsInline || !visibleInline {
 		m.cancelInlineImages()
 		m.lastImageProtocolAt = time.Now()
 		m.lastImageProtocolReason = reason
-		m.lastImageProtocolSummary = fmt.Sprintf("skipped viewport_nil=%t supports_inline=%t visible_inline=%t backend=%s", m.viewport == nil, m.imageCaps.SupportsInline, visibleInline, m.imageCaps.Backend.String())
-		m.recordTUIDiagnostic("image-protocol-skip", "reason=%s viewport_nil=%t supports_inline=%t visible_inline=%t backend=%s", reason, m.viewport == nil, m.imageCaps.SupportsInline, visibleInline, m.imageCaps.Backend.String())
+		m.lastImageProtocolSummary = fmt.Sprintf("skipped surface=%t supports_inline=%t visible_inline=%t backend=%s", allowed, m.imageCaps.SupportsInline, visibleInline, m.imageCaps.Backend.String())
+		m.recordTUIDiagnostic("image-protocol-skip", "reason=%s surface=%t supports_inline=%t visible_inline=%t backend=%s", reason, allowed, m.imageCaps.SupportsInline, visibleInline, m.imageCaps.Backend.String())
 		return nil
 	}
 	return m.prepareInlineImages(reason)

@@ -392,3 +392,83 @@ func TestImageCapabilityChangeInvalidatesImageCachesAndPreservesReaderAnchor(t *
 		t.Fatal("Kitty image state survived the capability change")
 	}
 }
+
+func TestImageProtocolProbeInvalidatesCompactionHistoryImageLayout(t *testing.T) {
+	m := startedImageProtocolProbeTestModel(t)
+	m.imageCaps = TerminalImageCapabilities{Backend: ImageBackendNone}
+	setCurrentTerminalImageCapabilities(m.imageCaps)
+	history := &m.compactionHistory
+	history.active = true
+	history.viewport = NewViewport(80, 6)
+	t.Cleanup(func() { _ = history.viewport.Close() })
+
+	imageBlock := &Block{
+		ID:         1,
+		Type:       BlockUser,
+		Content:    "picture",
+		ImageCount: 1,
+		ImageParts: []BlockImagePart{{
+			FileName: "sample.png",
+			MimeType: "image/png",
+			Data:     makeTestPNG(t),
+		}},
+	}
+	anchorBlock := &Block{ID: 2, Type: BlockAssistant, Content: "anchor line\nnext line\nlast line"}
+	tail := &Block{ID: 3, Type: BlockAssistant, Content: strings.Repeat("tail\n", 20)}
+	history.viewport.AppendBlocks([]*Block{imageBlock, anchorBlock, tail})
+	if !history.viewport.spillBlock(imageBlock) {
+		t.Fatal("failed to cold-spill history image block")
+	}
+	fallbackLines := history.viewport.blockSpanLines(imageBlock)
+	fallbackTotalLines := history.viewport.TotalLines()
+	oldVersion := history.viewport.RenderVersion()
+	start, ok := history.viewport.LineOffsetForBlockID(anchorBlock.ID)
+	if !ok {
+		t.Fatal("missing history reader anchor block")
+	}
+	history.viewport.SetSticky(false)
+	history.viewport.offset = start + 1
+
+	pendingImage := &Block{
+		ID:         4,
+		Type:       BlockUser,
+		ImageCount: 1,
+		ImageParts: []BlockImagePart{{
+			FileName: "pending.png",
+			MimeType: "image/png",
+			Data:     makeTestPNG(t),
+		}},
+	}
+	pendingFallbackLines := pendingImage.LineCount(history.viewport.width)
+	if pendingImage.lineCache == nil {
+		t.Fatal("pending history image did not cache its fallback layout")
+	}
+	pendingImage.spillLineCounts = map[int]int{history.viewport.width: pendingFallbackLines}
+	history.pendingBlocks = []*Block{imageBlock, pendingImage}
+
+	m.Update(kittyProbeReply(kittyImageProbeID, kittyImageProbeOK))
+	m.Update(uv.PrimaryDeviceAttributesEvent{})
+
+	inlineLines := history.viewport.blockSpanLines(imageBlock)
+	if inlineLines <= fallbackLines {
+		t.Fatalf("Kitty probe did not update history image layout: got %d lines, fallback was %d", inlineLines, fallbackLines)
+	}
+	if got, want := history.viewport.TotalLines(), fallbackTotalLines+inlineLines-fallbackLines; got != want {
+		t.Fatalf("history total lines = %d, want %d after image layout change", got, want)
+	}
+	if got := imageBlock.spillLineCounts[history.viewport.width]; got != inlineLines {
+		t.Fatalf("history cold-spill line-count cache = %d, want recomputed inline count %d", got, inlineLines)
+	}
+	if pendingImage.lineCache != nil || pendingImage.spillLineCounts != nil {
+		t.Fatal("pending history image caches survived the capability change")
+	}
+	newStart, ok := history.viewport.LineOffsetForBlockID(anchorBlock.ID)
+	if !ok || newStart != start+inlineLines-fallbackLines ||
+		history.viewport.offset != newStart+1 || history.viewport.sticky {
+		t.Fatalf("history reader anchor moved: offset=%d oldStart=%d newStart=%d spanDelta=%d sticky=%t",
+			history.viewport.offset, start, newStart, inlineLines-fallbackLines, history.viewport.sticky)
+	}
+	if history.viewport.RenderVersion() <= oldVersion {
+		t.Fatal("capability change did not invalidate the history viewport render version")
+	}
+}

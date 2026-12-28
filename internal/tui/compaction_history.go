@@ -208,20 +208,25 @@ func (m *Model) compactionHistoryActive() bool {
 
 // handleCompactionHistoryMessage consumes the layer's own asynchronous
 // results. A message that belongs to a superseded generation is dropped.
+// Installing, re-flowing or searching can bring snapshot images into view.
 func (m *Model) handleCompactionHistoryMessage(msg tea.Msg) (tea.Cmd, bool) {
+	before := m.compactionHistoryImageView()
+	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case compactionHistoryScannedMsg:
-		return m.handleCompactionHistoryScanned(msg), true
+		cmd = m.handleCompactionHistoryScanned(msg)
 	case compactionHistoryLoadedMsg:
-		return m.handleCompactionHistoryLoaded(msg), true
+		cmd = m.handleCompactionHistoryLoaded(msg)
 	case compactionHistoryInstallMsg:
-		return m.handleCompactionHistoryInstall(msg), true
+		cmd = m.handleCompactionHistoryInstall(msg)
 	case compactionHistorySearchStepMsg:
-		return m.handleCompactionHistorySearchStep(msg), true
+		cmd = m.handleCompactionHistorySearchStep(msg)
 	case compactionHistoryNoticeExpiredMsg:
-		return m.handleCompactionHistoryNoticeExpired(msg), true
+		cmd = m.handleCompactionHistoryNoticeExpired(msg)
+	default:
+		return nil, false
 	}
-	return nil, false
+	return m.refreshHistoryImagesIfMoved(before, cmd), true
 }
 
 // compactionHistoryActionFires keeps history navigation out of searches and
@@ -566,9 +571,6 @@ func (m *Model) handleCompactionHistoryLoaded(msg compactionHistoryLoadedMsg) te
 	h.reflowAnchorID = -1
 	nextID := 0
 	blocks := messagesToBlocks(msg.messages, &nextID)
-	for _, block := range blocks {
-		block.prepareHistoryAttachments()
-	}
 	// The decoded records are not needed anymore: the cards own their content.
 	msg.messages = nil
 	h.current = position

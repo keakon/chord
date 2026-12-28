@@ -106,10 +106,10 @@ func (m *Model) handleKittyImagesReleased(msg kittyImagesReleasedMsg) tea.Cmd {
 // a file change must not make the still-displayed bitmap look off-screen.
 func (m *Model) visibleKittyImageIDs() map[int]struct{} {
 	visible := make(map[int]struct{})
-	if m.viewport == nil {
+	v := m.imageTranscriptViewport()
+	if v == nil {
 		return visible
 	}
-	v := m.viewport
 	blocks := v.visibleBlocks()
 	// Layout has not yet settled: conservatively retain terminal data until the
 	// normal rendering path publishes positions, instead of measuring on a tick.

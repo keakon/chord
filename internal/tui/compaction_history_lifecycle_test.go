@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,28 +113,62 @@ func TestCompactionHistoryBlocksLiveImageResults(t *testing.T) {
 	}
 }
 
-func TestCompactionHistoryKeepsAttachmentsAsMetadata(t *testing.T) {
+func TestCompactionHistoryRendersAttachmentsLikeLiveView(t *testing.T) {
 	fixture := inlineImageTestModel(t, ImageBackendKitty)
 	t.Cleanup(func() { _ = fixture.Close() })
 	m, _ := newCompactionHistoryIsolationModel(t)
 	t.Cleanup(func() { _ = m.Close() })
-	m.openCompactionHistory()
-	m.compactionHistory.snapshots = []recovery.CompactionHistorySnapshot{{Index: 3}}
-	setCurrentTerminalImageCapabilities(TerminalImageCapabilities{Backend: ImageBackendKitty, SupportsInline: true})
-	install := m.handleCompactionHistoryLoaded(compactionHistoryLoadedMsg{
-		generation: m.compactionHistory.generation, index: 3,
-		messages: []message.Message{{
-			Role: message.RoleUser,
-			Parts: []message.ContentPart{{
-				Type: message.ContentPartImage, FileName: "sample.jpg", MimeType: "image/jpeg",
-				Data: fixture.viewport.blocks[0].ImageParts[0].Data,
-			}},
+	m.mode = ModeNormal
+	m.imageCaps = fixture.imageCaps
+	// NewModelWithSize publishes the test process's own terminal capabilities.
+	setCurrentTerminalImageCapabilities(fixture.imageCaps)
+	msgs := []message.Message{{
+		Role: message.RoleUser,
+		Parts: []message.ContentPart{{
+			Type: message.ContentPartImage, FileName: "sample.jpg", MimeType: "image/jpeg",
+			Data: fixture.viewport.blocks[0].ImageParts[0].Data,
 		}},
+	}}
+	m.openCompactionHistory()
+	m.compactionHistory.loading = false
+	m.compactionHistory.snapshots = []recovery.CompactionHistorySnapshot{{Index: 3}}
+	install, _ := m.handleCompactionHistoryMessage(compactionHistoryLoadedMsg{
+		generation: m.compactionHistory.generation, index: 3, messages: msgs,
 	})
-	driveCompactionHistoryCmd(t, m, install)
-	part := m.compactionHistoryBlocks()[0].ImageParts[0]
-	if len(part.Data) != 0 || part.RenderImageID != 0 || !part.MetadataOnly {
-		t.Fatal("history attachment retained data or generated a terminal image")
+	unhandled := driveCompactionHistoryCmd(t, m, install)
+
+	block := m.compactionHistoryBlocks()[0]
+	width := m.compactionHistory.viewport.width
+	nextID := 0
+	live := messagesToBlocks(msgs, &nextID)[0]
+	historyLines, liveLines := block.Render(width, ""), live.Render(width, "")
+	if strings.Join(historyLines, "\n") != strings.Join(liveLines, "\n") {
+		t.Fatalf("history card differs from the live card:\nhistory:\n%s\nlive:\n%s",
+			strings.Join(historyLines, "\n"), strings.Join(liveLines, "\n"))
+	}
+	part := block.ImageParts[0]
+	if len(part.Data) == 0 || part.RenderImageID <= 0 || part.RenderRows <= 1 {
+		t.Fatalf("history attachment did not render as an inline image: %#v", part)
+	}
+
+	var loaded inlineImagesLoadedMsg
+	ok := false
+	for _, msg := range unhandled {
+		if loaded, ok = msg.(inlineImagesLoadedMsg); ok {
+			break
+		}
+	}
+	if !ok {
+		t.Fatalf("installing the snapshot did not load its visible image: %#v", unhandled)
+	}
+	if !strings.Contains(loaded.sequence, "\x1b_G") || !slices.Contains(loaded.imageIDs, part.RenderImageID) {
+		t.Fatalf("history image transport = %#v, want a Kitty transmission for image %d", loaded, part.RenderImageID)
+	}
+	if send := m.handleInlineImagesLoaded(loaded); send == nil {
+		t.Fatal("history image transport was not emitted")
+	}
+	if m.imageProtocolCmd() != nil {
+		t.Fatal("an already transmitted history image was prepared again")
 	}
 }
 

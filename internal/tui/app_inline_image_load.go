@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -33,22 +34,52 @@ type inlineImagesLoadedMsg struct {
 	layoutChanged bool
 }
 
+// inlineImageSurface is the transcript whose inline images the terminal shows:
+// the compaction history while it is open, otherwise the live viewport.
+type inlineImageSurface struct {
+	viewport *Viewport
+	area     image.Rectangle
+	// key separates the history snapshot from the live transcript in request
+	// signatures, so a load prepared for one never lands on the other.
+	key string
+}
+
+// imageTranscriptViewport is the transcript currently on screen, whether or
+// not it can show inline images right now.
+func (m *Model) imageTranscriptViewport() *Viewport {
+	if m.compactionHistoryActive() {
+		return m.compactionHistory.viewport
+	}
+	return m.viewport
+}
+
 // Inline protocols draw into the transcript; dialogs must remain the final layer.
+func (m *Model) inlineImageSurface() (inlineImageSurface, bool) {
+	if m.compactionHistoryActive() {
+		return m.compactionHistoryImageSurface()
+	}
+	if m.viewport == nil || !(m.mode == ModeNormal || m.mode == ModeInsert || m.mode == ModeSearch) || m.bottomLeftOverlayDrawn() {
+		return inlineImageSurface{}, false
+	}
+	return inlineImageSurface{viewport: m.viewport, area: m.ensureLayout().main, key: "live"}, true
+}
+
 func (m *Model) inlineImagesAllowed() bool {
-	return !m.compactionHistoryActive() && (m.mode == ModeNormal || m.mode == ModeInsert || m.mode == ModeSearch) && !m.bottomLeftOverlayDrawn()
+	_, ok := m.inlineImageSurface()
+	return ok
 }
 
 // Capture viewport state on the main loop; commands only use immutable parts.
 func (m *Model) inlineImageRequests() ([]inlineImageRequest, string) {
-	if m.viewport == nil || !m.imageCaps.SupportsInline || !m.inlineImagesAllowed() {
+	surface, ok := m.inlineImageSurface()
+	if !ok || !m.imageCaps.SupportsInline {
 		return nil, ""
 	}
-	windowStart := m.viewport.offset
+	windowStart := surface.viewport.offset
 	var requests []inlineImageRequest
 	var signature strings.Builder
-	layout := m.ensureLayout()
-	fmt.Fprintf(&signature, "%d:%d:%d:%v:%v:", m.imageCaps.Backend, m.width, m.height, layout.main, m.imageViewerOwner())
-	for start, part := range m.viewport.visibleInlineImages() {
+	fmt.Fprintf(&signature, "%d:%d:%d:%s:%v:%v:", m.imageCaps.Backend, m.width, m.height, surface.key, surface.area, m.imageViewerOwner())
+	for start, part := range surface.viewport.visibleInlineImages() {
 		if part.RenderCols <= 0 {
 			continue
 		}
@@ -75,8 +106,8 @@ func (m *Model) inlineImageRequests() ([]inlineImageRequest, string) {
 			if r.rows <= 0 {
 				continue
 			}
-			r.row = layout.main.Min.Y + visibleStart - windowStart + 1
-			r.col = layout.main.Min.X + imagePartBodyLeftColumn() + 1
+			r.row = surface.area.Min.Y + visibleStart - windowStart + 1
+			r.col = surface.area.Min.X + imagePartBodyLeftColumn() + 1
 		}
 		fmt.Fprintf(&signature, "%q:%q:%d:%d:%d:%d:%t;", key, part.FileName, r.cols, r.rows, r.row, r.col, r.alreadySent)
 		requests = append(requests, r)
@@ -188,7 +219,11 @@ func (m *Model) handleInlineImagesLoaded(msg inlineImagesLoadedMsg) tea.Cmd {
 		publishImagePathMetadata(update)
 	}
 	if msg.layoutChanged {
-		for _, block := range m.viewport.visibleBlocks() {
+		viewport := m.imageTranscriptViewport()
+		if viewport == nil {
+			return nil
+		}
+		for _, block := range viewport.visibleBlocks() {
 			changed := false
 			for _, part := range block.ImageParts {
 				for _, update := range msg.metadata {
@@ -200,7 +235,7 @@ func (m *Model) handleInlineImagesLoaded(msg inlineImagesLoadedMsg) tea.Cmd {
 			}
 			if changed {
 				block.InvalidateCache()
-				m.viewport.InvalidateBlock(block.ID)
+				viewport.InvalidateBlock(block.ID)
 			}
 		}
 		return m.imageProtocolCmdWithReason("image-metadata-ready")

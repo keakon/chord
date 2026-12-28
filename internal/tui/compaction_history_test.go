@@ -310,20 +310,36 @@ func TestCompactionHistoryStatusBarHasNoRightSideEntry(t *testing.T) {
 
 // driveCompactionHistoryCmd runs a command chain until the history layer stops
 // asking for another main-loop step.
-func driveCompactionHistoryCmd(t *testing.T, m *Model, cmd tea.Cmd) {
+// driveCompactionHistoryCmd runs the history command chain to completion.
+// Batched commands are followed so an image refresh riding along with an
+// install batch does not end the chain; messages the history layer does not
+// handle are returned in arrival order.
+func driveCompactionHistoryCmd(t *testing.T, m *Model, cmd tea.Cmd) []tea.Msg {
 	t.Helper()
-	for i := 0; cmd != nil; i++ {
+	var unhandled []tea.Msg
+	pending := []tea.Cmd{cmd}
+	for i := 0; len(pending) > 0; i++ {
 		if i >= 10000 {
 			t.Fatalf("compaction history command chain did not settle: installed=%d pending=%d reflow=%v",
 				m.compactionHistory.installedCount, len(m.compactionHistory.pendingBlocks), m.compactionHistory.reflowActive)
 		}
-		msg := cmd()
-		next, handled := m.handleCompactionHistoryMessage(msg)
-		if !handled {
-			return
+		next := pending[0]
+		pending = pending[1:]
+		if next == nil {
+			continue
 		}
-		cmd = next
+		msg := next()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			pending = append(pending, batch...)
+			continue
+		}
+		if follow, handled := m.handleCompactionHistoryMessage(msg); handled {
+			pending = append(pending, follow)
+		} else if msg != nil {
+			unhandled = append(unhandled, msg)
+		}
 	}
+	return unhandled
 }
 
 // installedCompactionHistoryModel opens one snapshot with the given messages

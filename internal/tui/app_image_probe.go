@@ -194,16 +194,12 @@ func (m *Model) applyTerminalImageCapabilities(caps TerminalImageCapabilities) t
 
 // invalidateImageRenderingCaches drops every cached layout that depends on
 // whether image parts render as previews or one-line labels, including
-// cold-spilled blocks and the startup transcript archive, and keeps the
-// reader's position.
+// cold-spilled blocks, pending compaction-history cards, and the startup
+// transcript archive, while keeping each reader's position.
 func (m *Model) invalidateImageRenderingCaches() {
-	if m.viewport == nil {
-		return
-	}
-	anchor := captureImageViewportLineAnchor(m.viewport)
-	for _, block := range m.viewport.blocks {
-		invalidateImageBlockLineCache(block)
-	}
+	invalidateImageViewportRenderingCaches(m.viewport)
+	history := &m.compactionHistory
+	invalidateImageViewportRenderingCaches(history.viewport, history.pendingBlocks)
 	if state := m.startupDeferredTranscript; state != nil {
 		for _, block := range state.allBlocks {
 			invalidateImageBlockLineCache(block)
@@ -215,10 +211,27 @@ func (m *Model) invalidateImageRenderingCaches() {
 			}
 		}
 	}
-	m.viewport.invalidateCachesForLineCountChange()
-	m.viewport.bumpRenderVersion()
-	m.viewport.recalcTotalLines()
-	restoreImageViewportLineAnchor(m.viewport, anchor)
+}
+
+func invalidateImageViewportRenderingCaches(viewport *Viewport, extraBlocks ...[]*Block) {
+	var anchor imageViewportLineAnchor
+	if viewport != nil {
+		anchor = captureImageViewportLineAnchor(viewport)
+		for _, block := range viewport.blocks {
+			invalidateImageBlockLineCache(block)
+		}
+	}
+	for _, blocks := range extraBlocks {
+		for _, block := range blocks {
+			invalidateImageBlockLineCache(block)
+		}
+	}
+	if viewport != nil {
+		viewport.invalidateCachesForLineCountChange()
+		viewport.bumpRenderVersion()
+		viewport.recalcTotalLines()
+		restoreImageViewportLineAnchor(viewport, anchor)
+	}
 }
 
 func invalidateImageBlockLineCache(block *Block) {
