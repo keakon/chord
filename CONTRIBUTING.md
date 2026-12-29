@@ -79,7 +79,7 @@ This configures `core.hooksPath` to use `.githooks/` and ensures:
 
 - `pre-commit` rejects staged paths ignored by the staged repository rules
 - `pre-commit` automatically runs `goimports` and `gofmt` on staged `.go` files
-- `pre-push` runs `make preflight` (formatting, dependency, vet, staticcheck, gopls, modernize, deadcode, and test gates) before pushing; its test gate goes through `make test-fast`, so it uses a memory-backed temp dir when one is available (see below). Its deadcode gate covers the host target; the other baselines are checked by CI. The hook looks at the commits the push adds. A push that adds none (for example a tag on a commit the remote already has) runs no checks. When the new commits change only documentation (the paths Go CI ignores) or repository tooling that no Go gate reads (`.github/`, `.githooks/`, `assets/`, and helper scripts other than the ones `make preflight` runs), the hook skips `make preflight`: documentation changes run `make docs-check`, `make docs-examples-check`, and markdownlint, script or hook changes run `make resource-scripts-check`, and workflow changes run `actionlint` when it is installed. Go files, `go.mod`, the `Makefile`, the deadcode baselines, and the scripts behind the Go gates keep the full gate
+- `pre-push` runs `make preflight` (formatting, dependency, vet, staticcheck, gopls, modernize, deadcode, and test gates) before pushing. Formatting and dependency checks run first; the static analysis gates then run in the background beside the tests, and their output is printed as one block when they finish. The test gate runs the `make test-fast` command without `GO_TESTFLAGS`, so it uses a memory-backed temp dir when one is available (see below). Its deadcode gate covers the host target; the other baselines are checked by CI. The hook looks at the commits the push adds. A push that adds none (for example a tag on a commit the remote already has) runs no checks. When the new commits change only documentation (the paths Go CI ignores) or repository tooling that no Go gate reads (`.github/`, `.githooks/`, `assets/`, and helper scripts other than the ones `make preflight` runs), the hook skips `make preflight`: documentation changes run `make docs-check`, `make docs-examples-check`, and markdownlint, script or hook changes run `make resource-scripts-check`, and workflow changes run `actionlint` when it is installed. Go files, `go.mod`, the `Makefile`, the deadcode baselines, and the scripts behind the Go gates keep the full gate. With the full gate, `make resource-scripts-check` runs only when the push changes `scripts/`, `.githooks/`, or the `Makefile`.
 
 `pre-commit` refuses to format and re-stage a Go file that also has unstaged changes, because that would sweep hunks belonging to other work into the commit. When you deliberately want to commit only the staged hunks of such a file, pass the override on the command line for that one command:
 
@@ -127,7 +127,7 @@ scripts/check_ci_local.sh
 The Makefile targets mirror CI and should be preferred over copying individual commands by hand. Useful focused targets:
 
 ```bash
-make preflight     # Same Go gates as the pre-push hook; docs checks depend on changed paths.
+make preflight     # Same Go gates as the pre-push hook; docs and script self-tests depend on changed paths.
 make fmt-check
 make deps-check
 make vuln-check   # Reachable stdlib and dependency vulnerabilities (also in CI).

@@ -20,6 +20,13 @@ while IFS= read -r -d '' path; do
 done < "$paths"
 
 # An empty selection must not make goimports read from stdin.
+# goimports spends about 4 ms of CPU per file, so a single process over the
+# whole tree takes several seconds. Small batches across every CPU keep the
+# result identical: each file is still handled exactly once, -w rewrites
+# distinct files, and -l prints one short line per file, which a pipe writes
+# atomically.
 if (( ${#files[@]} > 0 )); then
-  printf '%s\0' "${files[@]}" | xargs -0 "$@"
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+  [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || jobs=1
+  printf '%s\0' "${files[@]}" | xargs -0 -P "$jobs" -n 50 "$@"
 fi

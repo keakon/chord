@@ -131,6 +131,13 @@ fi
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
 printf '%s %s %s %s 25%% %s\n' "$filesystem" "$capacity" "$((capacity - available))" "$available" "$path"
 EOF
+# retry_capture pauses between attempts of a failed disk tool. The mocks fail
+# on purpose and need no recovery time, so the pause is skipped; the retry
+# count and the stderr handling stay under test.
+cat >"$tmp/bin/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
 chmod +x "$tmp/bin/"*
 
 export PATH="$tmp/bin:$PATH"

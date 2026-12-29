@@ -100,7 +100,7 @@ is_doc_check_path() {
 is_tooling_path() {
   case "$1" in
     *.go) return 1 ;;
-    scripts/run_tests.sh|scripts/test_tmpdir.sh|scripts/goimports_files.sh|scripts/check_deps.sh|scripts/check_gopls.sh|scripts/check_deadcode.sh|scripts/deadcode-baseline/*) return 1 ;;
+    scripts/run_tests.sh|scripts/run_beside.sh|scripts/test_tmpdir.sh|scripts/goimports_files.sh|scripts/check_deps.sh|scripts/check_gopls.sh|scripts/check_deadcode.sh|scripts/deadcode-baseline/*) return 1 ;;
     .github/*|.githooks/*|scripts/*.sh|scripts/*.rb|scripts/*.py|scripts/*.mjs|scripts/homebrew/*|assets/*|.gitignore|.lycheeignore|.markdownlint-cli2.jsonc|LICENSE) return 0 ;;
     *) return 1 ;;
   esac
@@ -111,16 +111,20 @@ if [[ "$push_scope" == "none" ]]; then
   exit 0
 fi
 
+# The script self-tests (make resource-scripts-check) cover scripts/, the
+# hooks, and the Makefile recipes they read. They run only when the push
+# changes those paths, or when the changed paths are unknown.
 go_changes=1
 has_doc_changes=0
-has_script_changes=0
+has_script_changes=1
 has_workflow_changes=0
 if [[ "$push_scope" == "paths" ]]; then
   go_changes=0
+  has_script_changes=0
   for path in "${pushed_paths[@]}"; do
     is_doc_check_path "$path" && has_doc_changes=1
     case "$path" in
-      scripts/*|.githooks/*) has_script_changes=1 ;;
+      scripts/*|.githooks/*|Makefile) has_script_changes=1 ;;
       .github/workflows/*) has_workflow_changes=1 ;;
     esac
     if ! is_docs_only_path "$path" && ! is_tooling_path "$path"; then
@@ -158,6 +162,9 @@ if [[ -x "$repo_root/scripts/check_model_catalog_update.sh" ]]; then
   "$repo_root/scripts/check_model_catalog_update.sh" || true
 fi
 make preflight
+if [[ "$has_script_changes" -eq 1 ]]; then
+  make resource-scripts-check
+fi
 
 if [[ "$has_doc_changes" -eq 1 ]]; then
   echo "pre-push: running docs checks"

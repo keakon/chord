@@ -31,12 +31,18 @@ MODERNIZE ?= $(GO) run golang.org/x/tools/go/analysis/passes/modernize/cmd/moder
 
 ci: fmt-check deps-check vuln-check test-cover stress race vet staticcheck gopls-check modernize-check deadcode-check docs-check docs-examples-check resource-scripts-check
 
-# Same Go gates as .githooks/pre-push; docs checks stay in the hook because
-# they depend on the changed paths. deadcode-check covers the host target only;
-# the other baselines stay in the CI deadcode job.
-preflight: fmt-check deps-check vet staticcheck gopls-check modernize-check deadcode-check test-fast resource-scripts-check
-# Local test flags must not narrow the gate's test run.
-preflight: override GO_TESTFLAGS :=
+# Same Go gates as .githooks/pre-push; docs and script self-tests stay in the
+# hook because they depend on the changed paths. deadcode-check covers the host
+# target only; the other baselines stay in the CI deadcode job.
+#
+# The test run is the longest gate and mostly waits on a few packages, so the
+# static analysis gates run beside it instead of before it. The tests run the
+# test-fast command without GO_TESTFLAGS: local test flags must not narrow the
+# gate's test run.
+PREFLIGHT_STATIC = $(MAKE) --no-print-directory vet staticcheck gopls-check modernize-check deadcode-check
+preflight: fmt-check deps-check
+	@./scripts/run_beside.sh 'static analysis' '$(PREFLIGHT_STATIC)' -- \
+		env CHORD_GO='$(GO)' bash scripts/run_tests.sh $(GO) test $(PKGS)
 
 # Release-style build: pure Go (no cgo), path-trimmed, and stripped.
 build:
@@ -137,7 +143,8 @@ resource-scripts-check:
 	bash -n scripts/check_ci_race.sh scripts/test_check_ci_race.sh
 	bash -n scripts/install.sh scripts/test_install.sh
 	bash -n scripts/release_notes.sh scripts/test_release_notes.sh
-	bash -n .githooks/pre-push scripts/test_pre_push.sh
+	bash -n .githooks/pre-push scripts/test_pre_push.sh scripts/run_beside.sh scripts/test_run_beside.sh
+	bash scripts/test_run_beside.sh
 	bash scripts/test_tmpdir_ownership.sh
 	bash scripts/test_run_tests_reclaim.sh
 	bash scripts/test_sweep_test_tmpdir.sh

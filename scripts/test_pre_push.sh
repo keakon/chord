@@ -62,6 +62,11 @@ for checkout in "$fixture" "$test_root/worktree"; do
     echo "pre-push hook did not run the preflight gate" >&2
     exit 1
   }
+  # Without stdin refs the changed paths are unknown, so every gate runs.
+  grep -qx "resource-scripts-check" "$make_log" || {
+    echo "pre-push hook with unknown changed paths skipped resource-scripts-check" >&2
+    exit 1
+  }
 done
 
 # A release-tag fast path is allowed only when the release script provides
@@ -184,6 +189,10 @@ grep -qx "preflight" "$release_make_log" || {
   printf 'code-only push skipped preflight:\n%s\n' "$output" >&2
   exit 1
 }
+if grep -qx "resource-scripts-check" "$release_make_log"; then
+  echo "code-only push unexpectedly ran resource-scripts-check" >&2
+  exit 1
+fi
 
 # A remote SHA that is not available locally cannot be diffed safely.
 output=$(run_release_hook "" \
@@ -219,7 +228,7 @@ for unexpected in preflight docs-check; do
 done
 
 # Scripts that the Go gates run, and the Makefile, keep the full gate.
-for go_path in scripts/run_tests.sh scripts/deadcode-baseline/linux-amd64.txt Makefile; do
+for go_path in scripts/run_tests.sh scripts/run_beside.sh scripts/deadcode-baseline/linux-amd64.txt Makefile; do
   git -C "$fixture" checkout -q "$tooling_sha"
   mkdir -p "$fixture/$(dirname "$go_path")"
   printf 'changed\n' > "$fixture/$go_path"
@@ -230,6 +239,10 @@ for go_path in scripts/run_tests.sh scripts/deadcode-baseline/linux-amd64.txt Ma
     "refs/heads/main $go_sha refs/heads/main $tooling_sha")
   grep -qx "preflight" "$release_make_log" || {
     printf '%s change skipped preflight:\n%s\n' "$go_path" "$output" >&2
+    exit 1
+  }
+  grep -qx "resource-scripts-check" "$release_make_log" || {
+    printf '%s change skipped resource-scripts-check:\n%s\n' "$go_path" "$output" >&2
     exit 1
   }
 done

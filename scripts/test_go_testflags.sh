@@ -43,11 +43,8 @@ run_make() (
   export CHORD_TEST_RUNNER_ACTIVE=1
   export CHORD_TEST_FLAGS_ARGS="${args}" CHORD_TEST_FLAGS_ROOT="${test_root}"
   if [[ "${target}" == preflight ]]; then
-    local prerequisite
-    for prerequisite in fmt-check deps-check vet staticcheck gopls-check \
-      modernize-check deadcode-check resource-scripts-check; do
-      command+=(-o "${prerequisite}")
-    done
+    # The static analysis gates run in a sub-make, which does not inherit -o.
+    command+=(-o fmt-check -o deps-check "PREFLIGHT_STATIC=true")
   fi
   if [[ "${source}" == environment ]]; then
     export GO_TESTFLAGS="${flags}"
