@@ -15,6 +15,7 @@ import (
 )
 
 func TestExternalTaskFollowupStartsNewAttempt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	launches := filepath.Join(root, "launches.txt")
 	inputs := filepath.Join(root, "inputs.txt")
@@ -59,6 +60,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Done."}'
 }
 
 func TestExternalTaskFollowupAfterResultErrorStartsNewAttempt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 case "$*" in
@@ -96,6 +98,7 @@ esac
 }
 
 func TestExternalTaskResumeKeepsPersistedCheckoutBaseline(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `printf '%s\n' '{"type":"result","subtype":"success","result":"Done."}'`)
 	a := newTestMainAgent(t, root)
@@ -131,6 +134,7 @@ func TestExternalTaskResumeKeepsPersistedCheckoutBaseline(t *testing.T) {
 }
 
 func TestExternalTaskSealedInputQueuedUntilProcessExit(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	release := filepath.Join(root, "release")
 	script := writeFakeClaude(t, strings.ReplaceAll(`
@@ -181,6 +185,7 @@ esac
 // the current turn sealed must be dropped instead of being replayed by a later
 // attempt the user never asked for.
 func TestExternalCancelDropsQueuedInputs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"result","subtype":"success","result":"Done."}'
@@ -249,6 +254,7 @@ func writeSupervisorReceipt(t *testing.T, dir string, receipt externalsupervisor
 }
 
 func TestExternalTaskResumeWithoutEstablishedSessionStartsFresh(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	launches := filepath.Join(root, "launches.txt")
 	script := writeFakeClaude(t, strings.NewReplacer("__LAUNCHES__", launches).Replace(`
@@ -302,6 +308,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Done."}'
 }
 
 func TestExternalFailedSettlementRunsQueuedInput(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	launches := filepath.Join(root, "launches.txt")
 	inputs := filepath.Join(root, "inputs.txt")
@@ -425,6 +432,7 @@ func TestExternalTaskResumesAfterProvenSupervisorReceipt(t *testing.T) {
 }
 
 func TestExternalTaskRefusesResumeWithoutProvenRunReceipt(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		emptyRunID bool
@@ -516,6 +524,7 @@ func TestExternalTaskRefusesResumeWithoutProvenRunReceipt(t *testing.T) {
 }
 
 func TestExternalTaskRefusesUnsafeResume(t *testing.T) {
+	t.Parallel()
 	for _, unsafe := range []string{"process", "outcome", "prompt"} {
 		t.Run(unsafe, func(t *testing.T) {
 			a := newTestMainAgent(t, t.TempDir())

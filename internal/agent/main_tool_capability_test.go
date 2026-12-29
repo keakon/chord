@@ -379,6 +379,7 @@ func TestMainSessionCapabilityRulesetDeniesEachDynamicCandidate(t *testing.T) {
 }
 
 func TestMainSessionCancelCapabilityHidesTerminalTasks(t *testing.T) {
+	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	registerMainSessionCapabilityCandidates(a)
 	setMainCapabilityTaskRecord(a, &DurableTaskRecord{
@@ -501,6 +502,7 @@ func TestMainSessionCapabilityPrefersLatestArchivedTaskRecord(t *testing.T) {
 }
 
 func TestMainSessionCapabilityArchivedTaskFollowsLiveRuntime(t *testing.T) {
+	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	registerMainSessionCapabilityCandidates(a)
 	worker := &externalWorker{instanceID: "external-1", taskID: "archived-task"}
@@ -531,6 +533,7 @@ func TestMainSessionCapabilityArchivedTaskFollowsLiveRuntime(t *testing.T) {
 }
 
 func TestMainSessionCapabilityExternalACPNotifyFollowsResumeSupport(t *testing.T) {
+	t.Parallel()
 	t.Run("live terminal worker without resume", func(t *testing.T) {
 		a := newTestMainAgent(t, t.TempDir())
 		registerMainSessionCapabilityCandidates(a)

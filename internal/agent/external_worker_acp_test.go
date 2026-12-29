@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -774,30 +776,81 @@ type externalACPTestTraceEntry struct {
 	Params json.RawMessage `json:"params"`
 }
 
-func writeFakeExternalACP(t *testing.T) (string, string) {
+// fakeExternalACP is one test's fake ACP agent. Its wrapper script sources a
+// per-test settings file on every launch, so each test configures its own fake
+// without touching the process environment and can run in parallel.
+type fakeExternalACP struct {
+	t            *testing.T
+	command      string
+	tracePath    string
+	gatePath     string
+	settingsPath string
+	settings     map[string]string
+}
+
+func writeFakeExternalACP(t *testing.T) *fakeExternalACP {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	command := filepath.Join(root, "fake-acp")
-	tracePath := filepath.Join(root, "trace.jsonl")
-	gatePath := filepath.Join(root, "release-prompt")
-	script := "#!/bin/sh\nexec " + externalACPShellQuote(binary) + " -test.run='^TestExternalACPFakeAgentProcess$'\n"
-	if err := os.WriteFile(command, []byte(script), 0o755); err != nil {
+	fake := &fakeExternalACP{
+		t:            t,
+		command:      filepath.Join(root, "fake-acp"),
+		tracePath:    filepath.Join(root, "trace.jsonl"),
+		gatePath:     filepath.Join(root, "release-prompt"),
+		settingsPath: filepath.Join(root, "settings.sh"),
+	}
+	fake.settings = map[string]string{
+		externalACPTestTraceEnv: fake.tracePath,
+		externalACPTestGateEnv:  fake.gatePath,
+	}
+	fake.writeSettings()
+	script := "#!/bin/sh\n. " + externalACPShellQuote(fake.settingsPath) + "\nexec " +
+		externalACPShellQuote(binary) + " -test.run='^TestExternalACPFakeAgentProcess$'\n"
+	if err := os.WriteFile(fake.command, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tracePath, nil, 0o600); err != nil {
+	if err := os.WriteFile(fake.tracePath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(externalACPTestTraceEnv, tracePath)
-	t.Setenv(externalACPTestSessionIDEnv, "")
-	t.Setenv(externalACPTestGateEnv, gatePath)
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
-	t.Setenv("GOOGLE_CLOUD_LOCATION", "")
-	return command, tracePath
+	return fake
+}
+
+// set changes one setting for every later launch of the fake agent.
+func (f *fakeExternalACP) set(key, value string) {
+	f.t.Helper()
+	f.settings[key] = value
+	f.writeSettings()
+}
+
+// writeSettings replaces the settings file atomically, so a launch never reads
+// a partial file.
+func (f *fakeExternalACP) writeSettings() {
+	f.t.Helper()
+	var b strings.Builder
+	for _, key := range slices.Sorted(maps.Keys(f.settings)) {
+		fmt.Fprintf(&b, "export %s=%s\n", key, externalACPShellQuote(f.settings[key]))
+	}
+	tmp := f.settingsPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Rename(tmp, f.settingsPath); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// clearHostCredentials makes the worker's authentication choice independent of
+// credentials in the host environment, which the worker would otherwise
+// inherit.
+func (f *fakeExternalACP) clearHostCredentials(def *config.AgentConfig) {
+	def.Backend.Env = map[string]string{
+		"GEMINI_API_KEY":        "",
+		"GOOGLE_CLOUD_PROJECT":  "",
+		"GOOGLE_CLOUD_LOCATION": "",
+	}
 }
 
 func externalACPShellQuote(value string) string {
@@ -1152,33 +1205,18 @@ func externalACPPromptRequests(t *testing.T, entries []externalACPTestTraceEntry
 	return sessionIDs, prompts
 }
 
-func prepareExternalACPTestAgent(t *testing.T, mode string) (*MainAgent, string, string) {
+func prepareExternalACPTestAgent(t *testing.T, mode string) (*MainAgent, *fakeExternalACP, string) {
 	t.Helper()
-	command, tracePath := writeFakeExternalACP(t)
-	t.Setenv(externalACPTestModeEnv, mode)
-	previousStart := startExternalACPSession
-	startExternalACPSession = func(cfg externalacp.Config) (*externalacp.Session, error) {
-		for _, key := range []string{
-			externalACPTestModeEnv,
-			externalACPTestTraceEnv,
-			externalACPTestSessionIDEnv,
-			externalACPTestGateEnv,
-			externalACPTestRegistryEnv,
-		} {
-			if value, ok := os.LookupEnv(key); ok {
-				cfg.Env = append(cfg.Env, key+"="+value)
-			}
-		}
-		return previousStart(cfg)
-	}
-	t.Cleanup(func() { startExternalACPSession = previousStart })
+	fake := writeFakeExternalACP(t)
+	fake.set(externalACPTestModeEnv, mode)
 	a := newTestMainAgent(t, t.TempDir())
-	configureExternalTestRuntime(t, a, command, `"*": allow`)
+	configureExternalTestRuntime(t, a, fake.command, `"*": allow`)
 	def := a.agentConfigs["external-worker"]
 	def.Backend.Kind = config.BackendKindAntigravity
+	fake.clearHostCredentials(def)
 	def.SystemPrompt = "Review the requested changes."
 	def.PromptAppend = "Report concise findings."
-	return a, command, tracePath
+	return a, fake, fake.tracePath
 }
 
 const externalACPTestResultSchema = `{"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}`
@@ -1233,6 +1271,7 @@ func assertExternalACPHistory(t *testing.T, a *MainAgent, record *DurableTaskRec
 }
 
 func TestExternalACPNoResumeRejectsFollowup(t *testing.T) {
+	t.Parallel()
 	a, _, tracePath := prepareExternalACPTestAgent(t, "no-resume")
 	initialText := "Inspect the callers."
 	handle := createExternalACPTestTask(t, a, initialText, json.RawMessage(externalACPTestResultSchema))
@@ -1300,14 +1339,15 @@ func TestExternalACPNoResumeRejectsDeferredInputWithoutPersisting(t *testing.T) 
 }
 
 func TestExternalACPNoResumeAllowsActiveSessionInput(t *testing.T) {
-	a, _, tracePath := prepareExternalACPTestAgent(t, "no-resume-gate")
+	t.Parallel()
+	a, fake, tracePath := prepareExternalACPTestAgent(t, "no-resume-gate")
 	handle := createExternalACPTestTask(t, a, "Inspect the callers.")
 	waitForExternalACPMethodCount(t, tracePath, "session/prompt", 1)
 	nextText := "Check the tests."
 	if _, err := a.sendMessageToSubAgentNow("", "", handle.TaskID, nextText, string(SubAgentMailboxKindDecisionRequired)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(os.Getenv(externalACPTestGateEnv), []byte("release"), 0o600); err != nil {
+	if err := os.WriteFile(fake.gatePath, []byte("release"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	record := driveExternalTask(t, a, handle.TaskID)
@@ -1333,8 +1373,9 @@ func TestExternalACPNoResumeAllowsActiveSessionInput(t *testing.T) {
 }
 
 func TestExternalACPSessionPersistenceFailureDoesNotSendPrompt(t *testing.T) {
-	a, _, tracePath := prepareExternalACPTestAgent(t, "registry-error")
-	t.Setenv(externalACPTestRegistryEnv, durableTaskRegistryPath(a.sessionDir))
+	t.Parallel()
+	a, fake, tracePath := prepareExternalACPTestAgent(t, "registry-error")
+	fake.set(externalACPTestRegistryEnv, durableTaskRegistryPath(a.sessionDir))
 	handle := createExternalACPTestTask(t, a, "Inspect the callers.")
 	first := driveExternalTask(t, a, handle.TaskID)
 	if first.State != string(SubAgentStateFailed) || first.ExternalSession == nil {
@@ -1350,9 +1391,10 @@ func TestExternalACPSessionPersistenceFailureDoesNotSendPrompt(t *testing.T) {
 }
 
 func TestExternalACPResumePreservesOpaqueSessionIDAndDoesNotRepeatInstructions(t *testing.T) {
-	a, _, tracePath := prepareExternalACPTestAgent(t, "resume")
+	t.Parallel()
+	a, fake, tracePath := prepareExternalACPTestAgent(t, "resume")
 	opaqueID := " \topaque ACP session  "
-	t.Setenv(externalACPTestSessionIDEnv, opaqueID)
+	fake.set(externalACPTestSessionIDEnv, opaqueID)
 	initialText := "Inspect the callers."
 	handle := createExternalACPTestTask(t, a, initialText, json.RawMessage(externalACPTestResultSchema))
 	first := driveExternalTask(t, a, handle.TaskID)
@@ -1397,6 +1439,7 @@ func TestExternalACPResumePreservesOpaqueSessionIDAndDoesNotRepeatInstructions(t
 }
 
 func TestExternalACPStartupAndPromptErrorsProveProcessCleanup(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		mode       string
@@ -1407,6 +1450,7 @@ func TestExternalACPStartupAndPromptErrorsProveProcessCleanup(t *testing.T) {
 		{name: "prompt", mode: "prompt-error", wantMethod: "session/prompt", wantPrompt: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			a, _, tracePath := prepareExternalACPTestAgent(t, test.mode)
 			handle := createExternalACPTestTask(t, a, "Inspect the callers.")
 			record := driveExternalTask(t, a, handle.TaskID)
@@ -1425,6 +1469,7 @@ func TestExternalACPStartupAndPromptErrorsProveProcessCleanup(t *testing.T) {
 }
 
 func TestExternalACPWirePermissionRequestSettlesToolSuccessfully(t *testing.T) {
+	t.Parallel()
 	a, _, tracePath := prepareExternalACPTestAgent(t, "wire-tools")
 	handle := createExternalACPTestTask(t, a, "Read README.", json.RawMessage(externalACPTestResultSchema))
 	record := driveExternalTask(t, a, handle.TaskID)
@@ -1466,6 +1511,7 @@ func TestExternalACPWirePermissionRequestSettlesToolSuccessfully(t *testing.T) {
 }
 
 func TestExternalACPWireUnverifiedExecutionFailsTask(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		mode          string
 		wantReason    string
@@ -1474,10 +1520,13 @@ func TestExternalACPWireUnverifiedExecutionFailsTask(t *testing.T) {
 		{mode: "wire-denied-tool", wantReason: "after Chord denied it", permissionRPC: 1},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
-			a, command, tracePath := prepareExternalACPTestAgent(t, test.mode)
+			t.Parallel()
+			a, fake, tracePath := prepareExternalACPTestAgent(t, test.mode)
 			if test.permissionRPC != 0 {
-				configureExternalTestRuntime(t, a, command, `"*": deny`)
-				a.agentConfigs["external-worker"].Backend.Kind = config.BackendKindAntigravity
+				configureExternalTestRuntime(t, a, fake.command, `"*": deny`)
+				def := a.agentConfigs["external-worker"]
+				def.Backend.Kind = config.BackendKindAntigravity
+				fake.clearHostCredentials(def)
 			}
 			handle := createExternalACPTestTask(t, a, "Read README.")
 			record := driveExternalTask(t, a, handle.TaskID)
@@ -1525,6 +1574,7 @@ func TestExternalACPWireUnverifiedExecutionFailsTask(t *testing.T) {
 }
 
 func TestExternalACPWireUnmappedToolSettlesFromObservation(t *testing.T) {
+	t.Parallel()
 	a, _, tracePath := prepareExternalACPTestAgent(t, "wire-unmapped-tool")
 	handle := createExternalACPTestTask(t, a, "Read README.")
 	record := driveExternalTask(t, a, handle.TaskID)
@@ -1603,6 +1653,7 @@ func TestExternalACPStartErrorRetainsProcessCleanupProof(t *testing.T) {
 }
 
 func TestExternalACPResumeFailureDoesNotCreateAnotherSessionOrPrompt(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		mode       string
@@ -1612,14 +1663,15 @@ func TestExternalACPResumeFailureDoesNotCreateAnotherSessionOrPrompt(t *testing.
 		{name: "resume rejected", mode: "resume-error", wantResume: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			a, _, tracePath := prepareExternalACPTestAgent(t, "resume")
+			t.Parallel()
+			a, fake, tracePath := prepareExternalACPTestAgent(t, "resume")
 			handle := createExternalACPTestTask(t, a, "Inspect the callers.")
 			first := driveExternalTask(t, a, handle.TaskID)
 			if first.State != string(SubAgentStateCompleted) || first.ExternalSession == nil ||
 				!first.ExternalSession.ResumeSupported || !first.ExternalSession.ProcessEnded {
 				t.Fatalf("initial ACP task = %+v", first)
 			}
-			t.Setenv(externalACPTestModeEnv, test.mode)
+			fake.set(externalACPTestModeEnv, test.mode)
 			if _, err := a.sendMessageToSubAgentNow("", "", handle.TaskID, "Check the tests.", string(SubAgentMailboxKindDecisionRequired)); err != nil {
 				t.Fatal(err)
 			}

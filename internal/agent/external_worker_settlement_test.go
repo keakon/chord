@@ -12,6 +12,7 @@ import (
 )
 
 func TestExternalTerminalCompletionWithoutEventLoop(t *testing.T) {
+	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-1111-4111-8111-111111111111"}'

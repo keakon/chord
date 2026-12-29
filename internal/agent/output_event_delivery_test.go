@@ -102,6 +102,7 @@ func TestEmitToTUIToolCallStartWaitsForSpaceInsteadOfDropping(t *testing.T) {
 }
 
 func TestEmitToTUIControlEventsWaitForSpaceInsteadOfDropping(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		event AgentEvent

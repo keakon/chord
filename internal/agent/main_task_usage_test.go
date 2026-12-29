@@ -49,6 +49,7 @@ func externalTaskRecord(taskID string, attempt uint64, usage *AgentUsage) *Durab
 }
 
 func TestLoadTaskUsageReportJoinsLedgerLiveAndArchiveSources(t *testing.T) {
+	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	addTaskUsageReportEvent(t, a, identity.MainAgentID, "", 100, 10, 0.1)
 	addTaskUsageReportEvent(t, a, "worker-native", "task-native", 200, 20, 0.2)

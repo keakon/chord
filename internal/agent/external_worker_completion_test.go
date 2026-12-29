@@ -10,6 +10,7 @@ import (
 )
 
 func TestExternalWorkerCompletionRequiresReport(t *testing.T) {
+	t.Parallel()
 	const missingReport = "external agent finished without a completion report"
 	const assistantReport = `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Sample assistant report"}]}}`
 	for _, tc := range []struct {

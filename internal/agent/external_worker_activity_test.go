@@ -13,6 +13,7 @@ import (
 // these transitions focused input can only show an optimistic "connecting"
 // timer anchored on the send time.
 func TestExternalWorkerReportsActivityPhases(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-1111-4111-8111-111111111111"}'

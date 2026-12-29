@@ -12,6 +12,7 @@ import (
 )
 
 func TestExternalQueuedFollowupReportsDelivery(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	release := filepath.Join(root, "release")
 	script := writeFakeClaude(t, strings.ReplaceAll(`
@@ -63,6 +64,7 @@ esac
 }
 
 func TestExternalRejectedFollowupReportsDelivery(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"result","subtype":"success","result":"Done."}'

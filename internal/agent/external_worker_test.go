@@ -76,6 +76,7 @@ func driveExternalTask(t *testing.T, a *MainAgent, taskID string) *DurableTaskRe
 }
 
 func TestExternalWorkerOneShotCompletesTask(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-1111-4111-8111-111111111111"}'
@@ -127,6 +128,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"e
 }
 
 func TestExternalWorkerPermissionAllowDoesNotAskUser(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	decisionFile := filepath.Join(root, "decision.txt")
 	script := writeFakeClaude(t, strings.ReplaceAll(`
@@ -161,6 +163,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"p
 }
 
 func TestExternalWorkerPermissionDenyDoesNotAskUser(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	decisionFile := filepath.Join(root, "decision.txt")
 	script := writeFakeClaude(t, strings.ReplaceAll(`
@@ -195,6 +198,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"p
 }
 
 func TestExternalWorkerConsumesQueuedPromptInNextAttempt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 count_file=turns.txt
@@ -236,6 +240,7 @@ done
 }
 
 func TestExternalWorkerStreamsPartialTextAndEndsSegment(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"44444444-4444-4444-8444-444444444444"}'
@@ -282,6 +287,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"c
 }
 
 func TestExternalWorkerKeepsStreamSegmentsAlignedWithAssistantMessages(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"55555555-5555-4555-8555-555555555555"}'
@@ -392,6 +398,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"s
 }
 
 func TestExternalWorkerDoesNotReusePreviousTurnText(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 count_file=turns.txt
@@ -437,6 +444,7 @@ done
 }
 
 func TestExternalWorkerRejectsUnknownToolResult(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"55555555-5555-4555-8555-555555555555"}'
@@ -463,6 +471,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"s
 }
 
 func TestExternalWorkerAcceptsUnpinnedVersion(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := filepath.Join(t.TempDir(), "unprobeable-claude")
 	if err := os.WriteFile(script, []byte(`#!/bin/sh
@@ -499,6 +508,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"e
 }
 
 func TestExternalWorkerNamesUnmanagedInitTool(t *testing.T) {
+	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-1111-4111-8111-111111111111","tools":["Read","FutureTool"]}'
@@ -516,6 +526,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"s
 }
 
 func TestExternalWorkerKeepsResultErrorOnNonzeroExit(t *testing.T) {
+	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"No conversation found"}'
@@ -536,6 +547,7 @@ exit 1
 }
 
 func TestExternalCheckoutCompletionReportsOnlyCheckoutIdentity(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()
@@ -818,6 +830,7 @@ func TestExternalStartRejectionWithReceiptProvesCleanup(t *testing.T) {
 }
 
 func TestExternalStartupRequiresDurableProcessState(t *testing.T) {
+	t.Parallel()
 	for _, failPersistence := range []bool{false, true} {
 		name := "state persisted before launch"
 		if failPersistence {

@@ -73,6 +73,7 @@ func assertExternalTaskSettledAsCancelled(t *testing.T, a *MainAgent, sessionDir
 }
 
 func TestSessionTakeoverStopsExternalWorkerBeforeSwitch(t *testing.T) {
+	t.Parallel()
 	a := newReadyTestMainAgent(t)
 	script := writeFakeClaude(t, "exec sleep 60\n")
 	configureExternalTestRuntime(t, a, script, `"*": allow`)
@@ -107,6 +108,7 @@ func TestSessionTakeoverStopsExternalWorkerBeforeSwitch(t *testing.T) {
 }
 
 func TestSessionTakeoverRejectsUnprovenExternalTermination(t *testing.T) {
+	t.Parallel()
 	a := newReadyTestMainAgent(t)
 	// The fake agent exits by itself, so the worker finishes before the
 	// takeover; the test then hides the proof that its process exited.

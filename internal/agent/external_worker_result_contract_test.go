@@ -57,6 +57,7 @@ func readInitializeFrame(t *testing.T, path string) (subtype, appendSystemPrompt
 }
 
 func TestExternalWorkerResultContractAcceptsConformingResult(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	capture := filepath.Join(root, "init.json")
 	script := writeContractFakeClaude(t, capture, `{"summary":"all good"}`)
@@ -98,6 +99,7 @@ func TestExternalWorkerResultContractAcceptsConformingResult(t *testing.T) {
 }
 
 func TestExternalWorkerResultContractEscapesSchemaInPrompt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	capture := filepath.Join(root, "init.json")
 	script := writeContractFakeClaude(t, capture, `{"summary":"all good"}`)
@@ -137,6 +139,7 @@ func TestExternalWorkerResultContractEscapesSchemaInPrompt(t *testing.T) {
 }
 
 func TestExternalWorkerResultContractRejectsNonJSONResult(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeContractFakeClaude(t, filepath.Join(root, "init.json"), "I finished the review; the findings are above.")
 	a := newTestMainAgent(t, root)
@@ -161,6 +164,7 @@ func TestExternalWorkerResultContractRejectsNonJSONResult(t *testing.T) {
 }
 
 func TestExternalWorkerResultContractRejectsSchemaViolation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeContractFakeClaude(t, filepath.Join(root, "init.json"), `{"notes":"no required field here"}`)
 	a := newTestMainAgent(t, root)

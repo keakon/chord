@@ -107,6 +107,7 @@ func TestRunningRuntimeStallReasonExternalProbe(t *testing.T) {
 // reach an external worker (whose ctx is not the turn's) and settle it
 // cancelled by the user through the shared close handler.
 func TestUserCancelStopsExternalWorker(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script := writeFakeClaude(t, `
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"44444444-4444-4444-8444-444444444444"}'

@@ -16,6 +16,7 @@ import (
 // The managed process must not be Chord's own child: Chord can be killed, and
 // only a supervisor that outlives it can still tear the process group down.
 func TestExternalWorkerRunsUnderItsOwnSupervisor(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	marker := filepath.Join(root, "parent")
 	script := writeFakeClaude(t, `

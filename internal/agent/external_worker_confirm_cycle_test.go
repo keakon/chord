@@ -88,6 +88,7 @@ const externalConfirmDeniedToolResult = `"content":"denied","is_error":true`
 // worker instance, and answering it ends the cycle with a resolved event that
 // still names the worker, before the CLI receives the allow decision.
 func TestExternalConfirmAnsweredCycleCarriesWorkerIdentity(t *testing.T) {
+	t.Parallel()
 	a, handle, _ := startConfirmCycleTask(t, `"*": ask`, externalConfirmAuthorizedToolResult)
 	requests, resolutions := watchExternalConfirmEvents(a, handle.AgentID, true)
 
@@ -154,6 +155,7 @@ func TestExternalConfirmTimeoutResolvesWithWorkerIdentity(t *testing.T) {
 // with the cancelled outcome, so a client that still shows the request learns
 // it is no longer actionable.
 func TestExternalConfirmCancelResolvesWithWorkerIdentity(t *testing.T) {
+	t.Parallel()
 	a, handle, _ := startConfirmCycleTask(t, `"*": ask`, externalConfirmAuthorizedToolResult)
 	requests, resolutions := watchExternalConfirmEvents(a, handle.AgentID, false)
 
@@ -190,6 +192,7 @@ func TestExternalConfirmCancelResolvesWithWorkerIdentity(t *testing.T) {
 // host question registry, and the user's answers ride the allow decision back
 // to the CLI as updatedInput.answers.
 func TestExternalQuestionFullCycleThroughRunLoop(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	decisionFile := filepath.Join(root, "decision.txt")
 	script := writeFakeClaude(t, strings.ReplaceAll(`
