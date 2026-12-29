@@ -11,9 +11,10 @@
 github.com/keakon/chord/internal/logtest.NewLogger
 github.com/keakon/chord/internal/logtest.WithDefault
 github.com/keakon/chord/internal/logtest.nopWriteCloser.Close
-# tools.ExecuteJobForTest / ResetJobRegistryForTest: test-helper; cross-package job control for tests.
+# tools.ExecuteJobForTest / ResetJobRegistryForTest / UseShortJobTimingsForTest: test-helper; cross-package job control and job timing profile for tests.
 github.com/keakon/chord/internal/tools.ExecuteJobForTest
 github.com/keakon/chord/internal/tools.ResetJobRegistryForTest
+github.com/keakon/chord/internal/tools.UseShortJobTimingsForTest
 # test-helper: ResetJobRegistryForTest stops the outbox worker before swapping registries across packages.
 github.com/keakon/chord/internal/tools.JobRegistry.stopOutboxRetrier
 

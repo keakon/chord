@@ -2581,6 +2581,19 @@ func ExecuteJobForTest(ctx context.Context, command, description string, timeout
 	return j.ID, nil
 }
 
+// UseShortJobTimingsForTest shortens the shell kill grace and the job
+// process-group poll cadence for the whole test binary. The production values
+// (3s and 1s) are calibrated for interactive runs; tests that do not assert on
+// those durations would otherwise wait them out for every job they settle.
+// jobOutputDrainGrace keeps its production value: it only elapses when a writer
+// escaped the job's process group, and shrinking it would let a collector
+// delayed under -race load lose the tail of an ordinary job's output. Call it
+// before any job or shell command starts, for example from TestMain.
+func UseShortJobTimingsForTest() {
+	killGracePeriod = 100 * time.Millisecond
+	jobGroupPollInterval = 20 * time.Millisecond
+}
+
 func ResetJobRegistryForTest() func() {
 	old := globalJobRegistry
 	old.stopOutboxRetrier()

@@ -11,6 +11,7 @@ import (
 	"github.com/keakon/chord/internal/externalsupervisor"
 	"github.com/keakon/chord/internal/identity"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/tools"
 )
 
 // TestMain protects fallback callers that do not receive a PathLocator from
@@ -26,6 +27,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == externalsupervisor.CommandName {
 		os.Exit(externalsupervisor.Run(os.Args[2:]))
 	}
+	// Agent tests settle real shell jobs; production kill and poll waits
+	// would cost about a second per settled job.
+	tools.UseShortJobTimingsForTest()
 	root, err := os.MkdirTemp("", "chord-agent-tests-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
