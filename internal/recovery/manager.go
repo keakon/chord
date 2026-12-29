@@ -25,6 +25,7 @@ import (
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/privatefs"
+	"github.com/keakon/chord/internal/replayblob"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -210,6 +211,7 @@ type RecoveryManager struct {
 	// non-durably, so the directory sync runs once per opened log instead of
 	// on every durable message append.
 	handles         map[string]*messageLogHandle
+	blob            *replayblob.Store
 	closed          bool // true after Close() is called
 	closeErr        error
 	messageWrite    func(*os.File, []byte) (int, error)
@@ -248,6 +250,7 @@ func NewRecoveryManager(sessionDir string) *RecoveryManager {
 	return &RecoveryManager{
 		sessionDir: sessionDir,
 		handles:    make(map[string]*messageLogHandle),
+		blob:       replayblob.NewStore(sessionDir),
 	}
 }
 
@@ -365,15 +368,23 @@ func (r *RecoveryManager) PersistMessageDurable(agentID string, msg message.Mess
 // message value, so keep them outside r.mu: they can take milliseconds for
 // large tool results while SaveSnapshot and RewriteLog wait on the same lock.
 func (r *RecoveryManager) persistedRecord(msg message.Message, durable bool) ([]byte, error) {
+	return r.persistedRecordWithBlobDurability(msg, durable, durable)
+}
+
+func (r *RecoveryManager) persistedRecordWithBlobDurability(msg message.Message, binaryDurable, blobDurable bool) ([]byte, error) {
 	if msg.Kind == message.KindDirectoryInstructionProjection {
 		return nil, fmt.Errorf("request-only directory instruction projection cannot be persisted")
 	}
 	if err := message.ValidateDirectoryInstructions(msg); err != nil {
 		return nil, err
 	}
-	msg, err := r.persistBinaryParts(msg, durable)
+	msg, err := r.persistBinaryParts(msg, binaryDurable)
 	if err != nil {
 		return nil, persistWriteError(fmt.Errorf("persist binary parts: %w", err), true)
+	}
+	msg, err = r.externalizeReplayPayloads(msg, blobDurable)
+	if err != nil {
+		return nil, persistWriteError(fmt.Errorf("externalize replay payloads: %w", err), true)
 	}
 	data, err := jsonx.Marshal(msg)
 	if err != nil {
@@ -388,6 +399,25 @@ func (r *RecoveryManager) persistedRecord(msg message.Message, durable bool) ([]
 // WritePersistedRecord.
 func (r *RecoveryManager) PersistedRecord(msg message.Message) ([]byte, error) {
 	return r.persistedRecord(msg, true)
+}
+
+// PersistedRecords renders records for msgs exactly like PersistedRecord while
+// syncing all newly appended replay blob extents once before returning.
+func (r *RecoveryManager) PersistedRecords(msgs []message.Message) ([][]byte, error) {
+	records := make([][]byte, len(msgs))
+	for i, msg := range msgs {
+		rec, err := r.persistedRecordWithBlobDurability(msg, true, false)
+		if err != nil {
+			return nil, err
+		}
+		records[i] = rec
+	}
+	if r.blob != nil {
+		if err := r.blob.Sync(); err != nil {
+			return nil, fmt.Errorf("sync replay blob: %w", err)
+		}
+	}
+	return records, nil
 }
 
 // WritePersistedRecord appends a record rendered by PersistedRecord to the
@@ -547,6 +577,7 @@ func (r *RecoveryManager) LoadMessages(agentID string) ([]message.Message, error
 		}
 	}
 	reader := newMessageLogReader(f)
+	droppedReplayRefs := 0
 	for {
 		var msg message.Message
 		if err := reader.next(&msg); err != nil {
@@ -571,8 +602,10 @@ func (r *RecoveryManager) LoadMessages(agentID string) ([]message.Message, error
 		// attachments as zero. One stat per unsized part restores the estimate
 		// without reading the payload.
 		fillMissingBinaryPartSizes(msg.Parts)
+		droppedReplayRefs += resolveReplayRefs(r.sessionDir, &msg)
 		messages = append(messages, msg)
 	}
+	logDroppedReplayRefs(agentID, droppedReplayRefs)
 	return messages, nil
 }
 
@@ -592,15 +625,18 @@ func (r *RecoveryManager) LoadMessagesStrict(agentID string) ([]message.Message,
 
 	var messages []message.Message
 	reader := newMessageLogReader(f)
+	droppedReplayRefs := 0
 	for {
 		var msg message.Message
 		if err := reader.next(&msg); err != nil {
 			if err == io.EOF || errors.Is(err, errTruncatedRecord) {
+				logDroppedReplayRefs(agentID, droppedReplayRefs)
 				return messages, nil
 			}
 			return nil, fmt.Errorf("read message log %q: %w", path, err)
 		}
 		fillMissingBinaryPartSizes(msg.Parts)
+		droppedReplayRefs += resolveReplayRefs(r.sessionDir, &msg)
 		messages = append(messages, msg)
 	}
 }
@@ -700,6 +736,12 @@ func (r *RecoveryManager) Recover() (*SessionSnapshot, error) {
 // messages. A retained pending checkpoint must keep its transcript identities
 // and original input content until acknowledgement succeeds.
 func (r *RecoveryManager) RewriteLog(agentID string, msgs []message.Message) error {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return ErrClosed
+	}
+	r.mu.Unlock()
 	var data bytes.Buffer
 	for _, msg := range msgs {
 		if msg.Kind == message.KindDirectoryInstructionProjection {
@@ -708,7 +750,11 @@ func (r *RecoveryManager) RewriteLog(agentID string, msgs []message.Message) err
 		if err := message.ValidateDirectoryInstructions(msg); err != nil {
 			return err
 		}
-		raw, err := jsonx.Marshal(msg)
+		persisted, err := r.externalizeReplayPayloads(msg, false)
+		if err != nil {
+			return fmt.Errorf("rewrite log: externalize replay payloads: %w", err)
+		}
+		raw, err := jsonx.Marshal(persisted)
 		if err != nil {
 			return fmt.Errorf("rewrite log: marshal: %w", err)
 		}
@@ -722,6 +768,11 @@ func (r *RecoveryManager) RewriteLog(agentID string, msgs []message.Message) err
 	}
 	if err := r.guardPendingInputRewriteLocked(agentID, msgs); err != nil {
 		return err
+	}
+	if r.blob != nil {
+		if err := r.blob.Sync(); err != nil {
+			return fmt.Errorf("rewrite log: sync replay blob: %w", err)
+		}
 	}
 	path := r.messageLogPath(agentID)
 	tmpPath := fmt.Sprintf("%s.%d.tmp", path, time.Now().UnixNano())

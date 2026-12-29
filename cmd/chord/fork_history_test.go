@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/replayblob"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -298,6 +300,79 @@ func TestForkSessionAtHistoryDefaultLatest(t *testing.T) {
 	}
 	if meta.ForkedFrom != filepath.Base(src) {
 		t.Errorf("ForkedFrom = %q, want %q", meta.ForkedFrom, filepath.Base(src))
+	}
+}
+
+func TestForkSessionAtHistoryCopiesReplayBlob(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "20260901000000003")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeForkSourceFixture(t, src)
+	const payload = "opaque-encrypted-content"
+	store := replayblob.NewStore(src)
+	refs, err := store.Append([]string{payload}, true)
+	if err != nil {
+		t.Fatalf("append source replay payload: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close source replay blob: %v", err)
+	}
+	record := message.Message{Role: message.RoleAssistant, ResponsesOutput: []message.ResponsesOutputItem{{
+		Type:                "reasoning",
+		ID:                  "rs-1",
+		EncryptedContentRef: &refs[0],
+	}}}
+	writeForkFixtureJSONL(t, src, "main.pre-compress-1.jsonl", []message.Message{record})
+	writeForkFixtureJSONL(t, src, "main.pre-compress-2.jsonl", []message.Message{record})
+
+	newDir, _, _, err := forkSessionAtHistory(src, filepath.Dir(src), t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	forkBlob, err := os.ReadFile(replayblob.Path(newDir))
+	if err != nil {
+		t.Fatalf("read fork replay blob: %v", err)
+	}
+	sourceBlob, err := os.ReadFile(replayblob.Path(src))
+	if err != nil {
+		t.Fatalf("read source replay blob: %v", err)
+	}
+	if string(forkBlob) != string(sourceBlob) {
+		t.Fatalf("fork replay blob = %q, want byte-identical source %q", forkBlob, sourceBlob)
+	}
+	forked := readForkFixtureMessages(t, newDir)
+	if err := replayblob.ResolvePath(newDir, forked[0].ResponsesOutput[0].EncryptedContentRef); err != nil {
+		t.Fatalf("resolve fork replay blob reference: %v", err)
+	}
+	if got, err := materializeReplayItem(forked[0].ResponsesOutput[0]); err != nil || got != payload {
+		t.Fatalf("materialize fork replay item = %q, %v; want %q", got, err, payload)
+	}
+	if !slices.Contains(forkDirNames(t, newDir), replayblob.Filename) {
+		t.Fatalf("fork directory does not contain replay blob")
+	}
+}
+
+func TestCopyForkReplayBlobFailsForNonRegularSource(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(replayblob.Path(src), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyForkReplayBlob(src, dst); err == nil {
+		t.Fatal("copyForkReplayBlob succeeded, want error for non-regular source")
+	}
+	if _, err := os.Stat(replayblob.Path(dst)); !os.IsNotExist(err) {
+		t.Fatalf("fork replay blob stat error = %v, want not-exist", err)
+	}
+}
+
+func TestCopyForkReplayBlobMissingSourceIsNoop(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if err := copyForkReplayBlob(src, dst); err != nil {
+		t.Fatalf("copy missing replay blob: %v", err)
+	}
+	if _, err := os.Stat(replayblob.Path(dst)); !os.IsNotExist(err) {
+		t.Fatalf("fork replay blob stat error = %v, want not-exist", err)
 	}
 }
 
@@ -806,4 +881,10 @@ func TestForkHistoryCopiesReferencedArtifactsStillMatchingDigest(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(newDir, filepath.FromSlash(staleRel))); !os.IsNotExist(err) {
 		t.Fatalf("overwritten artifact version was copied: err=%v", err)
 	}
+}
+
+func materializeReplayItem(item message.ResponsesOutputItem) (string, error) {
+	var reader replayblob.Reader
+	defer reader.Close()
+	return reader.Materialize(item)
 }

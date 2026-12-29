@@ -15,28 +15,10 @@ import (
 
 // Shape is an immutable, comparable fingerprint used to validate reusable
 // request surfaces. It includes local metadata that can affect projection.
+// The individual field digests are folded into one digest so long histories
+// keep only 32 bytes per message while preserving exact shape equality.
 type Shape struct {
-	deliveryHash          [32]byte
-	role                  message.Role
-	contentHash           [sha256.Size]byte
-	partsHash             [sha256.Size]byte
-	thinkingHash          [sha256.Size]byte
-	responsesOutputHash   [sha256.Size]byte
-	geminiPartsHash       [sha256.Size]byte
-	reasoningHash         [sha256.Size]byte
-	compactionFilesHash   [sha256.Size]byte
-	compactionSourcesHash [sha256.Size]byte
-	toolCallsHash         [sha256.Size]byte
-	toolCallID            string
-	requestBatch          uint64
-	toolDiffHash          [sha256.Size]byte
-	toolDiffAdded         int
-	toolDiffRemoved       int
-	toolStatus            string
-	provenance            provenanceShape
-	isCompactionSummary   bool
-	kind                  string
-	toolRecoveryState     string
+	digest [sha256.Size]byte
 }
 
 type provenanceShape struct {
@@ -77,29 +59,57 @@ func Shapes(messages []message.Message) []Shape {
 
 // ShapeOf fingerprints the fields that affect request-surface reuse.
 func ShapeOf(msg *message.Message) Shape {
-	return Shape{
-		role:                  msg.Role,
-		deliveryHash:          deliveryMetadataHash(*msg),
-		contentHash:           contentHash(msg.Content),
-		partsHash:             contentPartsHash(msg.Parts),
-		thinkingHash:          thinkingBlocksHash(msg.ThinkingBlocks),
-		responsesOutputHash:   responsesOutputHash(msg.ResponsesOutput),
-		geminiPartsHash:       geminiPartsHash(msg.GeminiParts),
-		reasoningHash:         contentHash(msg.ReasoningContent),
-		compactionFilesHash:   stringMapHash(msg.CompactionFileRevisions),
-		compactionSourcesHash: stringMapHash(msg.CompactionRequestSources),
-		toolCallsHash:         toolCallsHash(msg.ToolCalls),
-		toolCallID:            msg.ToolCallID,
-		requestBatch:          msg.RequestBatch,
-		toolDiffHash:          contentHash(msg.ToolDiff),
-		toolDiffAdded:         msg.ToolDiffAdded,
-		toolDiffRemoved:       msg.ToolDiffRemoved,
-		toolStatus:            msg.ToolStatus,
-		provenance:            provenanceShapeFor(msg.Provenance),
-		isCompactionSummary:   msg.IsCompactionSummary,
-		kind:                  msg.Kind,
-		toolRecoveryState:     msg.ToolRecoveryState,
+	provenance := provenanceShapeFor(msg.Provenance)
+	h := sha256.New()
+	writeString(h, string(msg.Role))
+	deliveryHash := deliveryMetadataHash(*msg)
+	_, _ = h.Write(deliveryHash[:])
+	contentDigest := contentHash(msg.Content)
+	_, _ = h.Write(contentDigest[:])
+	partsDigest := contentPartsHash(msg.Parts)
+	_, _ = h.Write(partsDigest[:])
+	thinkingDigest := thinkingBlocksHash(msg.ThinkingBlocks)
+	_, _ = h.Write(thinkingDigest[:])
+	responsesDigest := responsesOutputHash(msg.ResponsesOutput)
+	_, _ = h.Write(responsesDigest[:])
+	geminiDigest := geminiPartsHash(msg.GeminiParts)
+	_, _ = h.Write(geminiDigest[:])
+	reasoningDigest := contentHash(msg.ReasoningContent)
+	_, _ = h.Write(reasoningDigest[:])
+	filesDigest := stringMapHash(msg.CompactionFileRevisions)
+	_, _ = h.Write(filesDigest[:])
+	sourcesDigest := stringMapHash(msg.CompactionRequestSources)
+	_, _ = h.Write(sourcesDigest[:])
+	callsDigest := toolCallsHash(msg.ToolCalls)
+	_, _ = h.Write(callsDigest[:])
+	writeString(h, msg.ToolCallID)
+	writeUint64(h, msg.RequestBatch)
+	toolDiffDigest := contentHash(msg.ToolDiff)
+	_, _ = h.Write(toolDiffDigest[:])
+	writeInt(h, msg.ToolDiffAdded)
+	writeInt(h, msg.ToolDiffRemoved)
+	writeString(h, msg.ToolStatus)
+	writeString(h, provenance.source)
+	writeString(h, provenance.providerID)
+	writeString(h, provenance.modelID)
+	writeString(h, provenance.variant)
+	writeString(h, provenance.modelRef)
+	writeString(h, provenance.wireFamily)
+	if provenance.imported {
+		writeInt(h, 1)
+	} else {
+		writeInt(h, 0)
 	}
+	if msg.IsCompactionSummary {
+		writeInt(h, 1)
+	} else {
+		writeInt(h, 0)
+	}
+	writeString(h, msg.Kind)
+	writeString(h, msg.ToolRecoveryState)
+	var digest [sha256.Size]byte
+	copy(digest[:], h.Sum(digest[:0]))
+	return Shape{digest: digest}
 }
 
 // MessagesEquivalent reports whether every message pair would
@@ -289,7 +299,9 @@ func responsesOutputHash(items []message.ResponsesOutputItem) [sha256.Size]byte 
 		writeString(h, item.Name)
 		writeString(h, item.Arguments)
 		writeString(h, item.Phase)
-		writeString(h, item.EncryptedContent)
+		writeInt(h, item.EncryptedContentLength())
+		digest := item.EncryptedContentDigest()
+		_, _ = h.Write(digest[:])
 		writeInt(h, len(item.Content))
 		for _, content := range item.Content {
 			writeString(h, content.Type)
@@ -325,7 +337,7 @@ func responsesOutputItemsEqual(a, b []message.ResponsesOutputItem) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Type != b[i].Type || a[i].ID != b[i].ID || a[i].CallID != b[i].CallID || a[i].Role != b[i].Role || a[i].Name != b[i].Name || a[i].Arguments != b[i].Arguments || a[i].Phase != b[i].Phase || a[i].EncryptedContent != b[i].EncryptedContent || !slices.Equal(a[i].Content, b[i].Content) || !slices.Equal(a[i].Summary, b[i].Summary) {
+		if a[i].Type != b[i].Type || a[i].ID != b[i].ID || a[i].CallID != b[i].CallID || a[i].Role != b[i].Role || a[i].Name != b[i].Name || a[i].Arguments != b[i].Arguments || a[i].Phase != b[i].Phase || !message.ResponsesOutputItemEncryptedContentEqual(a[i], b[i]) || !slices.Equal(a[i].Content, b[i].Content) || !slices.Equal(a[i].Summary, b[i].Summary) {
 			return false
 		}
 	}
@@ -348,6 +360,12 @@ func writeBytes(h interface{ Write([]byte) (int, error) }, value []byte) {
 func writeInt(h interface{ Write([]byte) (int, error) }, value int) {
 	var buf [8]byte
 	binary.BigEndian.PutUint64(buf[:], uint64(value))
+	_, _ = h.Write(buf[:])
+}
+
+func writeUint64(h interface{ Write([]byte) (int, error) }, value uint64) {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], value)
 	_, _ = h.Write(buf[:])
 }
 

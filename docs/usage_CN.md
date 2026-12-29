@@ -572,7 +572,7 @@ OAuth 发现与令牌请求直接访问公网 HTTPS 授权服务器，不使用�
 /export ~/out.json       # 文件名以 .json 结尾时自动识别为 JSON
 ```
 
-导出内容包括全部对话消息以及当前会话的用量统计。导出成功后 TUI 会显示保存路径。
+导出内容包括全部对话消息以及当前会话的用量统计。导出成功后 TUI 会显示保存路径。JSON 导出文件是自包含的：会话 `responses-content.blob` sidecar 中的 Responses 加密推理回放数据会物化进 `responses_output`。引用的数据无法读取或已损坏时 JSON 导出直接报错，不会写出不完整的文件；Markdown 导出不含这些回放数据，也不读取该 sidecar。
 
 ### `/stats`：用量统计浮层
 

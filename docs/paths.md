@@ -43,6 +43,7 @@ Chord writes here. Lose it and you lose history.
 │       ├── project.json                # canonical-root, display-name, timestamps
 │       └── <session-id>/               # one session
 │           ├── main.jsonl
+│           ├── responses-content.blob   # encrypted Responses replay payloads
 │           ├── traces/
 │           │   └── llm-trace.jsonl     # lightweight per-request LLM trace (always on)
 │           └── …                       # additional session artifacts
@@ -64,6 +65,8 @@ Chord writes here. Lose it and you lose history.
     ├── chord-acp-mux-<pid>.log         # `chord acp` frontend log
     └── chord-acp-<session-id>.log      # one per `chord acp` session
 ```
+
+`responses-content.blob` is an append-only sidecar for encrypted Responses reasoning payloads referenced by `main.jsonl`. Chord creates it only when a session records such a payload and loads a payload only when the active reasoning replay policy sends it. Existing sessions migrate on their next resume. Copy it together with the session directory. If the sidecar is missing or damaged, the session still resumes, but the affected reasoning is no longer replayed to the model. Full JSON `/export` reads it and fails if a payload it references cannot be read or is corrupt, while Markdown export and `chord sessions project` do not read it. `chord resume --fork-history` copies the sidecar into the new session.
 
 `<session-id>` is a 17-digit number (`YYYYMMDDHHmmSSfff`) generated from the
 local wall clock, so it reads as local date/time and stays safe as a directory

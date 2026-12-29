@@ -192,6 +192,11 @@ func (r *RecoveryManager) Close() error {
 		}
 	}
 	r.handles = make(map[string]*messageLogHandle)
+	if r.blob != nil {
+		if err := r.blob.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close replay blob: %w", err))
+		}
+	}
 	r.closeErr = errors.Join(errs...)
 	return r.closeErr
 }

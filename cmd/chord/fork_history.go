@@ -22,6 +22,7 @@ import (
 	"github.com/keakon/chord/internal/pathutil"
 	"github.com/keakon/chord/internal/privatefs"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/replayblob"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -208,6 +209,9 @@ func forkSessionAtHistory(srcDir, projectSessionsDir, stateDir string, boundaryI
 	if err := recovery.CopyCompactionArchives(srcDir, newDir, chosen); err != nil {
 		return fail(fmt.Errorf("copy compaction archives into fork: %w", err))
 	}
+	if err := copyForkReplayBlob(srcDir, newDir); err != nil {
+		return fail(fmt.Errorf("copy Responses replay blob into fork: %w", err))
+	}
 	var prefixArtifactFloor uint64
 	var artifactCopies []message.DeliveredFile
 	if seeded, prefixArtifactFloor, artifactCopies, err = writeForkTranscript(newDir, srcDir, lines); err != nil {
@@ -240,6 +244,49 @@ func forkSessionAtHistory(srcDir, projectSessionsDir, stateDir string, boundaryI
 		log.Warnf("fork session: release lock on %s error=%v", newDir, err)
 	}
 	return newDir, chosen, seeded, nil
+}
+
+func copyForkReplayBlob(srcDir, newDir string) (err error) {
+	srcPath := filepath.Join(srcDir, replayblob.Filename)
+	src, err := privatefs.OpenFile(srcDir, srcPath, os.O_RDONLY)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("open source replay blob: %w", err)
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return fmt.Errorf("stat source replay blob: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("source replay blob is not a regular file")
+	}
+
+	dstPath := filepath.Join(newDir, replayblob.Filename)
+	dst, err := privatefs.OpenFile(newDir, dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
+	if err != nil {
+		return fmt.Errorf("create fork replay blob: %w", err)
+	}
+	defer func() {
+		if closeErr := dst.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close fork replay blob: %w", closeErr)
+		}
+		if err != nil {
+			_ = os.Remove(dstPath)
+		}
+	}()
+	if _, err := io.Copy(dst, src); err != nil {
+		return fmt.Errorf("copy fork replay blob: %w", err)
+	}
+	if err := dst.Sync(); err != nil {
+		return fmt.Errorf("sync fork replay blob: %w", err)
+	}
+	if err := privatefs.SyncDir(newDir); err != nil {
+		return fmt.Errorf("sync fork replay blob directory: %w", err)
+	}
+	return nil
 }
 
 // forkMessageNeedsRelocation reports whether a persisted record carries binary

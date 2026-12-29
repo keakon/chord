@@ -43,6 +43,7 @@ Chord 写在这里。删了就丢历史。
 │       ├── project.json                # canonical-root、display-name、时间戳
 │       └── <session-id>/               # 单个会话
 │           ├── main.jsonl
+│           ├── responses-content.blob   # Responses 加密回放数据
 │           ├── traces/
 │           │   └── llm-trace.jsonl     # 轻量 LLM 请求 trace（默认开启）
 │           └── …                       # 该会话的其他产物
@@ -64,6 +65,8 @@ Chord 写在这里。删了就丢历史。
     ├── chord-acp-mux-<pid>.log         # `chord acp` 前端日志
     └── chord-acp-<会话 id>.log         # 每个 `chord acp` 会话一个
 ```
+
+`responses-content.blob` 是只追加的 sidecar，保存 `main.jsonl` 引用的 Responses 加密推理回放数据。只有会话写入这类数据时才会创建，并且只在当前推理回放策略需要发送时读取。已有会话在下次恢复时自动迁移。复制或备份会话目录时请一并保留。sidecar 缺失或损坏时会话仍可恢复，但受影响的推理内容不再回放给模型。完整 JSON `/export` 会读取它，引用的数据无法读取或已损坏时直接报错；Markdown 导出和 `chord sessions project` 不读取它。`chord resume --fork-history` 会把该文件复制到新会话。
 
 `<session-id>` 是 17 位纯数字（`YYYYMMDDHHmmSSfff`），由本地墙钟生成，因此一眼能看出本地日期时间，作为目录名/文件名也安全。SID 只是标识和粗略的创建时间提示，不充当会话排序键。会话列表取 `main.jsonl` 与已有 `usage-summary.json` 两个修改时间中较新的那个。Chord 只 stat 这些小文件，不会扫描完整会话，也不会额外维护项目级索引。复制或恢复文件可能让文件时间失真；没有更新这两个文件的活动，也不会改变排序。
 

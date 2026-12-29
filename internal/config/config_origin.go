@@ -616,7 +616,9 @@ func mappingEntries(node *yaml.Node) []yamlEntry {
 // MergeProjectConfig would produce.
 type ResolvedConfig struct {
 	// Config is the effective project-merged config.
-	Config          *Config
+	Config *Config
+	// ExplainEvidence is nil for runtime loads that do not consume field
+	// explanations; offline explain/doctor surfaces load it eagerly.
 	ExplainEvidence *ConfigExplainEvidence
 	// Global and Project are the per-layer configs as loaded; nil when the
 	// respective file is missing.
@@ -666,7 +668,23 @@ func LoadResolvedConfig(globalPath, projectPath string, extraRefs ...string) (*R
 // read the project file themselves and pass only the authorized snapshot,
 // so the applied bytes are exactly the disclosed and hashed ones.
 func LoadResolvedConfigData(globalPath string, globalData []byte, projectPath string, projectData []byte, extraRefs ...string) (*ResolvedConfig, error) {
-	rc := &ResolvedConfig{ExplainEvidence: newConfigExplainEvidence(globalPath, projectPath)}
+	return loadResolvedConfigData(globalPath, globalData, projectPath, projectData, true, extraRefs...)
+}
+
+// LoadRuntimeConfigData resolves the same Config, Index, CatalogVersion and
+// Diagnostics as LoadResolvedConfigData without collecting field-level
+// ExplainEvidence. Runtime startup only consumes catalog materialization and
+// advisories, so it must not pay for the two extra YAML projections and walks
+// that only doctor's ExplainModelField reads.
+func LoadRuntimeConfigData(globalPath string, globalData []byte, projectPath string, projectData []byte, extraRefs ...string) (*ResolvedConfig, error) {
+	return loadResolvedConfigData(globalPath, globalData, projectPath, projectData, false, extraRefs...)
+}
+
+func loadResolvedConfigData(globalPath string, globalData []byte, projectPath string, projectData []byte, withExplain bool, extraRefs ...string) (*ResolvedConfig, error) {
+	rc := &ResolvedConfig{}
+	if withExplain {
+		rc.ExplainEvidence = newConfigExplainEvidence(globalPath, projectPath)
+	}
 	var keymapLayers []keymapLayer
 
 	if globalData != nil {
@@ -679,7 +697,9 @@ func LoadResolvedConfigData(globalPath string, globalData []byte, projectPath st
 		if serr != nil {
 			return nil, serr
 		}
-		rc.ExplainEvidence.collect(ConfigLayer{Layer: OriginLayerGlobal, File: globalPath, Data: globalData}, globalCleaned, drops)
+		if rc.ExplainEvidence != nil {
+			rc.ExplainEvidence.collect(ConfigLayer{Layer: OriginLayerGlobal, File: globalPath, Data: globalData}, globalCleaned, drops)
+		}
 		var loadErr error
 		rc.Global, loadErr = loadConfigData(globalPath, globalData, true, &rc.Diagnostics)
 		if loadErr != nil {
@@ -730,7 +750,9 @@ func LoadResolvedConfigData(globalPath string, globalData []byte, projectPath st
 				Fallback:     "inherited global/default value",
 			})
 		}
-		rc.ExplainEvidence.collect(ConfigLayer{Layer: OriginLayerProject, File: projectPath, Data: projectData}, cleaned, drops)
+		if rc.ExplainEvidence != nil {
+			rc.ExplainEvidence.collect(ConfigLayer{Layer: OriginLayerProject, File: projectPath, Data: projectData}, cleaned, drops)
+		}
 		var projectLoadErr error
 		rc.Project, projectLoadErr = loadConfigData(projectPath, cleaned, false, nil)
 		if projectLoadErr != nil {
@@ -779,7 +801,9 @@ func LoadResolvedConfigData(globalPath string, globalData []byte, projectPath st
 	// read and a selector that cannot work is reported where it was written.
 	rc.Diagnostics = append(rc.Diagnostics, ApplyEmulation(rc.Config)...)
 
-	rc.ExplainEvidence.finalize(rc.Diagnostics)
+	if rc.ExplainEvidence != nil {
+		rc.ExplainEvidence.finalize(rc.Diagnostics)
+	}
 	rc.CatalogVersion = modelcatalogVersion()
 
 	// Catalog materialization runs before pool reference validation so a pool

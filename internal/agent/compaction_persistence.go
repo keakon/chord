@@ -673,14 +673,10 @@ func (a *MainAgent) rewriteSessionAfterCompaction(index int, messages []message.
 	// fingerprint and the write, and the fingerprint then covers the exact
 	// bytes that reach the transcript (binary parts already replaced by their
 	// persisted references), which is what the restore-side recovery hashes.
-	records := make([][]byte, len(messages))
-	for i, msg := range messages {
-		rec, err := rm.PersistedRecord(msg)
-		if err != nil {
-			restoreManager()
-			return "", err
-		}
-		records[i] = rec
+	records, err := rm.PersistedRecords(messages)
+	if err != nil {
+		restoreManager()
+		return "", err
 	}
 	targetFingerprint := compactionRecordsFingerprint(records)
 	protocol := compactionRewriteProtocolLegacy

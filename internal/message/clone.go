@@ -45,6 +45,7 @@ func (m Message) Clone() Message {
 			cloned.ResponsesOutput[i] = item
 			cloned.ResponsesOutput[i].Content = append([]ResponsesOutputContent(nil), item.Content...)
 			cloned.ResponsesOutput[i].Summary = append([]ResponsesReasoningSummary(nil), item.Summary...)
+			cloned.ResponsesOutput[i].EncryptedContentRef = item.EncryptedContentRef.Clone()
 		}
 	}
 	if len(m.GeminiParts) > 0 {

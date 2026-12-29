@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"maps"
 	"strings"
 	"time"
 
@@ -27,12 +26,24 @@ func cloneBlockForDeferredSource(src *Block) *Block {
 	clone.richMarkdownHL = nil
 	clone.compactionSectionHL = nil
 	clone.thinkingStreamSettled = nil
-	clone.toolArgsCacheKeys = append([]string(nil), src.toolArgsCacheKeys...)
-	if len(src.toolArgsCacheVals) > 0 {
-		clone.toolArgsCacheVals = make(map[string]string, len(src.toolArgsCacheVals))
-		maps.Copy(clone.toolArgsCacheVals, src.toolArgsCacheVals)
-	}
-	clone.toolHeaderCacheParamLines = append([]string(nil), src.toolHeaderCacheParamLines...)
+	clone.streamArgs = nil
+	clone.toolArgsCacheToolName = ""
+	clone.toolArgsCacheContent = ""
+	clone.toolArgsCacheKeys = nil
+	clone.toolArgsCacheVals = nil
+	clone.toolHeaderCacheToolName = ""
+	clone.toolHeaderCacheContent = ""
+	clone.toolHeaderCacheHeaderParams = ""
+	clone.toolHeaderCacheHeaderParamsOK = false
+	clone.toolHeaderCacheHeaderMain = ""
+	clone.toolHeaderCacheHeaderGray = ""
+	clone.toolHeaderCacheHeaderPartsOK = false
+	clone.toolHeaderCacheCollapsedMain = ""
+	clone.toolHeaderCacheCollapsedGray = ""
+	clone.toolHeaderCacheCollapsedOK = false
+	clone.toolHeaderCacheCollapsedReady = false
+	clone.toolHeaderCacheParamLines = nil
+	clone.toolHeaderCacheParamLinesOK = false
 	clone.displayWorkingDir = src.displayWorkingDir
 	if src.ToolProgress != nil {
 		progress := *src.ToolProgress
@@ -42,11 +53,27 @@ func cloneBlockForDeferredSource(src *Block) *Block {
 	clone.ImageParts = append([]BlockImagePart(nil), src.ImageParts...)
 	clone.PDFNames = append([]string(nil), src.PDFNames...)
 	clone.ThinkingParts = append([]string(nil), src.ThinkingParts...)
-	clone.mdCache = append([]string(nil), src.mdCache...)
-	clone.mdCacheContent = src.mdCacheContent
-	clone.mdCacheThemeVersion = src.mdCacheThemeVersion
+	clone.mdCache = nil
+	clone.mdCacheWidth = 0
+	clone.mdCacheContent = ""
+	clone.mdCacheThemeVersion = 0
 	clone.mdCacheSyntheticPrefixWidths = nil
 	clone.mdCacheSoftWrapContinuations = nil
+	clone.deliveryHits = nil
+	clone.compactionEntry = nil
+	clone.searchTextLower = ""
+	clone.searchTextReady = false
+	clone.searchMatchQueryLower = ""
+	clone.searchMatchWidth = 0
+	clone.searchMatchOffset = 0
+	clone.searchMatchFound = false
+	clone.searchMatchReady = false
+	clone.bodyVisibilityKey = ""
+	clone.bodyVisibilityText = false
+	clone.bodyVisibilityPlaceholder = false
+	clone.bodyVisibilityValid = false
+	clone.hotBytesMemo = 0
+	clone.hotBytesMemoValid = false
 	// The deferred clone is the archive source of record, not a render
 	// source: hydrated blocks rebuild their render caches on first paint, so
 	// deep-copying the streaming/render line caches here would multiply the

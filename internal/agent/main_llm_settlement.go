@@ -78,6 +78,7 @@ func (a *MainAgent) settleMainLLMResponse(payload *LLMResponsePayload, validCall
 		Usage: payload.Usage,
 	}
 	a.attachQuestionConsumption(&assistantMsg, payload.QuestionResults)
+	assistantMsg = a.recoveryManager().ExternalizeReplayPayloads(assistantMsg)
 	a.ctxMgr.AppendResponse(assistantMsg)
 
 	// Emit finalized assistant message event for control-plane consumers.

@@ -80,6 +80,7 @@ func projectMessagesForCompactionSummary(messages []message.Message) ([]message.
 				}
 				item.Summary = nil
 				item.EncryptedContent = ""
+				item.EncryptedContentRef = nil
 				items = append(items, item)
 			}
 			msg.ResponsesOutput = items

@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -268,9 +269,11 @@ func injectDirectoryInstructionReminder(messages []message.Message, content stri
 	}
 	index := max(firstUserMessageIndex(messages), 0)
 	out[index].Kind = message.KindDirectoryInstructionProjection
+	refs := slices.Clone(out[index].DirectoryInstructionRefs)
 	for _, f := range v.Initial {
-		out[index].DirectoryInstructionRefs = append(out[index].DirectoryInstructionRefs, f.Ref())
+		refs = append(refs, f.Ref())
 	}
+	out[index].DirectoryInstructionRefs = refs
 	out[index].DirectoryInstructionDigest = message.DirectoryInstructionBodyHash(out[index].Content)
 	return out
 }

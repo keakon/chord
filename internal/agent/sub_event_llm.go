@@ -294,6 +294,7 @@ func (s *SubAgent) handleLLMResponse(result *llmResult) {
 		Provenance:       subAssistantProvenance(s),
 		Usage:            resp.Usage,
 	}
+	assistantMsg = s.recoveryManager().ExternalizeReplayPayloads(assistantMsg)
 	s.ctxMgr.Append(assistantMsg)
 
 	// Emit finalized assistant message event for control-plane consumers.
@@ -716,6 +717,7 @@ func (s *SubAgent) preserveInterruptedPartial() {
 		ResponsesOutput: interruptedAssistantResponsesOutput(reasoning, partial),
 		Provenance:      subAssistantProvenanceForRunningRef(s, producingRef),
 	}
+	msg = s.recoveryManager().ExternalizeReplayPayloads(msg)
 	s.ctxMgr.Append(msg)
 	s.persistMessageAsync(msg, "interrupted assistant message", nil)
 }

@@ -8,7 +8,7 @@ import (
 
 func TestDiagnosticSourceMergeKeepsMixedAttribution(t *testing.T) {
 	msgs := []message.Message{{Role: message.RoleAssistant, Content: "first", DiagnosticSource: message.DiagnosticSourceInstructions}, {Role: message.RoleAssistant, Content: "second"}}
-	out := compactAdjacentAssistantMessages(msgs)
+	out := compactAdjacentAssistantMessagesOwned(append([]message.Message(nil), msgs...))
 	if len(out) != 1 || out[0].DiagnosticSource != message.DiagnosticSourceMixed {
 		t.Fatal("mixed sources not retained", out)
 	}

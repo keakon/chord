@@ -419,6 +419,17 @@ func (a *MainAgent) snapshotQuestionRequest() questionRequestProjection {
 	return projection
 }
 
+func questionMessageHiddenByProjection(r questionRequestProjection, msg *message.Message) bool {
+	if len(msg.Question) == 0 {
+		return false
+	}
+	var fact QuestionFact
+	return json.Unmarshal(msg.Question, &fact) == nil && (fact.Result != nil || fact.SourceID != "") && len(fact.Updates) > 0 && (fact.Updates[0].ScopeID != r.scope || fact.Updates[0].TaskID != identity.MainAgentID)
+}
+
+// questionRequestContext must not write into msgs: on the main request path
+// msgs can share its backing array with the snapshot a concurrently started
+// compaction draft reads.
 func questionRequestContext(r questionRequestProjection, msgs []message.Message) []message.Message {
 	type pending struct {
 		ID         string `json:"id"`
@@ -428,35 +439,57 @@ func questionRequestContext(r questionRequestProjection, msgs []message.Message)
 		Reason     string `json:"reason,omitempty"`
 		Dependency string `json:"dependency,omitempty"`
 	}
-	visible := make([]message.Message, 0, len(msgs))
-	for _, msg := range msgs {
-		var fact QuestionFact
-		if len(msg.Question) > 0 && json.Unmarshal(msg.Question, &fact) == nil && (fact.Result != nil || fact.SourceID != "") && len(fact.Updates) > 0 && (fact.Updates[0].ScopeID != r.scope || fact.Updates[0].TaskID != identity.MainAgentID) {
+	var visible []message.Message
+	// Copy-on-write: question state rows are rare, so most requests reuse the
+	// prepared slice until a projection row actually has to be appended.
+	for i := range msgs {
+		msg := &msgs[i]
+		if questionMessageHiddenByProjection(r, msg) {
+			if visible == nil {
+				visible = make([]message.Message, 0, len(msgs))
+				visible = append(visible, msgs[:i]...)
+			}
 			continue
 		}
-		visible = append(visible, msg)
+		if visible != nil {
+			visible = append(visible, *msg)
+		}
 	}
-	seen := make(map[string]bool)
-	for _, id := range questionResultsInMessages(visible) {
-		seen[id] = true
+	if visible == nil {
+		visible = msgs
 	}
+	var additions []message.Message
+	hasTransaction := false
 	for _, transactionID := range r.transactionIDs {
 		fact := r.transactions[transactionID]
-		if fact.Result == nil || !r.unconsumed[fact.Result.ResultID] || seen[fact.Result.ResultID] {
-			continue
+		if fact.Result != nil && r.unconsumed[fact.Result.ResultID] {
+			hasTransaction = true
+			break
 		}
-		q, ok := r.records[fact.Result.QuestionID]
-		if !ok || q.ScopeID != r.scope || q.TaskID != identity.MainAgentID {
-			continue
+	}
+	if hasTransaction {
+		seen := make(map[string]bool)
+		for _, id := range questionResultsInMessages(visible) {
+			seen[id] = true
 		}
-		meta, _ := jsonx.Marshal(QuestionFact{Result: fact.Result})
-		// Re-state the whole decision, not just its identifier: the call that
-		// asked the question may already be gone from the request, so this row
-		// is the only place the model can still see what was asked and chosen.
-		// The record supplies the question text the answer alone does not carry.
-		body := questionDecisionText(QuestionFact{Operation: fact.Operation, Result: fact.Result, Updates: []QuestionSnapshot{q}})
-		visible = append(visible, questionProjectionMessage(body, meta))
-		seen[fact.Result.ResultID] = true
+		for _, transactionID := range r.transactionIDs {
+			fact := r.transactions[transactionID]
+			if fact.Result == nil || !r.unconsumed[fact.Result.ResultID] || seen[fact.Result.ResultID] {
+				continue
+			}
+			q, ok := r.records[fact.Result.QuestionID]
+			if !ok || q.ScopeID != r.scope || q.TaskID != identity.MainAgentID {
+				continue
+			}
+			meta, _ := jsonx.Marshal(QuestionFact{Result: fact.Result})
+			// Re-state the whole decision, not just its identifier: the call that
+			// asked the question may already be gone from the request, so this row
+			// is the only place the model can still see what was asked and chosen.
+			// The record supplies the question text the answer alone does not carry.
+			body := questionDecisionText(QuestionFact{Operation: fact.Operation, Result: fact.Result, Updates: []QuestionSnapshot{q}})
+			additions = append(additions, questionProjectionMessage(body, meta))
+			seen[fact.Result.ResultID] = true
+		}
 	}
 	var questions []pending
 	for _, q := range r.records {
@@ -469,14 +502,22 @@ func questionRequestContext(r questionRequestProjection, msgs []message.Message)
 			questions = append(questions, pending{q.ID, q.Item.Header, q.Item.Question, q.Outcome, q.Reason, q.Dependency})
 		}
 	}
-	if len(questions) == 0 {
+	if len(questions) > 0 {
+		slices.SortFunc(questions, func(x, y pending) int { return strings.Compare(x.ID, y.ID) })
+		data, _ := jsonx.Marshal(questions)
+		// The payload is embedded inside a <system-reminder> framing, so question
+		// text carrying literal tags must not close or reopen that boundary.
+		additions = append(additions, questionProjectionMessage(message.SystemReminderOverlayText("Current questions: "+string(jsonx.EscapeForPrompt(data))+". Continue independent work; use Question(wait_for) only when these decisions are needed. A pending user_required question remains a blocker unless the original request explicitly delegated that exact decision; never infer delegation from silence. "+tools.QuestionWaitTimeoutGuidance+" Never recreate pending questions."), nil))
+	}
+	if len(additions) == 0 {
 		return visible
 	}
-	slices.SortFunc(questions, func(x, y pending) int { return strings.Compare(x.ID, y.ID) })
-	data, _ := jsonx.Marshal(questions)
-	// The payload is embedded inside a <system-reminder> framing, so question
-	// text carrying literal tags must not close or reopen that boundary.
-	return append(visible, questionProjectionMessage(message.SystemReminderOverlayText("Current questions: "+string(jsonx.EscapeForPrompt(data))+". Continue independent work; use Question(wait_for) only when these decisions are needed. A pending user_required question remains a blocker unless the original request explicitly delegated that exact decision; never infer delegation from silence. "+tools.QuestionWaitTimeoutGuidance+" Never recreate pending questions."), nil))
+	if visible == nil {
+		return additions
+	}
+	out := make([]message.Message, 0, len(visible)+len(additions))
+	out = append(out, visible...)
+	return append(out, additions...)
 }
 
 // questionProjectionMessage builds one request-scoped question projection row.

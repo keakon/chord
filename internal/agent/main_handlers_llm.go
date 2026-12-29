@@ -818,6 +818,7 @@ func (a *MainAgent) savePartialAssistantMsgForTurn(turn *Turn) bool {
 		ResponsesOutput: interruptedAssistantResponsesOutput(reasoning, text),
 		Provenance:      mainAssistantProvenanceForRunningRef(a, producingRef),
 	}
+	msg = a.recoveryManager().ExternalizeReplayPayloads(msg)
 	a.ctxMgr.Append(msg)
 	if a.recoveryManager() != nil {
 		a.persistAsync(identity.MainAgentID, msg)

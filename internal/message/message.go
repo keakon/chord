@@ -764,17 +764,18 @@ func HasReplayableThinkingBlocks(blocks []ThinkingBlock) bool {
 // order. Stateless replay needs the complete sequence rather than separate
 // message/tool/reasoning buckets because newer models may interleave phases.
 type ResponsesOutputItem struct {
-	Type             string                      `json:"type"`
-	ID               string                      `json:"id,omitempty"`
-	CallID           string                      `json:"call_id,omitempty"`
-	Role             string                      `json:"role,omitempty"`
-	Name             string                      `json:"name,omitempty"`
-	Arguments        string                      `json:"arguments,omitempty"`
-	Status           string                      `json:"status,omitempty"`
-	Phase            string                      `json:"phase,omitempty"`
-	Content          []ResponsesOutputContent    `json:"content,omitempty"`
-	EncryptedContent string                      `json:"encrypted_content,omitempty"`
-	Summary          []ResponsesReasoningSummary `json:"summary,omitempty"`
+	Type                string                      `json:"type"`
+	ID                  string                      `json:"id,omitempty"`
+	CallID              string                      `json:"call_id,omitempty"`
+	Role                string                      `json:"role,omitempty"`
+	Name                string                      `json:"name,omitempty"`
+	Arguments           string                      `json:"arguments,omitempty"`
+	Status              string                      `json:"status,omitempty"`
+	Phase               string                      `json:"phase,omitempty"`
+	Content             []ResponsesOutputContent    `json:"content,omitempty"`
+	EncryptedContent    string                      `json:"encrypted_content,omitempty"`
+	EncryptedContentRef *ReplayBlobRef              `json:"encrypted_content_ref,omitempty"`
+	Summary             []ResponsesReasoningSummary `json:"summary,omitempty"`
 }
 
 type ResponsesOutputContent struct {

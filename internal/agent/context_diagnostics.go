@@ -24,7 +24,7 @@ type llmRequestInput struct {
 }
 
 func snapshotLLMRequest(m *ctxmgr.Manager) llmRequestInput {
-	messages, generation := m.SnapshotWithGeneration()
+	messages, generation := m.SnapshotForRequestWithGeneration()
 	return llmRequestInput{Messages: messages, HistoryGeneration: generation, hasHistoryGeneration: true}
 }
 

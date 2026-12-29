@@ -626,7 +626,13 @@ func NormalizeForTarget(msgs []message.Message, target TargetModel, opts Normali
 			report.DowngradedToolCalls++
 		}
 	}
-	filtered := make([]message.Message, 0, len(out)+len(strictToolEvidence))
+	var filtered []message.Message
+	if len(strictToolEvidence) == 0 {
+		// out is already a private copy; reuse its backing array for filtering.
+		filtered = out[:0]
+	} else {
+		filtered = make([]message.Message, 0, len(out)+len(strictToolEvidence))
+	}
 	for i, msg := range out {
 		if msg.Role == message.RoleTool && droppedNonImportedToolIDs[strings.TrimSpace(msg.ToolCallID)] {
 			report.DroppedToolResults++
@@ -646,7 +652,7 @@ func NormalizeForTarget(msgs []message.Message, target TargetModel, opts Normali
 			Kind:    message.KindReplayContinuation,
 		})
 	}
-	out = compactAdjacentAssistantMessages(filtered)
+	out = compactAdjacentAssistantMessagesOwned(filtered)
 	report.ReplaySensitiveItems = countReplaySensitiveItems(out, target)
 
 	return out, report
@@ -1009,11 +1015,13 @@ func IsReplayEvidenceEcho(content string, msgs []message.Message) bool {
 	return strings.Contains(after, historicalToolRecordEnd)
 }
 
-func compactAdjacentAssistantMessages(msgs []message.Message) []message.Message {
+// compactAdjacentAssistantMessagesOwned compacts in place; msgs must be owned
+// by the caller because merged message slices are appended into the prior row.
+func compactAdjacentAssistantMessagesOwned(msgs []message.Message) []message.Message {
 	if len(msgs) == 0 {
 		return msgs
 	}
-	out := make([]message.Message, 0, len(msgs))
+	out := msgs[:0]
 	for _, msg := range msgs {
 		if len(out) == 0 {
 			out = append(out, msg)
@@ -1060,15 +1068,9 @@ func deepCopyMessages(msgs []message.Message) []message.Message {
 			out[i].ThinkingBlocks = append([]message.ThinkingBlock(nil), msg.ThinkingBlocks...)
 		}
 		if len(msg.ResponsesOutput) > 0 {
-			items := make([]message.ResponsesOutputItem, len(msg.ResponsesOutput))
-			copy(items, msg.ResponsesOutput)
-			for j := range items {
-				items[j].Content = append([]message.ResponsesOutputContent(nil), items[j].Content...)
-				if len(items[j].Summary) > 0 {
-					items[j].Summary = append([]message.ResponsesReasoningSummary(nil), items[j].Summary...)
-				}
-			}
-			out[i].ResponsesOutput = items
+			// Normalization only filters the outer item slice; item payload
+			// slices are immutable and can be shared with the source message.
+			out[i].ResponsesOutput = append([]message.ResponsesOutputItem(nil), msg.ResponsesOutput...)
 		}
 		if len(msg.GeminiParts) > 0 {
 			out[i].GeminiParts = append([]message.GeminiReplayPart(nil), msg.GeminiParts...)
@@ -1078,14 +1080,8 @@ func deepCopyMessages(msgs []message.Message) []message.Message {
 			maps.Copy(out[i].CompactionFileRevisions, msg.CompactionFileRevisions)
 		}
 		if len(msg.ToolCalls) > 0 {
-			calls := make([]message.ToolCall, len(msg.ToolCalls))
-			copy(calls, msg.ToolCalls)
-			for j := range calls {
-				if calls[j].Args != nil {
-					calls[j].Args = append([]byte(nil), calls[j].Args...)
-				}
-			}
-			out[i].ToolCalls = calls
+			// ThoughtSignature is edited in place, while Args is read-only.
+			out[i].ToolCalls = append([]message.ToolCall(nil), msg.ToolCalls...)
 		}
 		if len(msg.LSPReviews) > 0 {
 			out[i].LSPReviews = append([]message.LSPReview(nil), msg.LSPReviews...)

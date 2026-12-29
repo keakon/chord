@@ -614,6 +614,9 @@ func (a *MainAgent) callLLMForRequest(ctx context.Context, input llmRequestInput
 	if projectionErr != nil {
 		return nil, projectionErr
 	}
+	// The prepared surface can share its backing array with input.Messages,
+	// which the gate also hands to a concurrently started compaction draft, so
+	// the request projections below copy on write instead of filtering in place.
 	messages = filterQuestionStateMessages(a.prepareMessagesForLLMWithOptions(messages, true, source))
 	observer.SetReduction(a.diagnosticReduction())
 	if observation, ok := ctx.Value(questionRequestContextKey{}).(*questionRequestObservation); ok {

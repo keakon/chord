@@ -487,6 +487,59 @@ confirm_timeout:
 	}
 }
 
+func TestLoadRuntimeConfigDataSkipsExplainEvidenceOnly(t *testing.T) {
+	globalData := []byte(`providers:
+  sample:
+    type: responses
+    api_url: https://example.invalid/v1/responses
+    models:
+      model-1:
+        limit:
+          context: 100000
+          output: 20000
+        reasoning:
+          effort: low
+`)
+	projectData := []byte(`providers:
+  sample:
+    models:
+      model-1:
+        reasoning: null
+        limit:
+          output: 24000
+`)
+
+	full, err := LoadResolvedConfigData("global.yaml", globalData, "project.yaml", projectData)
+	if err != nil {
+		t.Fatalf("LoadResolvedConfigData: %v", err)
+	}
+	runtime, err := LoadRuntimeConfigData("global.yaml", globalData, "project.yaml", projectData)
+	if err != nil {
+		t.Fatalf("LoadRuntimeConfigData: %v", err)
+	}
+	if full.ExplainEvidence == nil {
+		t.Fatal("LoadResolvedConfigData ExplainEvidence = nil, want eager evidence")
+	}
+	if runtime.ExplainEvidence != nil {
+		t.Fatalf("LoadRuntimeConfigData ExplainEvidence = %+v, want nil", runtime.ExplainEvidence)
+	}
+	if !reflect.DeepEqual(runtime.Config, full.Config) {
+		t.Fatal("LoadRuntimeConfigData effective config differs from LoadResolvedConfigData")
+	}
+	if !reflect.DeepEqual(runtime.Global, full.Global) || !reflect.DeepEqual(runtime.Project, full.Project) {
+		t.Fatal("LoadRuntimeConfigData layer configs differ from LoadResolvedConfigData")
+	}
+	if !reflect.DeepEqual(runtime.Index, full.Index) {
+		t.Fatal("LoadRuntimeConfigData source index differs from LoadResolvedConfigData")
+	}
+	if runtime.CatalogVersion != full.CatalogVersion {
+		t.Fatalf("CatalogVersion = %q, want %q", runtime.CatalogVersion, full.CatalogVersion)
+	}
+	if !reflect.DeepEqual(runtime.Diagnostics, full.Diagnostics) {
+		t.Fatalf("Diagnostics = %+v, want %+v", runtime.Diagnostics, full.Diagnostics)
+	}
+}
+
 func TestResolvedConfigMatchesManualLoadPath(t *testing.T) {
 	global := writeOriginLayer(t, "config.yaml", strings.ReplaceAll(originGlobalConfig, "    preset: sample\n", ""))
 	project := writeOriginLayer(t, "config.yaml", originProjectConfig)

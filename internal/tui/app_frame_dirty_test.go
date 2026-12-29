@@ -72,6 +72,21 @@ func TestViewToastDisappearanceClearsFastPath(t *testing.T) {
 	if strings.Contains(withoutToast.Content, "sample toast message") {
 		t.Fatal("dismissed toast is still visible in the next frame")
 	}
+	if m.cachedToastKey != "" || m.cachedToastRender.text != "" || len(m.cachedToastRender.lines) != 0 || m.cachedToastRender.cellsValid {
+		t.Fatal("dismissed toast retained its render cache")
+	}
+}
+
+func TestViewCompactionHistoryDisappearanceReleasesRenderCache(t *testing.T) {
+	ApplyTheme(uitheme.Default())
+	m := NewModelWithSize(nil, 100, 30)
+	t.Cleanup(func() { _ = m.Close() })
+
+	m.cachedCompactionHistoryRender = cachedRenderable{text: "sample history", cellsValid: true}
+	_ = m.View()
+	if m.cachedCompactionHistoryRender.text != "" || len(m.cachedCompactionHistoryRender.lines) != 0 || m.cachedCompactionHistoryRender.cellsValid {
+		t.Fatal("dismissed compaction history retained its render cache")
+	}
 }
 
 // attachmentBarDisappearance frames asserts the shared disappearance contract:

@@ -117,7 +117,11 @@ func readTranscriptOnce(path string) ([]message.Message, error) {
 			}
 			return nil, fmt.Errorf("%w: %v", errTranscriptTransient, err)
 		}
-		// Attachments are deliberately NOT loaded from disk here.
+		// Attachments and replay payloads are deliberately NOT loaded from disk
+		// here: read-only consumers such as session projection and memory
+		// extraction must not depend on unrelated sidecar files. Replay
+		// references stay unresolved and fail closed if materialization is
+		// attempted without going through a full recovery load.
 		messages = append(messages, msg)
 	}
 }

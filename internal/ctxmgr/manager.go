@@ -120,7 +120,9 @@ func NewManagerWithTokenBudgets(maxTokens, inputBudget, compactionBudget, reserv
 	}
 }
 
-// SetSystemPrompt replaces the system prompt.
+// SetSystemPrompt replaces the system prompt. The Manager stores the message by
+// value and retains its nested fields, so callers must not mutate msg or its
+// nested slices, maps, or pointers after this call.
 func (m *Manager) SetSystemPrompt(msg message.Message) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -258,7 +260,9 @@ func (m *Manager) Threshold() float64 {
 }
 
 // Append adds a message to the conversation history. It is safe to call from
-// multiple goroutines.
+// multiple goroutines. The Manager stores msg by value and retains its nested
+// fields, so callers must not mutate msg or its nested slices, maps, or
+// pointers after this call.
 func (m *Manager) Append(msg message.Message) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -375,7 +379,10 @@ func (m *Manager) snapshotFromLocked(start int) []message.Message {
 	return out
 }
 
-// RestoreMessages replaces the entire message history with msgs.
+// RestoreMessages replaces the entire message history with msgs. The Manager
+// copies only the outer message slice and retains each message's nested fields,
+// so callers must not mutate msgs or its nested slices, maps, or pointers after
+// this call.
 // When msgs is nil or empty (e.g. plan execution or role switch with clear history),
 // or orphan-tool repair removes every message, the size observation (observed
 // and frozen) is reset to unknown so context indicators stay empty until the

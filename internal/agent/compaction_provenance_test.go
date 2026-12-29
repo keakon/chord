@@ -12,6 +12,7 @@ import (
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/pathutil"
+	"github.com/keakon/chord/internal/replayblob"
 	"github.com/keakon/chord/internal/tools"
 )
 
@@ -48,7 +49,68 @@ func TestCheckpointSourceRefsValidateGenerationScopedOrdinals(t *testing.T) {
 	}
 }
 
-func TestCompactionHistoryReferencesAreAbsolute(t *testing.T) {
+func TestCanonicalMessageHashMatchesInlineAndReplayBlobRef(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := replayblob.NewStore(dir)
+	refs, err := store.Append([]string{"opaque-replay"}, true)
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	inline := message.Message{
+		Role: message.RoleAssistant,
+		ResponsesOutput: []message.ResponsesOutputItem{
+			{Type: "reasoning", ID: "reasoning-1", EncryptedContent: "opaque-replay"},
+		},
+	}
+	referenced := message.Message{
+		Role: message.RoleAssistant,
+		ResponsesOutput: []message.ResponsesOutputItem{
+			{Type: "reasoning", ID: "reasoning-1", EncryptedContentRef: &refs[0]},
+		},
+	}
+	fromInline, err := buildCheckpointSourceRefs("session", "compaction", "history.md", []message.Message{inline})
+	if err != nil {
+		t.Fatalf("buildCheckpointSourceRefs inline: %v", err)
+	}
+	fromRef, err := buildCheckpointSourceRefs("session", "compaction", "history.md", []message.Message{referenced})
+	if err != nil {
+		t.Fatalf("buildCheckpointSourceRefs ref: %v", err)
+	}
+	if fromInline[0].CanonicalPayloadHash != fromRef[0].CanonicalPayloadHash {
+		t.Fatalf("inline hash %q != ref hash %q", fromInline[0].CanonicalPayloadHash, fromRef[0].CanonicalPayloadHash)
+	}
+	if err := validateCheckpointSourceRefs(fromInline, []message.Message{referenced}); err != nil {
+		t.Fatalf("inline refs do not validate referenced message: %v", err)
+	}
+	if err := validateCheckpointSourceRefs(fromRef, []message.Message{inline}); err != nil {
+		t.Fatalf("ref provenance does not validate inline message: %v", err)
+	}
+
+	broken := message.Message{
+		Role: message.RoleAssistant,
+		ResponsesOutput: []message.ResponsesOutputItem{
+			{Type: "reasoning", EncryptedContentRef: &message.ReplayBlobRef{File: replayblob.Filename, Offset: 0, Length: 4, Path: filepath.Join(dir, "missing.blob")}},
+		},
+	}
+	// An unreadable payload must not block compaction: the draft and its apply
+	// hash the same reference, so the provenance still validates.
+	brokenRefs, err := buildCheckpointSourceRefs("session", "compaction", "history.md", []message.Message{broken})
+	if err != nil {
+		t.Fatalf("buildCheckpointSourceRefs with an unreadable payload: %v", err)
+	}
+	if err := validateCheckpointSourceRefs(brokenRefs, []message.Message{broken}); err != nil {
+		t.Fatalf("provenance with an unreadable payload does not validate: %v", err)
+	}
+	if brokenRefs[0].CanonicalPayloadHash == fromRef[0].CanonicalPayloadHash {
+		t.Fatal("unreadable payload hashed like the readable one")
+	}
+}
+
+func TestExportCompactionHistoryUsesAbsolutePaths(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
 	request := []message.Message{{Role: message.RoleUser, Content: "request"}}

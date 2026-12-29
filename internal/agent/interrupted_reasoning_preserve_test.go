@@ -8,6 +8,7 @@ import (
 	"github.com/keakon/chord/internal/llm"
 	"github.com/keakon/chord/internal/message"
 	"github.com/keakon/chord/internal/modelcompat"
+	"github.com/keakon/chord/internal/replayblob"
 )
 
 // These tests lock in the interrupted-turn reasoning preservation fix: when a
@@ -56,8 +57,13 @@ func TestSavedInterruptedReasoningSurvivesNormalizeForTarget(t *testing.T) {
 	if len(last.ResponsesOutput) != 2 || last.ResponsesOutput[0].Type != "reasoning" {
 		t.Fatalf("normalized ResponsesOutput = %+v (report %+v), want [reasoning, message]", last.ResponsesOutput, report)
 	}
-	if last.ResponsesOutput[0].EncryptedContent != "opaque-blob" {
-		t.Fatalf("reasoning payload = %q, want it carried through normalization", last.ResponsesOutput[0].EncryptedContent)
+	// A live session keeps only the sidecar reference in memory; the payload
+	// is read back when a request sends it.
+	if item := last.ResponsesOutput[0]; item.EncryptedContent != "" || item.EncryptedContentRef == nil {
+		t.Fatalf("reasoning item = %+v, want the payload moved to the replay sidecar", item)
+	}
+	if payload, err := materializeReplayItem(last.ResponsesOutput[0]); err != nil || payload != "opaque-blob" {
+		t.Fatalf("reasoning payload = %q, %v; want it carried through normalization", payload, err)
 	}
 }
 
@@ -237,4 +243,10 @@ func TestResumeAfterPreservedStreamInterruptionStopsWithoutNewText(t *testing.T)
 	if a.resumeAfterPreservedStreamInterruption(7, &llm.InterruptedResponseError{}) {
 		t.Fatal("an equal-length interruption must not resume")
 	}
+}
+
+func materializeReplayItem(item message.ResponsesOutputItem) (string, error) {
+	var reader replayblob.Reader
+	defer reader.Close()
+	return reader.Materialize(item)
 }

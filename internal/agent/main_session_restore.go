@@ -439,6 +439,11 @@ func (a *MainAgent) acquireLatestResumeCandidate() (string, *recovery.SessionLoc
 
 func (a *MainAgent) loadMainTranscript(tmpRecovery *recovery.RecoveryManager, sessionPath string, started map[recovery.ToolActivityKey]struct{}) ([]message.Message, time.Duration, time.Duration, error) {
 	mainLoadStarted := time.Now()
+	if changed, migrateErr := tmpRecovery.MigrateInlineReplayBlobs(identity.MainAgentID); migrateErr != nil {
+		log.Warnf("migrate inline replay blobs session=%v error=%v", filepath.Base(sessionPath), migrateErr)
+	} else if changed {
+		log.Debugf("migrated inline replay blobs session=%v", filepath.Base(sessionPath))
+	}
 	msgs, err := tmpRecovery.LoadMessages(identity.MainAgentID)
 	mainLoadDuration := time.Since(mainLoadStarted)
 	if err != nil {
@@ -850,6 +855,7 @@ func (a *MainAgent) loadRestoredSubAgentStates(sessionPath string, rm *recovery.
 		}
 	}
 	mailboxByAgent := latestMailboxByAgentFromMessages(mailboxMsgs)
+	migrateRestoredReplayBlobAgents(rm, subIDs, taskRecords)
 
 	states := make([]loadedSubAgentState, 0, len(subIDs))
 	for _, id := range subIDs {
@@ -893,6 +899,37 @@ func (a *MainAgent) loadRestoredSubAgentStates(sessionPath string, rm *recovery.
 		states = append(states, builder.build())
 	}
 	return states
+}
+
+func migrateRestoredReplayBlobAgents(rm *recovery.RecoveryManager, subIDs []string, taskRecords map[string]*DurableTaskRecord) {
+	if rm == nil {
+		return
+	}
+	seen := make(map[string]struct{}, len(subIDs))
+	migrate := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		if _, err := rm.MigrateInlineReplayBlobs(id); err != nil {
+			log.Warnf("migrate inline replay blobs agent=%v error=%v", id, err)
+		}
+	}
+	for _, id := range subIDs {
+		migrate(id)
+	}
+	for _, rec := range taskRecords {
+		if rec == nil {
+			continue
+		}
+		for _, id := range taskInstanceHistoryIDs(rec) {
+			migrate(id)
+		}
+	}
 }
 
 type restoredInstanceMeta struct {

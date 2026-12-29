@@ -11,6 +11,7 @@ import (
 	"github.com/keakon/chord/internal/convformat"
 	"github.com/keakon/chord/internal/jsonx"
 	"github.com/keakon/chord/internal/message"
+	"github.com/keakon/chord/internal/replayblob"
 )
 
 // ---------------------------------------------------------------------------
@@ -103,8 +104,10 @@ type SessionStats struct {
 // Export functions
 // ---------------------------------------------------------------------------
 
-// Export creates an ExportedSession snapshot from the given messages and
-// optional metadata. The stats parameter is optional (may be nil).
+// Export creates a non-materialized ExportedSession snapshot from the given
+// messages and optional metadata. It is used by Markdown and projection paths
+// that do not consume encrypted Responses replay payloads. The stats parameter
+// is optional (may be nil).
 //
 // The metadata map can include arbitrary key-value pairs such as:
 //   - "model": the LLM model name
@@ -191,6 +194,34 @@ func Export(
 	return exported
 }
 
+// ExportWithError creates a self-contained ExportedSession, materializing
+// referenced Responses encrypted replay payloads. The stats parameter is
+// optional (may be nil).
+func ExportWithError(
+	messages []message.Message,
+	stats *SessionStats,
+	metadata map[string]string,
+) (*ExportedSession, error) {
+	exported := Export(messages, stats, metadata)
+	var reader replayblob.Reader
+	defer reader.Close()
+	for messageIndex := range exported.Messages {
+		items := exported.Messages[messageIndex].ResponsesOutput
+		for itemIndex := range items {
+			if items[itemIndex].EncryptedContentRef == nil {
+				continue
+			}
+			content, err := reader.Materialize(items[itemIndex])
+			if err != nil {
+				return nil, fmt.Errorf("materialize Responses encrypted content at message %d item %d: %w", messageIndex, itemIndex, err)
+			}
+			items[itemIndex].EncryptedContent = content
+			items[itemIndex].EncryptedContentRef = nil
+		}
+	}
+	return exported, nil
+}
+
 func cloneResponsesOutput(items []message.ResponsesOutputItem) []message.ResponsesOutputItem {
 	if len(items) == 0 {
 		return nil
@@ -199,6 +230,7 @@ func cloneResponsesOutput(items []message.ResponsesOutputItem) []message.Respons
 	for i := range cloned {
 		cloned[i].Content = append([]message.ResponsesOutputContent(nil), items[i].Content...)
 		cloned[i].Summary = append([]message.ResponsesReasoningSummary(nil), items[i].Summary...)
+		cloned[i].EncryptedContentRef = items[i].EncryptedContentRef.Clone()
 	}
 	return cloned
 }

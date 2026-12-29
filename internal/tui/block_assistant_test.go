@@ -865,6 +865,74 @@ func TestCloneBlockForDeferredSourceClearsApplyPatchPreviewMemo(t *testing.T) {
 	}
 }
 
+func TestCloneBlockForDeferredSourceDropsDerivedCaches(t *testing.T) {
+	block := &Block{
+		Type:                          BlockToolCall,
+		ToolName:                      tools.NameShell,
+		Content:                       `{"command":"echo sample"}`,
+		mdCache:                       []string{"markdown"},
+		mdCacheWidth:                  80,
+		mdCacheContent:                "echo sample",
+		mdCacheThemeVersion:           3,
+		mdCacheSyntheticPrefixWidths:  []int{1},
+		mdCacheSoftWrapContinuations:  []bool{true},
+		toolArgsCacheToolName:         tools.NameShell,
+		toolArgsCacheContent:          `{"command":"echo sample"}`,
+		toolArgsCacheKeys:             []string{"command"},
+		toolArgsCacheVals:             map[string]string{"command": "echo sample"},
+		toolHeaderCacheToolName:       tools.NameShell,
+		toolHeaderCacheContent:        `{"command":"echo sample"}`,
+		toolHeaderCacheHeaderParams:   "echo sample",
+		toolHeaderCacheHeaderParamsOK: true,
+		toolHeaderCacheHeaderMain:     "echo sample",
+		toolHeaderCacheHeaderGray:     "(shell)",
+		toolHeaderCacheHeaderPartsOK:  true,
+		toolHeaderCacheCollapsedMain:  "echo sample",
+		toolHeaderCacheCollapsedGray:  "(shell)",
+		toolHeaderCacheCollapsedOK:    true,
+		toolHeaderCacheCollapsedReady: true,
+		toolHeaderCacheParamLines:     []string{"command: echo sample"},
+		toolHeaderCacheParamLinesOK:   true,
+		streamArgs:                    &streamingToolArguments{raw: `{"command":"echo sample"}`},
+		deliveryHits:                  []deliveryCardHit{{fileID: "sample"}},
+		compactionEntry:               &compactionCardEntryHit{line: 1},
+		searchTextLower:               "echo sample",
+		searchTextReady:               true,
+		searchMatchQueryLower:         "sample",
+		searchMatchWidth:              80,
+		searchMatchOffset:             1,
+		searchMatchFound:              true,
+		searchMatchReady:              true,
+		bodyVisibilityKey:             "echo sample",
+		bodyVisibilityText:            true,
+		bodyVisibilityPlaceholder:     false,
+		bodyVisibilityValid:           true,
+		hotBytesMemo:                  1024,
+		hotBytesMemoValid:             true,
+	}
+
+	clone := cloneBlockForDeferredSource(block)
+	if clone.mdCache != nil || clone.mdCacheWidth != 0 || clone.mdCacheContent != "" || clone.mdCacheThemeVersion != 0 ||
+		clone.mdCacheSyntheticPrefixWidths != nil || clone.mdCacheSoftWrapContinuations != nil {
+		t.Fatalf("deferred clone kept Markdown cache: %#v", clone)
+	}
+	if clone.toolArgsCacheToolName != "" || clone.toolArgsCacheContent != "" || clone.toolArgsCacheKeys != nil || clone.toolArgsCacheVals != nil ||
+		clone.toolHeaderCacheToolName != "" || clone.toolHeaderCacheContent != "" || clone.toolHeaderCacheHeaderParams != "" ||
+		clone.toolHeaderCacheHeaderParamsOK || clone.toolHeaderCacheHeaderMain != "" || clone.toolHeaderCacheHeaderGray != "" ||
+		clone.toolHeaderCacheHeaderPartsOK || clone.toolHeaderCacheCollapsedMain != "" || clone.toolHeaderCacheCollapsedGray != "" ||
+		clone.toolHeaderCacheCollapsedOK || clone.toolHeaderCacheCollapsedReady || clone.toolHeaderCacheParamLines != nil ||
+		clone.toolHeaderCacheParamLinesOK {
+		t.Fatalf("deferred clone kept tool argument cache: %#v", clone)
+	}
+	if clone.streamArgs != nil || clone.deliveryHits != nil || clone.compactionEntry != nil ||
+		clone.searchTextLower != "" || clone.searchTextReady || clone.searchMatchQueryLower != "" ||
+		clone.searchMatchWidth != 0 || clone.searchMatchOffset != 0 || clone.searchMatchFound ||
+		clone.searchMatchReady || clone.bodyVisibilityKey != "" || clone.bodyVisibilityValid ||
+		clone.hotBytesMemo != 0 || clone.hotBytesMemoValid {
+		t.Fatalf("deferred clone kept derived block state: %#v", clone)
+	}
+}
+
 func TestRenderRichMarkdownContentHighlightsFencedCode(t *testing.T) {
 	ApplyTheme(uitheme.Default())
 	var hl *syntax.Highlighter

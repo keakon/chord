@@ -19,6 +19,45 @@ func TestRepairOrphanToolResults_KeepsValidChain(t *testing.T) {
 	}
 }
 
+func TestRepairOrphanToolResults_NoOrphanReusesInput(t *testing.T) {
+	msgs := make([]Message, 3, 8)
+	msgs[0] = Message{Role: RoleUser, Content: "hi"}
+	msgs[1] = Message{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_a", Name: "Read", Args: []byte(`{}`)}}}
+	msgs[2] = Message{Role: RoleTool, ToolCallID: "call_a", Content: "ok"}
+	before := msgs[:cap(msgs)]
+	out, n := RepairOrphanToolResults(msgs)
+	if n != 0 {
+		t.Fatalf("removed = %d, want 0", n)
+	}
+	if len(out) != len(msgs) || &out[0] != &msgs[0] {
+		t.Fatalf("expected input slice reuse, got len=%d different backing array", len(out))
+	}
+	if &out[0] != &before[0] {
+		t.Fatal("unexpected backing array")
+	}
+}
+
+func TestRepairOrphanToolResults_DropsOrphanWithoutMutatingInput(t *testing.T) {
+	msgs := []Message{
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_1", Name: "Read", Args: []byte(`{}`)}}},
+		{Role: RoleTool, ToolCallID: "call_1", Content: "a"},
+		{Role: RoleTool, ToolCallID: "call_orphan", Content: "no assistant call"},
+	}
+	before := append([]Message(nil), msgs...)
+	out, n := RepairOrphanToolResults(msgs)
+	if n != 1 || len(out) != 2 {
+		t.Fatalf("removed=%d len=%d, want 1 and 2", n, len(out))
+	}
+	if msgs[2].ToolCallID != "call_orphan" || len(msgs) != len(before) {
+		t.Fatalf("input was mutated: %+v", msgs)
+	}
+	for i := range before {
+		if msgs[i].ToolCallID != before[i].ToolCallID || msgs[i].Content != before[i].Content {
+			t.Fatalf("input[%d] changed: %+v", i, msgs[i])
+		}
+	}
+}
+
 func TestRepairOrphanToolResults_DropsOrphanOutput(t *testing.T) {
 	msgs := []Message{
 		{Role: "assistant", ToolCalls: []ToolCall{

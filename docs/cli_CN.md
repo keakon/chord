@@ -643,7 +643,7 @@ chord resume 20260428064910975 --fork-history=2    # fork 第 2 次已应用的�
 - fork 出的新会话从零开始：usage/token 统计与运行状态不复制。`session-meta.json` 记录 `forked_from`，并沿用源会话的 worktree 归属与手动启用的 MCP server。
 - 新会话 id 会打印出来，随后自动恢复进入 TUI。会话至少要有一次已应用的压缩；请求超出可用范围的边界会报错，并列出合法的 `history-N` 取值。
 
-**不复制的内容：** fork 只带主会话正文、压缩归档，以及当前内容仍匹配记录摘要的引用产物，其余一律不复制。子代理的独立会话记录、委托任务（task）状态、mailbox、后台任务，以及源会话 `subagents/`、`artifacts/`、`snapshot.json` 下未被转录引用或已被覆盖的运行期状态：这些状态属于正在运行的源会话，无法在历史时间点如实重建，usage 统计同样绑定源会话。影响：浏览历史不受影响；但如果在 fork 里继续干活，fork 之前的委托任务只保留为可见的消息卡片，无法再查询或恢复执行，依赖那些子代理/任务的线也接不下去。fork 内部新发起的子代理与任务一切正常。
+**不复制的内容：** fork 只带主会话正文、压缩归档、Responses 回放 sidecar（`responses-content.blob`），以及当前内容仍匹配记录摘要的引用产物，其余一律不复制。子代理的独立会话记录、委托任务（task）状态、mailbox、后台任务，以及源会话 `subagents/`、`artifacts/`、`snapshot.json` 下未被转录引用或已被覆盖的运行期状态：这些状态属于正在运行的源会话，无法在历史时间点如实重建，usage 统计同样绑定源会话。影响：浏览历史不受影响；但如果在 fork 里继续干活，fork 之前的委托任务只保留为可见的消息卡片，无法再查询或恢复执行，依赖那些子代理/任务的线也接不下去。fork 内部新发起的子代理与任务一切正常。
 
 ## `chord import <source> [file]`
 
@@ -701,7 +701,7 @@ chord import claude --id <session-id>
 
 ## `chord sessions project [<session-id>]`
 
-把已落盘会话投影成每 turn 一行的 JSONL 事实：turn 边界、工具结果（含 digest）、工具归因的文件变更、压缩边界。只读：不写会话目录，源会话正被别的进程占用也能跑。复盘会话、给完成报告取证、或把结构化事实喂给其他工具时用它，不用再裸 grep 原始 transcript。
+把已落盘会话投影成每 turn 一行的 JSONL 事实：turn 边界、工具结果（含 digest）、工具归因的文件变更、压缩边界。只读：不写会话目录，源会话正被别的进程占用也能跑。它不读取也不依赖 `responses-content.blob`，Responses 回放数据缺失或损坏不会影响投影结果。复盘会话、给完成报告取证、或把结构化事实喂给其他工具时用它，不用再裸 grep 原始 transcript。
 
 turn 成因只给降级结论：你的消息开的 turn 报 `user_message`，其余报 `inferred`（压缩 checkpoint、后台结果这类合成开头）或 `unknown`（开头根本没有 user 消息）。用户 continue 和后台唤醒在落盘历史里长得一样，投影不会硬猜区分。
 

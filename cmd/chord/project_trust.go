@@ -174,7 +174,7 @@ func newProjectTrustGate(policy projectTrustPolicy) *projectTrustGate {
 // config bytes to merge (nil when no project config applies or the layer is
 // skipped).
 func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, contentRoot, workDir string) (*projectTrustPlan, []byte, error) {
-	globalResolved, err := config.LoadResolvedConfigData(globalConfigPath, globalData, "", nil)
+	globalResolved, err := config.LoadRuntimeConfigData(globalConfigPath, globalData, "", nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load global config: %w", err)
 	}
@@ -431,7 +431,7 @@ func resolveProjectConfigForUse(ctx context.Context, workDir, mode, globalPath s
 	if err != nil {
 		return nil, nil, err
 	}
-	resolved, err := config.LoadResolvedConfigData(globalPath, globalData, config.ProjectConfigPath(contentRoot), projectData, extraRefs...)
+	resolved, err := config.LoadRuntimeConfigData(globalPath, globalData, config.ProjectConfigPath(contentRoot), projectData, extraRefs...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
 	}

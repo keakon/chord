@@ -167,7 +167,7 @@ func inspectProjectTrustStatus(contentRoot, workDir, globalConfigPath string) (*
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("read global config: %w", readErr)
 	}
-	resolved, err := config.LoadResolvedConfigData(globalConfigPath, globalData, "", nil)
+	resolved, err := config.LoadRuntimeConfigData(globalConfigPath, globalData, "", nil)
 	if err != nil {
 		return nil, err
 	}

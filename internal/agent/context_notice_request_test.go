@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/keakon/chord/internal/config"
@@ -157,13 +159,163 @@ func TestFallbackFiltersPreviousModelNotices(t *testing.T) {
 func TestCancelledNoticePreparationKeepsDispatchBaseline(t *testing.T) {
 	t.Parallel()
 	a := noticeRequestAgent(t)
+	a.newTurn("")
 	original := []message.Message{{Role: message.RoleUser, Content: "original"}, {Role: message.RoleUser, Kind: message.KindContextNotice, NoticeLevel: contextNoticePressure, Content: "notice"}}
 	a.rememberPressureNoticeRequest(original, "provider/model")
 	prepared := append([]message.Message(nil), original...)
 	prepared[0].Content = "reduced"
+	a.updatePreparedLLMRequestSurface(a.currentTurnID(), prepared, requestSource{})
 	a.reconcilePressureNoticesForModel(prepared, prepared, "provider/model", 100000)
-	if a.overlayClaims.noticePrefixSource[0].Content != "original" {
-		t.Fatal("preparation must not commit a new dispatched prefix")
+
+	a.overlayClaims.mu.Lock()
+	baseline := a.overlayClaims.noticePrefixSource
+	a.overlayClaims.mu.Unlock()
+	if len(baseline) != len(original) || baseline[0].Content != "original" {
+		t.Fatalf("preparation changed the dispatch baseline: %+v", baseline)
+	}
+}
+
+func TestRememberPressureNoticeRequestClonesDirectInput(t *testing.T) {
+	t.Parallel()
+	a := noticeRequestAgent(t)
+	messages := []message.Message{{
+		Role:    message.RoleUser,
+		Content: "original",
+		Parts:   []message.ContentPart{{Type: message.ContentPartImage, Data: []byte{1, 2, 3}}},
+		ToolCalls: []message.ToolCall{{
+			ID:   "call-1",
+			Args: json.RawMessage(`{"value":"original"}`),
+		}},
+	}}
+
+	a.rememberPressureNoticeRequest(messages, "provider/model")
+	messages[0].Content = "changed"
+	messages[0].Parts[0].Data[0] = 9
+	messages[0].ToolCalls[0].Args[10] = 'x'
+
+	a.overlayClaims.mu.Lock()
+	baseline := a.overlayClaims.noticePrefixSource
+	a.overlayClaims.mu.Unlock()
+	if len(baseline) != 1 || baseline[0].Content != "original" {
+		t.Fatalf("baseline after input mutation = %+v, want one original message", baseline)
+	}
+	if got := baseline[0].Parts[0].Data; len(got) != 3 || got[0] != 1 {
+		t.Fatalf("baseline part data after input mutation = %v, want [1 2 3]", got)
+	}
+	if got := string(baseline[0].ToolCalls[0].Args); got != `{"value":"original"}` {
+		t.Fatalf("baseline tool arguments after input mutation = %s", got)
+	}
+}
+
+func TestRememberPressureNoticeRequestReusesMatchingPreparedSurface(t *testing.T) {
+	t.Parallel()
+	a := noticeRequestAgent(t)
+	a.newTurn("")
+	messages := []message.Message{
+		{Role: message.RoleUser, Content: "prepared prefix"},
+		{Role: message.RoleAssistant, Content: "prepared tail"},
+	}
+
+	a.updatePreparedLLMRequestSurface(a.currentTurnID(), messages, requestSource{})
+	a.rememberPressureNoticeRequest(messages, "provider/model")
+
+	a.loopReductionMu.Lock()
+	preparedSurface := a.lastPreparedLLMRequestPrefix
+	a.loopReductionMu.Unlock()
+	a.overlayClaims.mu.Lock()
+	baseline := a.overlayClaims.noticePrefixSource
+	a.overlayClaims.mu.Unlock()
+	if len(baseline) != len(messages) {
+		t.Fatalf("baseline length = %d, want %d", len(baseline), len(messages))
+	}
+	if &baseline[0] != &preparedSurface[0] {
+		t.Fatal("confirmed baseline did not reuse the matching prepared surface")
+	}
+	if baseline[0].Content != "prepared prefix" || baseline[1].Content != "prepared tail" {
+		t.Fatalf("reused baseline = %+v, want the complete prepared request", baseline)
+	}
+
+	messages[0].Content = "caller mutation"
+	messages[1].Content = "caller mutation"
+	if baseline[0].Content != "prepared prefix" || baseline[1].Content != "prepared tail" {
+		t.Fatalf("caller mutation reached reused baseline: %+v", baseline)
+	}
+}
+
+func TestRememberPressureNoticeRequestSnapshotsWhenPreparedSurfaceWasReplaced(t *testing.T) {
+	t.Parallel()
+	a := noticeRequestAgent(t)
+	a.newTurn("")
+	confirmed := []message.Message{{Role: message.RoleUser, Content: "confirmed request"}}
+	replacement := []message.Message{{Role: message.RoleUser, Content: "replacement request"}}
+
+	a.updatePreparedLLMRequestSurface(a.currentTurnID(), confirmed, requestSource{})
+	a.updatePreparedLLMRequestSurface(a.currentTurnID(), replacement, requestSource{})
+	a.rememberPressureNoticeRequest(confirmed, "provider/model")
+
+	a.loopReductionMu.Lock()
+	preparedSurface := a.lastPreparedLLMRequestPrefix
+	a.loopReductionMu.Unlock()
+	a.overlayClaims.mu.Lock()
+	baseline := a.overlayClaims.noticePrefixSource
+	a.overlayClaims.mu.Unlock()
+	if len(baseline) != 1 || baseline[0].Content != "confirmed request" {
+		t.Fatalf("confirmed baseline = %+v, want the confirmed request", baseline)
+	}
+	if &baseline[0] == &preparedSurface[0] {
+		t.Fatal("confirmed baseline aliased a different request's prepared surface")
+	}
+	confirmed[0].Content = "caller mutation"
+	replacement[0].Content = "replacement mutation"
+	if baseline[0].Content != "confirmed request" {
+		t.Fatalf("input mutation reached confirmed baseline: %+v", baseline)
+	}
+}
+
+func TestRememberPressureNoticeRequestConcurrentSurfaceReplacement(t *testing.T) {
+	t.Parallel()
+	a := noticeRequestAgent(t)
+	a.newTurn("")
+	turnID := a.currentTurnID()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := range 32 {
+			messages := []message.Message{{Role: message.RoleUser, Content: "prepared"}}
+			if i%2 == 0 {
+				messages[0].Content = "alternate prepared"
+			}
+			a.updatePreparedLLMRequestSurface(turnID, messages, requestSource{})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := range 32 {
+			messages := []message.Message{{Role: message.RoleUser, Content: "dispatched"}}
+			if i%2 == 0 {
+				messages[0].Content = "alternate dispatched"
+			}
+			a.rememberPressureNoticeRequest(messages, "provider/model")
+		}
+	}()
+	close(start)
+	wg.Wait()
+
+	expected := []message.Message{
+		{Role: message.RoleUser, Content: "confirmed prefix"},
+		{Role: message.RoleAssistant, Content: "confirmed tail"},
+	}
+	a.updatePreparedLLMRequestSurface(turnID, expected, requestSource{})
+	a.rememberPressureNoticeRequest(expected, "provider/model")
+	a.overlayClaims.mu.Lock()
+	baseline := a.overlayClaims.noticePrefixSource
+	a.overlayClaims.mu.Unlock()
+	if len(baseline) != len(expected) || baseline[0].Content != expected[0].Content || baseline[1].Content != expected[1].Content {
+		t.Fatalf("confirmed baseline after concurrent replacement = %+v, want %+v", baseline, expected)
 	}
 }
 

@@ -97,6 +97,27 @@ func TestDirectoryInstructionMessagesKeepMechanismGuidanceInSystemPrompt(t *test
 		})
 	}
 }
+
+func TestInjectDirectoryInstructionReminderCopiesRefsBeforeAppend(t *testing.T) {
+	initial := directoryTestFact("pkg", "package rules")
+	refs := make([]message.DirectoryInstructionRef, 1, 2)
+	refs[0] = directoryTestFact("existing", "existing rules").Ref()
+	messages := []message.Message{{Role: message.RoleUser, Content: "Inspect the package.", DirectoryInstructionRefs: refs}}
+	r := &directoryInstructionRuntime{}
+	r.view.Store(&directoryInstructionView{Initial: []message.DirectoryInstructionFact{initial}})
+
+	request := injectDirectoryInstructionReminder(messages, "session reminder", r)
+	if len(request) != len(messages)+1 || len(request[0].DirectoryInstructionRefs) != 1 {
+		t.Fatalf("request reminder refs = %+v, want one initial ref", request)
+	}
+	if len(messages[0].DirectoryInstructionRefs) != 1 || messages[0].DirectoryInstructionRefs[0] != refs[0] {
+		t.Fatalf("source refs changed: %+v", messages[0].DirectoryInstructionRefs)
+	}
+	refsWithCapacity := refs[:cap(refs)]
+	if len(refsWithCapacity) != 2 || refsWithCapacity[1] != (message.DirectoryInstructionRef{}) {
+		t.Fatalf("source refs backing array changed: %+v", refsWithCapacity)
+	}
+}
 func TestDirectoryInstructionUnknownInputBudgetDoesNotBlock(t *testing.T) {
 	binding := directoryInstructionBinding{CheckoutRoot: "/repo", ContentRoot: "/repo", WorkDir: "/repo"}
 	body := "package rules"

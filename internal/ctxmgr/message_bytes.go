@@ -97,7 +97,7 @@ func messageBytesBreakdown(messages []message.Message, resident bool) MessageByt
 			b.Thinking += len(tb.Thinking) + len(tb.Signature) + len(tb.Data)
 		}
 		for _, item := range msg.ResponsesOutput {
-			b.Responses += len(item.ID) + len(item.EncryptedContent)
+			b.Responses += len(item.ID) + item.EncryptedContentLength()
 			for _, summary := range item.Summary {
 				b.Responses += len(summary.Text)
 			}

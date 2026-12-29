@@ -126,7 +126,7 @@ func EstimateMessageTokens(msg Message) int {
 		n += (len(tb.Thinking) + len(tb.Signature) + len(tb.Data)) / 3
 	}
 	for _, item := range msg.ResponsesOutput {
-		n += (len(item.ID) + len(item.EncryptedContent)) / 3
+		n += (len(item.ID) + item.EncryptedContentLength()) / 3
 		for _, summary := range item.Summary {
 			n += len(summary.Text) / 3
 		}

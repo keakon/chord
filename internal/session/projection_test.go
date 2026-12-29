@@ -615,6 +615,23 @@ func TestProjectReadsV1FixtureWithoutNewFields(t *testing.T) {
 	}
 }
 
+func TestProjectDoesNotLeakEncryptedContentReference(t *testing.T) {
+	exported := Export([]message.Message{
+		{Role: message.RoleUser, Content: "question"},
+		{Role: message.RoleAssistant, Content: "answer", ResponsesOutput: []message.ResponsesOutputItem{{
+			Type:                "reasoning",
+			EncryptedContentRef: &message.ReplayBlobRef{File: "responses-content.blob", Offset: 1, Length: 3, SHA256: "digest"},
+		}}},
+	}, nil, projectionFixtureMetadata())
+	data, err := ProjectJSONLWithLimits(exported, DefaultProjectionLimits())
+	if err != nil {
+		t.Fatalf("ProjectJSONLWithLimits: %v", err)
+	}
+	if strings.Contains(string(data), "encrypted_content_ref") || strings.Contains(string(data), "responses-content.blob") {
+		t.Fatalf("projection leaked replay blob reference: %s", data)
+	}
+}
+
 func TestLegacyReaderIgnoresNewExportFields(t *testing.T) {
 	exported := Export([]message.Message{{
 		Role:      message.RoleTool,

@@ -574,7 +574,7 @@ Export the current session as Markdown (default) or JSON.
 /export ~/out.json       # a .json path auto-selects JSON
 ```
 
-The export includes every conversation message plus the current session usage statistics. On success, the TUI displays the saved path.
+The export includes every conversation message plus the current session usage statistics. On success, the TUI displays the saved path. JSON exports are self-contained: encrypted Responses reasoning payloads stored in the session's `responses-content.blob` sidecar are materialized into `responses_output`. If a referenced payload cannot be read or is corrupted, JSON export fails instead of writing an incomplete file. Markdown export omits these replay payloads and does not read the sidecar.
 
 ### `/stats`: usage statistics overlay
 

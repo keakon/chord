@@ -93,6 +93,10 @@ func (m *Model) drawFrame(scr uv.Screen, area image.Rectangle) *tea.Cursor {
 		m.drawFooterLayers(scr, layout)
 		return nil
 	}
+	if m.cachedCompactionHistoryRender.text != "" {
+		m.frameContentDirty = true
+		m.cachedCompactionHistoryRender = cachedRenderable{}
+	}
 
 	// ---- Base layer ----
 	m.drawBaseLayers(scr, layout)
@@ -384,6 +388,10 @@ func (m *Model) drawFooterLayers(scr uv.Screen, layout tuiLayout) {
 			m.renderToCache(&m.cachedToastRender, m.renderToast())
 		}
 		m.drawCachedRenderable(scr, layout.toast, &m.cachedToastRender)
+	} else if m.cachedToastRender.text != "" || m.cachedToastKey != "" {
+		m.frameContentDirty = true
+		m.cachedToastKey = ""
+		m.cachedToastRender = cachedRenderable{}
 	}
 
 	// Status bar always at the bottom row. One sample feeds both the cache key

@@ -487,6 +487,7 @@ func (r *ResponsesProvider) CompleteStream(
 		if err != nil {
 			return nil, nil, &NativeToolError{Cause: err}
 		}
+		replayMessages = materializeResponsesReplayBlobs(replayMessages)
 		// Keep the Responses HTTP request shape aligned with codex-rs for every
 		// Responses provider, not only preset:codex. Some relay endpoints validate
 		// these fields as the Responses client contract and reject narrower OpenAI

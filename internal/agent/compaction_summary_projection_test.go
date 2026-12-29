@@ -26,7 +26,7 @@ func summaryProjectionFixture() message.Message {
 		ThinkingBlocks:   []message.ThinkingBlock{{Thinking: secret, Signature: secret}, {Data: secret}},
 		ReasoningContent: secret,
 		ResponsesOutput: []message.ResponsesOutputItem{
-			{Type: "reasoning", ID: "r1", Summary: []message.ResponsesReasoningSummary{{Text: secret}}, EncryptedContent: secret},
+			{Type: "reasoning", ID: "r1", Summary: []message.ResponsesReasoningSummary{{Text: secret}}, EncryptedContent: secret, EncryptedContentRef: &message.ReplayBlobRef{File: "responses-content.blob", Offset: 0, Length: len(secret), SHA256: "00"}},
 			{Type: "message", ID: "m1", Role: "assistant", Phase: "final_answer", Content: []message.ResponsesOutputContent{{Type: "output_text", Text: "stale replay text"}}, Summary: []message.ResponsesReasoningSummary{{Text: secret}}, EncryptedContent: secret},
 			{Type: "function_call", CallID: "call-1", Name: "read", Arguments: `{"path":"old.go"}`},
 		},
@@ -60,6 +60,7 @@ func TestProjectMessagesForCompactionSummaryStripsReasoning(t *testing.T) {
 			for i := range want.ResponsesOutput {
 				want.ResponsesOutput[i].Summary = nil
 				want.ResponsesOutput[i].EncryptedContent = ""
+				want.ResponsesOutput[i].EncryptedContentRef = nil
 			}
 			want.GeminiParts = want.GeminiParts[1:]
 			for i := range want.GeminiParts {

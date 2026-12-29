@@ -94,17 +94,29 @@ func toolMessageSupportedByHistory(msgs []Message, toolIdx int) bool {
 	return false
 }
 
-// RepairOrphanToolResults returns a copy of msgs with tool-role messages removed
-// when no preceding assistant message declared that tool_call_id. It returns the
-// number of dropped messages. Preserves nil vs empty slice: nil input yields nil, 0.
+// RepairOrphanToolResults removes tool-role messages whose tool_call_id is not
+// declared by a preceding assistant message. It returns the number of dropped
+// messages. Copy-on-write: when nothing is dropped, the input slice is returned
+// unchanged. Preserves nil vs empty slice: nil input yields nil, 0.
 func RepairOrphanToolResults(msgs []Message) ([]Message, int) {
 	if len(msgs) == 0 {
 		return msgs, 0
 	}
 	msgs = repairAdjacentOutOfOrderToolResults(msgs)
-	out := make([]Message, 0, len(msgs))
-	removed := 0
+	firstOrphan := -1
 	for i := range msgs {
+		if msgs[i].Role == RoleTool && !toolMessageSupportedByHistory(msgs, i) {
+			firstOrphan = i
+			break
+		}
+	}
+	if firstOrphan < 0 {
+		return msgs, 0
+	}
+	out := make([]Message, 0, len(msgs)-1)
+	out = append(out, msgs[:firstOrphan]...)
+	removed := 1
+	for i := firstOrphan + 1; i < len(msgs); i++ {
 		msg := msgs[i]
 		if msg.Role == RoleTool && !toolMessageSupportedByHistory(msgs, i) {
 			removed++

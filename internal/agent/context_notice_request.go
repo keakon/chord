@@ -298,14 +298,26 @@ func pressureNoticePrefixChanged(previous, current []message.Message, slot int) 
 }
 
 // Only dispatched requests establish a comparison baseline; a cancelled
-// preparation must not pretend its reduced prefix reached the provider.
-// Reuse the request-shape snapshot helper so an unchanged prefix is neither
-// rehashed nor deep-copied on each request.
+// preparation must not pretend its reduced prefix reached the provider. Reuse
+// the prepared surface when it still matches this request; if another request
+// replaced that surface before dispatch confirmation, snapshot the confirmed
+// messages directly instead.
 func (a *MainAgent) rememberPressureNoticeRequest(messages []message.Message, modelRef string) {
+	a.loopReductionMu.Lock()
+	var preparedSurface []message.Message
+	if len(a.lastPreparedLLMRequestPrefix) == len(messages) &&
+		requestshape.MessagesEquivalent(a.lastPreparedLLMRequestPrefix, messages) {
+		preparedSurface = a.lastPreparedLLMRequestPrefix
+	}
+	a.loopReductionMu.Unlock()
+
 	a.overlayClaims.mu.Lock()
 	previous := a.overlayClaims.noticePrefixSource
 	a.overlayClaims.mu.Unlock()
-	source := cowRequestShapeSlice(previous, messages)
+	source := preparedSurface
+	if source == nil {
+		source = cowRequestShapeSlice(previous, messages)
+	}
 	a.overlayClaims.mu.Lock()
 	a.overlayClaims.noticeModel = modelRef
 	a.overlayClaims.noticePrefixSource = source

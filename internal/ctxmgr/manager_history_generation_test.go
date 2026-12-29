@@ -49,3 +49,46 @@ func TestHistoryGenerationTracksRewritesOnly(t *testing.T) {
 		t.Fatal("drop")
 	}
 }
+
+func TestSnapshotForRequestWithGenerationCopiesOnlyOuterSlice(t *testing.T) {
+	m := NewManager(10000, 0)
+	msg := message.Message{
+		Role:    message.RoleAssistant,
+		Content: "original",
+		Parts:   []message.ContentPart{{Type: message.ContentPartText, Text: "shared"}},
+		ToolCalls: []message.ToolCall{{
+			ID: "call-1",
+		}},
+		ResponsesOutput: []message.ResponsesOutputItem{{
+			Content: []message.ResponsesOutputContent{{Text: "response"}},
+		}},
+	}
+	m.Append(msg)
+
+	request, generation := m.SnapshotForRequestWithGeneration()
+	if generation != 0 || len(request) != 1 {
+		t.Fatalf("request snapshot = len %d, generation %d; want len 1, generation 0", len(request), generation)
+	}
+	request[0].Content = "request-only"
+	request = append(request, message.Message{Role: message.RoleUser, Content: "tail"})
+	if len(m.messages) != 1 || m.messages[0].Content != "original" {
+		t.Fatalf("outer request snapshot changed Manager history: %+v", m.messages)
+	}
+	if &request[0].Parts[0] != &m.messages[0].Parts[0] || &request[0].ToolCalls[0] != &m.messages[0].ToolCalls[0] ||
+		&request[0].ResponsesOutput[0].Content[0] != &m.messages[0].ResponsesOutput[0].Content[0] {
+		t.Fatal("request snapshot did not retain shared nested storage")
+	}
+
+	empty := NewManager(10000, 0)
+	requestEmpty, requestGeneration := empty.SnapshotForRequestWithGeneration()
+	deepEmpty, deepGeneration := empty.SnapshotWithGeneration()
+	if requestGeneration != deepGeneration || len(requestEmpty) != len(deepEmpty) || (requestEmpty == nil) != (deepEmpty == nil) {
+		t.Fatalf("empty request snapshot = (%#v, %d), deep snapshot = (%#v, %d); want matching empty semantics", requestEmpty, requestGeneration, deepEmpty, deepGeneration)
+	}
+
+	m.RestoreMessages([]message.Message{{Role: message.RoleUser, Content: "rewritten"}})
+	_, generation = m.SnapshotForRequestWithGeneration()
+	if generation != 1 {
+		t.Fatalf("request snapshot generation after restore = %d, want 1", generation)
+	}
+}

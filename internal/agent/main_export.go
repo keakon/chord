@@ -75,13 +75,16 @@ func (a *MainAgent) handleExportCommand(content string, busy bool) {
 		session.MetadataKeyInstanceID:  a.instanceID,
 	}
 
-	exported := session.Export(messages, stats, metadata)
-
 	var err error
 	if useJSON {
-		err = session.ExportToFile(exported, pathArg)
+		exported, exportErr := session.ExportWithError(messages, stats, metadata)
+		if exportErr != nil {
+			err = exportErr
+		} else {
+			err = session.ExportToFile(exported, pathArg)
+		}
 	} else {
-		err = session.ExportMarkdownToFile(exported, pathArg)
+		err = session.ExportMarkdownToFile(session.Export(messages, stats, metadata), pathArg)
 	}
 
 	if err != nil {

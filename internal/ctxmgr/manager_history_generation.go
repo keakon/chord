@@ -37,3 +37,16 @@ func (m *Manager) SnapshotWithGeneration() ([]message.Message, uint64) {
 	defer m.mu.RUnlock()
 	return m.snapshotLocked(), m.historyGeneration
 }
+
+// SnapshotForRequestWithGeneration returns a request-owned shallow copy of the
+// history and its generation, read atomically. The outer slice and Message
+// values are independent, while nested slices, maps, pointers, and string data
+// remain shared with the Manager. Callers must treat the returned messages as
+// read-only and clone a nested field before changing it (copy-on-write).
+func (m *Manager) SnapshotForRequestWithGeneration() ([]message.Message, uint64) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]message.Message, len(m.messages))
+	copy(out, m.messages)
+	return out, m.historyGeneration
+}

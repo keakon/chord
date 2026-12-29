@@ -141,7 +141,7 @@ func assessProjectTrustRisk(globalPath string, globalData []byte, contentRoot st
 		if err := yaml.Unmarshal(discovery.ConfigData, &parsed); err != nil {
 			risk.Unreadable = true
 		} else {
-			applied, loadErr := config.LoadResolvedConfigData(globalPath, globalData,
+			applied, loadErr := config.LoadRuntimeConfigData(globalPath, globalData,
 				config.ProjectConfigPath(contentRoot), discovery.ConfigData)
 			if loadErr != nil {
 				risk.Unreadable = true
@@ -163,7 +163,7 @@ func assessProjectTrustRisk(globalPath string, globalData []byte, contentRoot st
 }
 
 func buildRiskBaseline(globalPath string, globalData []byte, contentRoot string) (*riskBaseline, error) {
-	resolved, err := config.LoadResolvedConfigData(globalPath, globalData, config.ProjectConfigPath(contentRoot), nil)
+	resolved, err := config.LoadRuntimeConfigData(globalPath, globalData, config.ProjectConfigPath(contentRoot), nil)
 	if err != nil {
 		return nil, err
 	}

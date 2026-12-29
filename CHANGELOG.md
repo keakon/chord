@@ -21,6 +21,8 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 - `chord resume` accepts `--skip-project-config` and `--trust-project-config`, like the default command.
 - The compaction history browser previews image attachments the same way as the live session, instead of showing only their file names.
 - Chord now paints its own black background and default text color instead of using the terminal's colors, so message cards stay distinguishable and text stays readable in every terminal theme. Previously the USER card could blend into dark terminal backgrounds close to its color, and text without its own color was nearly invisible in light terminal themes. While running, Chord also sets the terminal's default background to match and restores it on exit. Terminals detected as 16-color keep their own colors.
+- Long sessions use less memory. Encrypted Responses reasoning payloads are stored in a per-session `responses-content.blob` sidecar and loaded only when the active replay policy sends them; request preparation also reuses unchanged history instead of copying the full transcript for every request.
+- Existing sessions migrate to the sidecar on their next resume. Keep `responses-content.blob` with the session when copying or backing it up. A session whose sidecar is missing or damaged still resumes, without replaying the affected reasoning. `chord resume --fork-history` copies the sidecar into the fork, and full JSON `/export` materializes its payloads, failing instead of producing incomplete reasoning data if a referenced payload cannot be read or is corrupted. Markdown export and `chord sessions project` do not read it.
 
 ### Fixes
 

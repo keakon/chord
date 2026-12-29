@@ -211,7 +211,7 @@ func planInitAppStartup(contentRoot, workDir string, trustGate *projectTrustGate
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := config.LoadResolvedConfigData(globalPath, globalData, projectConfigPath, projectData)
+	resolved, err := config.LoadRuntimeConfigData(globalPath, globalData, projectConfigPath, projectData)
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
