@@ -826,9 +826,12 @@ func TestReleaseOwnedTempDir(t *testing.T) {
 		wantErrSub string
 	}{
 		{
+			// The timeout also covers the fixture's own startup, which must
+			// finish before the test can observe it; under a loaded host that
+			// startup alone can take more than a couple of seconds.
 			name:       "timeout-escalates-to-sigkill",
 			ignoreTERM: true,
-			timeout:    2 * time.Second,
+			timeout:    5 * time.Second,
 			grace:      50 * time.Millisecond,
 			wantErrSub: "timed out",
 		},
