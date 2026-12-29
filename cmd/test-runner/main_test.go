@@ -906,7 +906,7 @@ done
 				if got.sig != tc.wantSig || got.err == nil || !strings.Contains(got.err.Error(), tc.wantErrSub) {
 					t.Fatalf("releaseOwnedTempDir = (%v, %v), want (%v, *%q*)", got.sig, got.err, tc.wantSig, tc.wantErrSub)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(tc.timeout + tc.grace + 5*time.Second):
 				t.Fatal("releaseOwnedTempDir blocked unboundedly")
 			}
 			awaitProcessTerminated(t, childPID)
