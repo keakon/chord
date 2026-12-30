@@ -19,11 +19,71 @@ case "$1" in
 			: >"${MOCK_INFO_FAIL_MARK}"
 			exit 1
 		fi
+		# Like diskutil, an ordinary directory is not a disk.
+		if [[ "$3" == "$MOCK_MOUNT" && ! -e "$MOCK_MOUNTED_FILE" ]]; then
+			printf 'Could not find disk: %s\n' "$3"
+			exit 1
+		fi
 		printf 'mock plist for %s\n' "$3"
 		;;
 	erasevolume)
 		mkdir -p "$(dirname "$MOCK_MOUNT")/$3"
 		printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+		: >"$MOCK_MOUNTED_FILE"
+		;;
+	mount)
+		shift
+		target=""
+		device=""
+		while [[ $# -gt 0 ]]; do
+			case "$1" in
+				-mountPoint)
+					target="$2"
+					shift 2
+					;;
+				/dev/*)
+					device="$1"
+					shift
+					;;
+				*) shift ;;
+			esac
+		done
+		[[ -n "$device" ]] || exit 2
+		mode=-mountPoint
+		if [[ -z "$target" ]]; then
+			mode=default
+			target="$MOCK_MOUNT"
+		fi
+		printf '%s %s %s\n' "$device" "$mode" "$target" >>"${MOCK_MOUNT_LOG:?}"
+		if [[ "$mode" == -mountPoint && ! -d "$target" ]]; then
+			echo "Mountpoint $target does not exist" >&2
+			exit 1
+		fi
+		if [[ "$mode" == default ]]; then
+			[[ "${MOCK_MOUNT_FAIL:-0}" != 1 && ! -e "$target" ]] || exit 1
+			# Disk Arbitration creates the standard path even when the caller
+			# cannot write to its parent.
+			parent="$(dirname "$target")"
+			restore_parent=0
+			if [[ ! -w "$parent" ]]; then
+				chmod u+w "$parent"
+				restore_parent=1
+			fi
+			mkdir "$target"
+			if [[ "$restore_parent" == 1 ]]; then
+				chmod u-w "$parent"
+			fi
+		fi
+		if [[ "${MOCK_MOUNT_CREATE_THEN_FAIL:-0}" == 1 ]]; then
+			: >"$MOCK_MOUNTED_FILE"
+			: >"$target/occupied-after-mount"
+			exit 1
+		fi
+		[[ "${MOCK_MOUNT_FAIL:-0}" != 1 ]] || exit 1
+		if [[ -n "${MOCK_MOUNT_UUID:-}" ]]; then
+			printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_MOUNT_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+		fi
+		: >"$MOCK_MOUNTED_FILE"
 		;;
 	eject)
 		printf '%s\n' "$2" >>"$MOCK_EJECT_LOG"
@@ -35,7 +95,10 @@ case "$1" in
 		# Models ejecting a disk that does not back the shared mount: the path is
 		# another disk's volume and stays mounted.
 		[[ "${MOCK_EJECT_KEEPS_MOUNT:-0}" != 1 ]] || exit 0
-		rmdir "$MOCK_MOUNT"
+		if [[ -e "$MOCK_MOUNTED_FILE" && -d "$MOCK_MOUNT" ]]; then
+			rmdir "$MOCK_MOUNT"
+			rm -f "$MOCK_MOUNTED_FILE"
+		fi
 		;;
 	*)
 		exit 2
@@ -50,9 +113,10 @@ if [[ "$input" == "mock image plist" ]]; then
 	case "$2" in
 		images) printf '2\n' ;;
 		images.0.image-path) printf 'ram://8388608\n' ;;
-		images.0.system-entities) printf '2\n' ;;
-		images.0.system-entities.0.dev-entry) printf '/dev/disk47\n' ;;
-		images.0.system-entities.1.dev-entry) printf '/dev/disk48\n' ;;
+		images.0.system-entities) printf '3\n' ;;
+		images.0.system-entities.0.dev-entry) printf '/dev/disk42\n' ;;
+		images.0.system-entities.1.dev-entry) printf '/dev/disk47\n' ;;
+		images.0.system-entities.2.dev-entry) printf '/dev/disk48\n' ;;
 		images.1.image-path) printf '/tmp/test-image.dmg\n' ;;
 		images.1.system-entities) printf '1\n' ;;
 		images.1.system-entities.0.dev-entry) printf '/dev/disk49\n' ;;
@@ -63,6 +127,14 @@ fi
 # Require stdin so a retry cannot pass using fixture-only output.
 [[ "$input" == "mock plist for "* ]] || { echo "plutil received incomplete input" >&2; exit 2; }
 path="${input#mock plist for }"
+if [[ "$1" == "-convert" && "$2" == "xml1" ]]; then
+	if [[ "${MOCK_DEVICE_MOUNT_POINT:-}" != "" || ( -e "$MOCK_MOUNTED_FILE" && -d "$MOCK_MOUNT" ) ]]; then
+		printf '<plist><dict><key>MountPoint</key><string>%s</string></dict></plist>\n' "${MOCK_DEVICE_MOUNT_POINT:-$MOCK_MOUNT}"
+	else
+		printf '<plist><dict><key>DeviceNode</key><string>%s</string></dict></plist>\n' "$path"
+	fi
+	exit 0
+fi
 if [[ "${MOCK_FAIL_FIELD_ONCE:-}" == "$2" && ! -e "$MOCK_FAIL_FIELD_MARK" ]]; then
 	: >"$MOCK_FAIL_FIELD_MARK"
 	echo "transient plist failure" >&2
@@ -71,11 +143,27 @@ fi
 [[ "${MOCK_FAIL_FIELD:-}" != "$2" ]] || exit 1
 case "$2" in
 	MountPoint)
-		if [[ "$path" == "$MOCK_MOUNT" ]]; then
-			printf '%s\n' "${MOCK_REPORTED_SHARED_MOUNT:-$path}"
-		else
-			printf '%s\n' "${MOCK_REPORTED_MOUNT:-$path}"
-		fi
+		case "$path" in
+			/dev/*)
+				if [[ -n "${MOCK_DEVICE_MOUNT_POINT+x}" ]]; then
+					printf '%s\n' "$MOCK_DEVICE_MOUNT_POINT"
+				elif [[ -e "$MOCK_MOUNTED_FILE" && -d "$MOCK_MOUNT" ]]; then
+					printf '%s\n' "$MOCK_MOUNT"
+				else
+					printf '\n'
+				fi
+				;;
+			"$MOCK_MOUNT")
+				if [[ -e "$MOCK_MOUNTED_FILE" ]]; then
+					printf '%s\n' "${MOCK_REPORTED_SHARED_MOUNT:-$path}"
+				else
+					printf '\n'
+				fi
+				;;
+			*)
+				printf '%s\n' "${MOCK_REPORTED_MOUNT:-$path}"
+				;;
+			esac
 		;;
 	DeviceNode) sed -n '1p' "$MOCK_DEVICE_FILE" ;;
 	VolumeUUID) sed -n '2p' "$MOCK_DEVICE_FILE" ;;
@@ -143,7 +231,9 @@ chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
 export MOCK_MOUNT="$tmp/volumes/ChordTestRam"
 export MOCK_DEVICE_FILE="$tmp/device"
+export MOCK_MOUNTED_FILE="$tmp/mounted"
 export MOCK_EJECT_LOG="$tmp/eject.log"
+export MOCK_MOUNT_LOG="$tmp/mount.log"
 export MOCK_HDIUTIL_LOG="$tmp/hdiutil.log"
 export MOCK_INFO_FAIL_MARK="$tmp/info-fail-mark"
 export MOCK_FAIL_FIELD_MARK="$tmp/plutil-fail-mark"
@@ -152,11 +242,48 @@ export MOCK_UUID="00000000-0000-4000-8000-000000000042"
 export MOCK_PARENT="disk43"
 export MOCK_PHYSICAL_STORE="disk42"
 export HOME="$tmp/home"
+printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
 : >"$MOCK_EJECT_LOG"
 : >"$MOCK_HDIUTIL_LOG"
 
 source "$repo_root/scripts/test_tmpdir.sh"
+if [[ "$(uname -s)" == Darwin ]]; then
+	# devfs is mounted at /dev; an ordinary directory shares its parent's device.
+	path_is_mount_point /dev || { echo "path_is_mount_point rejected /dev" >&2; exit 1; }
+	mount_check=0
+	path_is_mount_point "$tmp/volumes" || mount_check=$?
+	[[ "$mount_check" == 1 ]] || { echo "path_is_mount_point accepted an ordinary directory: $mount_check" >&2; exit 1; }
+	mount_check=0
+	path_is_mount_point "$tmp/missing" || mount_check=$?
+	[[ "$mount_check" == 2 ]] || { echo "path_is_mount_point verified a missing directory: $mount_check" >&2; exit 1; }
+fi
+# errexit_capture runs "$@" with errexit in force, as when the script runs
+# main, and stores its stdout and status. Bash 4 and later ignore set -e inside
+# a command substitution that is itself an if or || condition, so the capture
+# must be a plain statement.
+errexit_capture() {
+	local err="$1"
+	shift
+	set +e
+	errexit_output="$(set -e; "$@" 2>"${err}")"
+	errexit_rc=$?
+	set -e
+}
 mount_point="$MOCK_MOUNT"
+path_is_mount_point() {
+	if [[ "${1%/}" == "$MOCK_MOUNT" ]]; then
+		[[ -e "$MOCK_MOUNTED_FILE" ]] && return 0
+		return 1
+	fi
+	return 0
+}
+unmount_mock() {
+	rmdir "$mount_point"
+	rm -f "$MOCK_MOUNTED_FILE"
+}
+device_node_present() {
+	[[ "${MOCK_DEVICE_ATTACHED:-1}" == 1 ]]
+}
 [[ "$owner_file" == "$HOME/Library/Caches/chord-test-tmpdir/test-tmpdir-owner" ]] || {
 	echo "Chord does not use the shared owner record path: $owner_file" >&2
 	exit 1
@@ -426,6 +553,7 @@ grep -qF 'persistent' "$tmp/retry-persistent.err" || {
 
 mkdir -p "$mount_point"
 printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+: >"$MOCK_MOUNTED_FILE"
 if ! output="$(resolve_darwin_tmpdir 2>"$tmp/unowned.err")" || [[ "$output" != "$mount_point" ]]; then
 	echo "resolver did not reuse an existing usable mount without the shared ownership record: $output" >&2
 	exit 1
@@ -438,7 +566,7 @@ if destroy_owned_ram_disk 2>"$tmp/unowned-destroy.err"; then
 fi
 [[ "$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')" == 0 ]] || { echo "unowned mount was ejected" >&2; exit 1; }
 
-rmdir "$mount_point"
+unmount_mock
 if ! output="$(resolve_darwin_tmpdir)" || [[ "$output" != "$mount_point" ]]; then
 	echo "RAM disk creation did not return the owned mount: $output" >&2
 	exit 1
@@ -506,17 +634,18 @@ destroy_owned_ram_disk
 rmdir "$owner_dir"
 : >"$owner_dir"
 before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
-if ! output="$(resolve_darwin_tmpdir 2>"$tmp/unwritable.err")" || [[ "$output" != "$mount_point" ]]; then
-	echo "creation dropped a mount it created when the owner record could not be written: $output" >&2
-	exit 1
+before_attach="$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')"
+if output="$(resolve_darwin_tmpdir 2>"$tmp/unwritable.err")"; then
+	:
 fi
-grep -qF 'ownership could not be recorded' "$tmp/unwritable.err" || {
-	echo "unwritable owner record was kept silently" >&2
+if [[ "$output" == "$mount_point" || "$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')" != "$before_attach" ||
+	-d "$mount_point" ]]; then
+	echo "lock failure entered or selected the shared RAM disk: $output" >&2
 	cat "$tmp/unwritable.err" >&2
 	exit 1
-}
-grep -qF "eject it manually with diskutil eject /dev/disk42" "$tmp/unwritable.err" || {
-	echo "record-less mount warning does not say how to eject it" >&2
+fi
+grep -qF 'cannot acquire the shared temp-dir lock' "$tmp/unwritable.err" || {
+	echo "unwritable owner directory did not fail closed" >&2
 	cat "$tmp/unwritable.err" >&2
 	exit 1
 }
@@ -525,14 +654,16 @@ grep -qF "eject it manually with diskutil eject /dev/disk42" "$tmp/unwritable.er
 rm -f "$owner_dir"
 mkdir -p "$owner_dir"
 
-rmdir "$mount_point"
+unmount_mock 2>/dev/null || true
 MOCK_PHYSICAL_STORE="disk99"
 export MOCK_PHYSICAL_STORE
 MOCK_EJECT_KEEPS_MOUNT=1
 export MOCK_EJECT_KEEPS_MOUNT
 before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
 before_attach="$(wc -l <"$MOCK_HDIUTIL_LOG" | tr -d ' ')"
-if ! output="$(resolve_darwin_tmpdir 2>"$tmp/impostor.err")"; then
+errexit_capture "$tmp/impostor.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]]; then
 	echo "creation failed instead of falling back to a private mount" >&2
 	cat "$tmp/impostor.err" >&2
 	exit 1
@@ -635,7 +766,7 @@ MOCK_PHYSICAL_STORE="disk42"
 export MOCK_PHYSICAL_STORE
 MOCK_FAIL_FIELD="DeviceNode"
 export MOCK_FAIL_FIELD
-rmdir "$mount_point"
+unmount_mock
 before_eject="$(wc -l <"$MOCK_EJECT_LOG" | tr -d ' ')"
 if ! output="$(resolve_darwin_tmpdir 2>"$tmp/unidentifiable.err")"; then
 	echo "creation failed instead of falling back to a private mount" >&2
@@ -657,7 +788,7 @@ grep -qF 'stays attached; eject it manually with diskutil eject /dev/disk42' "$t
 [[ -d "$mount_point" ]] || { echo "unverifiable shared mount disappeared" >&2; exit 1; }
 unset MOCK_FAIL_FIELD
 
-rmdir "$mount_point"
+unmount_mock
 unset CHORD_TEST_TMPDIR
 uname() { printf 'Darwin\n'; }
 MOCK_REPORTED_SHARED_MOUNT="$tmp/other-mount" main --runner "$tmp/bin/runner" >"$tmp/private.out" 2>"$tmp/private.err"
@@ -827,5 +958,540 @@ grep -qF 'could not create and verify a private APFS RAM disk' "$tmp/private-cre
 	echo "private creation failure modified or ejected the shared mount" >&2
 	exit 1
 }
+
+reset_shared_fixture() {
+	rm -rf "$MOCK_MOUNT" "$owner_dir"
+	rm -f "$MOCK_MOUNTED_FILE"
+	mkdir -p "$owner_dir"
+	export MOCK_DEVICE="/dev/disk43s1"
+	export MOCK_UUID="00000000-0000-4000-8000-000000000042"
+	export MOCK_PARENT="disk43"
+	export MOCK_PHYSICAL_STORE="disk42"
+	export MOCK_INFO_FAIL=0 MOCK_INFO_FAIL_ONCE=0 MOCK_FAIL_FIELD="" MOCK_DEVICE_ATTACHED=1
+	export MOCK_EJECT_FAIL=0 MOCK_EJECT_KEEPS_MOUNT=0 MOCK_REPLACE_ON_EJECT_UUID=""
+	export MOCK_HDIUTIL_ATTACH_FAIL=0 MOCK_HDIUTIL_INFO_FAIL=0 MOCK_DF_FAIL_PATH=""
+	export MOCK_MOUNT_FAIL=0 MOCK_MOUNT_UUID="" MOCK_MOUNT_CREATE_THEN_FAIL=0
+	unset MOCK_DEVICE_MOUNT_POINT MOCK_DISK_FILESYSTEM MOCK_TMP_FILESYSTEM MOCK_REPORTED_MOUNT MOCK_REPORTED_SHARED_MOUNT || true
+	TMPDIR="$tmp"
+	export TMPDIR
+	printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+	: >"$MOCK_MOUNT_LOG"
+	: >"$MOCK_EJECT_LOG"
+	: >"$MOCK_HDIUTIL_LOG"
+}
+
+write_shared_owner() {
+	printf '%s\n%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" "$MOCK_PHYSICAL_STORE" >"$owner_file"
+}
+
+log_lines() {
+	if [[ -f "$1" ]]; then
+		wc -l <"$1" | tr -d ' '
+	else
+		printf '0\n'
+	fi
+}
+
+# A failure to create the shared lock must never enter the shared-volume
+# mutation path.
+reset_shared_fixture
+saved_owner_dir="$owner_dir"
+saved_owner_file="$owner_file"
+saved_tmpdir_lock_dir="$tmpdir_lock_dir"
+lock_blocker="$tmp/owner-dir-blocker"
+printf 'not a directory\n' >"$lock_blocker"
+owner_dir="$lock_blocker"
+owner_file="$owner_dir/test-tmpdir-owner"
+tmpdir_lock_dir="$owner_dir/test-tmpdir.lock"
+errexit_capture "$tmp/lock-unavailable.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" == 0 ]]; then
+	:
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && ! -d "$mount_point" &&
+	"$output" != "$mount_point" ]] || {
+	echo "lock failure entered or selected the shared RAM disk" >&2
+	cat "$tmp/lock-unavailable.err" >&2
+	exit 1
+}
+grep -qF 'cannot acquire the shared temp-dir lock' "$tmp/lock-unavailable.err" || {
+	echo "lock failure did not explain the independent fallback" >&2
+	cat "$tmp/lock-unavailable.err" >&2
+	exit 1
+}
+owner_dir="$saved_owner_dir"
+owner_file="$saved_owner_file"
+tmpdir_lock_dir="$saved_tmpdir_lock_dir"
+rm -f "$lock_blocker"
+
+# A lock with no published owner is never treated as stale.
+mkdir "$tmpdir_lock_dir"
+if acquire_tmpdir_lock 2>"$tmp/lock-owner-pending.err"; then
+	echo "acquired a lock while another owner record was pending" >&2
+	exit 1
+fi
+[[ -d "$tmpdir_lock_dir" && ! -e "$tmpdir_lock_dir/pid" ]] || {
+	echo "reclaimed a lock before its owner was published" >&2
+	exit 1
+}
+rmdir "$tmpdir_lock_dir"
+
+# Shells without BASHPID must still publish and release a live process PID.
+(
+	unset BASHPID
+	if ! acquire_tmpdir_lock; then
+		echo "lock acquisition failed without BASHPID" >&2
+		exit 1
+	fi
+	lock_owner="$(cat "$tmpdir_lock_dir/pid")"
+	if [[ ! "$lock_owner" =~ ^[0-9]+$ ]] || ! kill -0 "$lock_owner" 2>/dev/null; then
+		echo "lock owner PID is not a live process without BASHPID: $lock_owner" >&2
+		exit 1
+	fi
+	release_tmpdir_lock
+)
+[[ ! -e "$tmpdir_lock_dir" ]] || {
+	echo "lock release without BASHPID left the lock behind" >&2
+	exit 1
+}
+
+# Concurrent stale-lock reapers must still serialize lock owners.
+mkdir "$tmpdir_lock_dir"
+printf '99999999\n' >"$tmpdir_lock_dir/pid"
+lock_order="$tmp/lock-order"
+lock_holder() {
+	local name="$1"
+	sleep() { /bin/sleep "$@"; }
+	if ! acquire_tmpdir_lock; then
+		return 1
+	fi
+	printf '%s-start\n' "$name" >>"$lock_order"
+	sleep 0.05
+	printf '%s-end\n' "$name" >>"$lock_order"
+	release_tmpdir_lock
+}
+( lock_holder first ) &
+first_lock_pid=$!
+( lock_holder second ) &
+second_lock_pid=$!
+wait "$first_lock_pid"
+wait "$second_lock_pid"
+lock_order_actual="$(cat "$lock_order")"
+if [[ "$lock_order_actual" != $'first-start\nfirst-end\nsecond-start\nsecond-end' &&
+	"$lock_order_actual" != $'second-start\nsecond-end\nfirst-start\nfirst-end' ]]; then
+	echo "concurrent stale-lock reapers overlapped: $lock_order_actual" >&2
+	exit 1
+fi
+[[ ! -e "$tmpdir_lock_dir" && ! -e "${tmpdir_lock_dir}.reaper" ]] || {
+	echo "stale-lock cleanup left a lock directory behind" >&2
+	exit 1
+}
+
+# A persistent disk query failure makes the recorded owner unverifiable; it
+# must not attach another shared RAM disk.
+reset_shared_fixture
+write_shared_owner
+export MOCK_INFO_FAIL=1
+export MOCK_DEVICE_ATTACHED=1
+if output="$(resolve_darwin_tmpdir 2>"$tmp/recover-unverified.err")"; then
+	:
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && ! -d "$mount_point" &&
+	"$output" != "$mount_point" && -f "$owner_file" ]] || {
+	echo "unverifiable owner state created or selected another shared RAM disk" >&2
+	cat "$tmp/recover-unverified.err" >&2
+	exit 1
+}
+grep -qF 'cannot verify the attached RAM volume' "$tmp/recover-unverified.err" || {
+	echo "unverifiable owner state did not fail closed" >&2
+	cat "$tmp/recover-unverified.err" >&2
+	exit 1
+}
+
+# An attached, unmounted owned volume is remounted at the managed path instead
+# of attaching another RAM disk.
+reset_shared_fixture
+write_shared_owner
+errexit_capture "$tmp/recover.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$mount_point" ]]; then
+	echo "unmounted owned volume was not recovered: $output" >&2
+	cat "$tmp/recover.err" >&2
+	exit 1
+fi
+[[ -d "$mount_point" && "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 ]] || {
+	echo "unmounted recovery attached a new disk or did not create the mount" >&2
+	exit 1
+}
+grep -qxF "$MOCK_DEVICE default $MOCK_MOUNT" "$MOCK_MOUNT_LOG" || {
+	echo "unmounted recovery did not let diskutil mount recreate the standard path" >&2
+	cat "$MOCK_MOUNT_LOG" >&2
+	exit 1
+}
+[[ -f "$owner_file" ]] || { echo "recovery discarded the owner record" >&2; exit 1; }
+
+# Only root can create directories under /Volumes, so recovery must not create
+# the mount point itself.
+reset_shared_fixture
+write_shared_owner
+chmod 555 "$tmp/volumes"
+errexit_capture "$tmp/recover-readonly-parent.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$mount_point" ]]; then
+	chmod 755 "$tmp/volumes"
+	echo "recovery under a read-only parent did not restore the volume: $output" >&2
+	cat "$tmp/recover-readonly-parent.err" >&2
+	exit 1
+fi
+chmod 755 "$tmp/volumes"
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 ]] || { echo "recovery under a read-only parent attached a new disk" >&2; exit 1; }
+
+# An empty unmounted directory at the managed path is mounted over explicitly.
+reset_shared_fixture
+write_shared_owner
+mkdir -p "$mount_point"
+errexit_capture "$tmp/recover-empty-dir.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$mount_point" ]]; then
+	echo "empty unmounted directory was not recovered: $output" >&2
+	cat "$tmp/recover-empty-dir.err" >&2
+	exit 1
+fi
+grep -qxF "$MOCK_DEVICE -mountPoint $MOCK_MOUNT" "$MOCK_MOUNT_LOG" || {
+	echo "empty unmounted directory recovery did not call diskutil mount -mountPoint" >&2
+	cat "$MOCK_MOUNT_LOG" >&2
+	exit 1
+}
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 ]] || { echo "empty directory recovery attached a new disk" >&2; exit 1; }
+
+# A failed mount over an existing directory keeps the owned volume attached:
+# the directory would block a replacement disk anyway.
+reset_shared_fixture
+write_shared_owner
+mkdir -p "$mount_point"
+export MOCK_MOUNT_FAIL=1 MOCK_TMP_FILESYSTEM=tmpfs
+errexit_capture "$tmp/recover-empty-dir-fail.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$tmp" ]]; then
+	echo "failed mount over an empty directory did not fall back: $output" >&2
+	cat "$tmp/recover-empty-dir-fail.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_EJECT_LOG")" == 0 && "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && -f "$owner_file" && -d "$mount_point" ]] || {
+	echo "failed mount over an empty directory ejected, replaced, or forgot the owned volume" >&2
+	cat "$tmp/recover-empty-dir-fail.err" >&2
+	exit 1
+}
+grep -qF 'leaving the volume attached' "$tmp/recover-empty-dir-fail.err" || {
+	echo "failed mount over an empty directory was not explained" >&2
+	cat "$tmp/recover-empty-dir-fail.err" >&2
+	exit 1
+}
+
+# Without an owner record, an empty unmounted directory blocks creation of the
+# shared disk instead of letting Disk Arbitration mount it somewhere else.
+reset_shared_fixture
+mkdir -p "$mount_point"
+export MOCK_TMP_FILESYSTEM=tmpfs
+errexit_capture "$tmp/empty-dir-no-owner.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$tmp" ]]; then
+	echo "empty unmounted directory without an owner did not fall back: $output" >&2
+	cat "$tmp/empty-dir-no-owner.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && "$(log_lines "$MOCK_MOUNT_LOG")" == 0 && -d "$mount_point" ]] || {
+	echo "empty unmounted directory without an owner was mounted, replaced, or removed" >&2
+	exit 1
+}
+grep -qF 'exists but is not a mounted volume' "$tmp/empty-dir-no-owner.err" || {
+	echo "empty unmounted directory fallback was not explained" >&2
+	cat "$tmp/empty-dir-no-owner.err" >&2
+	exit 1
+}
+
+# A failed mount ejects the stale owned volume before creating a fresh one.
+reset_shared_fixture
+write_shared_owner
+export MOCK_MOUNT_FAIL=1
+errexit_capture "$tmp/recover-eject.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$mount_point" ]]; then
+	echo "failed recovery did not eject and recreate: $output" >&2
+	cat "$tmp/recover-eject.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 1 ]] || { echo "stale volume was not recreated once" >&2; exit 1; }
+[[ "$(tail -n 1 "$MOCK_EJECT_LOG")" == "/dev/disk42" ]] || {
+	echo "failed recovery did not eject the stale physical store" >&2
+	exit 1
+}
+[[ -f "$owner_file" && -d "$mount_point" ]] || { echo "recreated volume lost its mount or owner" >&2; exit 1; }
+
+# A failed mount with a failed eject falls back without attaching another disk.
+reset_shared_fixture
+write_shared_owner
+export MOCK_MOUNT_FAIL=1 MOCK_EJECT_FAIL=1 MOCK_TMP_FILESYSTEM=tmpfs
+if ! output="$(resolve_darwin_tmpdir 2>"$tmp/recover-cleanup.err")" || [[ "$output" != "$tmp" ]]; then
+	echo "failed mount cleanup did not fall back to the independent disk temp dir: $output" >&2
+	cat "$tmp/recover-cleanup.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 ]] || { echo "failed cleanup still attached a new disk" >&2; exit 1; }
+[[ -f "$owner_file" ]] || { echo "failed cleanup discarded the owner record" >&2; exit 1; }
+
+# If another process mounts the path while mount fails, recheck before reuse.
+reset_shared_fixture
+write_shared_owner
+export MOCK_MOUNT_CREATE_THEN_FAIL=1
+if ! output="$(resolve_darwin_tmpdir 2>"$tmp/mount-race.err")" || [[ "$output" != "$mount_point" ]]; then
+	echo "concurrent mount was not rechecked and reused: $output" >&2
+	cat "$tmp/mount-race.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && "$(log_lines "$MOCK_EJECT_LOG")" == 0 ]] || {
+	echo "concurrent mount caused eject or attach" >&2
+	exit 1
+}
+
+# If mounting succeeds but exposes a different volume UUID, never accept or
+# eject it: leave it untouched and fall back.
+reset_shared_fixture
+write_shared_owner
+export MOCK_MOUNT_UUID="00000000-0000-4000-8000-000000000099" MOCK_TMP_FILESYSTEM=tmpfs
+if ! output="$(resolve_darwin_tmpdir 2>"$tmp/mount-wrong-uuid.err")" || [[ "$output" != "$tmp" ]]; then
+	echo "mounted UUID mismatch was accepted instead of falling back: $output" >&2
+	cat "$tmp/mount-wrong-uuid.err" >&2
+	exit 1
+fi
+[[ -d "$mount_point" && "$(log_lines "$MOCK_EJECT_LOG")" == 0 && "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 ]] || {
+	echo "mounted UUID mismatch was ejected or replaced" >&2
+	exit 1
+}
+
+# An owner record that no longer matches the attached volume is not remounted;
+# creation replaces the stale record.
+reset_shared_fixture
+write_shared_owner
+MOCK_UUID="00000000-0000-4000-8000-000000000099"
+printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+export MOCK_UUID="00000000-0000-4000-8000-000000000042"
+errexit_capture "$tmp/recover-mismatch.err" resolve_darwin_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$mount_point" ]]; then
+	echo "mismatched attached volume prevented fresh creation: $output" >&2
+	cat "$tmp/recover-mismatch.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_MOUNT_LOG")" == 0 && "$(log_lines "$MOCK_HDIUTIL_LOG")" == 1 ]] || {
+	echo "mismatched attached volume was mounted or not replaced" >&2
+	exit 1
+}
+
+# Destroy also cleans an attached-but-unmounted owned volume.
+reset_shared_fixture
+write_shared_owner
+mkdir -p "$mount_point"
+destroy_owned_ram_disk
+[[ ! -e "$owner_file" && -d "$mount_point" && "$(tail -n 1 "$MOCK_EJECT_LOG")" == "/dev/disk42" ]] || {
+	echo "destroy did not eject the unmounted owned volume without removing its mountpoint" >&2
+	exit 1
+}
+
+# Destroy refuses an unmounted volume whose UUID changed, even if its mount
+# point is absent.
+reset_shared_fixture
+write_shared_owner
+MOCK_UUID="00000000-0000-4000-8000-000000000099"
+printf '%s\n%s\n%s\n' "$MOCK_DEVICE" "$MOCK_UUID" "$MOCK_PARENT" >"$MOCK_DEVICE_FILE"
+if destroy_owned_ram_disk 2>"$tmp/destroy-unmounted-mismatch.err"; then
+	echo "destroy accepted a mismatched unmounted volume" >&2
+	exit 1
+fi
+[[ -f "$owner_file" && "$(log_lines "$MOCK_EJECT_LOG")" == 0 ]] || {
+	echo "destroy ejected or forgot a mismatched unmounted volume" >&2
+	exit 1
+}
+
+# --ensure returns only a verified memory-backed directory on Darwin.
+reset_shared_fixture
+write_shared_owner
+mkdir -p "$mount_point"
+: >"$MOCK_MOUNTED_FILE"
+uname() { printf 'Darwin\n'; }
+export MOCK_DISK_FILESYSTEM="/dev/disk42s1"
+if ! output="$(ensure_tmpdir 2>"$tmp/ensure-reuse.err")" || [[ "$output" != "$mount_point" ]]; then
+	echo "ensure did not accept a verified mounted RAM volume: $output" >&2
+	cat "$tmp/ensure-reuse.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && "$(log_lines "$MOCK_EJECT_LOG")" == 0 ]] || {
+	echo "ensure touched a mounted RAM volume" >&2
+	exit 1
+}
+
+# --ensure recovers an unmounted owned volume.
+reset_shared_fixture
+write_shared_owner
+mkdir -p "$mount_point"
+export MOCK_DISK_FILESYSTEM="/dev/disk42s1"
+errexit_capture "$tmp/ensure-recover.err" ensure_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" != 0 ]] || [[ "$output" != "$mount_point" ]]; then
+	echo "ensure did not recover an unmounted owned volume: $output" >&2
+	cat "$tmp/ensure-recover.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 0 && "$(log_lines "$MOCK_MOUNT_LOG")" == 1 ]] || {
+	echo "ensure recovery did not remount the owned volume" >&2
+	exit 1
+}
+
+# --ensure creates and records a new RAM disk.
+reset_shared_fixture
+rm -f "$owner_file"
+export MOCK_DISK_FILESYSTEM="/dev/disk42s1"
+if ! output="$(ensure_tmpdir 2>"$tmp/ensure-create.err")" || [[ "$output" != "$mount_point" ]]; then
+	echo "ensure did not create a verified RAM disk: $output" >&2
+	cat "$tmp/ensure-create.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_HDIUTIL_LOG")" == 1 && -f "$owner_file" ]] || {
+	echo "ensure creation did not attach and record ownership" >&2
+	exit 1
+}
+
+# --ensure fails closed when the mounted filesystem is not memory-backed.
+reset_shared_fixture
+mkdir -p "$mount_point"
+: >"$MOCK_MOUNTED_FILE"
+export MOCK_DISK_FILESYSTEM="/dev/mockdisk"
+if output="$(ensure_tmpdir 2>"$tmp/ensure-disk.err")"; then
+	echo "ensure accepted a disk-backed filesystem: $output" >&2
+	exit 1
+elif [[ -n "$output" ]]; then
+	echo "ensure emitted a directory on failure: $output" >&2
+	exit 1
+fi
+grep -qF 'not a verified memory-backed filesystem' "$tmp/ensure-disk.err" || {
+	echo "ensure disk failure was not explicit" >&2
+	cat "$tmp/ensure-disk.err" >&2
+	exit 1
+}
+
+# --ensure fails closed when a live process holds the shared lock.
+reset_shared_fixture
+mkdir -p "$tmpdir_lock_dir"
+printf '%s\n' "$$" >"$tmpdir_lock_dir/pid"
+errexit_capture "$tmp/ensure-locked.err" ensure_tmpdir
+output="$errexit_output"
+if [[ "$errexit_rc" == 0 ]]; then
+	echo "ensure ignored a live lock: $output" >&2
+	exit 1
+elif [[ -n "$output" ]]; then
+	echo "ensure emitted a directory while locked: $output" >&2
+	exit 1
+fi
+rm -rf "$tmpdir_lock_dir"
+unset -f uname
+
+# --ensure fails closed when creation cannot attach a RAM disk.
+reset_shared_fixture
+uname() { printf 'Darwin\n'; }
+export MOCK_HDIUTIL_ATTACH_FAIL=1
+if output="$(ensure_tmpdir 2>"$tmp/ensure-attach-fail.err")"; then
+	echo "ensure succeeded after attach failure: $output" >&2
+	exit 1
+elif [[ -n "$output" || -d "$mount_point" ]]; then
+	echo "ensure attach failure left a selected or mounted directory" >&2
+	exit 1
+fi
+unset -f uname
+
+# --ensure on Linux validates only an existing tmpfs-backed directory and never
+# invokes macOS disk tools.
+reset_shared_fixture
+export MOCK_RAM_AVAILABLE=2097152
+before_mount="$(log_lines "$MOCK_MOUNT_LOG")"
+before_eject="$(log_lines "$MOCK_EJECT_LOG")"
+uname() { printf 'Linux\n'; }
+if ! output="$(CHORD_TEST_TMPDIR="$MOCK_RAM_DIR" ensure_tmpdir 2>"$tmp/ensure-linux.err")" || [[ "$output" != "$MOCK_RAM_DIR" ]]; then
+	echo "Linux ensure rejected a verified tmpfs directory: $output" >&2
+	cat "$tmp/ensure-linux.err" >&2
+	exit 1
+fi
+if output="$(CHORD_TEST_TMPDIR="$tmp" ensure_tmpdir 2>"$tmp/ensure-linux-disk.err")"; then
+	echo "Linux ensure accepted a disk-backed directory: $output" >&2
+	exit 1
+elif [[ -n "$output" ]]; then
+	echo "Linux ensure emitted a directory on failure: $output" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_MOUNT_LOG")" == "$before_mount" && "$(log_lines "$MOCK_EJECT_LOG")" == "$before_eject" ]] || {
+	echo "Linux ensure invoked disk tools" >&2
+	exit 1
+}
+unset -f uname
+
+# Normal selection recovers the managed macOS path when it is configured but
+# missing, and --existing never creates or mounts.
+reset_shared_fixture
+write_shared_owner
+uname() { printf 'Darwin\n'; }
+if ! output="$(CHORD_TEST_TMPDIR="$mount_point" main 2>"$tmp/managed-main.err")" || [[ "$output" != "$mount_point" ]]; then
+	echo "managed CHORD_TEST_TMPDIR was not recovered: $output" >&2
+	cat "$tmp/managed-main.err" >&2
+	exit 1
+fi
+[[ "$(log_lines "$MOCK_MOUNT_LOG")" == 1 ]] || { echo "managed selection did not mount the owned volume" >&2; exit 1; }
+rm -rf "$mount_point"
+if output="$(CHORD_TEST_TMPDIR="$mount_point" main --existing)"; then
+	:
+fi
+[[ -z "$output" && ! -d "$mount_point" ]] || {
+	echo "--existing created or returned a missing directory" >&2
+	exit 1
+}
+unset -f uname
+
+# Run the script as its own process, the way make test-fast does, so the shell
+# that runs main applies errexit to the lock fallback with the real disk tools.
+if [[ "$(command uname -s)" == Darwin ]]; then
+	process_repo="$tmp/process-repo"
+	process_home="$tmp/process-home"
+	process_lock="$process_home/Library/Caches/chord-test-tmpdir/test-tmpdir.lock"
+	mkdir -p "$process_repo/scripts" "$process_lock" "$tmp/process-bin"
+	cp "$repo_root/scripts/test_tmpdir.sh" "$process_repo/scripts/"
+	cp "$tmp/bin/sleep" "$tmp/process-bin/sleep"
+	printf '%s\n' "$$" >"$process_lock/pid"
+	run_script_process() {
+		env -u CHORD_TEST_TMPDIR -u CHORD_TEST_PRIVATE_RAMDISK HOME="$process_home" TMPDIR="$tmp" \
+			PATH="$tmp/process-bin:/usr/bin:/bin:/usr/sbin:/sbin" "$BASH" "$process_repo/scripts/test_tmpdir.sh" "$@"
+	}
+	set +e
+	output="$(run_script_process 2>"$tmp/process-lock.err")"
+	process_rc=$?
+	set -e
+	[[ "$process_rc" == 0 && -n "$output" && "$output" != /Volumes/ChordTestRam ]] &&
+		grep -qF 'another process is updating' "$tmp/process-lock.err" || {
+		echo "script process did not fall back while the shared lock was held: rc=$process_rc output=$output" >&2
+		cat "$tmp/process-lock.err" >&2
+		exit 1
+	}
+	set +e
+	output="$(run_script_process --ensure 2>"$tmp/process-ensure-lock.err")"
+	process_rc=$?
+	set -e
+	[[ "$process_rc" == 1 && -z "$output" ]] &&
+		grep -qF 'temp-dir lock unavailable' "$tmp/process-ensure-lock.err" || {
+		echo "script process --ensure did not fail closed while the shared lock was held: rc=$process_rc output=$output" >&2
+		cat "$tmp/process-ensure-lock.err" >&2
+		exit 1
+	}
+	[[ -d "$process_lock" && "$(cat "$process_lock/pid")" == "$$" ]] || {
+		echo "script process disturbed a live lock" >&2
+		exit 1
+	}
+fi
 
 echo "Chord tempdir reuse and ownership tests passed"

@@ -10,6 +10,8 @@
 #   1. $CHORD_TEST_TMPDIR
 #   2. .chord/test-tmpdir (repo-local, untracked) — first non-empty, non-comment line
 #   3. platform default: /dev/shm on Linux; a reused-or-created APFS RAM disk on macOS
+# On macOS, a missing managed mount restores an attached-but-unmounted owned RAM
+# volume before creating another one. Linux never mounts or formats a filesystem.
 # Automatically selected RAM volumes require min(1 GiB, one quarter of volume
 # capacity) free; when supplied, the runner reclaims owned work before disk fallback.
 #
@@ -21,7 +23,8 @@
 # Usage:
 #   scripts/test_tmpdir.sh            # print the directory to use
 #   scripts/test_tmpdir.sh --existing # print an existing configured directory without probing or creating one
-#   scripts/test_tmpdir.sh --destroy  # tear down the macOS RAM disk this may create
+#   scripts/test_tmpdir.sh --ensure   # print a verified RAM-backed directory; never fall back to disk
+#   scripts/test_tmpdir.sh --destroy  # tear down the macOS RAM disk this may create, mounted or attached
 #   scripts/test_tmpdir.sh --release DIR  # manually release an unused private RAM disk
 #   scripts/test_tmpdir.sh --runner PATH  # reclaim work; append NUL + identity only for a new private volume
 
@@ -36,6 +39,9 @@ size_sectors=$((4 * 1024 * 1024 * 1024 / 512))
 mount_point="/Volumes/${volume_name}"
 owner_dir="${HOME:-}/Library/Caches/chord-test-tmpdir"
 owner_file="${owner_dir}/test-tmpdir-owner"
+tmpdir_lock_dir="${owner_dir}/test-tmpdir.lock"
+tmpdir_lock_held=0
+tmpdir_lock_owner_pid=""
 
 # usable reports whether dir can back TMPDIR for go test: it must exist, be
 # writable, and allow executing files, because Go builds the test binary inside
@@ -153,6 +159,7 @@ disk_tmpdir() {
 	local ram_dir="$1" ram_filesystem="$2" candidate candidate_stats candidate_filesystem
 	for candidate in /tmp "${TMPDIR:-}"; do
 		[[ -n "${candidate}" && -d "${candidate}" ]] || continue
+		[[ "${candidate}" != "${ram_dir}" ]] || continue
 		candidate_stats="$(volume_stats "${candidate}")" || continue
 		IFS=$'\t' read -r candidate_filesystem _ _ <<<"${candidate_stats}"
 		[[ "${candidate_filesystem}" != "${ram_filesystem}" ]] || continue
@@ -257,19 +264,49 @@ extract_plist_field() {
 	plutil -extract "${field}" "${format}" "$@" -o - - <<<"${info}"
 }
 
+device_node_present() {
+	[[ -e "$1" ]]
+}
+
+directory_is_empty() {
+	[[ -d "$1" && ! -L "$1" && -r "$1" && -x "$1" ]] || return 1
+	(
+		shopt -s nullglob dotglob
+		local entries=("$1"/*)
+		[[ "${#entries[@]}" -eq 0 ]]
+	)
+}
+
+# path_is_mount_point reports whether dir is the root of a mounted filesystem:
+# 0 when it is, 1 when it lives on its parent's filesystem, and 2 when either
+# device cannot be read. diskutil info fails for an ordinary directory, so this
+# separates an unmounted directory from an unverifiable mount state.
+path_is_mount_point() {
+	local dir="${1%/}" dir_device parent_device
+	[[ -n "${dir}" && "${dir}" == /* ]] || return 2
+	dir_device="$(stat -f %d "${dir}" 2>/dev/null)" || return 2
+	parent_device="$(stat -f %d "${dir%/*}/" 2>/dev/null)" || return 2
+	[[ "${dir_device}" =~ ^[0-9]+$ && "${parent_device}" =~ ^[0-9]+$ ]] || return 2
+	[[ "${dir_device}" != "${parent_device}" ]]
+}
+
 mounted_identity() {
 	local dir="${1:-${mount_point}}"
 	[[ -d "${dir}" ]] || return 1
-	local info mount device uuid parent
-	info="$(retry_capture diskutil info -plist "${dir}")" || return 1
-	mount="$(retry_capture extract_plist_field "${info}" MountPoint raw)" || return 1
+	local info mount device uuid parent mount_check=0
+	path_is_mount_point "${dir}" || mount_check=$?
+	if [[ "${mount_check}" != 0 ]]; then
+		return "${mount_check}"
+	fi
+	info="$(retry_capture diskutil info -plist "${dir}")" || return 2
+	mount="$(retry_capture extract_plist_field "${info}" MountPoint raw)" || return 2
 	[[ "${mount}" == "${dir}" ]] || return 1
-	device="$(retry_capture extract_plist_field "${info}" DeviceNode raw)" || return 1
-	uuid="$(retry_capture extract_plist_field "${info}" VolumeUUID raw)" || return 1
-	parent="$(retry_capture extract_plist_field "${info}" ParentWholeDisk raw)" || return 1
-	[[ "${device}" =~ ^/dev/disk[0-9]+s?[0-9]*$ ]] || return 1
-	[[ ${#uuid} -eq 36 && "${uuid}" =~ ^[[:xdigit:]-]+$ ]] || return 1
-	[[ "${parent}" =~ ^disk[0-9]+$ ]] || return 1
+	device="$(retry_capture extract_plist_field "${info}" DeviceNode raw)" || return 2
+	uuid="$(retry_capture extract_plist_field "${info}" VolumeUUID raw)" || return 2
+	parent="$(retry_capture extract_plist_field "${info}" ParentWholeDisk raw)" || return 2
+	[[ "${device}" =~ ^/dev/disk[0-9]+s?[0-9]*$ ]] || return 2
+	[[ ${#uuid} -eq 36 && "${uuid}" =~ ^[[:xdigit:]-]+$ ]] || return 2
+	[[ "${parent}" =~ ^disk[0-9]+$ ]] || return 2
 	printf '%s\n%s\n%s\n' "${device}" "${uuid}" "${parent}"
 }
 
@@ -294,21 +331,187 @@ parent_has_physical_store() {
 	printf '%s' "${stores}" | grep -Eq "\"APFSPhysicalStore\"[[:space:]]*:[[:space:]]*\"${device}\""
 }
 
+release_tmpdir_lock() {
+	if [[ "${tmpdir_lock_held}" == 1 ]]; then
+		local pid=""
+		if [[ -f "${tmpdir_lock_dir}/pid" && ! -L "${tmpdir_lock_dir}/pid" ]]; then
+			IFS= read -r pid <"${tmpdir_lock_dir}/pid" || true
+		fi
+		if [[ -n "${pid}" && "${pid}" == "${tmpdir_lock_owner_pid}" ]]; then
+			rm -f "${tmpdir_lock_dir}/pid"
+			rmdir "${tmpdir_lock_dir}" 2>/dev/null || true
+		fi
+		tmpdir_lock_held=0
+		tmpdir_lock_owner_pid=""
+	fi
+}
+
+# acquire_tmpdir_lock serializes mount, recovery, creation, and destruction of
+# the shared volume across Chord sessions. It returns 1 when the owner directory
+# cannot host a lock and 2 when another live process keeps the lock.
+acquire_tmpdir_lock() {
+	[[ -n "${owner_dir}" && ! -L "${owner_dir}" ]] || return 1
+	mkdir -p "${owner_dir}" 2>/dev/null || return 1
+	chmod 700 "${owner_dir}" 2>/dev/null || return 1
+	local attempts=0 pid can_reclaim=0 owner_pid owner_pid_file reaper_lock_dir
+	reaper_lock_dir="${tmpdir_lock_dir}.reaper"
+	owner_pid_file="$(mktemp "${owner_dir}/.test-tmpdir-lock.XXXXXX")" || return 1
+	if [[ -n "${BASHPID:-}" ]]; then
+		owner_pid="${BASHPID}"
+		if ! printf '%s\n' "${owner_pid}" >"${owner_pid_file}"; then
+			rm -f "${owner_pid_file}"
+			return 1
+		fi
+	else
+		# macOS ships Bash 3.2, which lacks BASHPID.
+		if ! sh -c 'printf "%s\n" "${PPID}" >"$1"' _ "${owner_pid_file}"; then
+			rm -f "${owner_pid_file}"
+			return 1
+		fi
+		if ! IFS= read -r owner_pid <"${owner_pid_file}" || [[ ! "${owner_pid}" =~ ^[0-9]+$ ]]; then
+			rm -f "${owner_pid_file}"
+			return 1
+		fi
+	fi
+	while ! mkdir "${tmpdir_lock_dir}" 2>/dev/null; do
+		if [[ ! -d "${tmpdir_lock_dir}" || -L "${tmpdir_lock_dir}" ]]; then
+			rm -f "${owner_pid_file}"
+			return 1
+		fi
+		pid=""
+		if [[ -f "${tmpdir_lock_dir}/pid" && ! -L "${tmpdir_lock_dir}/pid" ]]; then
+			IFS= read -r pid <"${tmpdir_lock_dir}/pid" || true
+		fi
+		can_reclaim=0
+		if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
+			can_reclaim=0
+		elif [[ "${pid}" =~ ^[0-9]+$ ]]; then
+			can_reclaim=1
+		fi
+		if ((can_reclaim)); then
+			# Recheck under a second guard; never rename the lock directory,
+			# because another stale reaper could otherwise move its replacement.
+			if mkdir "${reaper_lock_dir}" 2>/dev/null; then
+				(
+					trap 'rmdir "${reaper_lock_dir}" 2>/dev/null || true' EXIT
+					trap 'exit 1' HUP INT TERM
+					pid=""
+					if [[ -f "${tmpdir_lock_dir}/pid" && ! -L "${tmpdir_lock_dir}/pid" ]]; then
+						IFS= read -r pid <"${tmpdir_lock_dir}/pid" || true
+					fi
+					if [[ "${pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${pid}" 2>/dev/null; then
+						rm -f "${tmpdir_lock_dir}/pid"
+						rmdir "${tmpdir_lock_dir}" 2>/dev/null || true
+					fi
+				)
+			fi
+			continue
+		fi
+		attempts=$((attempts + 1))
+		if ((attempts >= 100)); then
+			echo "error: timed out waiting for another process to finish updating ${mount_point}" >&2
+			rm -f "${owner_pid_file}"
+			return 2
+		fi
+		sleep 0.1
+	done
+	if ! ln "${owner_pid_file}" "${tmpdir_lock_dir}/pid" 2>/dev/null; then
+		rmdir "${tmpdir_lock_dir}" 2>/dev/null || true
+		rm -f "${owner_pid_file}"
+		return 1
+	fi
+	rm -f "${owner_pid_file}"
+	tmpdir_lock_held=1
+	tmpdir_lock_owner_pid="${owner_pid}"
+	trap release_tmpdir_lock EXIT
+}
+
+# read_owner_record prints and validates the four fields written by
+# write_owner_record. The format is shared with chord-gateway helpers.
+read_owner_record() {
+	if [[ ! -e "${owner_file}" && ! -L "${owner_file}" ]]; then
+		return 1
+	fi
+	[[ -f "${owner_file}" && ! -L "${owner_file}" ]] || return 2
+	local line count=0 recorded_device record_uuid record_parent recorded_store
+	while IFS= read -r line || [[ -n "${line}" ]]; do
+		count=$((count + 1))
+		case "${count}" in
+			1) recorded_device="${line}" ;;
+			2) record_uuid="${line}" ;;
+			3) record_parent="${line}" ;;
+			4) recorded_store="${line}" ;;
+			*) return 2 ;;
+		esac
+	done <"${owner_file}" || return 2
+	[[ "${count}" -eq 4 ]] || return 2
+	[[ "${recorded_device}" =~ ^/dev/disk[0-9]+s?[0-9]*$ ]] || return 2
+	[[ ${#record_uuid} -eq 36 && "${record_uuid}" =~ ^[[:xdigit:]-]+$ ]] || return 2
+	[[ "${record_parent}" =~ ^disk[0-9]+$ ]] || return 2
+	[[ "${recorded_store}" =~ ^disk[0-9]+$ && "${recorded_store}" != "${record_parent}" ]] || return 2
+	printf '%s\n%s\n%s\n%s\n' "${recorded_device}" "${record_uuid}" "${record_parent}" "${recorded_store}"
+}
+
+device_mount_point() {
+	local device="$1" info xml
+	[[ "${device}" =~ ^/dev/disk[0-9]+s?[0-9]*$ ]] || return 2
+	device_node_present "${device}" || return 1
+	info="$(retry_capture diskutil info -plist "${device}")" || return 2
+	if retry_capture extract_plist_field "${info}" MountPoint raw; then
+		return 0
+	fi
+	xml="$(retry_capture plutil -convert xml1 -o - - <<<"${info}")" || return 2
+	grep -q '<key>MountPoint</key>' <<<"${xml}" && return 2
+	return 0
+}
+
+attached_volume_identity() {
+	local device="$1" info current_device current_uuid current_parent
+	[[ "${device}" =~ ^/dev/disk[0-9]+s?[0-9]*$ ]] || return 2
+	device_node_present "${device}" || return 1
+	info="$(retry_capture diskutil info -plist "${device}")" || return 2
+	current_device="$(retry_capture extract_plist_field "${info}" DeviceNode raw)" || return 2
+	current_uuid="$(retry_capture extract_plist_field "${info}" VolumeUUID raw)" || return 2
+	current_parent="$(retry_capture extract_plist_field "${info}" ParentWholeDisk raw)" || return 2
+	[[ "${current_device}" == "${device}" ]] || return 1
+	[[ ${#current_uuid} -eq 36 && "${current_uuid}" =~ ^[[:xdigit:]-]+$ ]] || return 2
+	[[ "${current_parent}" =~ ^disk[0-9]+$ ]] || return 2
+	printf '%s\n%s\n%s\n' "${current_device}" "${current_uuid}" "${current_parent}"
+}
+
 # Verify ownership of an automatically managed Chord test RAM disk.
 owned_mount_identity() {
-	[[ -f "${owner_file}" && ! -L "${owner_file}" ]] || return 1
-	local recorded_device recorded_uuid recorded_parent recorded_store current
-	IFS= read -r recorded_device <"${owner_file}" || return 1
-	IFS= read -r recorded_uuid < <(sed -n '2p' "${owner_file}") || return 1
-	IFS= read -r recorded_parent < <(sed -n '3p' "${owner_file}") || return 1
-	IFS= read -r recorded_store < <(sed -n '4p' "${owner_file}") || return 1
-	[[ "${recorded_device}" =~ ^/dev/disk[0-9]+s?[0-9]*$ ]] || return 1
-	[[ ${#recorded_uuid} -eq 36 && "${recorded_uuid}" =~ ^[[:xdigit:]-]+$ ]] || return 1
-	[[ "${recorded_parent}" =~ ^disk[0-9]+$ ]] || return 1
-	[[ "${recorded_store}" =~ ^disk[0-9]+$ && "${recorded_store}" != "${recorded_parent}" ]] || return 1
-	current="$(mounted_identity)" || return 1
+	local record recorded_device recorded_uuid recorded_parent recorded_store current
+	record="$(read_owner_record)" || return $?
+	{
+		IFS= read -r recorded_device
+		IFS= read -r recorded_uuid
+		IFS= read -r recorded_parent
+		IFS= read -r recorded_store
+	} <<<"${record}"
+	current="$(mounted_identity)" || return 2
 	[[ "${current}" == "${recorded_device}"$'\n'"${recorded_uuid}"$'\n'"${recorded_parent}" ]] || return 1
-	parent_has_physical_store "${recorded_parent}" "${recorded_store}" || return 1
+	parent_has_physical_store "${recorded_parent}" "${recorded_store}" || return $?
+	is_darwin_ram_image "/dev/${recorded_store}" || return $?
+	printf '%s\n%s\n%s\n%s\n' "${recorded_device}" "${recorded_uuid}" "${recorded_parent}" "${recorded_store}"
+}
+
+# Verify the owner record against an attached volume that is not mounted.
+owned_attached_identity() {
+	local record recorded_device recorded_uuid recorded_parent recorded_store current mounted_at
+	record="$(read_owner_record)" || return $?
+	{
+		IFS= read -r recorded_device
+		IFS= read -r recorded_uuid
+		IFS= read -r recorded_parent
+		IFS= read -r recorded_store
+	} <<<"${record}"
+	mounted_at="$(device_mount_point "${recorded_device}")" || return $?
+	[[ -z "${mounted_at}" ]] || return 1
+	current="$(attached_volume_identity "${recorded_device}")" || return $?
+	[[ "${current}" == "${recorded_device}"$'\n'"${recorded_uuid}"$'\n'"${recorded_parent}" ]] || return 1
+	parent_has_physical_store "${recorded_parent}" "${recorded_store}" || return $?
+	is_darwin_ram_image "/dev/${recorded_store}" || return $?
 	printf '%s\n%s\n%s\n%s\n' "${recorded_device}" "${recorded_uuid}" "${recorded_parent}" "${recorded_store}"
 }
 
@@ -326,28 +529,150 @@ write_owner_record() {
 	fi
 }
 
-destroy_owned_ram_disk() {
-	[[ -d "${mount_point}" ]] || return 0
-	local identity recorded_identity store current
-	identity="$(owned_mount_identity)" || {
-		echo "error: refusing to eject ${mount_point}; its owner cannot be verified" >&2
+destroy_owned_ram_disk_locked() {
+	if [[ ! -d "${mount_point}" && ! -e "${owner_file}" && ! -L "${owner_file}" ]]; then
+		return 0
+	fi
+	local lock_rc identity recorded_identity store current device current_mount mount_rc
+	if acquire_tmpdir_lock; then
+		lock_rc=0
+	else
+		lock_rc=$?
+	fi
+	if [[ "${lock_rc}" != 0 ]]; then
+		echo "error: refusing to eject ${mount_point}; another process holds the temp-dir lock" >&2
 		return 1
-	}
-	store="$(sed -n '4p' <<<"${identity}")"
-	recorded_identity="$(sed -n '1,3p' <<<"${identity}")"
-	current="$(mounted_identity)" || {
-		echo "error: refusing to eject ${mount_point}; its device identity changed" >&2
-		return 1
-	}
-	[[ "${current}" == "${recorded_identity}" ]] || {
-		echo "error: refusing to eject ${mount_point}; its device identity changed" >&2
-		return 1
-	}
+	fi
+	if current="$(mounted_identity)"; then
+		identity="$(owned_mount_identity)" || {
+			echo "error: refusing to eject ${mount_point}; its owner cannot be verified" >&2
+			return 1
+		}
+		store="$(sed -n '4p' <<<"${identity}")"
+		recorded_identity="$(sed -n '1,3p' <<<"${identity}")"
+		[[ "${current}" == "${recorded_identity}" ]] || {
+			echo "error: refusing to eject ${mount_point}; its device identity changed" >&2
+			return 1
+		}
+	else
+		mount_rc=$?
+		if [[ "${mount_rc}" == 2 ]]; then
+			echo "error: refusing to eject ${mount_point}; its mount state cannot be verified" >&2
+			return 1
+		fi
+		identity="$(owned_attached_identity)" || {
+			echo "error: refusing to eject attached disk recorded for ${mount_point}; its owner cannot be verified" >&2
+			return 1
+		}
+		device="$(sed -n '1p' <<<"${identity}")"
+		store="$(sed -n '4p' <<<"${identity}")"
+		recorded_identity="$(sed -n '1,3p' <<<"${identity}")"
+		current="$(attached_volume_identity "${device}")" || {
+			echo "error: refusing to eject attached disk recorded for ${mount_point}; its device identity changed" >&2
+			return 1
+		}
+		current_mount="$(device_mount_point "${device}")" || {
+			echo "error: refusing to eject attached disk recorded for ${mount_point}; its mount state cannot be verified" >&2
+			return 1
+		}
+		[[ -z "${current_mount}" && "${current}" == "${recorded_identity}" ]] || {
+			echo "error: refusing to eject attached disk recorded for ${mount_point}; its state changed" >&2
+			return 1
+		}
+		if ! retry_capture diskutil eject "/dev/${store}" >/dev/null; then
+			echo "error: failed to eject the attached owned RAM disk recorded for ${mount_point}" >&2
+			return 1
+		fi
+		rm -f "${owner_file}"
+		return 0
+	fi
 	if ! retry_capture diskutil eject "/dev/${store}" >/dev/null; then
 		echo "error: failed to eject the owned RAM disk at ${mount_point}" >&2
 		return 1
 	fi
 	rm -f "${owner_file}"
+}
+
+destroy_owned_ram_disk() {
+	( destroy_owned_ram_disk_locked "$@" )
+}
+
+# Restore an attached-but-unmounted owned volume before creating another disk.
+# Returns 0 after a verified mount, 1 only when a query positively shows that
+# no recorded volume needs restoring, and 2 when ownership or mount state cannot
+# be verified, an existing directory could not be mounted over, or cleanup failed.
+recover_owned_darwin_ramdisk() {
+	[[ -e "${owner_file}" || -L "${owner_file}" ]] || return 1
+	local identity device store recorded_identity current inspect_rc mount_over_existing=0
+	local mount_args=()
+	if identity="$(owned_attached_identity)"; then
+		:
+	else
+		inspect_rc=$?
+		if [[ "${inspect_rc}" == 1 ]]; then
+			echo "warning: ${owner_file} does not identify an attached RAM volume; ignoring it" >&2
+			return 1
+		fi
+		echo "error: cannot verify the attached RAM volume recorded in ${owner_file}; refusing to create another one" >&2
+		return 2
+	fi
+	device="$(sed -n '1p' <<<"${identity}")"
+	store="$(sed -n '4p' <<<"${identity}")"
+	recorded_identity="$(sed -n '1,3p' <<<"${identity}")"
+	# Only root can create directories under /Volumes. When the managed path is
+	# absent, Disk Arbitration recreates /Volumes/<volume name> for a plain mount;
+	# an existing empty directory is mounted over explicitly.
+	if [[ -e "${mount_point}" || -L "${mount_point}" ]]; then
+		if ! directory_is_empty "${mount_point}"; then
+			echo "error: ${mount_point} is occupied while preparing to mount ${device}" >&2
+			return 2
+		fi
+		mount_args=(-mountPoint "${mount_point}")
+		mount_over_existing=1
+	fi
+	if retry_capture diskutil mount ${mount_args[@]+"${mount_args[@]}"} "${device}" >/dev/null; then
+		if [[ ! -d "${mount_point}" ]]; then
+			echo "error: diskutil mounted ${device} but ${mount_point} is missing" >&2
+			return 2
+		fi
+		current="$(mounted_identity)" || {
+			echo "error: mounted ${device} at ${mount_point}, but its identity cannot be verified" >&2
+			return 2
+		}
+		if [[ "${current}" != "${recorded_identity}" ]]; then
+			echo "error: mounted ${device} at ${mount_point}, but another volume is mounted there" >&2
+			return 2
+		fi
+		usable "${mount_point}" || {
+			echo "error: restored RAM volume at ${mount_point} is not usable" >&2
+			return 2
+		}
+		return 0
+	fi
+	if [[ ( -e "${mount_point}" || -L "${mount_point}" ) ]] && ! directory_is_empty "${mount_point}"; then
+		echo "error: ${mount_point} is occupied while mounting ${device}; refusing recovery" >&2
+		return 2
+	fi
+	# The directory would also block a replacement disk, so ejecting the volume
+	# cannot help; keep it attached for a later retry.
+	if [[ "${mount_over_existing}" == 1 ]]; then
+		echo "error: could not mount ${device} over the existing directory ${mount_point}; leaving the volume attached" >&2
+		return 2
+	fi
+	current="$(owned_attached_identity)" || {
+		echo "error: attached disk identity changed while mounting for ${mount_point}" >&2
+		return 2
+	}
+	[[ "${current}" == "${identity}" ]] || {
+		echo "error: attached disk identity changed while mounting for ${mount_point}" >&2
+		return 2
+	}
+	if ! retry_capture diskutil eject "/dev/${store}" >/dev/null; then
+		echo "error: failed to mount or eject the owned RAM disk recorded for ${mount_point}" >&2
+		return 2
+	fi
+	rm -f "${owner_file}"
+	return 1
 }
 
 eject_created_device() {
@@ -452,23 +777,65 @@ release_private_ram_disk() {
 	return 1
 }
 
-resolve_darwin_tmpdir() {
-	local runner="${1:-}" identity dev dev_name parent reason ram_stats
+finish_darwin_mounted_tmpdir() {
+	local runner="${1:-}" ram_stats
+	ram_stats="$(volume_stats "${mount_point}")" || {
+		echo "error: cannot measure free space on automatic RAM temp dir ${mount_point}; refusing to probe, reclaim, or replace it" >&2
+		return 1
+	}
+	if ! volume_has_space "${ram_stats}"; then
+		resolve_auto_tmpdir "${mount_point}" "${runner}"
+		return $?
+	fi
+	if usable "${mount_point}"; then
+		echo "${mount_point}"
+		return 0
+	fi
+	echo "warning: ${mount_point} is not a usable test temp dir; refusing to replace an existing mount" >&2
+	disk_tmpdir "${mount_point}" ""
+}
+
+resolve_darwin_tmpdir_locked() {
+	local runner="${1:-}" identity dev dev_name parent reason store_rc recovery mount_rc
 	# A usable mount is reused whether or not it has an owner record. The
-	# record only authorizes --destroy to eject a disk this helper created.
-	if [[ -d "${mount_point}" ]]; then
-		ram_stats="$(volume_stats "${mount_point}")" || {
-			echo "error: cannot measure free space on automatic RAM temp dir ${mount_point}; refusing to probe, reclaim, or replace it" >&2
-			return 1
-		}
-		if ! volume_has_space "${ram_stats}"; then
-			resolve_auto_tmpdir "${mount_point}" "${runner}"
+	# record only authorizes recovery and --destroy of a disk this helper created.
+	if identity="$(mounted_identity)"; then
+		finish_darwin_mounted_tmpdir "${runner}"
+		return $?
+	else
+		mount_rc=$?
+	fi
+	if [[ "${mount_rc}" == 2 ]]; then
+		echo "warning: cannot verify the mount state of ${mount_point}; falling back to the default temp dir" >&2
+		disk_tmpdir "${mount_point}" ""
+		return $?
+	fi
+	if [[ -e "${owner_file}" || -L "${owner_file}" ]]; then
+		if recover_owned_darwin_ramdisk; then
+			recovery=0
+		else
+			recovery=$?
+		fi
+		if [[ "${recovery}" == 0 ]]; then
+			finish_darwin_mounted_tmpdir "${runner}"
 			return $?
 		fi
-		if usable "${mount_point}"; then
-			echo "${mount_point}"
-			return 0
+		if [[ "${recovery}" == 2 ]]; then
+			if [[ -d "${mount_point}" ]] && owned_mount_identity >/dev/null; then
+				finish_darwin_mounted_tmpdir "${runner}"
+				return $?
+			fi
+			echo "warning: an owned RAM volume could not be safely restored; falling back to the default temp dir" >&2
+			disk_tmpdir "${mount_point}" ""
+			return $?
 		fi
+	fi
+	# erasevolume lets Disk Arbitration pick the mount path, which cannot be
+	# /Volumes/<volume name> while a directory already occupies it.
+	if [[ -e "${mount_point}" || -L "${mount_point}" ]]; then
+		echo "warning: ${mount_point} exists but is not a mounted volume; leaving it untouched (remove it with sudo rmdir once it is empty and unused)" >&2
+		disk_tmpdir "${mount_point}" ""
+		return $?
 	fi
 	dev="$(retry_capture hdiutil attach -nomount "ram://${size_sectors}" | awk '{print $1; exit}' || true)"
 	if [[ ! "${dev}" =~ ^/dev/disk[0-9]+$ ]]; then
@@ -494,15 +861,25 @@ resolve_darwin_tmpdir() {
 	fi
 	parent="$(sed -n '3p' <<<"${identity}")"
 	if parent_has_physical_store "${parent}" "${dev_name}"; then
-		# The owner record only authorizes an explicit --destroy.
+		store_rc=0
+	else
+		store_rc=$?
+	fi
+	if [[ "${store_rc}" == 0 ]] && is_darwin_ram_image "/dev/${dev_name}"; then
+		# The owner record only authorizes recovery and an explicit --destroy.
 		if ! write_owner_record "${identity}" "${dev_name}"; then
 			echo "warning: created RAM disk ownership could not be recorded; using ${mount_point} anyway (eject it manually with diskutil eject ${dev})" >&2
+		elif [[ "$(owned_mount_identity 2>/dev/null)" != "${identity}"$'\n'"${dev_name}" ]]; then
+			echo "warning: created RAM disk ownership could not be verified; using ${mount_point} anyway (eject it manually with diskutil eject ${dev})" >&2
 		fi
 		echo "${mount_point}"
 	else
-		if [[ $? == 1 ]]; then
+		if [[ "${store_rc}" == 1 ]]; then
 			abandon_attached_disk "${dev}" 1
 			reason="${mount_point} is not backed by the RAM disk attached in this run"
+		elif [[ "${store_rc}" == 0 ]]; then
+			abandon_attached_disk "${dev}" 0
+			reason="${mount_point} is not backed by a RAM image verified with hdiutil"
 		else
 			abandon_attached_disk "${dev}" 0
 			reason="created RAM disk physical store could not be verified"
@@ -515,11 +892,115 @@ resolve_darwin_tmpdir() {
 	fi
 }
 
+resolve_darwin_tmpdir_locked_wrapper() {
+	local lock_rc
+	if acquire_tmpdir_lock; then
+		lock_rc=0
+	else
+		lock_rc=$?
+	fi
+	if [[ "${lock_rc}" != 0 ]]; then
+		if [[ "${lock_rc}" == 2 ]]; then
+			echo "warning: another process is updating ${mount_point}; falling back to an independent temp dir" >&2
+		else
+			echo "warning: cannot acquire the shared temp-dir lock; falling back to an independent temp dir" >&2
+		fi
+		disk_tmpdir "${mount_point}" ""
+		return $?
+	fi
+	resolve_darwin_tmpdir_locked "${1:-}"
+}
+
+validate_memory_tmpdir() {
+	local dir="$1" stats filesystem fs_rc
+	usable "${dir}" || {
+		echo "error: ${dir} is not a writable, executable temp directory" >&2
+		return 1
+	}
+	stats="$(volume_stats "${dir}")" || {
+		echo "error: cannot measure capacity of ${dir}" >&2
+		return 1
+	}
+	IFS=$'\t' read -r filesystem _ _ <<<"${stats}"
+	is_memory_filesystem "${filesystem}"
+	fs_rc=$?
+	if [[ "${fs_rc}" != 0 ]]; then
+		echo "error: ${dir} is not a verified memory-backed filesystem (${filesystem})" >&2
+		return 1
+	fi
+	if ! volume_has_space "${stats}"; then
+		echo "error: ${dir} has insufficient free space" >&2
+		return 1
+	fi
+}
+
+ensure_darwin_tmpdir() {
+	local lock_rc had_mount=0 output
+	if acquire_tmpdir_lock; then
+		lock_rc=0
+	else
+		lock_rc=$?
+	fi
+	if [[ "${lock_rc}" != 0 ]]; then
+		echo "error: cannot update ${mount_point}: temp-dir lock unavailable" >&2
+		return 1
+	fi
+	[[ -d "${mount_point}" ]] && had_mount=1
+	if ! output="$(resolve_darwin_tmpdir_locked "")"; then
+		echo "error: could not ensure a RAM disk at ${mount_point}" >&2
+		return 1
+	fi
+	if [[ "${output}" != "${mount_point}" ]]; then
+		echo "error: could not ensure a RAM disk at ${mount_point}" >&2
+		return 1
+	fi
+	if { [[ "${had_mount}" == 0 ]] || [[ -e "${owner_file}" || -L "${owner_file}" ]]; } && ! owned_mount_identity >/dev/null; then
+		echo "error: ${mount_point} is mounted, but its owner record cannot be verified" >&2
+		return 1
+	fi
+	validate_memory_tmpdir "${mount_point}" || return 1
+	printf '%s\n' "${mount_point}"
+}
+
+ensure_linux_tmpdir() {
+	local dir="${CHORD_TEST_TMPDIR:-/dev/shm}"
+	validate_memory_tmpdir "${dir}" || return 1
+	printf '%s\n' "${dir}"
+}
+
+ensure_tmpdir_locked() {
+	case "$(uname -s)" in
+		Darwin) ensure_darwin_tmpdir ;;
+		Linux) ensure_linux_tmpdir ;;
+		*)
+			echo "error: --ensure has no memory-backed temp directory implementation on $(uname -s)" >&2
+			return 1
+			;;
+	esac
+}
+
+ensure_tmpdir() {
+	( ensure_tmpdir_locked "$@" )
+}
+
+is_managed_darwin_tmpdir() {
+	local dir="${1%/}"
+	[[ "$(uname -s)" == Darwin && "${dir}" == "${mount_point}" ]]
+}
+
+resolve_darwin_tmpdir() {
+	( resolve_darwin_tmpdir_locked_wrapper "$@" )
+}
+
 main() {
 	local runner="" ram_stats
 	case "${1:-}" in
 		--existing)
 			existing_tmpdir
+			return
+			;;
+		--ensure)
+			ensure_tmpdir
 			return
 			;;
 		--destroy)
@@ -544,7 +1025,7 @@ main() {
 			;;
 		"") ;;
 		*)
-			echo "usage: $0 [--destroy | --release DIR]" >&2
+			echo "usage: $0 [--ensure | --destroy | --release DIR]" >&2
 			return 2
 			;;
 	esac
@@ -559,6 +1040,10 @@ main() {
 			echo "${CHORD_TEST_TMPDIR}"
 			return 0
 		fi
+		if is_managed_darwin_tmpdir "${CHORD_TEST_TMPDIR}"; then
+			resolve_darwin_tmpdir "${runner}"
+			return $?
+		fi
 		echo "warning: CHORD_TEST_TMPDIR=${CHORD_TEST_TMPDIR} is not a writable directory; ignoring" >&2
 	fi
 
@@ -571,6 +1056,10 @@ main() {
 			if usable "${configured}"; then
 				echo "${configured}"
 				return 0
+			fi
+			if is_managed_darwin_tmpdir "${configured}"; then
+				resolve_darwin_tmpdir "${runner}"
+				return $?
 			fi
 			echo "warning: ${conf} points at ${configured}, which is not a writable directory; ignoring" >&2
 		fi

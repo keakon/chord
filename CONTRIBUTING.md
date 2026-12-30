@@ -220,6 +220,18 @@ hook) clears both exported values and command-line assignments.
 2. `.chord/test-tmpdir`, an untracked repo-local file whose first non-comment line is the path
 3. the platform default: `/dev/shm` on Linux, or a reused-or-created APFS RAM disk on macOS
 
+On macOS, the helper reuses the managed `/Volumes/ChordTestRam` path only after
+confirming it is a mountpoint. If it is absent or is an empty unmounted
+directory, an attached volume matching the shared owner file is restored before
+another disk is created. Nonempty or unverifiable paths are left untouched, and
+an unmounted directory there without a matching attached volume blocks creation
+of a new shared disk; only root can remove it. Custom paths are still used only when they already
+exist; the helper never formats or mounts them. Linux only checks an existing
+tmpfs and never runs mount or format commands. `scripts/test_tmpdir.sh --ensure` returns only a verified
+memory-backed directory with writable, executable access and sufficient free
+space; it never falls back to disk and is intended for shell wrappers that want
+to prepare the managed macOS mount before starting Chord.
+
 When the automatically selected RAM disk has less than 1 GiB free (or a
 quarter of its capacity, whichever is smaller), the runner first tries to
 reclaim its idle workspace there. If space is still low, it uses a writable,
@@ -415,13 +427,16 @@ with the sweep above after confirming its users have exited. Do not eject or
 destroy the shared volume just to reclaim space: other agents may still be
 using it. `scripts/test_tmpdir.sh --destroy` is reserved for a disk this helper
 created and only after every user has stopped; the ownership check verifies
-which disk the helper created, not whether other processes still need it. The
-next `make test-fast` creates the disk again.
+which disk the helper created, not whether other processes still need it. It
+also ejects an attached-but-unmounted volume whose owner record still matches,
+and refuses to eject a mismatched or unrecorded volume. The next
+`make test-fast` restores that volume when it is still attached, or creates a
+new disk when it is gone.
 
 To create one yourself:
 
 - **Linux**: `/dev/shm` is already a tmpfs, so `TMPDIR=/dev/shm` works — provided it allows executing files (Go runs the test binary from there) and has room; containers mount it `noexec` and only 64 MiB, so check with `findmnt /dev/shm` first. A dedicated tmpfs (`sudo mount -t tmpfs -o size=2g,exec tmpfs /mnt/ram`) is equivalent.
-- **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` when it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the mounted device, volume UUID, parent disk, and attached physical store. `--destroy` ejects that physical store only when the mount still matches the first three fields and the store still backs the parent. A mount without a record is reused but left in place by `--destroy`. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves the shared mount untouched and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk. It ejects the first disk it attached only if it can verify that the shared mount does not use it. Otherwise it leaves that disk attached and prints a manual `diskutil eject` command. If writing the owner record fails, the shared mount stays in use and the warning gives a manual command; `--destroy` refuses an unverified mount.
+- **macOS**: `scripts/test_tmpdir.sh` reuses `/Volumes/ChordTestRam` only after confirming it is mounted and it has enough free space, is writable, and allows exec. Low space alone never triggers creation of another RAM disk. Both the Chord and chord-gateway helpers use the same owner record under `~/Library/Caches/chord-test-tmpdir`; the record stores the device, volume UUID, parent disk, and attached physical store. When the mount is absent or an empty unmounted directory and the record matches an attached volume that is not mounted (including its `ram://` image origin), the helper mounts that volume instead of attaching another disk: a plain `diskutil mount` lets Disk Arbitration recreate the absent path, because only root can create directories under `/Volumes`, and `diskutil mount -mountPoint` mounts over an existing empty directory. Nonempty or unverifiable paths are left untouched. If an unmounted directory remains at `/Volumes/ChordTestRam` with no owned volume to restore, the helper falls back to a disk temp directory instead of creating a disk that Disk Arbitration would mount elsewhere; once nothing uses it, remove it with `sudo rmdir /Volumes/ChordTestRam`. If mounting at an absent path fails, it verifies the volume still matches, ejects the stale owned volume, and only then creates a replacement; a failed mount over an existing directory leaves the volume attached and falls back, because the directory would block a replacement too; if ejecting fails or another volume appears, it falls back without attaching more disks. A shared lock under the owner directory serializes recovery, creation, and destruction across sessions. Stale-owner cleanup uses a second guard so concurrent reapers cannot move a replacement lock. A SIGKILL during stale-owner cleanup can leave the guard behind; after confirming no temp-dir helper is running, remove `test-tmpdir.lock.reaper` and any stale `test-tmpdir.lock` under the owner directory before retrying. `--destroy` ejects the recorded physical store only when the mounted or attached-unmounted volume still matches the first three fields and the store still backs the parent; a mount without a record is reused but left in place by `--destroy`, and a missing mount with no owner record is a no-op. When the disk just attached cannot be confirmed as the one at `/Volumes/ChordTestRam`, the helper leaves the shared mount untouched and switches to a private `/Volumes/ChordTestRam-<pid>-<random>` disk. It ejects the first disk it attached only if it can verify that the shared mount does not use it. Otherwise it leaves that disk attached and prints a manual `diskutil eject` command. If writing the owner record fails, the shared mount stays in use and the warning gives a manual command; `--destroy` refuses an unverified mount.
 
   `make test-fast` automatically releases only a private disk created and
   identified by that invocation, after confirming command cleanup and
