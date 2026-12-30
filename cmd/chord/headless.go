@@ -619,7 +619,9 @@ func startHeadlessParentWatcher(ac *AppContext, ppid0 int, interval time.Duratio
 				return
 			case <-t.C:
 				ppid := getppid()
-				if ppid == 1 || (ppid0 != 0 && ppid != ppid0) {
+				// Containers commonly run the direct parent as PID 1; only a transition
+				// to PID 1 or another parent PID indicates that the original parent exited.
+				if (ppid0 != 1 && ppid == 1) || (ppid0 != 0 && ppid != ppid0) {
 					log.Warnf("parent process disappeared, exiting ppid0=%v ppid=%v", ppid0, ppid)
 					ac.Cancel()
 					return

@@ -321,6 +321,30 @@ func TestHeadlessParentWatcherCancelsOnParentChange(t *testing.T) {
 	}
 }
 
+func TestHeadlessParentWatcherKeepsPIDOneParent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ac := &AppContext{Ctx: ctx, Cancel: cancel}
+	calls := make(chan int, 16)
+	getppid := func() int {
+		calls <- 1
+		return 1
+	}
+	startHeadlessParentWatcher(ac, 1, time.Millisecond, getppid)
+	for range 3 {
+		select {
+		case <-calls:
+		case <-time.After(time.Second):
+			t.Fatal("parent watcher did not poll PID 1 parent")
+		}
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal("parent watcher canceled context when parent remained PID 1")
+	default:
+	}
+}
+
 const (
 	headlessParentDeathTestModeEnv     = "CHORD_HEADLESS_PARENT_DEATH_TEST_MODE"
 	headlessParentDeathTestRootEnv     = "CHORD_HEADLESS_PARENT_DEATH_TEST_ROOT"
