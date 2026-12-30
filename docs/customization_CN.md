@@ -275,6 +275,8 @@ lsp:
 
 `env` 里的条目会附加到语言服务器进程继承的环境上。对 gopls，Chord 会自动补一条：`-remote=auto` 模式下，gopls 通过 `XDG_RUNTIME_DIR` 定位 daemon socket，未设置时回退到会话的临时目录——用不同 `TMPDIR` 启动的会话会各自起一个 daemon，临时目录被销毁重建后，运行中的 daemon 就找不到了。当 `lsp.gopls.env` 和 Chord 自身环境都没有设置 `XDG_RUNTIME_DIR` 时，Chord 会用 `<state_dir>/run` 启动 gopls（`<state_dir>` 即 `paths.state_dir`，默认为 `$XDG_STATE_HOME/chord` 或 `~/.local/state/chord`；目录按需创建，权限 `0700`），这样不同 `TMPDIR` 的会话也复用同一个 daemon。进程环境已有的值（例如 Linux 的 `/run/user/<uid>`）会保留；在 `lsp.gopls.env` 里写的值优先于默认值，且 Chord 不展开 `~`，需要写绝对路径。Windows 不读这个变量，自动启动的 daemon 使用 TCP 回环地址。目录里残留过期 socket 不用手工清理：拨号失败后 gopls 会删掉它再重新拉起 daemon。
 
+对 gopls，Chord 还会检查实际启动环境中的 `TMPDIR`、`TMP`、`TEMP` 和 `GOTMPDIR`。配置在 `lsp.gopls.env` 中的值优先于进程继承的值，显式写成空值时保持为空。只要某个非空值不是可写且可执行的现有目录，Chord 就会把这个变量只在 gopls 进程中设为 `<state_dir>/tmp` 下可用的回退目录（状态目录不可用时改用可用的系统临时目录），不再让 gopls 因此启动失败。其他语言服务器不受影响。
+
 两类配置的生效时机不同：`env` 只作用于之后新起的语言服务器进程，已在运行的 gopls daemon 会带着旧环境继续跑，直到空闲退出；`memoryLimit`、`maxFileCacheBytes` 是进程级设置，随会话初始化发给 daemon，当时正在跑的那个进程也会接受。两者都要重启 Chord 才从配置文件读到新值——Chord 只在启动时读一次 LSP 配置。
 
 这种 LSP 反馈是编辑后的增量检查，不能替代 CI 中的全仓门禁。若项目要在 CI 中采用独立的 `modernize` 命令，应先清理并审查现有发现，再固定命令版本，而不是使用 `@latest`；部分建议修复（例如把 `omitempty` 改为 `omitzero`）会有意改变序列化行为，必须人工审查。
