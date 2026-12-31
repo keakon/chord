@@ -474,6 +474,22 @@ To create one yourself:
 
   Use APFS: HFS+ timestamps have one-second granularity, which breaks tests that detect an external edit by mtime. A manually created disk has no owner record, so keep `$dev` and eject it with `diskutil eject "$dev"`; `scripts/test_tmpdir.sh --destroy` refuses to eject unverified mounts.
 
+  The helper never formats or mounts a path set in `CHORD_TEST_TMPDIR`; it uses
+  that directory as is, even when it is on disk. To put a RAM disk there, mount
+  one at that path yourself:
+
+  ```bash
+  dev=$(hdiutil attach -nomount ram://8388608 | awk '{print $1; exit}')
+  diskutil erasevolume APFS ChordTestRamCustom "$dev"
+  vol=$(diskutil info /Volumes/ChordTestRamCustom | awk -F': *' '/Device Node/ {print $2; exit}')
+  diskutil unmount "$vol"
+  mkdir -p "$CHORD_TEST_TMPDIR"
+  diskutil mount -mountPoint "$CHORD_TEST_TMPDIR" "$vol"
+  ```
+
+  `scripts/test_tmpdir.sh --destroy` does not manage that disk; after its users
+  exit, eject it with `diskutil eject "$dev"`.
+
 Run `scripts/test_tmpdir_ownership.sh` after changing the helper's ownership behavior.
 
 - **Windows**: there is no built-in memory filesystem, and Go reads `TMP`/`TEMP`, not `TMPDIR`. Either install a RAM-disk tool and point `TMP`/`TEMP` at it, or point them at a fast SSD. `make test-fast` exports `TMPDIR`, `TMP`, `TEMP`, and `GOTMPDIR` together only when `scripts/test_tmpdir.sh` selects a directory, so the same path works under Git Bash; when it selects none, the native `TMP`/`TEMP` stay in effect.
