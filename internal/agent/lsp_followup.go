@@ -64,7 +64,9 @@ func pendingLSPFollowup(source LSPFollowupSource, scan func(func(*message.Messag
 
 // SetLSPFollowupSource installs the source of late LSP diagnostics.
 func (a *MainAgent) SetLSPFollowupSource(source LSPFollowupSource) {
+	a.runtimeWiringMu.Lock()
 	a.lspFollowupSource = source
+	a.runtimeWiringMu.Unlock()
 	for _, sub := range a.subs.snapshotSubAgents() {
 		sub.SetLSPFollowupSource(source)
 	}
@@ -79,10 +81,11 @@ func (a *MainAgent) buildLSPFollowupOverlay() (message.Message, bool) {
 	a.stagedLSPFollowupMu.Lock()
 	a.stagedLSPFollowup = nil
 	a.stagedLSPFollowupMu.Unlock()
-	if a.lspFollowupSource == nil || a.ctxMgr == nil {
+	source := a.lspFollowupSourceSnapshot()
+	if source == nil || a.ctxMgr == nil {
 		return message.Message{}, false
 	}
-	followup := pendingLSPFollowup(a.lspFollowupSource, a.ctxMgr.ScanBackward, a.workDir(), a.instanceID)
+	followup := pendingLSPFollowup(source, a.ctxMgr.ScanBackward, a.workDir(), a.instanceID)
 	if followup == nil {
 		return message.Message{}, false
 	}

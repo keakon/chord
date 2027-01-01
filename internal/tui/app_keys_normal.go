@@ -200,11 +200,11 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) tea.Cmd {
 	if cmd := m.maybeExportDiagnosticsShortcut(key); cmd != nil {
 		return cmd
 	}
-	if m.maybeServiceTierShortcut(key) {
-		return nil
+	if handled, cmd := m.maybeServiceTierShortcut(key); handled {
+		return cmd
 	}
-	if m.maybeYoloShortcut(key) {
-		return nil
+	if handled, cmd := m.maybeYoloShortcut(key); handled {
+		return cmd
 	}
 
 	switch {
@@ -395,8 +395,7 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) tea.Cmd {
 
 	// -- MCP selector --------------------------------------------------------
 	case keyMatches(key, m.keyMap.MCP):
-		m.openMCPSelect()
-		return nil
+		return m.openMCPSelect()
 
 	// -- model pool selector ---------------------------------------------------
 	case keyMatches(key, m.keyMap.SwitchModel):

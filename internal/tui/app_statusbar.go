@@ -815,6 +815,12 @@ func (m *Model) renderStatusBarActivityLane(inputs statusBarInputs, effectiveWid
 	cacheActivity := false
 	rawActivity := agent.AgentActivityEvent{}
 	switch {
+	case m.runtimeStartup.pending:
+		m.statusBarSyntheticConnectingLogKey = ""
+		activityText = currentStyles.DimStyle.Render(terminaltext.TruncateOneLine("Starting runtime...", availableCenter))
+	case m.runtimeStartup.failed:
+		m.statusBarSyntheticConnectingLogKey = ""
+		activityText = terminaltext.TruncateOneLine("Runtime startup failed", availableCenter)
 	case inputs.TakeoverText != "":
 		m.statusBarSyntheticConnectingLogKey = ""
 		activityText = currentStyles.DimStyle.Render(terminaltext.TruncateOneLine(inputs.TakeoverText, availableCenter))

@@ -103,6 +103,8 @@ func (r *fakeTUIRunner) Run() (tea.Model, error) {
 	return nil, r.runErr
 }
 
+func (r *fakeTUIRunner) Send(tea.Msg) {}
+
 func (r *fakeTUIRunner) Quit() { r.quitCalled = true }
 
 func TestTUIProgramFactoryFallbackSizeAndRunError(t *testing.T) {

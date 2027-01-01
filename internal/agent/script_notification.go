@@ -30,15 +30,18 @@ func (a *MainAgent) SetScriptNotifyIssuer(issuer notify.Issuer, runtimeID string
 	if a == nil {
 		return
 	}
+	a.runtimeWiringMu.Lock()
 	a.scriptNotifyIssuer = issuer
 	a.scriptNotifyRuntimeID = strings.TrimSpace(runtimeID)
+	a.runtimeWiringMu.Unlock()
 }
 
 func (a *MainAgent) revokeScriptNotifySession() {
 	if a == nil {
 		return
 	}
-	if revoker, ok := a.scriptNotifyIssuer.(notify.SessionRevoker); ok {
+	issuer, _ := a.scriptNotifyBinding()
+	if revoker, ok := issuer.(notify.SessionRevoker); ok {
 		revoker.RevokeSession(a.SessionDir(), a.currentSessionEpoch())
 	}
 }
@@ -84,7 +87,8 @@ func (a *MainAgent) persistScriptNotification(binding notify.CapabilityBinding, 
 		return notify.DeliveryResult{}, err
 	}
 	sessionDir := a.SessionDir()
-	if binding.RuntimeID != a.scriptNotifyRuntimeID || binding.RuntimeID == "" {
+	_, runtimeID := a.scriptNotifyBinding()
+	if binding.RuntimeID != runtimeID || binding.RuntimeID == "" {
 		return notify.DeliveryResult{}, errors.New("script notification capability belongs to another runtime")
 	}
 	if binding.SessionEpoch != a.currentSessionEpoch() || binding.SessionDir != sessionDir {

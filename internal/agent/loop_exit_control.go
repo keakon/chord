@@ -92,7 +92,7 @@ func (a *MainAgent) maybeInterceptRepeatedToolCall(ctx context.Context, tc messa
 		a.emitLoopStateChanged()
 		return &repeatedToolCallInterceptResult{toolResult: a.repeatedToolCallRejectResult(tc, streak)}, true
 	}
-	if a.confirmFn == nil {
+	if a.confirmCallback() == nil {
 		return &repeatedToolCallInterceptResult{confirmErr: context.Canceled}, true
 	}
 	payload := struct {

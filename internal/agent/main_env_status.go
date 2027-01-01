@@ -12,20 +12,28 @@ import (
 )
 
 func (a *MainAgent) SetLSPStatusFunc(serverList func() []LSPServerDisplay) {
+	a.runtimeWiringMu.Lock()
 	a.lspServerListFn = serverList
+	a.runtimeWiringMu.Unlock()
 }
 
 func (a *MainAgent) SetLSPSessionFuncs(reset func(), load func([]message.Message)) {
+	a.runtimeWiringMu.Lock()
 	a.lspSessionResetFn = reset
 	a.lspSessionLoadFn = load
+	a.runtimeWiringMu.Unlock()
 }
 
 func (a *MainAgent) SetMCPStatusFunc(serverList func() []MCPServerDisplay) {
+	a.runtimeWiringMu.Lock()
 	a.mcpServerListFn = serverList
+	a.runtimeWiringMu.Unlock()
 }
 
 func (a *MainAgent) SetMCPKnownToolNamesFunc(toolNames func(string) []string) {
+	a.runtimeWiringMu.Lock()
 	a.mcpKnownToolNamesFn = toolNames
+	a.runtimeWiringMu.Unlock()
 }
 
 func (a *MainAgent) NotifyEnvStatusUpdated() {
@@ -39,17 +47,23 @@ func (a *MainAgent) NotifyEnvStatusUpdated() {
 }
 
 func (a *MainAgent) LSPServerList() []LSPServerDisplay {
-	if a.lspServerListFn == nil {
+	serverList := a.lspServerListProvider()
+	if serverList == nil {
 		return nil
 	}
-	return a.lspServerListFn()
+	return serverList()
+}
+
+func (a *MainAgent) mcpServerListRows() []MCPServerDisplay {
+	serverList := a.mcpServerListProvider()
+	if serverList == nil {
+		return nil
+	}
+	return serverList()
 }
 
 func (a *MainAgent) MCPServerList() []MCPServerDisplay {
-	if a.mcpServerListFn == nil {
-		return nil
-	}
-	rows := a.mcpServerListFn()
+	rows := a.mcpServerListRows()
 	serverNames := make([]string, 0, len(rows))
 	for _, row := range rows {
 		serverNames = append(serverNames, row.Name)
@@ -79,7 +93,7 @@ func (a *MainAgent) mcpVisibilitySnapshot(serverNames []string) mcpVisibilitySna
 	snapshot := mcpVisibilitySnapshot{
 		ruleset:        a.effectiveRuleset(),
 		knownTools:     make(map[string][]string),
-		knownToolsFunc: a.mcpKnownToolNamesFn,
+		knownToolsFunc: a.mcpKnownToolNamesProvider(),
 	}
 	if len(serverNames) == 0 {
 		return snapshot

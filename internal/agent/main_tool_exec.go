@@ -134,6 +134,8 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 	projectSessionsDir := a.artifactProjectSessionsDir()
 	sessionEpoch := a.currentSessionEpoch()
 	visibleToolNames := a.mainVisibleLLMToolNames()
+	notifyIssuer, notifyRuntimeID := a.scriptNotifyBinding()
+	confirmFn := a.confirmCallback()
 	var artifactIDs tools.ArtifactIDMap
 	var requestRuleset permission.Ruleset
 	var requestPathScope permission.PathScope
@@ -170,8 +172,8 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 		fileBackups:             a.fileBackups,
 		runtimeStartedAt:        a.runtimeStartedAt,
 		eventSender:             a,
-		notifyIssuer:            a.scriptNotifyIssuer,
-		notifyRuntimeID:         a.scriptNotifyRuntimeID,
+		notifyIssuer:            notifyIssuer,
+		notifyRuntimeID:         notifyRuntimeID,
 		notifySessionEpoch:      sessionEpoch,
 		emit:                    a.emitToTUI,
 		// MainAgent owns every job; its own instance id both stamps its jobs and
@@ -191,7 +193,7 @@ func (a *MainAgent) toolExecutionPipeline() toolExecutionPipeline {
 			return a.executionRuleset(), results
 		},
 		isInternalTool:        isInternalControlTool,
-		confirm:               a.confirmFn,
+		confirm:               confirmFn,
 		denyToolAsks:          a.denyToolAsks(),
 		currentTurnID:         a.currentTurnID,
 		captureWalltimeTarget: a.captureMainWalltimeTarget,

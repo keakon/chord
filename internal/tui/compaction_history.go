@@ -415,7 +415,7 @@ func (m *Model) replayCompactionHistoryIntent(intent compactionHistoryIntent) te
 	case compactionHistoryIntentRole:
 		m.openRoleSelect()
 	case compactionHistoryIntentMCP:
-		m.openMCPSelect()
+		return m.openMCPSelect()
 	case compactionHistoryIntentSkill:
 		m.openSkillSelect()
 	case compactionHistoryIntentSession:

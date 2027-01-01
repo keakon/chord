@@ -68,7 +68,9 @@ type mcpControlDonePayload struct {
 // SetMCPControlFunc installs the runtime callback used to connect/disconnect MCP servers.
 // The callback runs in a background goroutine; results are applied on the agent event loop.
 func (a *MainAgent) SetMCPControlFunc(fn func(context.Context, MCPControlRequest) (MCPControlResult, error)) {
+	a.runtimeWiringMu.Lock()
 	a.mcpControlFn = fn
+	a.runtimeWiringMu.Unlock()
 }
 
 // MCPReadyGeneration is an opaque readiness barrier token for one background
@@ -125,7 +127,8 @@ func (a *MainAgent) handleMCPControlEvent(evt Event) {
 		a.emitToTUI(ToastEvent{Message: "MCP change already in progress", Level: "warn"})
 		return
 	}
-	if a.mcpControlFn == nil {
+	controlFn := a.mcpControlCallback()
+	if controlFn == nil {
 		a.emitToTUI(ErrorEvent{Err: fmt.Errorf("/mcp is not available (runtime MCP control not configured)")})
 		return
 	}
@@ -158,7 +161,7 @@ func (a *MainAgent) handleMCPControlEvent(evt Event) {
 	a.mcpControlWg.Go(func() {
 		ctx, cancel := context.WithTimeout(a.parentCtx, mcpControlTimeout)
 		defer cancel()
-		res, err := a.mcpControlFn(ctx, req)
+		res, err := controlFn(ctx, req)
 		a.sendEvent(Event{Type: EventMCPControlDone, Payload: mcpControlDonePayload{req: req, result: res, err: err, readyGen: gen, surfaceBuiltAtDispatch: surfaceBuiltAtDispatch}})
 	})
 }
@@ -168,10 +171,8 @@ func (a *MainAgent) mcpControlTargetsVisible(servers []string) bool {
 		return false
 	}
 	serverNames := append([]string(nil), servers...)
-	if a.mcpServerListFn != nil {
-		for _, row := range a.mcpServerListFn() {
-			serverNames = append(serverNames, row.Name)
-		}
+	for _, row := range a.mcpServerListRows() {
+		serverNames = append(serverNames, row.Name)
 	}
 	visibility := a.mcpVisibilitySnapshot(serverNames)
 	for _, server := range servers {

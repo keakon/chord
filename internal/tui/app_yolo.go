@@ -1,6 +1,8 @@
 package tui
 
 import (
+	tea "github.com/keakon/bubbletea/v2"
+
 	"github.com/keakon/chord/internal/agent"
 )
 
@@ -15,7 +17,7 @@ func (m *Model) yoloEnabled() bool {
 	return reporter.YoloEnabled()
 }
 
-func (m *Model) maybeYoloShortcut(key string) bool {
+func (m *Model) maybeYoloShortcut(key string) (bool, tea.Cmd) {
 	next := "on"
 	if m.yoloEnabled() {
 		next = "off"

@@ -102,7 +102,7 @@ func (a *MainAgent) baseSubAgentConfig(agentDef *config.AgentConfig, instanceID 
 		Color:             agentDef.Color,
 		SystemPrompt:      agentDef.SystemPrompt,
 		LLMClient:         client,
-		LSPFollowupSource: a.lspFollowupSource,
+		LSPFollowupSource: a.lspFollowupSourceSnapshot(),
 		Recovery:          a.recoveryManager(),
 		SessionEpoch:      a.recoverySessionEpoch(),
 		Parent:            a,

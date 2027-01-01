@@ -409,8 +409,8 @@ func (a *MainAgent) resetSessionRuntimeState() {
 	if a.usageTracker != nil {
 		a.usageTracker.RestoreStats(analytics.SessionStats{})
 	}
-	if a.lspSessionResetFn != nil {
-		a.lspSessionResetFn()
+	if reset, _ := a.lspSessionCallbacks(); reset != nil {
+		reset()
 	}
 	a.todoMu.Lock()
 	a.todoItems = nil
@@ -551,8 +551,8 @@ func (a *MainAgent) editTailUserMessageInPlace(prefix []message.Message, forkMsg
 	a.fileTrack = filelock.NewFileTracker()
 	a.restoreMainTrackedFileState(prefix)
 	a.resetRuntimeEvidenceFromMessages(prefix)
-	if a.lspSessionLoadFn != nil {
-		a.lspSessionLoadFn(prefix)
+	if _, load := a.lspSessionCallbacks(); load != nil {
+		load(prefix)
 	}
 
 	// The rewritten prefix can start with a compaction checkpoint instead of a
@@ -860,8 +860,8 @@ func (a *MainAgent) handleForkSessionCommand(msgIndex int) {
 	a.todoMu.Lock()
 	a.todoItems = append([]tools.TodoItem(nil), todos...)
 	a.todoMu.Unlock()
-	if a.lspSessionLoadFn != nil {
-		a.lspSessionLoadFn(prefix)
+	if _, load := a.lspSessionCallbacks(); load != nil {
+		load(prefix)
 	}
 
 	a.emitToTUI(SessionRestoredEvent{Epoch: a.sessionEpoch})

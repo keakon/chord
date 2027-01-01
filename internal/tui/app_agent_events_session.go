@@ -59,7 +59,7 @@ func (m *Model) handleSessionAgentEvent(event agent.AgentEvent) (bool, agentEven
 			m.compactionHistory.pendingIntent = compactionHistoryIntent{kind: compactionHistoryIntentMCP}
 			return true, effects
 		}
-		m.openMCPSelect()
+		effects.addFollowup(m.openMCPSelect())
 		return true, effects
 	case agent.SkillSelectEvent:
 		m.inflightDraft = nil

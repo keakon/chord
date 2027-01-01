@@ -116,6 +116,14 @@ type MainAgent struct {
 	// reading the configured ruleset.
 	yoloEnabled atomic.Bool
 
+	// runtimeWiringMu guards the callbacks installed by runtime wiring after
+	// construction: confirmFn, scriptNotifyIssuer, scriptNotifyRuntimeID,
+	// mcpControlFn, lspServerListFn, mcpServerListFn, mcpKnownToolNamesFn,
+	// lspSessionResetFn, lspSessionLoadFn, and lspFollowupSource. Startup
+	// installs them from a background goroutine while the TUI can read status
+	// providers concurrently; callbacks are copied under the lock and invoked
+	// after releasing it.
+	runtimeWiringMu sync.RWMutex
 	// confirmFn is called when permission evaluates to "ask". It must be set
 	// before Run whenever the active ruleset can yield ActionAsk.
 	confirmFn             ConfirmFunc

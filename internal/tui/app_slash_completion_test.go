@@ -372,9 +372,12 @@ func TestServiceTierShortcutRotatesOnlySupportedTiers(t *testing.T) {
 		m := NewModel(backend)
 		m.mode = ModeInsert
 
-		_ = m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+		cmd := m.handleNormalKey(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
 		if len(backend.sentMessages) != 0 {
 			t.Fatalf("sentMessages = %#v, want none", backend.sentMessages)
+		}
+		if cmd == nil {
+			t.Fatal("single-tier shortcut did not return a feedback command")
 		}
 	})
 

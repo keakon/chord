@@ -186,7 +186,9 @@ func NewMainAgent(
 // confirmation (permission action "ask"). This must be called before Run when
 // the active ruleset can yield ActionAsk.
 func (a *MainAgent) SetConfirmFunc(fn ConfirmFunc) {
+	a.runtimeWiringMu.Lock()
 	a.confirmFn = fn
+	a.runtimeWiringMu.Unlock()
 }
 
 // SetBusyPreparationHook installs a callback that runs before the main request
@@ -201,5 +203,10 @@ func (a *MainAgent) SetBusyPreparationHook(fn func(context.Context) error) {
 // SetSessionLock installs the ownership lock handle for the currently active session.
 func (a *MainAgent) SetSessionLock(lock *recovery.SessionLock) {
 	a.sessionLock = lock
-	a.refreshSessionSummary()
+	locked := lock != nil
+	a.updateSessionSummary(func(summary *SessionSummary) {
+		if summary != nil {
+			summary.Locked = locked
+		}
+	})
 }

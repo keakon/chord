@@ -75,7 +75,7 @@ func (a *MainAgent) directoryCandidateInputs(history []message.Message) director
 	if a.pendingThinkingReplayPrefix != nil {
 		in.overlays = append(in.overlays, a.pendingThinkingReplayPrefix.Clone())
 	}
-	if followup := pendingLSPFollowup(a.lspFollowupSource, a.ctxMgr.ScanBackward, a.workDir(), a.instanceID); followup != nil && followup.text != "" {
+	if followup := pendingLSPFollowup(a.lspFollowupSourceSnapshot(), a.ctxMgr.ScanBackward, a.workDir(), a.instanceID); followup != nil && followup.text != "" {
 		in.overlays = append(in.overlays, followup.overlay())
 	}
 	// The request may refresh checkpoint files immediately before dispatch.

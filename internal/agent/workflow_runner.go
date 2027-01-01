@@ -227,10 +227,11 @@ func (a *MainAgent) LoadSavedWorkflow(_ context.Context, name string) (*workflow
 }
 
 func (a *MainAgent) confirmWorkflowAction(ctx context.Context, tool string, args []byte, target string) error {
-	if a.confirmFn == nil {
+	confirm := a.confirmCallback()
+	if confirm == nil {
 		return fmt.Errorf("user confirmation unavailable")
 	}
-	resp, err := a.confirmFn(ctx, tool, string(args), []string{target}, nil, nil, nil)
+	resp, err := confirm(ctx, tool, string(args), []string{target}, nil, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -241,7 +242,7 @@ func (a *MainAgent) confirmWorkflowAction(ctx context.Context, tool string, args
 }
 
 func (a *MainAgent) SaveWorkflow(ctx context.Context, scope, name string, def *workflow.Definition, overwrite bool) error {
-	if !a.CanRunWorkflow() || a.confirmFn == nil {
+	if !a.CanRunWorkflow() || a.confirmCallback() == nil {
 		return fmt.Errorf("workflow save or user confirmation unavailable")
 	}
 	if def == nil {

@@ -1167,8 +1167,8 @@ func (a *MainAgent) activateLoadedSession(loaded *loadedSessionState) sessionRes
 	a.todoItems = filterRestoredTodosByLatestCompactionSummary(restoredMessages, loaded.TodoItems)
 	restoredTodoCount := len(a.todoItems)
 	a.todoMu.Unlock()
-	if a.lspSessionLoadFn != nil {
-		a.lspSessionLoadFn(restoredMessages)
+	if _, load := a.lspSessionCallbacks(); load != nil {
+		load(restoredMessages)
 	}
 	// Shared with the post-compaction reset so a restored session and a live
 	// compacted one always derive the same state from the same messages.

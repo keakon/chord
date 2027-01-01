@@ -36,14 +36,13 @@ func (s *SubAgent) toolExecutionPipeline() toolExecutionPipeline {
 	notifyRuntimeID := ""
 	notifySessionEpoch := uint64(0)
 	if s.parent != nil {
-		notifyIssuer = s.parent.scriptNotifyIssuer
-		notifyRuntimeID = s.parent.scriptNotifyRuntimeID
+		notifyIssuer, notifyRuntimeID = s.parent.scriptNotifyBinding()
 		notifySessionEpoch = s.parent.currentSessionEpoch()
 		fileTrack = s.parent.fileTrack
 		fileBackups = s.parent.fileBackups
 		eventSender = s.parent
 		emit = s.parent.emitToTUI
-		confirm = s.parent.confirmFn
+		confirm = s.parent.confirmCallback()
 		runtimeStartedAt = s.parent.runtimeStartedAt
 		mainAgentID = s.parent.instanceID
 		contentRoot = s.parent.ContentRoot()

@@ -132,7 +132,7 @@ func (e *workflowExecutor) StartTask(ctx context.Context, req workflow.StartTask
 			if err != nil {
 				return workflow.TaskHandle{}, err
 			}
-			if a.confirmFn == nil {
+			if a.confirmCallback() == nil {
 				return workflow.TaskHandle{}, fmt.Errorf("delegate confirmation unavailable")
 			}
 			approvalCtx, cancel := context.WithCancel(a.parentCtx)

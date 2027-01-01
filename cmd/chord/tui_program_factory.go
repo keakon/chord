@@ -28,16 +28,19 @@ func commandScope(source string) string {
 
 type tuiProgramRunner interface {
 	Run() (tea.Model, error)
+	Send(tea.Msg)
 	Quit()
 }
 
 type tuiProgramFactory struct {
-	stdin      *os.File
-	stdout     *os.File
-	isTerminal func(uintptr) bool
-	getSize    func(uintptr) (int, int, error)
-	openTTY    func() (*os.File, *os.File, error)
-	newProgram func(tea.Model, ...tea.ProgramOption) tuiProgramRunner
+	stdin                 *os.File
+	stdout                *os.File
+	isTerminal            func(uintptr) bool
+	getSize               func(uintptr) (int, int, error)
+	openTTY               func() (*os.File, *os.File, error)
+	newProgram            func(tea.Model, ...tea.ProgramOption) tuiProgramRunner
+	runtimePendingAtStart bool
+	runtimeStartupKickoff tea.Cmd
 }
 
 type tuiProgramPlan struct {
@@ -167,6 +170,10 @@ func (f tuiProgramFactory) build(ac *AppContext, resumeReporter *tui.ProgramResu
 			return tuiProgramPlan{}, err
 		}
 		tuiModel.SetInputHistory(inputhistory.New(ac.PathLocator.StateDir, historyOptions), ac.ProjectLocator.ProjectKey, filepath.Base(ac.ProjectLocator.CanonicalRoot))
+	}
+	if f.runtimePendingAtStart {
+		tuiModel.SetRuntimeStartupPending()
+		tuiModel.SetRuntimeStartupKickoff(f.runtimeStartupKickoff)
 	}
 	opts = append(opts, tea.WithWindowSize(initialWidth, initialHeight))
 	// Chord renders streaming transcript updates near sticky separators and side

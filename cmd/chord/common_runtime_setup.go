@@ -47,13 +47,17 @@ func createRuntime(ac *AppContext) (*Runtime, error) {
 	ac.MainAgent.SetScriptNotifyIssuer(notifyReceiver, notifyRuntimeID)
 
 	ensureRuntimeLSP(ac)
+
+	// Publish the resource controller before installing status providers: their
+	// closures read it from the TUI goroutine, so it must be complete and
+	// immutable before the callbacks become visible.
+	resourceCtrl := newRuntimeResourceController(ac.Ctx, ac.LSPManager, ac.MCPMgr, nil, ac.MainAgent.NotifyEnvStatusUpdated)
+	resourceCtrl.restoreMCP = restoreRuntimeMCP(ac, resourceCtrl)
+	ac.RuntimeResources = resourceCtrl
 	configureRuntimeStateProviders(ac)
 
 	// Wire power manager if prevent_sleep is enabled.
 	var powerMgr *power.Manager
-	resourceCtrl := newRuntimeResourceController(ac.Ctx, ac.LSPManager, ac.MCPMgr, nil, ac.MainAgent.NotifyEnvStatusUpdated)
-	resourceCtrl.restoreMCP = restoreRuntimeMCP(ac, resourceCtrl)
-	ac.RuntimeResources = resourceCtrl
 	if ac.Cfg != nil && ac.Cfg.PreventSleep != nil && *ac.Cfg.PreventSleep {
 		powerMgr = power.NewManager(power.NewBackend())
 		ac.MainAgent.SetActivityObserver(combineActivityObservers(
@@ -67,9 +71,9 @@ func createRuntime(ac *AppContext) (*Runtime, error) {
 	ac.MainAgent.SetBusyPreparationHook(resourceCtrl.EnsureReady)
 
 	confirmTimeout := time.Duration(ac.Cfg.ConfirmTimeout) * time.Second
-	wireMainAgentRuntime(ac.Ctx, ac.MainAgent, ac.Registry, confirmTimeout, ac.Cfg.Context.Compaction.ModelDrivenEnabled(), ac.ACPMode)
 	startRuntimeMCP(ac)
 	startRuntimeWarmups(ac)
+	wireMainAgentRuntime(ac.Ctx, ac.MainAgent, ac.Registry, confirmTimeout, ac.Cfg.Context.Compaction.ModelDrivenEnabled(), ac.ACPMode)
 
 	return &Runtime{Agent: ac.MainAgent, powerMgr: powerMgr, notifyReceiver: notifyReceiver}, nil
 }
@@ -219,40 +223,53 @@ func configureRuntimeStateProviders(ac *AppContext) {
 
 	configureRuntimeMCPAuth(ac)
 
+	// Capture the providers' dependencies before publishing the closures. The
+	// TUI invokes these callbacks from its render goroutine while runtime
+	// wiring is still running, so the closures must not read fields that can
+	// still be assigned later.
+	lspMgr := ac.LSPManager
+	mcpMgr := ac.MCPMgr
+	mcpCatalog := ac.MCPCatalog
+	if mcpMgr != nil && mcpCatalog == nil {
+		mcpCatalog = mcp.NewCatalog(mcpMgr)
+		ac.MCPCatalog = mcpCatalog
+	}
+	runtimeCtrl := ac.RuntimeResources
+
 	ac.MainAgent.SetLSPStatusFunc(
-		func() []agent.LSPServerDisplay { return lspServerDisplayList(ac.LSPManager, ac.RuntimeResources) },
+		func() []agent.LSPServerDisplay { return lspServerDisplayList(lspMgr, runtimeCtrl) },
 	)
-	if ac.LSPManager != nil {
-		ac.MainAgent.SetLSPFollowupSource(lspFollowupSource{mgr: ac.LSPManager})
+	if lspMgr != nil {
+		ac.MainAgent.SetLSPFollowupSource(lspFollowupSource{mgr: lspMgr})
 	}
 	ac.MainAgent.SetLSPSessionFuncs(
 		func() {
-			if ac.LSPManager == nil {
+			if lspMgr == nil {
 				return
 			}
-			ac.LSPManager.ResetTouched()
-			ac.LSPManager.ResetReviews()
-			ac.LSPManager.ResetReportedDiagnostics()
+			lspMgr.ResetTouched()
+			lspMgr.ResetReviews()
+			lspMgr.ResetReportedDiagnostics()
 			ac.MainAgent.NotifyEnvStatusUpdated()
 		},
 		func(msgs []message.Message) {
-			if ac.LSPManager == nil {
+			if lspMgr == nil {
 				return
 			}
-			ac.LSPManager.RestoreReportedDiagnostics(lsp.RebuildReportedDiagnosticsFromMessages(msgs, ac.WorkDir))
-			ac.LSPManager.RebuildTouchedPaths(agent.RebuildTouchedPathsFromMessages(msgs, ac.WorkDir))
-			ac.LSPManager.RebuildReviewSnapshots(lsp.RebuildReviewSnapshotsFromMessages(msgs))
+			lspMgr.RestoreReportedDiagnostics(lsp.RebuildReportedDiagnosticsFromMessages(msgs, ac.WorkDir))
+			lspMgr.RebuildTouchedPaths(agent.RebuildTouchedPathsFromMessages(msgs, ac.WorkDir))
+			lspMgr.RebuildReviewSnapshots(lsp.RebuildReviewSnapshotsFromMessages(msgs))
 			ac.MainAgent.NotifyEnvStatusUpdated()
 		},
 	)
 	ac.MainAgent.SetMCPStatusFunc(func() []agent.MCPServerDisplay {
-		return mcpServerDisplayList(ac.MCPMgr, ac.MCPCatalog, ac.RuntimeResources)
+		return mcpServerDisplayList(mcpMgr, mcpCatalog, runtimeCtrl)
 	})
 	ac.MainAgent.SetMCPKnownToolNamesFunc(func(serverName string) []string {
-		if ac.MCPMgr == nil {
+		if mcpMgr == nil {
 			return nil
 		}
-		return ac.MCPMgr.KnownRegisteredToolNames(serverName)
+		return mcpMgr.KnownRegisteredToolNames(serverName)
 	})
 	ac.MainAgent.SetMCPControlFunc(func(ctx context.Context, req agent.MCPControlRequest) (agent.MCPControlResult, error) {
 		return controlRuntimeMCP(ctx, ac, req)

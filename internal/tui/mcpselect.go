@@ -107,19 +107,20 @@ func (m *Model) refreshMCPSelectItems() {
 	}
 }
 
-func (m *Model) openMCPSelect() {
+func (m *Model) openMCPSelect() tea.Cmd {
+	if m.runtimeStartupBlocked() {
+		return m.notifyRuntimeStartupBlocked()
+	}
 	if m.agent == nil {
-		return
+		return nil
 	}
 	mp, ok := m.agent.(agent.MCPStateProvider)
 	if !ok {
-		_ = m.enqueueToast("MCP status is not available", "warn")
-		return
+		return m.enqueueToast("MCP status is not available", "warn")
 	}
 	rows := mp.MCPServerList()
 	if len(rows) == 0 {
-		_ = m.enqueueToast("No MCP servers configured", "info")
-		return
+		return m.enqueueToast("No MCP servers configured", "info")
 	}
 
 	m.clearChordState()
@@ -127,6 +128,7 @@ func (m *Model) openMCPSelect() {
 	m.mcpSelect.selector.list = overlaylist.New(buildMCPSelectItems(rows), m.mcpSelectMaxVisible())
 	m.mode = ModeMCPSelect
 	m.recalcViewportSize()
+	return nil
 }
 
 func (m *Model) mcpSelectMaxVisible() int {

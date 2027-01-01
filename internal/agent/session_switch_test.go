@@ -864,6 +864,46 @@ func TestSetSessionLockRefreshesSessionSummaryLockedFlag(t *testing.T) {
 	}
 }
 
+func TestSetSessionLockKeepsSummarySnapshot(t *testing.T) {
+	projectRoot := t.TempDir()
+	sessionDir := testProjectSessionDir(t, projectRoot, "lock-snapshot")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatalf("mkdir session: %v", err)
+	}
+	mainPath := filepath.Join(sessionDir, "main.jsonl")
+	if err := os.WriteFile(mainPath, nil, 0o600); err != nil {
+		t.Fatalf("write session log: %v", err)
+	}
+	initialTime := time.Unix(1, 0)
+	if err := os.Chtimes(mainPath, initialTime, initialTime); err != nil {
+		t.Fatalf("set initial session log time: %v", err)
+	}
+
+	a := newTestMainAgentForRestore(t, projectRoot, sessionDir)
+	if summary := a.GetSessionSummary(); summary == nil || !summary.LastModTime.Equal(initialTime) {
+		t.Fatalf("initial GetSessionSummary() = %+v, want last-modified time %v", summary, initialTime)
+	}
+
+	updatedTime := time.Unix(2, 0)
+	if err := os.Chtimes(mainPath, updatedTime, updatedTime); err != nil {
+		t.Fatalf("update session log time: %v", err)
+	}
+	lock, err := recovery.AcquireSessionLock(sessionDir)
+	if err != nil {
+		t.Fatalf("AcquireSessionLock: %v", err)
+	}
+	defer func() { _ = lock.Release() }()
+	a.SetSessionLock(lock)
+
+	summary := a.GetSessionSummary()
+	if summary == nil || !summary.Locked {
+		t.Fatalf("GetSessionSummary() after SetSessionLock = %+v, want locked=true", summary)
+	}
+	if !summary.LastModTime.Equal(initialTime) {
+		t.Fatalf("SetSessionLock refreshed LastModTime to %v, want existing summary snapshot %v", summary.LastModTime, initialTime)
+	}
+}
+
 func TestHandleForkSessionCommandReleasesOldLockAfterSwitch(t *testing.T) {
 	projectRoot := t.TempDir()
 	oldSessionDir := testProjectSessionDir(t, projectRoot, "fork-old")

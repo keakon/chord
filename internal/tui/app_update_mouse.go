@@ -555,7 +555,7 @@ func (m *Model) handleInfoPanelMouseClick(mouse tea.Mouse) tea.Cmd {
 		case infoPanelClickOpenModelPool:
 			return m.openModelSelect()
 		case infoPanelClickOpenMCP:
-			m.openMCPSelect()
+			return m.openMCPSelect()
 		case infoPanelClickOpenUsageStats:
 			m.openUsageStats()
 		case infoPanelClickOpenSkill:

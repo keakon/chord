@@ -287,7 +287,9 @@ type Model struct {
 	selectionState
 
 	// Lifecycle
-	quitting bool
+	quitting              bool
+	runtimeStartup        runtimeStartupState
+	runtimeStartupKickoff tea.Cmd
 
 	// Exit confirmation: first q or Ctrl+C sets these; second same key within 2s quits.
 	quit quitState
@@ -870,9 +872,14 @@ func (m *Model) Init() tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 	if m.agent != nil {
-		cmds = append(cmds, waitForAgentEvent(m.agent.Events()))
+		if !m.runtimeStartup.pending {
+			cmds = append(cmds, waitForAgentEvent(m.agent.Events()))
+		}
 		cmds = append(cmds, m.scheduleKeyPoolTick())
 		cmds = append(cmds, m.scheduleStatusBarTick())
+	}
+	if m.runtimeStartup.pending && m.runtimeStartupKickoff != nil {
+		cmds = append(cmds, m.runtimeStartupKickoff)
 	}
 	if cmd := m.startImageProtocolProbe(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -880,7 +887,9 @@ func (m *Model) Init() tea.Cmd {
 	if cmd := m.requestGitStatusRefresh(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	cmds = append(cmds, waitForConfirmRequest(m.confirmCh))
+	if !m.runtimeStartup.pending {
+		cmds = append(cmds, waitForConfirmRequest(m.confirmCh))
+	}
 	if cmd := m.startSplashReveal(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -1429,6 +1438,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 
 	case reconnectedMsg:
 		return m, m.handleReconnected(msg)
+
+	case RuntimeStartupResultMsg:
+		return m, m.handleRuntimeStartupResult(msg)
 
 	case reconnectFailedMsg:
 		return m, m.handleReconnectFailed()

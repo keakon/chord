@@ -23,6 +23,7 @@ import (
 	"github.com/keakon/golog/log"
 
 	"github.com/charmbracelet/x/term"
+	tea "github.com/keakon/bubbletea/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/keakon/chord/internal/config"
@@ -32,6 +33,7 @@ import (
 	"github.com/keakon/chord/internal/modelcatalog"
 	"github.com/keakon/chord/internal/ratelimit"
 	"github.com/keakon/chord/internal/recovery"
+	"github.com/keakon/chord/internal/tui"
 	"github.com/keakon/chord/internal/worktree"
 )
 
@@ -60,6 +62,11 @@ var (
 )
 
 const localExitIdleWait = 500 * time.Millisecond
+
+type runtimeStartupResult struct {
+	runtime *Runtime
+	err     error
+}
 
 func resolvePprofListenAddr() (string, error) {
 	portRaw := strings.TrimSpace(os.Getenv("CHORD_PPROF_PORT"))
@@ -111,7 +118,11 @@ func shouldPrintCLIError(err error) bool {
 	return true
 }
 
-var initAppRunner = initApp
+var (
+	initAppRunner         = initApp
+	rootTUIProgramFactory = defaultTUIProgramFactory
+	rootRuntimeStarter    = createRuntime
+)
 
 func newRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
@@ -402,7 +413,14 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	// Prepare the TUI model against the current MainAgent state before the
 	// runtime consumes startup-resume pending state. This keeps the first frame's
 	// loading/disabled UI accurate for --continue/--resume startup.
-	programPlan, err := defaultTUIProgramFactory().build(ac, newProgramResumeReporter(ac))
+	runtimeStartCh := make(chan struct{})
+	factory := rootTUIProgramFactory()
+	factory.runtimePendingAtStart = true
+	factory.runtimeStartupKickoff = func() tea.Msg {
+		close(runtimeStartCh)
+		return nil
+	}
+	programPlan, err := factory.build(ac, newProgramResumeReporter(ac))
 	if err != nil {
 		return err
 	}
@@ -416,11 +434,6 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		defer endpoint.close()
 	}
 
-	// Wire up confirmFn, questionFn, QuestionTool, LSP/MCP status, and start the event loop.
-	rt, err = createRuntime(ac)
-	if err != nil {
-		return err
-	}
 	if expected := plan.SessionOptions.ExpectedTransfer; expected.TransferID != "" {
 		target := ac.MainAgent.InputDeliveryTarget()
 		go func() {
@@ -437,8 +450,37 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		programPlan.runner.Quit()
 	}()
 
+	runtimeResultCh := make(chan runtimeStartupResult, 1)
+	go func() {
+		select {
+		case <-runtimeStartCh:
+		case <-ac.Ctx.Done():
+			runtimeResultCh <- runtimeStartupResult{err: ac.Ctx.Err()}
+			return
+		}
+		runtime, runtimeErr := rootRuntimeStarter(ac)
+		runtimeResultCh <- runtimeStartupResult{runtime: runtime, err: runtimeErr}
+		programPlan.runner.Send(tui.RuntimeStartupResultMsg{Err: runtimeErr})
+	}()
+
 	_, tuiErr := programPlan.runner.Run()
 	cleanupTUI()
+	select {
+	case result := <-runtimeResultCh:
+		rt, err = result.runtime, result.err
+	default:
+		// The user can quit while runtime setup is still in progress. Cancel
+		// its context before joining so startup work does not outlive the TUI.
+		ac.Cancel()
+		result := <-runtimeResultCh
+		rt, err = result.runtime, result.err
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	if rt == nil {
+		return tuiErr
+	}
 
 	if status, ok := savedTakeoverStatus(ac); ok {
 		if err := ac.MainAgent.ReleasePausedSession(status.TransferID); err != nil {

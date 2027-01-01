@@ -66,38 +66,42 @@ func (m *Model) maybeExportDiagnosticsShortcut(key string) tea.Cmd {
 	return m.exportDiagnosticsBundleNow("shortcut:" + trigger)
 }
 
-func (m *Model) maybeMCPShortcut(key string) bool {
+func (m *Model) maybeMCPShortcut(key string) (bool, tea.Cmd) {
 	if !keyMatches(key, m.keyMap.MCP) {
-		return false
+		return false, nil
+	}
+	if m.runtimeStartupBlocked() {
+		return true, m.notifyRuntimeStartupBlocked()
 	}
 	if m.agent == nil {
-		return true
+		return true, nil
 	}
 	trigger := key
 	if strings.TrimSpace(trigger) == "" {
 		trigger = "mcp"
 	}
 	m.recordTUIDiagnostic("local-command", "shortcut:%s", trigger)
-	m.openMCPSelect()
-	return true
+	return true, m.openMCPSelect()
 }
 
 // sendSlashShortcut binds a key to a slash command that is routed to the agent
-// (e.g. `/tier fast`, `/yolo on`). Returns true once the binding consumed the
-// key, regardless of whether the agent was ready to receive the command, so
-// callers can short-circuit further key handling.
-func (m *Model) sendSlashShortcut(key string, binding []string, command string) bool {
+// (e.g. `/tier fast`, `/yolo on`). Returns whether the binding consumed the key
+// along with any UI command produced while handling it.
+func (m *Model) sendSlashShortcut(key string, binding []string, command string) (bool, tea.Cmd) {
 	if !keyMatches(key, binding) {
-		return false
+		return false, nil
+	}
+	if m.runtimeStartupBlocked() {
+		return true, m.notifyRuntimeStartupBlocked()
 	}
 	if m.agent == nil {
-		return true
+		return true, nil
 	}
 	m.recordTUIDiagnostic("agent-command", "shortcut:%s %s", key, command)
 	m.rememberModelPoolTargetForSlash(command)
 	m.clearProgramStatusResult()
 	m.agent.SendUserMessage(command)
-	return true
+	return true, nil
 }
 
 func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
@@ -124,11 +128,11 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 	if keyMatches(key, m.keyMap.InsertHistorySearch) {
 		return m.openInputHistory(false)
 	}
-	if m.maybeYoloShortcut(key) {
-		return nil
+	if handled, cmd := m.maybeYoloShortcut(key); handled {
+		return cmd
 	}
-	if m.maybeMCPShortcut(key) {
-		return nil
+	if handled, cmd := m.maybeMCPShortcut(key); handled {
+		return cmd
 	}
 	m.clearPendingQuit()
 	// Business bindings retain priority over textarea editing bindings.
@@ -267,6 +271,9 @@ func (m *Model) handleInsertKey(msg tea.KeyMsg) (result tea.Cmd) {
 	case keyMatches(key, m.keyMap.InsertSubmit), keyMatches(key, m.keyMap.InsertSubmitAfterCompletion):
 		if m.takeoverInputFrozen() {
 			return m.enqueueToast("Session transfer is in progress; input remains paused", "info")
+		}
+		if m.runtimeStartupBlocked() {
+			return m.notifyRuntimeStartupBlocked()
 		}
 		if m.clipboardAttachmentPending && m.clipboardAttachmentAgentID == m.focusedAgentID {
 			return m.enqueueToast("Reading clipboard attachment; wait for it to finish before sending", "info")

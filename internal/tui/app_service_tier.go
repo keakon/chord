@@ -1,6 +1,8 @@
 package tui
 
 import (
+	tea "github.com/keakon/bubbletea/v2"
+
 	"github.com/keakon/chord/internal/agent"
 	"github.com/keakon/chord/internal/config"
 )
@@ -58,13 +60,16 @@ func nextServiceTier(current config.ServiceTier, supported []config.ServiceTier)
 	return supported[0], true
 }
 
-func (m *Model) maybeServiceTierShortcut(key string) bool {
+func (m *Model) maybeServiceTierShortcut(key string) (bool, tea.Cmd) {
 	if !keyMatches(key, m.keyMap.ServiceTier) {
-		return false
+		return false, nil
+	}
+	if m.runtimeStartupBlocked() {
+		return true, m.notifyRuntimeStartupBlocked()
 	}
 	next, ok := nextServiceTier(m.serviceTier(), m.supportedServiceTiers())
 	if !ok {
-		return true
+		return true, m.enqueueToast("No other service tier is available for the current model", "info")
 	}
 	return m.sendSlashShortcut(key, m.keyMap.ServiceTier, "/tier "+string(next))
 }

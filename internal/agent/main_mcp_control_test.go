@@ -420,7 +420,7 @@ func TestRuntimeMCPDiscoveryGenerationCannotOverwriteNewerRestore(t *testing.T) 
 func TestMCPStatusTextKeepsAutomaticServerStates(t *testing.T) {
 	t.Parallel()
 	a := newTestMainAgent(t, t.TempDir())
-	a.mcpServerListFn = func() []MCPServerDisplay {
+	a.SetMCPStatusFunc(func() []MCPServerDisplay {
 		return []MCPServerDisplay{
 			// Automatic servers have no manual intent: Enabled is always true
 			// for them, which must not suppress pending/error display.
@@ -430,7 +430,7 @@ func TestMCPStatusTextKeepsAutomaticServerStates(t *testing.T) {
 			{Name: "manual-off", Manual: true, Disabled: true},
 			{Name: "auto-ok", OK: true, Enabled: true},
 		}
-	}
+	})
 
 	got := a.mcpStatusText()
 	for _, want := range []string{
