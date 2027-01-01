@@ -352,21 +352,7 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		plan.SessionOptions.Plan = &startup
 		switch {
 		case startup.SessionDir == "":
-			// No session could be claimed, so a fresh one is created: bind it to
-			// the launch checkout exactly like a plain startup does.
-			if info == nil {
-				var detectionDecision *projectTrustDecision
-				info, detectionDecision = startupWorktreeFromCwd(wtCtx, "local")
-				if detectionDecision != nil {
-					trustDecision = detectionDecision
-				}
-			}
-			if cwdInfo := info; cwdInfo != nil {
-				plan.SessionOptions.NewSessionMeta = worktreeMetaForInfo(cwdInfo)
-				flagWorktreeStartupInfo = cwdInfo
-				flagWorktreeStartupMeta = plan.SessionOptions.NewSessionMeta
-				flagWorktreeStartupReason = recovery.WorktreeSwitchStartup
-			}
+			plan.SessionOptions.BindLaunchWorktree = true
 		case info != nil:
 			fmt.Fprintf(os.Stderr, "Continuing session %s in worktree %s (%s)\n", filepath.Base(startup.SessionDir), info.Name, info.Branch)
 			if err := os.Chdir(info.Path); err != nil {
@@ -377,23 +363,9 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 			flagWorktreeStartupReason = recovery.WorktreeSwitchResume
 		}
 	} else {
-		// Started inside a checkout: bind to it the same way --worktree and
-		// --resume do, so the session records the checkout it works in and
-		// another process can see it as a holder.
-		wtCtx := cmd.Context()
-		if wtCtx == nil {
-			wtCtx = context.Background()
-		}
-		info, decision := startupWorktreeFromCwd(wtCtx, "local")
-		if decision != nil {
-			trustDecision = decision
-		}
-		if info != nil {
-			flagWorktreeStartupInfo = info
-			flagWorktreeStartupMeta = worktreeMetaForInfo(info)
-			flagWorktreeStartupReason = recovery.WorktreeSwitchStartup
-			plan.SessionOptions.NewSessionMeta = flagWorktreeStartupMeta
-		}
+		// No chdir is needed. Use the configuration verified by initApp rather
+		// than discovering and authorizing the project just to read the prefix.
+		plan.SessionOptions.BindLaunchWorktree = true
 	}
 	plan.SessionOptions.ProjectTrustDecision = trustDecision
 

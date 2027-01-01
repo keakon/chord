@@ -90,6 +90,25 @@ func startupBranchPrefix(mode string) (string, *projectTrustDecision, error) {
 	return prefix, decision, err
 }
 
+func (opts *sessionStartupOptions) bindLaunchWorktree(ac *AppContext) {
+	// The worktree subcommand already entered and identified its checkout.
+	if flagWorktreeStartupInfo == nil {
+		prefix, err := worktree.NormalizeBranchPrefix(ac.Cfg.Worktree.BranchPrefix)
+		if err != nil {
+			log.Warnf("resolve worktree branch_prefix for startup detection failed error=%v", err)
+			return
+		}
+		info, err := worktree.ResolveContaining(ac.Ctx, ac.ContentRoot, ac.WorkDir, prefix)
+		if err != nil || info == nil {
+			return
+		}
+		flagWorktreeStartupInfo = info
+		flagWorktreeStartupMeta = worktreeMetaForInfo(info)
+	}
+	flagWorktreeStartupReason = recovery.WorktreeSwitchStartup
+	opts.NewSessionMeta = flagWorktreeStartupMeta
+}
+
 // startupWorktreeFromCwd returns the chord-managed worktree the process was
 // launched inside, or nil when the current directory is not part of one. It
 // gives a plain `cd <checkout> && chord` the same binding --worktree and

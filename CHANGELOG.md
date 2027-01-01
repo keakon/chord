@@ -17,6 +17,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Improvements
 
+- The TUI opens faster by avoiding repeated project checks and loading the skill catalog in the background. The first model request still waits for skills to be ready.
 - Accepted `compact_context` checkpoints always apply. Chord no longer skips them for low estimated savings, for coming within three requests of the previous checkpoint, or for repeating an unchanged request, and a checkpoint submitted at 95% usage now takes over a running automatic compaction instead of being skipped. SubAgent checkpoints apply the same way: when no recent messages fit next to the checkpoint, the worker continues from the checkpoint alone instead of keeping its full history. A checkpoint is reported as not applied only when its durable rewrite fails.
 - `chord resume` accepts `--skip-project-config` and `--trust-project-config`, like the default command.
 - The compaction history browser previews image attachments the same way as the live session, instead of showing only their file names.

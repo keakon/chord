@@ -17,6 +17,7 @@
 
 ### 改进
 
+- 减少重复的项目检查，技能目录在后台加载，TUI 因此更快打开。首次模型请求仍会等待技能就绪。
 - 已接受的 `compact_context` checkpoint 现在一律应用。Chord 不再因预计节省过少、距上次 checkpoint 不足三个请求或重复提交未变化的请求而跳过它；用量达到 95% 时提交的 checkpoint 也会接管正在运行的自动压缩，而不是被跳过。SubAgent 的 checkpoint 同样如此：没有近期消息能与 checkpoint 一起保留时，worker 只从 checkpoint 继续，不再保留完整历史。只有持久化改写失败时，checkpoint 才会报告为未应用。
 - `chord resume` 与默认命令一样接受 `--skip-project-config` 和 `--trust-project-config`。
 - 压缩历史浏览器中的图片附件与实时会话一样显示预览，不再只显示文件名。

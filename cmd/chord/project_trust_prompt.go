@@ -178,7 +178,7 @@ func inspectProjectTrustStatus(contentRoot, workDir, globalConfigPath string) (*
 	status := &projectTrustStatus{
 		ContentRoot: contentRoot,
 		Canonical:   canonicalProjectTrustRoot(contentRoot),
-		Sources:     discovery.Sources,
+		Sources:     append(discovery.Sources, skillDisclosureSources(discovery.SkillEntries)...),
 	}
 	if discovery.Inputs.Empty() {
 		status.State = "no project inputs"

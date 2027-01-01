@@ -1400,6 +1400,33 @@ func TestIsInsideLinkedWorktree_LinkedTrue(t *testing.T) {
 	}
 }
 
+func TestIsInsideLinkedWorktree_HandlesNewlineInGitPaths(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows paths cannot contain newlines")
+	}
+	for _, suffix := range []string{"\ncheckout", "checkout\n"} {
+		t.Run(suffix, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "main"+suffix)
+			if err := os.Rename(setupTestRepo(t), repo); err != nil {
+				t.Fatal(err)
+			}
+			linked := filepath.Join(t.TempDir(), "linked")
+			runTestGit(t, repo, "worktree", "add", "-b", "sample", linked)
+
+			for _, tc := range []struct {
+				dir  string
+				want bool
+			}{{repo, false}, {linked, true}} {
+				got, err := IsInsideLinkedWorktree(t.Context(), tc.dir)
+				if err != nil || got != tc.want {
+					t.Errorf("IsInsideLinkedWorktree(%q) = %v, %v; want %v", tc.dir, got, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestNormalizeBranchPrefix(t *testing.T) {
 	cases := []struct {
 		name    string

@@ -17,9 +17,10 @@ import (
 )
 
 type sessionStartupOptions struct {
-	ContinueLatest   bool
-	ResumeID         string
-	ExpectedTransfer recovery.TakeoverCheckpointIdentity
+	ContinueLatest     bool
+	ResumeID           string
+	ExpectedTransfer   recovery.TakeoverCheckpointIdentity
+	BindLaunchWorktree bool
 	// NewSessionMeta is written via recovery.SaveSessionMeta when the
 	// startup creates a fresh session. Resumed/continued sessions keep
 	// their original metadata untouched. Used by the worktree path to

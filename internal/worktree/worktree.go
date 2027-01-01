@@ -377,12 +377,15 @@ func List(ctx context.Context, repoRoot, branchPrefix string) ([]Info, error) {
 		return nil, err
 	}
 	prefix := effectiveBranchPrefix(branchPrefix)
-	repoID := ResolveRepoID(ctx, repoRoot, mainRoot)
+	var repoID string
 	var infos []Info
 	for _, e := range parseWorktreeListPorcelain(out) {
 		br := shortBranch(e.Branch)
 		if !strings.HasPrefix(br, prefix) {
 			continue
+		}
+		if len(infos) == 0 {
+			repoID = ResolveRepoID(ctx, repoRoot, mainRoot)
 		}
 		name := strings.TrimPrefix(br, prefix)
 		path, _ := canonicalDir(e.Path)
@@ -805,13 +808,23 @@ func IsInsideLinkedWorktree(ctx context.Context, dir string) (bool, error) {
 			return false, fmt.Errorf("linked worktree check: cwd: %w", err)
 		}
 	}
-	gitDir, err := runGitText(ctx, dir, "rev-parse", "--git-dir")
+	out, err := runGit(ctx, dir, "rev-parse", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return false, probeError(dir, err)
 	}
-	commonDir, err := runGitText(ctx, dir, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return false, probeError(dir, err)
+	gitDir, commonDir, _ := strings.Cut(string(out), "\n")
+	commonDir = strings.TrimSuffix(commonDir, "\n")
+	if strings.Contains(commonDir, "\n") {
+		// Git emits paths unquoted. An embedded newline makes the two
+		// records ambiguous, so read each path separately.
+		gitDir, err = runGitPath(ctx, dir, "rev-parse", "--git-dir")
+		if err != nil {
+			return false, probeError(dir, err)
+		}
+		commonDir, err = runGitPath(ctx, dir, "rev-parse", "--git-common-dir")
+		if err != nil {
+			return false, probeError(dir, err)
+		}
 	}
 	gitDirAbs, err := absClean(gitDir, dir)
 	if err != nil {
@@ -822,6 +835,14 @@ func IsInsideLinkedWorktree(ctx context.Context, dir string) (bool, error) {
 		return false, err
 	}
 	return gitDirAbs != commonAbs, nil
+}
+
+func runGitPath(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := runGit(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
 // absClean returns filepath.Clean(filepath.Abs(p)) resolved against

@@ -47,14 +47,15 @@ func readDeclaration(path string, optional bool, readFile func(string) ([]byte, 
 		return Declaration{}, fmt.Errorf("resolve declaration path: %w", err)
 	}
 	file := Declaration{Path: path}
+	if optional {
+		// Missing sidecars are common. Check the leaf before walking the whole
+		// path, but still resolve dangling symlinks as broken declarations.
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return file, nil
+		}
+	}
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		if optional && errors.Is(err, os.ErrNotExist) {
-			// A dangling symlink is a broken declaration, not an absent one.
-			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-				return file, nil
-			}
-		}
 		return file, fmt.Errorf("resolve declaration %s: %w", path, err)
 	}
 	file.Target = target

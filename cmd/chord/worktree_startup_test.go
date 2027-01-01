@@ -491,6 +491,73 @@ func TestStartupWorktreeFromCwdBindsCheckout(t *testing.T) {
 	}
 }
 
+func TestStartupWorktreeBindsFreshSessionWithVerifiedConfig(t *testing.T) {
+	for _, mode := range []string{"plain", "continue"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := newRootCmd()
+			withTestStateDir(t)
+			setProjectTrustFlagsForTest(t, false, true)
+			repo := setupStartupRepo(t)
+			chdirForTest(t, repo)
+			writeStartupTestConfig(t, "worktree:\n  branch_prefix: global/\n")
+			writeProjectConfigForTrustTest(t, repo, "worktree:\n  branch_prefix: project/\n")
+			info := prepareStartupWorktreeForTest(t, t.Context(), "sample")
+			nested := filepath.Join(info.Path, "nested")
+			if err := os.Mkdir(nested, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			chdirForTest(t, nested)
+
+			prevInit, prevContinue := initAppRunner, flagContinueSession
+			prevTakeover, prevResume := flagTakeoverSession, flagResumeSession
+			prevExpected := flagTakeoverExpectedIdentity
+			prevInfo, prevMeta, prevReason := flagWorktreeStartupInfo, flagWorktreeStartupMeta, flagWorktreeStartupReason
+			t.Cleanup(func() {
+				initAppRunner, flagContinueSession = prevInit, prevContinue
+				flagTakeoverSession, flagResumeSession = prevTakeover, prevResume
+				flagTakeoverExpectedIdentity = prevExpected
+				flagWorktreeStartupInfo, flagWorktreeStartupMeta, flagWorktreeStartupReason = prevInfo, prevMeta, prevReason
+			})
+			flagWorktreeStartupInfo, flagWorktreeStartupMeta, flagWorktreeStartupReason = nil, nil, ""
+			flagTakeoverSession, flagResumeSession = "", ""
+			flagTakeoverExpectedIdentity = recovery.TakeoverCheckpointIdentity{}
+			flagContinueSession = mode == "continue"
+			stop := errors.New("captured startup options")
+			var opts sessionStartupOptions
+			initAppRunner = func(_ bool, _ string, o sessionStartupOptions) (*AppContext, error) {
+				opts = o
+				return nil, stop
+			}
+			if err := runRoot(cmd, nil); !errors.Is(err, stop) {
+				t.Fatal(err)
+			}
+			if !opts.BindLaunchWorktree || opts.ProjectTrustDecision != nil || opts.NewSessionMeta != nil || flagWorktreeStartupInfo != nil {
+				t.Fatalf("expected checkout detection after project verification, got %+v", opts)
+			}
+			plan, err := planInitAppStartup(repo, nested, trustOnceGate())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ac := &AppContext{Ctx: t.Context()}
+			applyInitAppStartupPlan(ac, plan)
+			writeProjectConfigForTrustTest(t, repo, "worktree:\n  branch_prefix: other/\n")
+			opts.bindLaunchWorktree(ac)
+			if got := activeWorktreeInfo(ac); got == nil || got.Path != info.Path || got.Branch != "project/sample" || flagWorktreeStartupReason != recovery.WorktreeSwitchStartup {
+				t.Fatalf("startup checkout = %+v, reason = %q", got, flagWorktreeStartupReason)
+			}
+			session, err := planSessionStartup(ac.ProjectLocator.ProjectSessionsDir, ac.PathLocator.StateDir, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.SessionLock.Release()
+			meta, err := recovery.LoadSessionMeta(session.SessionDir)
+			if err != nil || meta.WorktreePath != info.Path || meta.WorktreeName != info.Name {
+				t.Fatalf("session binding = %+v, err = %v", meta, err)
+			}
+		})
+	}
+}
+
 // newContinueStartupSession sets up a repository with one chord-managed
 // worktree and one session under the repository key, then leaves cwd at the
 // repository root: the position `chord --continue` starts from, just as if the

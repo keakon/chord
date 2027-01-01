@@ -38,6 +38,32 @@ func TestSnapshotLoadUsesCapturedDeclarations(t *testing.T) {
 	}
 }
 
+func TestSnapshotDistinguishesMissingAndDanglingSidecars(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "SKILL.md")
+	if err := os.WriteFile(path, []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ReadSnapshot(path, os.ReadFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Files) != 3 {
+		t.Fatalf("missing sidecars not recorded: %+v", snapshot.Files)
+	}
+	for _, file := range snapshot.Files[1:] {
+		if file.Data != nil || file.Target != "" {
+			t.Fatalf("unexpected declaration for absent sidecar: %+v", file)
+		}
+	}
+	if err := os.Symlink("missing.yaml", filepath.Join(dir, "agent.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadSnapshot(path, os.ReadFile); !errors.Is(err, os.ErrNotExist) || got != nil {
+		t.Fatalf("dangling sidecar: snapshot=%+v, err=%v", got, err)
+	}
+}
+
 func TestSnapshotStopsAtDeclarationReadError(t *testing.T) {
 	dir := t.TempDir()
 	names := []string{"SKILL.md", "chord.yaml", "agent.yaml"}

@@ -872,11 +872,19 @@ func newTestAppContext(t *testing.T) *AppContext {
 func TestSupersededSkillScanDoesNotRepublish(t *testing.T) {
 	ac := newTestAppContext(t)
 
-	stale := ac.skillsRefreshGen.Add(1)
-	current := ac.skillsRefreshGen.Add(1)
+	ac.skillsRefreshGen = 2
+	ac.installScannedSkills(2, []*skill.Meta{{Name: "current-skill"}}, nil, nil)
+	ac.installScannedSkills(1, []*skill.Meta{{Name: "stale-skill"}}, []string{"old"}, nil)
 
-	ac.installScannedSkills(current, []*skill.Meta{{Name: "current-skill"}}, nil)
-	ac.installScannedSkills(stale, []*skill.Meta{{Name: "stale-skill"}}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	ac.Ctx = ctx
+	cancel()
+	ac.installScannedSkills(2, []*skill.Meta{{Name: "cancelled-skill"}}, []string{"cancelled"}, nil)
+	select {
+	case event := <-ac.MainAgent.Events():
+		t.Fatalf("unexpected event from a discarded scan: %v", event)
+	default:
+	}
 
 	ids := make([]string, 0, 1)
 	for _, meta := range ac.MainAgent.CallableSkills() {

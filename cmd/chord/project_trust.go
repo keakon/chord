@@ -102,11 +102,11 @@ type projectTrustDiscovery struct {
 	Inputs trust.InputSet
 	// ConfigData holds the project config.yaml bytes as read during
 	// discovery; nil when the file is absent.
-	ConfigData     []byte
-	AgentFiles     map[string][]byte
-	CommandFiles   map[string][]byte
-	WorkflowFiles  map[string][]byte
-	SkillSnapshots []*skill.Snapshot
+	ConfigData    []byte
+	AgentFiles    map[string][]byte
+	CommandFiles  map[string][]byte
+	WorkflowFiles map[string][]byte
+	SkillEntries  []skillDisclosureEntry
 	// TrustOnce is set by the interactive prompt when the user chose to
 	// apply this layer without saving an authorization.
 	TrustOnce bool
@@ -707,24 +707,21 @@ func discoverProjectTrust(contentRoot, workDir string, workflowsEnabled bool) (*
 	// Project-scope skill declarations (checkout, workdir chain, content
 	// root fallback, project-declared extra paths).
 	skillDirs := projectScopeSkillDirs(contentRoot, workDir, projectSkillExtras)
-	var skillItems []skillDisclosureEntry
 	for _, dir := range skillDirs {
 		snapshots, err := readProjectSkillSnapshots(dir, &declarationBudget)
 		if err != nil {
 			return nil, err
 		}
-		files, names, err := skillSnapshotDeclarations(dir, snapshots)
+		root := skillTrustRoot(dir)
+		files, err := skillSnapshotDeclarations(root, snapshots)
 		if err != nil {
 			return nil, err
 		}
-		root := skillTrustRoot(dir)
-		discovery.SkillSnapshots = append(discovery.SkillSnapshots, snapshots...)
 		filesByRoot[root] = append(filesByRoot[root], files...)
-		for _, name := range names {
-			skillItems = append(skillItems, skillDisclosureEntry{label: dir.Path, name: name})
+		for _, snapshot := range snapshots {
+			discovery.SkillEntries = append(discovery.SkillEntries, skillDisclosureEntry{label: dir.Path, snapshot: snapshot})
 		}
 	}
-	discovery.Sources = append(discovery.Sources, skillDisclosureSources(skillItems)...)
 
 	discovery.Inputs = buildProjectTrustInputs(filesByRoot)
 	return discovery, nil
@@ -807,31 +804,25 @@ func readProjectSkillSnapshots(dir SkillDir, budget *int64) ([]*skill.Snapshot, 
 	return snapshots, nil
 }
 
-func skillSnapshotDeclarations(dir SkillDir, snapshots []*skill.Snapshot) ([]trust.FileHash, []string, error) {
+func skillSnapshotDeclarations(root string, snapshots []*skill.Snapshot) ([]trust.FileHash, error) {
 	var files []trust.FileHash
-	var names []string
 	seen := map[string]bool{}
 	for _, snapshot := range snapshots {
 		for _, file := range snapshot.Files {
 			if file.Data == nil {
 				continue
 			}
-			path, err := skillDeclarationRelativePath(skillTrustRoot(dir), file.Path)
+			path, err := skillDeclarationRelativePath(root, file.Path)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if !seen[path] {
 				files = append(files, trust.FileHash{Path: path, Target: file.Target, SHA256: fmt.Sprintf("%x", sha256.Sum256(file.Data))})
 				seen[path] = true
 			}
 		}
-		name := filepath.Base(filepath.Dir(snapshot.Files[0].Path))
-		if loaded, err := snapshot.Load(); err == nil {
-			name = loaded.Name
-		}
-		names = append(names, name)
 	}
-	return files, names, nil
+	return files, nil
 }
 
 func skillTrustRoot(dir SkillDir) string {
@@ -1168,8 +1159,8 @@ func commandDisplayName(path string) string {
 // skillDisclosureEntry pairs one skill declaration with the directory that
 // contributed it, for the disclosure list.
 type skillDisclosureEntry struct {
-	label string
-	name  string
+	label    string
+	snapshot *skill.Snapshot
 }
 
 func skillDisclosureSources(entries []skillDisclosureEntry) []projectTrustSource {
@@ -1182,7 +1173,11 @@ func skillDisclosureSources(entries []skillDisclosureEntry) []projectTrustSource
 		if _, seen := byDir[entry.label]; !seen {
 			order = append(order, entry.label)
 		}
-		byDir[entry.label] = append(byDir[entry.label], fmt.Sprintf("skill %q", entry.name))
+		name := filepath.Base(filepath.Dir(entry.snapshot.Files[0].Path))
+		if loaded, err := entry.snapshot.Load(); err == nil {
+			name = loaded.Name
+		}
+		byDir[entry.label] = append(byDir[entry.label], fmt.Sprintf("skill %q", name))
 	}
 	sources := make([]projectTrustSource, 0, len(order))
 	for _, label := range order {

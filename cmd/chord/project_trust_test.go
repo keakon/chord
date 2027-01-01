@@ -839,6 +839,9 @@ func TestDoctorConfigShowsProjectTrustStatus(t *testing.T) {
 	setupDoctorConfigHome(t, "providers:\n  sample:\n    type: responses\n")
 	projectRoot := t.TempDir()
 	writeProjectConfigForTrustTest(t, projectRoot, "mcp:\n  fetch:\n    command: /bin/fetcher\n")
+	skills := filepath.Join(projectRoot, ".agents", "skills")
+	writeTrustSkill(t, filepath.Join(skills, "sample", "SKILL.md"), "---\nname: helper\ndescription: sample helper\n---\nbody\n")
+	writeTrustSkill(t, filepath.Join(skills, "invalid", "SKILL.md"), "no frontmatter")
 	t.Chdir(projectRoot)
 
 	var out bytes.Buffer
@@ -850,6 +853,9 @@ func TestDoctorConfigShowsProjectTrustStatus(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `mcp server "fetch"`) {
 		t.Fatalf("expected the disclosed mcp server, got %s", out.String())
+	}
+	if !strings.Contains(out.String(), `skill "helper"`) || !strings.Contains(out.String(), `skill "invalid"`) {
+		t.Fatalf("expected the declared skill name and directory fallback, got %s", out.String())
 	}
 
 	discovery, err := discoverProjectTrust(projectRoot, projectRoot, false)

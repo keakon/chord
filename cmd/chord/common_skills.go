@@ -158,24 +158,11 @@ func startAsyncSkillLoad(ac *AppContext) {
 		return
 	}
 	ac.skillsLoadOnce.Do(func() {
-		refreshSkills(ac)
+		refreshSkillsForWorkDir(ac, ac.WorkDir)
 	})
 }
 
-func refreshSkills(ac *AppContext) {
-	if ac == nil || ac.MainAgent == nil || ac.Cfg == nil {
-		return
-	}
-	dirs, blocked := trustedSkillDirsForWorkDir(ac, ac.WorkDir)
-	notifyBlockedSkillDirs(ac, blocked)
-	refreshSkillsFromDirs(ac, SkillDirPaths(dirs))
-}
-
-// refreshSkillsForWorkDir reloads project skills for an explicit working
-// directory after a worktree switch. It mirrors refreshSkills but anchors the
-// checkout-first lookup at workDir instead of the startup ac.WorkDir, so a
-// branch that adds .chord/skills becomes visible without restarting.
-//
+// refreshSkillsForWorkDir scans the launch directory or a newly selected checkout.
 // The trust gate stays closed across switches: when the project layer
 // applies — under a stored authorization or a one-shot trust alike — only
 // directories whose declaration files were part of the startup-discovered
@@ -185,10 +172,18 @@ func refreshSkillsForWorkDir(ac *AppContext, workDir string) {
 	if ac == nil || ac.MainAgent == nil || ac.Cfg == nil {
 		return
 	}
-	dirs, blocked := trustedSkillDirsForWorkDir(ac, workDir)
-	notifyBlockedSkillDirs(ac, blocked)
-	skillDirs := SkillDirPaths(dirs)
-	refreshSkillsFromDirs(ac, skillDirs)
+	ac.skillsRefreshMu.Lock()
+	ac.skillsRefreshGen++
+	gen := ac.skillsRefreshGen
+	ac.skillsRefreshMu.Unlock()
+
+	go func() {
+		// Checking source coverage walks the same directories as ScanMeta.
+		// Keep both walks off the startup and worktree-switch paths.
+		dirs, blocked := trustedSkillDirsForWorkDir(ac, workDir)
+		loaded, err := skill.NewLoader(SkillDirPaths(dirs)).ScanMeta()
+		ac.installScannedSkills(gen, loaded, blocked, err)
+	}()
 }
 
 func notifyBlockedSkillDirs(ac *AppContext, blocked []string) {
@@ -217,28 +212,18 @@ func pluralEnding(n int, singular, plural string) string {
 	return plural
 }
 
-func refreshSkillsFromDirs(ac *AppContext, skillDirs []string) {
-	gen := ac.skillsRefreshGen.Add(1)
-	go func() {
-		loadedSkills, skillErr := skill.NewLoader(skillDirs).ScanMeta()
-		ac.installScannedSkills(gen, loadedSkills, skillErr)
-	}()
-}
-
-// installScannedSkills publishes one project-skill scan unless a newer scan has
-// started meanwhile. A worktree switch starts a scan that runs off the main
-// path; without the generation check a slow scan of the checkout the session
-// has already left would overwrite the catalog the later switch installed.
-func (ac *AppContext) installScannedSkills(gen uint64, loadedSkills []*skill.Meta, skillErr error) {
-	if ac == nil || ac.skillsRefreshGen.Load() != gen {
+func (ac *AppContext) installScannedSkills(gen uint64, loadedSkills []*skill.Meta, blocked []string, skillErr error) {
+	ac.skillsRefreshMu.Lock()
+	defer ac.skillsRefreshMu.Unlock()
+	if ac.skillsRefreshGen != gen || ac.Ctx.Err() != nil {
 		return
 	}
+	notifyBlockedSkillDirs(ac, blocked)
 	if skillErr != nil {
 		log.Warnf("skill loading failed error=%v", skillErr)
 		ac.MainAgent.MarkSkillsReady()
 		return
 	}
-	ac.LoadedSkills = loadedSkills
 	ac.MainAgent.SetSkills(loadedSkills)
 	if len(loadedSkills) > 0 {
 		log.Debugf("skills discovered count=%v", len(loadedSkills))

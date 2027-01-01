@@ -31,7 +31,6 @@ import (
 	"github.com/keakon/chord/internal/mcp"
 	"github.com/keakon/chord/internal/recovery"
 	"github.com/keakon/chord/internal/shell"
-	"github.com/keakon/chord/internal/skill"
 	"github.com/keakon/chord/internal/tools"
 	"github.com/keakon/chord/internal/workflow"
 	"github.com/keakon/chord/internal/worktree"
@@ -90,7 +89,6 @@ type AppContext struct {
 	// ACPMode is set when this process serves the Agent Client Protocol.
 	// Question has no client bridge there, so the tool fails instead of waiting.
 	ACPMode        bool
-	LoadedSkills   []*skill.Meta
 	LoadedCommands []*command.Definition
 	// TrustPlan records the project trust gate decision for this startup:
 	// whether the project layer applies, under which authorization, and the
@@ -111,10 +109,10 @@ type AppContext struct {
 	mcpRestoreCancel       context.CancelFunc
 	mcpRestoreGen          atomic.Uint64
 	skillsLoadOnce         sync.Once
-	// skillsRefreshGen orders asynchronous project-skill scans. A worktree
-	// switch starts a scan that must not overwrite the catalog a later switch
-	// already installed; see refreshSkillsFromDirs.
-	skillsRefreshGen atomic.Uint64
+	// Starting a scan and publishing a result must be ordered together so a
+	// switch cannot supersede the scan between its generation check and SetSkills.
+	skillsRefreshMu  sync.Mutex
+	skillsRefreshGen uint64
 	SessionLock      *recovery.SessionLock
 	// StartupSkippedLockedSessions names the sessions --continue passed over
 	// at startup because another live process owned them. Headless surfaces
@@ -676,6 +674,9 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 
 	log.Infof("configuration loaded model=%v max_output_tokens=%v context_window=%v", initialLLM.ModelID, initialLLM.ModelCfg.Limit.Output, initialLLM.ModelCfg.Limit.Context)
 	// Session directory.
+	if sessionOpts.BindLaunchWorktree {
+		sessionOpts.bindLaunchWorktree(ac)
+	}
 	sessionPlan, err := planSessionStartup(projectLocator.ProjectSessionsDir, pathLocator.StateDir, sessionOpts)
 	if err != nil {
 		ac.cleanup()
@@ -909,7 +910,7 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 			ac.ProviderCache.setDumpWriter(ac.ProviderCache.dumpWriter)
 		}
 		// Refresh skills metadata on session switch (non-blocking).
-		refreshSkills(ac)
+		refreshSkillsForWorkDir(ac, ac.WorkDir)
 
 		// Reconcile MCP connections with the target session's persisted manual
 		// enabled intent. Skipped before runtime MCP startup (the startup path
