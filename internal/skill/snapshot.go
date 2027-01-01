@@ -26,13 +26,24 @@ type Snapshot struct {
 // ReadSnapshot uses the caller's reader for every declaration so one read
 // budget can cover the main file, sidecars and other project inputs.
 func ReadSnapshot(path string, readFile func(string) ([]byte, error)) (*Snapshot, error) {
-	main, err := readDeclaration(path, false, readFile)
+	return ReadSnapshotWithResolver(path, readFile, filepath.EvalSymlinks)
+}
+
+// ReadSnapshotWithResolver is ReadSnapshot with a caller-supplied symlink
+// resolver. Discovery passes a per-scan caching resolver so repeated directory
+// prefixes are not resolved for every declaration; resolve must have the same
+// semantics as filepath.EvalSymlinks.
+func ReadSnapshotWithResolver(path string, readFile func(string) ([]byte, error), resolve func(string) (string, error)) (*Snapshot, error) {
+	if resolve == nil {
+		resolve = filepath.EvalSymlinks
+	}
+	main, err := readDeclaration(path, false, readFile, resolve)
 	if err != nil {
 		return nil, err
 	}
 	snapshot := &Snapshot{Files: []Declaration{main}}
 	for _, name := range []string{"chord.yaml", "agent.yaml"} {
-		file, err := readDeclaration(filepath.Join(filepath.Dir(main.Target), name), true, readFile)
+		file, err := readDeclaration(filepath.Join(filepath.Dir(main.Target), name), true, readFile, resolve)
 		if err != nil {
 			return nil, err
 		}
@@ -41,7 +52,7 @@ func ReadSnapshot(path string, readFile func(string) ([]byte, error)) (*Snapshot
 	return snapshot, nil
 }
 
-func readDeclaration(path string, optional bool, readFile func(string) ([]byte, error)) (Declaration, error) {
+func readDeclaration(path string, optional bool, readFile func(string) ([]byte, error), resolve func(string) (string, error)) (Declaration, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return Declaration{}, fmt.Errorf("resolve declaration path: %w", err)
@@ -54,7 +65,7 @@ func readDeclaration(path string, optional bool, readFile func(string) ([]byte, 
 			return file, nil
 		}
 	}
-	target, err := filepath.EvalSymlinks(path)
+	target, err := resolve(path)
 	if err != nil {
 		return file, fmt.Errorf("resolve declaration %s: %w", path, err)
 	}

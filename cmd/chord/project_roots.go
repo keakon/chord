@@ -138,24 +138,28 @@ func dedupeRootsLongestFirst(roots []string) []string {
 	return out
 }
 
-// resolveContentRoot returns where project content and machine state are
-// anchored. Inside a linked worktree that is the main worktree root, so every
-// checkout of one repository shares the same project configuration, agent
+// startupRootProbe carries the content root and the repository topology from
+// the single git probe that resolved it, so later startup steps reuse the same
+// result instead of starting another git process.
+type startupRootProbe struct {
+	contentRoot string
+	repo        *worktree.RepoProbe
+}
+
+// probeContentRoot resolves the content root and keeps the probe that produced
+// it. Inside a linked worktree the content root is the main worktree root, so
+// every checkout of one repository shares the same project configuration, agent
 // definitions, skills, memory, and session storage. Everywhere else — a main
 // worktree, a bare repository, a directory outside git — it is workDir itself.
-func resolveContentRoot(ctx context.Context, workDir string) string {
+func probeContentRoot(ctx context.Context, workDir string) startupRootProbe {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	workDir = strings.TrimSpace(workDir)
 	if workDir == "" {
-		return workDir
+		return startupRootProbe{}
 	}
-	if bare, berr := worktree.IsBareRepository(ctx, workDir); berr == nil && bare {
-		log.Warnf("bare repository has no working tree; staying in repository directory workdir=%v", workDir)
-		return workDir
-	}
-	inside, err := worktree.IsInsideLinkedWorktree(ctx, workDir)
+	probe, err := worktree.ProbeRepository(ctx, workDir)
 	if err != nil {
 		// Outside a repository — including a machine without git — the working
 		// directory is the content root, and only an unexpected failure is
@@ -164,15 +168,24 @@ func resolveContentRoot(ctx context.Context, workDir string) string {
 		if !errors.Is(err, worktree.ErrNotGitRepository) && !errors.Is(err, worktree.ErrGitUnavailable) {
 			log.Warnf("failed to detect linked worktree workdir=%v error=%v", workDir, err)
 		}
-		return workDir
+		return startupRootProbe{contentRoot: workDir}
 	}
-	if !inside {
-		return workDir
+	if probe.Bare {
+		log.Warnf("bare repository has no working tree; staying in repository directory workdir=%v", workDir)
+		return startupRootProbe{contentRoot: workDir, repo: probe}
 	}
-	mainRoot, err := worktree.GitMainRoot(ctx, workDir)
-	if err != nil || strings.TrimSpace(mainRoot) == "" {
-		log.Warnf("failed to resolve git main root workdir=%v error=%v", workDir, err)
-		return workDir
+	if !probe.Linked {
+		return startupRootProbe{contentRoot: workDir, repo: probe}
 	}
-	return mainRoot
+	if strings.TrimSpace(probe.MainRoot) == "" {
+		log.Warnf("failed to resolve git main root workdir=%v reason=empty_main_root", workDir)
+		return startupRootProbe{contentRoot: workDir, repo: probe}
+	}
+	return startupRootProbe{contentRoot: probe.MainRoot, repo: probe}
+}
+
+// resolveContentRoot returns where project content and machine state are
+// anchored; see probeContentRoot.
+func resolveContentRoot(ctx context.Context, workDir string) string {
+	return probeContentRoot(ctx, workDir).contentRoot
 }

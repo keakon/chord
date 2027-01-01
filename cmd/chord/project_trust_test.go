@@ -1124,7 +1124,7 @@ func TestReadProjectSkillSnapshotsSharesDeclarationBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	budget := int64(len(mainData))
-	snapshots, err := readProjectSkillSnapshots(SkillDir{Path: dir}, &budget)
+	snapshots, err := readProjectSkillSnapshotsWithResolver(SkillDir{Path: dir}, &budget, newSkillSnapshotPathResolver())
 	if err != nil || len(snapshots) != 1 || budget != 0 {
 		t.Fatalf("snapshots=%+v budget=%d error=%v", snapshots, budget, err)
 	}
@@ -1133,7 +1133,7 @@ func TestReadProjectSkillSnapshotsSharesDeclarationBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	budget = int64(len(mainData))
-	snapshots, err = readProjectSkillSnapshots(SkillDir{Path: dir}, &budget)
+	snapshots, err = readProjectSkillSnapshotsWithResolver(SkillDir{Path: dir}, &budget, newSkillSnapshotPathResolver())
 	if snapshots != nil || err == nil || !strings.Contains(err.Error(), sidecar) || !strings.Contains(err.Error(), "total limit") || budget != -1 {
 		t.Fatalf("snapshots=%+v budget=%d error=%v, want failure on the first sidecar byte", snapshots, budget, err)
 	}

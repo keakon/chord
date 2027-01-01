@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -201,11 +202,8 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 		!decision.Plan.Authorized && !decision.Plan.LowRisk && !decision.Plan.Inputs.Empty() {
 		sameRoot := canonicalProjectTrustRoot(decision.ContentRoot) == canonicalProjectTrustRoot(contentRoot)
 		if sameRoot && decision.Plan.Inputs.Fingerprint() == discovery.Inputs.Fingerprint() {
-			if decision.Plan.ApplyProject {
-				if verifyErr := verifyProjectTrustInputs(decision.Plan.Inputs, contentRoot, workDir, workflowsEnabled); verifyErr != nil {
-					return nil, nil, verifyErr
-				}
-			}
+			// The discovery above re-read and hashed every declaration against
+			// the preflight input set; no second recheck is needed here.
 			return decision.Plan, decision.ConfigData, nil
 		}
 		if decision.Plan.ApplyProject {
@@ -364,15 +362,15 @@ func (g *projectTrustGate) resolve(globalConfigPath string, globalData []byte, c
 }
 
 func verifyProjectTrustInputs(inputs trust.InputSet, contentRoot, workDir string, workflowsEnabled bool) error {
+	// One fresh discovery re-reads and hashes every declaration; its
+	// fingerprint covers each file's path, symlink target and sha256, so a
+	// matching fingerprint already proves the set equals the captured inputs.
 	current, err := discoverProjectTrust(contentRoot, workDir, workflowsEnabled)
 	if err != nil {
 		return fmt.Errorf("recheck project configuration: %w", err)
 	}
 	if inputs.Fingerprint() != current.Inputs.Fingerprint() {
 		return fmt.Errorf("project configuration changed since discovery; restart chord to review it")
-	}
-	if err := inputs.Verify(); err != nil {
-		return fmt.Errorf("project configuration changed since discovery: %w (restart chord to review it)", err)
 	}
 	return nil
 }
@@ -426,6 +424,16 @@ func resolveProjectConfigForUse(ctx context.Context, workDir, mode, globalPath s
 		ctx = context.Background()
 	}
 	contentRoot := resolveContentRoot(ctx, workDir)
+	return resolveProjectConfigForUseAt(contentRoot, workDir, mode, globalPath, globalData, extraRefs...)
+}
+
+// resolveProjectConfigForUseAt is resolveProjectConfigForUse for callers that
+// already resolved contentRoot from workDir. The gate's discovery is the
+// pre-apply recheck, and the loaded config uses its captured project bytes.
+func resolveProjectConfigForUseAt(contentRoot, workDir, mode, globalPath string, globalData []byte, extraRefs ...string) (*config.ResolvedConfig, *projectTrustDecision, error) {
+	if err := projectTrustFlagOverridesError(); err != nil {
+		return nil, nil, err
+	}
 	gate := newProjectTrustGate(projectTrustPolicyForStartup(mode))
 	plan, projectData, err := gate.resolve(globalPath, globalData, contentRoot, workDir)
 	if err != nil {
@@ -434,11 +442,6 @@ func resolveProjectConfigForUse(ctx context.Context, workDir, mode, globalPath s
 	resolved, err := config.LoadRuntimeConfigData(globalPath, globalData, config.ProjectConfigPath(contentRoot), projectData, extraRefs...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
-	}
-	if plan != nil && plan.ApplyProject {
-		if verifyErr := verifyProjectTrustInputs(plan.Inputs, contentRoot, workDir, projectWorkflowsEnabled(resolved.Global)); verifyErr != nil {
-			return nil, nil, verifyErr
-		}
 	}
 	return resolved, &projectTrustDecision{ContentRoot: contentRoot, Plan: plan, ConfigData: projectData}, nil
 }
@@ -498,6 +501,10 @@ func projectTrustRelativePath(root, path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	return relativePathBySameFile(path, rootInfo)
+}
+
+func relativePathBySameFile(path string, rootInfo os.FileInfo) (string, bool) {
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
 			rel, err := filepath.Rel(dir, path)
@@ -544,12 +551,13 @@ func skillDeclarationRelativePath(root, path string) (string, error) {
 // returns the paths of the directories that had to be skipped.
 func filterSkillDirsByTrust(dirs []SkillDir, inputs trust.InputSet) (allowed []SkillDir, blocked []string) {
 	declarationBudget := int64(maxProjectDeclarationTotalBytes)
+	resolver := newSkillSnapshotPathResolver()
 	for _, dir := range dirs {
 		if dir.Root == "" {
 			allowed = append(allowed, dir)
 			continue
 		}
-		snapshots, err := readProjectSkillSnapshots(dir, &declarationBudget)
+		snapshots, err := readProjectSkillSnapshotsWithResolver(dir, &declarationBudget, resolver)
 		if err != nil {
 			blocked = append(blocked, dir.Path)
 			continue
@@ -707,8 +715,9 @@ func discoverProjectTrust(contentRoot, workDir string, workflowsEnabled bool) (*
 	// Project-scope skill declarations (checkout, workdir chain, content
 	// root fallback, project-declared extra paths).
 	skillDirs := projectScopeSkillDirs(contentRoot, workDir, projectSkillExtras)
+	resolver := newSkillSnapshotPathResolver()
 	for _, dir := range skillDirs {
-		snapshots, err := readProjectSkillSnapshots(dir, &declarationBudget)
+		snapshots, err := readProjectSkillSnapshotsWithResolver(dir, &declarationBudget, resolver)
 		if err != nil {
 			return nil, err
 		}
@@ -782,20 +791,13 @@ func projectScopeSkillDirs(contentRoot, workDir string, projectExtras []string) 
 	return out
 }
 
-func readProjectSkillSnapshots(dir SkillDir, budget *int64) ([]*skill.Snapshot, error) {
-	matches, err := doublestar.Glob(os.DirFS(dir.Path), "**/SKILL.md")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("scan skill directory %s: %w", dir.Path, err)
-	}
-	sort.Strings(matches)
+func readProjectSkillSnapshotsWithResolver(dir SkillDir, budget *int64, resolver *skillSnapshotPathResolver) ([]*skill.Snapshot, error) {
+	matches := projectSkillDeclarationPaths(dir.Path)
 	var snapshots []*skill.Snapshot
 	for _, rel := range matches {
-		snapshot, err := skill.ReadSnapshot(filepath.Join(dir.Path, filepath.FromSlash(rel)), func(path string) ([]byte, error) {
+		snapshot, err := skill.ReadSnapshotWithResolver(filepath.Join(dir.Path, filepath.FromSlash(rel)), func(path string) ([]byte, error) {
 			return readProjectDeclarationFile(path, budget)
-		})
+		}, resolver.resolve)
 		if err != nil {
 			return nil, err
 		}
@@ -804,25 +806,84 @@ func readProjectSkillSnapshots(dir SkillDir, budget *int64) ([]*skill.Snapshot, 
 	return snapshots, nil
 }
 
+// projectSkillDeclarationPaths returns the sorted slash-separated paths of
+// every SKILL.md entry under dir, matching doublestar `**/SKILL.md` semantics:
+// the root and hidden directories are traversed, directory symlinks are
+// followed, directory read errors are ignored, and any entry named SKILL.md
+// (including a directory or dangling symlink) is reported so callers surface
+// the same declaration read error instead of silently skipping it.
+func projectSkillDeclarationPaths(dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	var matches []string
+	var walk func(path, rel string)
+	walk = func(path, rel string) {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			childRel := name
+			if rel != "" {
+				childRel = rel + "/" + name
+			}
+			if name == "SKILL.md" {
+				matches = append(matches, childRel)
+			}
+			isDir := entry.IsDir()
+			if !isDir && entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				info, statErr := os.Stat(filepath.Join(path, name))
+				isDir = statErr == nil && info.IsDir()
+			}
+			if isDir {
+				walk(filepath.Join(path, name), childRel)
+			}
+		}
+	}
+	walk(dir, "")
+	sort.Strings(matches)
+	return matches
+}
+
 func skillSnapshotDeclarations(root string, snapshots []*skill.Snapshot) ([]trust.FileHash, error) {
 	var files []trust.FileHash
-	seen := map[string]bool{}
+	seen := make(map[string]struct{}, len(snapshots))
+	rootInfo, rootInfoErr := os.Stat(root)
 	for _, snapshot := range snapshots {
 		for _, file := range snapshot.Files {
 			if file.Data == nil {
 				continue
 			}
-			path, err := skillDeclarationRelativePath(root, file.Path)
+			path, err := skillDeclarationRelativePathWithRoot(root, file.Path, rootInfo, rootInfoErr)
 			if err != nil {
 				return nil, err
 			}
-			if !seen[path] {
-				files = append(files, trust.FileHash{Path: path, Target: file.Target, SHA256: fmt.Sprintf("%x", sha256.Sum256(file.Data))})
-				seen[path] = true
+			if _, ok := seen[path]; ok {
+				continue
 			}
+			seen[path] = struct{}{}
+			sum := sha256.Sum256(file.Data)
+			files = append(files, trust.FileHash{Path: path, Target: file.Target, SHA256: hex.EncodeToString(sum[:])})
 		}
 	}
 	return files, nil
+}
+
+func skillDeclarationRelativePathWithRoot(root, path string, rootInfo os.FileInfo, rootInfoErr error) (string, error) {
+	rel, ok := pathutil.RelToBase(path, root)
+	if !ok && rootInfoErr == nil {
+		rel, ok = relativePathBySameFile(path, rootInfo)
+	}
+	var err error
+	if !ok {
+		rel, err = filepath.Rel(root, path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("relativize skill declaration: %w", err)
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func skillTrustRoot(dir SkillDir) string {

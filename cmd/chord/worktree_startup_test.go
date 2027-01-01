@@ -541,7 +541,7 @@ func TestStartupWorktreeBindsFreshSessionWithVerifiedConfig(t *testing.T) {
 			ac := &AppContext{Ctx: t.Context()}
 			applyInitAppStartupPlan(ac, plan)
 			writeProjectConfigForTrustTest(t, repo, "worktree:\n  branch_prefix: other/\n")
-			opts.bindLaunchWorktree(ac)
+			opts.bindLaunchWorktree(ac, nil)
 			if got := activeWorktreeInfo(ac); got == nil || got.Path != info.Path || got.Branch != "project/sample" || flagWorktreeStartupReason != recovery.WorktreeSwitchStartup {
 				t.Fatalf("startup checkout = %+v, reason = %q", got, flagWorktreeStartupReason)
 			}

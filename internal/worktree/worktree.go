@@ -517,39 +517,6 @@ func ResolveByPath(ctx context.Context, repoRoot, dir, branchPrefix string) (*In
 	return nil, fmt.Errorf("path %s is not a chord-managed worktree of this repository", target)
 }
 
-// ResolveContaining returns the chord-managed worktree whose root is dir or
-// contains dir. It is the ancestor-aware counterpart of ResolveByPath, for
-// callers that hold any directory inside a checkout (a working directory or a
-// process cwd) rather than the checkout root itself. The deepest match wins, so
-// a checkout nested in another one resolves to the one the path is really in.
-func ResolveContaining(ctx context.Context, repoRoot, dir, branchPrefix string) (*Info, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return nil, fmt.Errorf("empty worktree path")
-	}
-	target, err := canonicalDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve worktree path %s: %w", dir, err)
-	}
-	infos, err := List(ctx, repoRoot, branchPrefix)
-	if err != nil {
-		return nil, err
-	}
-	var best *Info
-	for i := range infos {
-		if !dirContains(infos[i].Path, target) {
-			continue
-		}
-		if best == nil || len(infos[i].Path) > len(best.Path) {
-			best = &infos[i]
-		}
-	}
-	if best == nil {
-		return nil, fmt.Errorf("path %s is not inside a chord-managed worktree of this repository", target)
-	}
-	return best, nil
-}
-
 // dirContains reports whether root is dir itself or an ancestor of it. Both
 // paths are expected to be canonical.
 func dirContains(root, dir string) bool {
@@ -835,6 +802,145 @@ func IsInsideLinkedWorktree(ctx context.Context, dir string) (bool, error) {
 		return false, err
 	}
 	return gitDirAbs != commonAbs, nil
+}
+
+// RepoProbe is the repository topology of one directory, collected by a single
+// `git rev-parse --is-bare-repository --git-dir --git-common-dir` call.
+type RepoProbe struct {
+	// Dir is the directory that was probed.
+	Dir string
+	// Bare reports whether Dir is inside a bare repository.
+	Bare bool
+	// GitDir and CommonDir are canonical absolute paths.
+	GitDir    string
+	CommonDir string
+	// MainRoot is the canonical main worktree root (the bare repository
+	// directory for bare repositories).
+	MainRoot string
+	// Linked reports whether GitDir and CommonDir differ.
+	Linked bool
+}
+
+// ProbeRepository collects the topology that content-root resolution and
+// worktree containment need in one git process, keeping the error
+// classification of the individual probes.
+func ProbeRepository(ctx context.Context, dir string) (*RepoProbe, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(dir) == "" {
+		var err error
+		dir, err = os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("repository probe: cwd: %w", err)
+		}
+	}
+	out, err := runGit(ctx, dir, "rev-parse", "--is-bare-repository", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return nil, probeError(dir, err)
+	}
+	bareText, rest, hasBare := strings.Cut(string(out), "\n")
+	gitDir, commonDir := "", ""
+	if hasBare {
+		gitDir, commonDir, _ = strings.Cut(rest, "\n")
+		commonDir = strings.TrimSuffix(commonDir, "\n")
+	}
+	if !hasBare || strings.TrimSpace(gitDir) == "" || strings.TrimSpace(commonDir) == "" || strings.Contains(commonDir, "\n") {
+		// Git emits paths unquoted. An embedded newline makes the records
+		// ambiguous, so read each value separately.
+		if bareText, err = runGitPath(ctx, dir, "rev-parse", "--is-bare-repository"); err != nil {
+			return nil, probeError(dir, err)
+		}
+		if gitDir, err = runGitPath(ctx, dir, "rev-parse", "--git-dir"); err != nil {
+			return nil, probeError(dir, err)
+		}
+		if commonDir, err = runGitPath(ctx, dir, "rev-parse", "--git-common-dir"); err != nil {
+			return nil, probeError(dir, err)
+		}
+	}
+	gitDirAbs, err := absClean(gitDir, dir)
+	if err != nil {
+		return nil, err
+	}
+	commonAbs, err := absClean(commonDir, dir)
+	if err != nil {
+		return nil, err
+	}
+	bare := strings.TrimSpace(bareText) == "true"
+	mainRoot := filepath.Dir(commonAbs)
+	switch {
+	case filepath.Base(commonAbs) == ".git":
+	case bare:
+		mainRoot = commonAbs
+	default:
+		// The common dir can itself be a bare repository even when the probed
+		// directory is a linked worktree of it.
+		if bareAtCommon, berr := IsBareRepository(ctx, commonAbs); berr == nil && bareAtCommon {
+			mainRoot = commonAbs
+		}
+	}
+	if canonical, cerr := canonicalDir(mainRoot); cerr == nil {
+		mainRoot = canonical
+	}
+	return &RepoProbe{
+		Dir:       dir,
+		Bare:      bare,
+		GitDir:    gitDirAbs,
+		CommonDir: commonAbs,
+		MainRoot:  mainRoot,
+		Linked:    gitDirAbs != commonAbs,
+	}, nil
+}
+
+// ResolveContaining returns the chord-managed worktree whose root is p.Dir or
+// contains it, using the probed topology. A directory outside a linked
+// worktree cannot belong to a chord-managed worktree, so no `worktree list`
+// process is started there.
+func (p *RepoProbe) ResolveContaining(ctx context.Context, branchPrefix string) (*Info, error) {
+	if p == nil {
+		return nil, fmt.Errorf("repository probe is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	target, err := canonicalDir(p.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve worktree path %s: %w", p.Dir, err)
+	}
+	if !p.Linked {
+		return nil, fmt.Errorf("path %s is not inside a chord-managed worktree of this repository", target)
+	}
+	out, err := runGit(ctx, p.MainRoot, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	prefix := effectiveBranchPrefix(branchPrefix)
+	repoID := RepoIDFor(p.MainRoot)
+	var best *Info
+	for _, e := range parseWorktreeListPorcelain(out) {
+		br := shortBranch(e.Branch)
+		if !strings.HasPrefix(br, prefix) {
+			continue
+		}
+		path, _ := canonicalDir(e.Path)
+		if !dirContains(path, target) {
+			continue
+		}
+		if best == nil || len(path) > len(best.Path) {
+			best = &Info{
+				Name:     strings.TrimPrefix(br, prefix),
+				Branch:   br,
+				Path:     path,
+				RepoRoot: p.MainRoot,
+				RepoID:   repoID,
+				BaseSHA:  e.Head,
+			}
+		}
+	}
+	if best == nil {
+		return nil, fmt.Errorf("path %s is not inside a chord-managed worktree of this repository", target)
+	}
+	return best, nil
 }
 
 func runGitPath(ctx context.Context, dir string, args ...string) (string, error) {

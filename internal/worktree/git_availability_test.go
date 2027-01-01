@@ -57,6 +57,9 @@ func TestGitProbesReportMissingBinary(t *testing.T) {
 	if _, err := IsInsideLinkedWorktree(ctx, dir); !errors.Is(err, ErrGitUnavailable) {
 		t.Errorf("IsInsideLinkedWorktree error = %v, want ErrGitUnavailable", err)
 	}
+	if _, err := ProbeRepository(ctx, dir); !errors.Is(err, ErrGitUnavailable) {
+		t.Errorf("ProbeRepository error = %v, want ErrGitUnavailable", err)
+	}
 	if _, err := runGitText(ctx, dir, "rev-parse", "HEAD"); !errors.Is(err, ErrGitUnavailable) {
 		t.Errorf("runGitText error = %v, want ErrGitUnavailable", err)
 	}
@@ -78,5 +81,8 @@ func TestGitProbesReportNonRepository(t *testing.T) {
 	}
 	if _, err := IsInsideLinkedWorktree(ctx, dir); !errors.Is(err, ErrNotGitRepository) {
 		t.Errorf("IsInsideLinkedWorktree error = %v, want ErrNotGitRepository", err)
+	}
+	if _, err := ProbeRepository(ctx, dir); !errors.Is(err, ErrNotGitRepository) {
+		t.Errorf("ProbeRepository error = %v, want ErrNotGitRepository", err)
 	}
 }

@@ -512,7 +512,8 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		ac.Cancel()
 		return nil, fmt.Errorf("get working directory: %w", err)
 	}
-	contentRoot := resolveContentRoot(ac.Ctx, workDir)
+	rootProbe := probeContentRoot(ac.Ctx, workDir)
+	contentRoot := rootProbe.contentRoot
 	trustGate := newProjectTrustGate(projectTrustPolicyForStartup(mode))
 	trustGate.preflight = sessionOpts.ProjectTrustDecision
 	trustGate.allowTrustOncePreflightPrompt = mode == "local"
@@ -579,16 +580,10 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 		log.Warnf("config: %s", line)
 	}
 
-	// The project trust gate decided whether the project layer applies. When
-	// it applies, detect edits since discovery before initializing components.
-	// Config, agent and command loading use the captured declaration bytes,
-	// so a later edit cannot replace the content this run reviewed.
-	if startupPlan.TrustPlan != nil && startupPlan.TrustPlan.ApplyProject {
-		if err := verifyProjectTrustInputs(startupPlan.TrustPlan.Inputs, contentRoot, workDir, projectWorkflowsEnabled(globalCfg)); err != nil {
-			ac.cleanup()
-			return nil, err
-		}
-	}
+	// The trust gate ran a fresh discovery during planInitAppStartup: every
+	// declaration was re-read and hashed against the applied input set (or
+	// re-checked after an interactive prompt). Config, agent and command
+	// loading below use those captured declaration bytes.
 
 	// Resolve agent configs once and reuse the result for both default-model
 	// selection and MainAgent setup. Agent definitions are control-plane
@@ -675,7 +670,7 @@ func initApp(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*Ap
 	log.Infof("configuration loaded model=%v max_output_tokens=%v context_window=%v", initialLLM.ModelID, initialLLM.ModelCfg.Limit.Output, initialLLM.ModelCfg.Limit.Context)
 	// Session directory.
 	if sessionOpts.BindLaunchWorktree {
-		sessionOpts.bindLaunchWorktree(ac)
+		sessionOpts.bindLaunchWorktree(ac, &rootProbe)
 	}
 	sessionPlan, err := planSessionStartup(projectLocator.ProjectSessionsDir, pathLocator.StateDir, sessionOpts)
 	if err != nil {

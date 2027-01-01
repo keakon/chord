@@ -52,6 +52,17 @@ func startupPathLocator() (*config.PathLocator, error) {
 // CLI management commands.
 func startupWorktreeConfig(mode string) (config.WorktreeConfig, *projectTrustDecision, error) {
 	var wc config.WorktreeConfig
+	cwd, err := os.Getwd()
+	if err != nil {
+		return wc, nil, fmt.Errorf("get working directory: %w", err)
+	}
+	return startupWorktreeConfigFromRoot(resolveContentRoot(context.Background(), cwd), cwd, mode)
+}
+
+// startupWorktreeConfigFromRoot is startupWorktreeConfig for a caller that
+// already resolved contentRoot from workDir with probeContentRoot.
+func startupWorktreeConfigFromRoot(contentRoot, workDir, mode string) (config.WorktreeConfig, *projectTrustDecision, error) {
+	var wc config.WorktreeConfig
 	globalPath, err := config.ConfigPath()
 	if err != nil {
 		return wc, nil, err
@@ -63,11 +74,7 @@ func startupWorktreeConfig(mode string) (config.WorktreeConfig, *projectTrustDec
 	if err != nil {
 		return wc, nil, wrapConfigLoadError("read global config", err)
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return wc, nil, fmt.Errorf("get working directory: %w", err)
-	}
-	resolved, decision, err := resolveProjectConfigForUse(context.Background(), cwd, mode, globalPath, globalData)
+	resolved, decision, err := resolveProjectConfigForUseAt(contentRoot, workDir, mode, globalPath, globalData)
 	if err != nil {
 		return wc, nil, err
 	}
@@ -90,7 +97,16 @@ func startupBranchPrefix(mode string) (string, *projectTrustDecision, error) {
 	return prefix, decision, err
 }
 
-func (opts *sessionStartupOptions) bindLaunchWorktree(ac *AppContext) {
+func startupBranchPrefixFromRoot(contentRoot, workDir, mode string) (string, *projectTrustDecision, error) {
+	wc, decision, err := startupWorktreeConfigFromRoot(contentRoot, workDir, mode)
+	if err != nil {
+		return "", nil, err
+	}
+	prefix, err := worktree.NormalizeBranchPrefix(wc.BranchPrefix)
+	return prefix, decision, err
+}
+
+func (opts *sessionStartupOptions) bindLaunchWorktree(ac *AppContext, rootProbe *startupRootProbe) {
 	// The worktree subcommand already entered and identified its checkout.
 	if flagWorktreeStartupInfo == nil {
 		prefix, err := worktree.NormalizeBranchPrefix(ac.Cfg.Worktree.BranchPrefix)
@@ -98,7 +114,14 @@ func (opts *sessionStartupOptions) bindLaunchWorktree(ac *AppContext) {
 			log.Warnf("resolve worktree branch_prefix for startup detection failed error=%v", err)
 			return
 		}
-		info, err := worktree.ResolveContaining(ac.Ctx, ac.ContentRoot, ac.WorkDir, prefix)
+		if rootProbe == nil {
+			probe := probeContentRoot(ac.Ctx, ac.WorkDir)
+			rootProbe = &probe
+		}
+		if rootProbe.repo == nil {
+			return
+		}
+		info, err := rootProbe.repo.ResolveContaining(ac.Ctx, prefix)
 		if err != nil || info == nil {
 			return
 		}
@@ -124,16 +147,24 @@ func startupWorktreeFromCwd(ctx context.Context, mode string) (*worktree.Info, *
 	if err != nil {
 		return nil, nil
 	}
-	contentRoot := resolveContentRoot(ctx, cwd)
-	if strings.TrimSpace(contentRoot) == "" {
+	rootProbe := probeContentRoot(ctx, cwd)
+	return startupWorktreeFromCwdProbe(ctx, cwd, rootProbe, mode)
+}
+
+func startupWorktreeFromCwdProbe(ctx context.Context, cwd string, rootProbe startupRootProbe, mode string) (*worktree.Info, *projectTrustDecision) {
+	contentRoot := strings.TrimSpace(rootProbe.contentRoot)
+	if contentRoot == "" {
 		contentRoot = cwd
 	}
-	branchPrefix, decision, err := startupBranchPrefix(mode)
+	branchPrefix, decision, err := startupBranchPrefixFromRoot(contentRoot, cwd, mode)
 	if err != nil {
 		log.Warnf("resolve worktree branch_prefix for startup detection failed error=%v", err)
 		return nil, decision
 	}
-	info, err := worktree.ResolveContaining(ctx, contentRoot, cwd, branchPrefix)
+	if rootProbe.repo == nil {
+		return nil, decision
+	}
+	info, err := rootProbe.repo.ResolveContaining(ctx, branchPrefix)
 	if err != nil {
 		return nil, decision
 	}
@@ -323,7 +354,8 @@ func resumeSessionWorktree(ctx context.Context, sid, mode string) (*worktree.Inf
 	if err != nil {
 		return nil, nil
 	}
-	contentRoot := resolveContentRoot(ctx, cwd)
+	rootProbe := probeContentRoot(ctx, cwd)
+	contentRoot := rootProbe.contentRoot
 	projectPL, err := pl.LocateProject(contentRoot)
 	if err != nil || !sessionExistsInProject(pl, projectPL.ProjectKey, sid) {
 		return nil, nil
@@ -331,7 +363,7 @@ func resumeSessionWorktree(ctx context.Context, sid, mode string) (*worktree.Inf
 	if info := worktreeLocationForSession(ctx, pl, projectPL.ProjectKey, sid, contentRoot); info != nil {
 		return info, nil
 	}
-	return startupWorktreeFromCwd(ctx, mode)
+	return startupWorktreeFromCwdProbe(ctx, cwd, rootProbe, mode)
 }
 
 // worktreeLocationForSession returns the chord-managed worktree recorded in
@@ -427,7 +459,8 @@ func resolveContinueStartup(ctx context.Context, mode string) (sessionStartupPla
 	if err != nil {
 		return sessionStartupPlan{}, nil, nil, fmt.Errorf("cwd: %w", err)
 	}
-	contentRoot := resolveContentRoot(ctx, cwd)
+	rootProbe := probeContentRoot(ctx, cwd)
+	contentRoot := rootProbe.contentRoot
 	projectPL, err := pl.LocateProject(contentRoot)
 	if err != nil {
 		return sessionStartupPlan{}, nil, nil, fmt.Errorf("locate project: %w", err)
@@ -442,7 +475,7 @@ func resolveContinueStartup(ctx context.Context, mode string) (sessionStartupPla
 	if info := worktreeLocationForSession(ctx, pl, projectPL.ProjectKey, filepath.Base(plan.SessionDir), contentRoot); info != nil {
 		return plan, info, nil, nil
 	}
-	info, decision := startupWorktreeFromCwd(ctx, mode)
+	info, decision := startupWorktreeFromCwdProbe(ctx, cwd, rootProbe, mode)
 	return plan, info, decision, nil
 }
 
