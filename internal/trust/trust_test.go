@@ -116,33 +116,6 @@ func TestInputCoversSource(t *testing.T) {
 	}
 }
 
-func TestInputSetVerify(t *testing.T) {
-	dir := t.TempDir()
-	set := setFromDir(t, dir, map[string]string{".chord/config.yaml": "hooks: []\n"})
-	if err := set.Verify(); err != nil {
-		t.Fatalf("verify on unchanged files: %v", err)
-	}
-	writeFileForTrust(t, filepath.Join(dir, ".chord/config.yaml"), "hooks: [changed]\n")
-	if err := set.Verify(); err == nil {
-		t.Fatal("verify must fail when content changed")
-	}
-
-	missingDir := t.TempDir()
-	ghost := setFromDir(t, missingDir, map[string]string{".chord/config.yaml": "x: 1\n"})
-	if err := os.WriteFile(filepath.Join(missingDir, ".chord/config.yaml"), []byte("x: 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := ghost.Verify(); err != nil {
-		t.Fatalf("verify before removal: %v", err)
-	}
-	if err := os.Remove(filepath.Join(missingDir, ".chord/config.yaml")); err != nil {
-		t.Fatal(err)
-	}
-	if err := ghost.Verify(); err == nil {
-		t.Fatal("verify must fail when a file disappeared")
-	}
-}
-
 func TestStoreAuthorizeLookupRevoke(t *testing.T) {
 	storePath := Path(filepath.Join(t.TempDir(), "state"))
 	root := "/project/demo"

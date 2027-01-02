@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -118,34 +117,4 @@ func HashFile(path string) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-// Verify re-hashes every file of the set and reports whether the content
-// on disk still matches the authorized fingerprint input. It is the
-// pre-apply re-check that keeps what the runtime loads identical to what
-// was disclosed and authorized.
-func (s InputSet) Verify() error {
-	for _, input := range s {
-		for _, f := range input.Files {
-			path := filepath.Join(input.Root, filepath.FromSlash(f.Path))
-			if f.Target != "" {
-				target, err := filepath.EvalSymlinks(path)
-				if err != nil {
-					return fmt.Errorf("resolve project file %s: %w", f.Path, err)
-				}
-				if target != f.Target {
-					return fmt.Errorf("project file %s changed target since authorization", f.Path)
-				}
-				path = target
-			}
-			sum, err := HashFile(path)
-			if err != nil {
-				return fmt.Errorf("project file %s: %w", f.Path, err)
-			}
-			if sum != f.SHA256 {
-				return fmt.Errorf("project file %s changed since authorization", f.Path)
-			}
-		}
-	}
-	return nil
 }
