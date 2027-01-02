@@ -69,8 +69,8 @@ func TestProbeContentRootScenarios(t *testing.T) {
 }
 
 // TestStartupWorktreeFromCwdProbeMatchesDirectPath pins that the probe-carrying
-// startup path binds the same checkout as startupWorktreeFromCwd, including the
-// main checkout binding nothing.
+// startup path binds the same checkout as startupWorktreeFromCwdProbe,
+// including the main checkout binding nothing.
 func TestStartupWorktreeFromCwdProbeMatchesDirectPath(t *testing.T) {
 	repo := setupStartupRepo(t)
 	withTestStateDir(t)

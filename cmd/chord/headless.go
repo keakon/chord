@@ -86,6 +86,7 @@ Main role control commands:
 				}
 			}
 			var trustDecision *projectTrustDecision
+			bindLaunchWorktree := false
 			if cmd.Flags().Changed("worktree") {
 				wtCtx := cmd.Context()
 				if wtCtx == nil {
@@ -173,20 +174,9 @@ Main role control commands:
 				flagStartupPlan = &startup
 				switch {
 				case startup.SessionDir == "":
-					// No session could be claimed, so a fresh one is created: bind
-					// it to the launch checkout like a plain startup does.
-					if info == nil {
-						var detectionDecision *projectTrustDecision
-						info, detectionDecision = startupWorktreeFromCwd(wtCtx, "headless")
-						if detectionDecision != nil {
-							trustDecision = detectionDecision
-						}
-					}
-					if cwdInfo := info; cwdInfo != nil {
-						flagWorktreeStartupInfo = cwdInfo
-						flagWorktreeStartupMeta = worktreeMetaForInfo(cwdInfo)
-						flagWorktreeStartupReason = recovery.WorktreeSwitchStartup
-					}
+					// No session could be claimed, so a fresh one is created: initApp
+					// binds it to the launch checkout from the same content-root probe.
+					bindLaunchWorktree = true
 				case info != nil:
 					if err := os.Chdir(info.Path); err != nil {
 						return fmt.Errorf("chdir to worktree %q: %w", info.Name, err)
@@ -197,24 +187,14 @@ Main role control commands:
 				}
 			}
 			if flagWorktreeStartupInfo == nil && flagResumeSession == "" && !flagContinueSession {
-				// Started inside a checkout: see startupWorktreeFromCwd. The
-				// session's meta is stamped from flagWorktreeStartupMeta below.
-				wtCtx := cmd.Context()
-				if wtCtx == nil {
-					wtCtx = context.Background()
-				}
-				info, decision := startupWorktreeFromCwd(wtCtx, "headless")
-				if decision != nil {
-					trustDecision = decision
-				}
-				if info != nil {
-					flagWorktreeStartupInfo = info
-					flagWorktreeStartupMeta = worktreeMetaForInfo(info)
-					flagWorktreeStartupReason = recovery.WorktreeSwitchStartup
-				}
+				// initApp binds the fresh session to the launch checkout from its
+				// already-computed content-root probe instead of probing twice here.
+				bindLaunchWorktree = true
 			}
 			flagWorktreeTrustDecision = trustDecision
-			return runHeadless(cmd, nil)
+			deps := defaultHeadlessRunDeps()
+			deps.bindLaunchWorktree = bindLaunchWorktree
+			return runHeadlessWithDeps(deps)
 		},
 	}
 
@@ -269,6 +249,7 @@ func (a runtimeHeadlessAdapter) Backend() headlessBackend {
 
 type headlessRunDeps struct {
 	initApp             func(asyncMCP bool, mode string, sessionOpts sessionStartupOptions) (*AppContext, error)
+	bindLaunchWorktree  bool
 	createRuntime       func(*AppContext) (headlessRuntime, error)
 	stdin               io.Reader
 	stdout              io.Writer
@@ -293,11 +274,6 @@ func defaultHeadlessRunDeps() headlessRunDeps {
 		parentCheckInterval: time.Second,
 		getppid:             os.Getppid,
 	}
-}
-
-// runHeadless executes the headless mode main loop.
-func runHeadless(_ *cobra.Command, _ []string) error {
-	return runHeadlessWithDeps(defaultHeadlessRunDeps())
 }
 
 func runHeadlessWithDeps(deps headlessRunDeps) (runErr error) {
@@ -327,6 +303,7 @@ func runHeadlessWithDeps(deps headlessRunDeps) (runErr error) {
 		NewSessionMeta:       flagWorktreeStartupMeta,
 		Plan:                 flagStartupPlan,
 		ProjectTrustDecision: flagWorktreeTrustDecision,
+		BindLaunchWorktree:   deps.bindLaunchWorktree,
 	})
 	if err != nil {
 		return err

@@ -132,25 +132,6 @@ func (opts *sessionStartupOptions) bindLaunchWorktree(ac *AppContext, rootProbe 
 	opts.NewSessionMeta = flagWorktreeStartupMeta
 }
 
-// startupWorktreeFromCwd returns the chord-managed worktree the process was
-// launched inside, or nil when the current directory is not part of one. It
-// gives a plain `cd <checkout> && chord` the same binding --worktree and
-// --resume install: without it the session works in the checkout with no
-// recorded binding, so resume would drop it back to the main checkout and
-// another process could not see it as a holder of the directory.
-//
-// The worktree root is the binding even when chord was launched from a
-// subdirectory: the active checkout is the checkout, and that is what a resumed
-// session and the removal guard need. The process keeps its own directory.
-func startupWorktreeFromCwd(ctx context.Context, mode string) (*worktree.Info, *projectTrustDecision) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, nil
-	}
-	rootProbe := probeContentRoot(ctx, cwd)
-	return startupWorktreeFromCwdProbe(ctx, cwd, rootProbe, mode)
-}
-
 func startupWorktreeFromCwdProbe(ctx context.Context, cwd string, rootProbe startupRootProbe, mode string) (*worktree.Info, *projectTrustDecision) {
 	contentRoot := strings.TrimSpace(rootProbe.contentRoot)
 	if contentRoot == "" {

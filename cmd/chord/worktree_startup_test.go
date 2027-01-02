@@ -453,6 +453,16 @@ func TestResolveSessionWorktree_FromInsideWorktree(t *testing.T) {
 	}
 }
 
+func startupWorktreeFromCwdForTest(t *testing.T, mode string) *worktree.Info {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	info, _ := startupWorktreeFromCwdProbe(context.Background(), cwd, probeContentRoot(context.Background(), cwd), mode)
+	return info
+}
+
 // TestStartupWorktreeFromCwdBindsCheckout pins the plain `cd <checkout> &&
 // chord` case: the checkout is detected as the session's binding without a flag
 // naming it, so the session records where it works and another process can see
@@ -467,9 +477,9 @@ func TestStartupWorktreeFromCwdBindsCheckout(t *testing.T) {
 	// is exactly the manual `cd <checkout>` case.
 	info := prepareStartupWorktreeForTest(t, context.Background(), "feat-startup")
 
-	got, _ := startupWorktreeFromCwd(context.Background(), "local")
+	got := startupWorktreeFromCwdForTest(t, "local")
 	if got == nil || got.Name != info.Name || got.Path != info.Path {
-		t.Fatalf("startupWorktreeFromCwd = %+v, want the checkout just entered %+v", got, info)
+		t.Fatalf("startupWorktreeFromCwdForTest = %+v, want the checkout just entered %+v", got, info)
 	}
 
 	// A subdirectory of the checkout still resolves to the checkout root: the
@@ -480,14 +490,14 @@ func TestStartupWorktreeFromCwdBindsCheckout(t *testing.T) {
 		t.Fatalf("mkdir nested: %v", err)
 	}
 	chdirForTest(t, nested)
-	got, _ = startupWorktreeFromCwd(context.Background(), "local")
+	got = startupWorktreeFromCwdForTest(t, "local")
 	if got == nil || got.Path != info.Path {
-		t.Fatalf("startupWorktreeFromCwd from a subdirectory = %+v, want %s", got, info.Path)
+		t.Fatalf("startupWorktreeFromCwdForTest from a subdirectory = %+v, want %s", got, info.Path)
 	}
 
 	chdirForTest(t, repo)
-	if got, _ := startupWorktreeFromCwd(context.Background(), "local"); got != nil {
-		t.Fatalf("startupWorktreeFromCwd in the main checkout = %+v, want nil", got)
+	if got := startupWorktreeFromCwdForTest(t, "local"); got != nil {
+		t.Fatalf("startupWorktreeFromCwdForTest in the main checkout = %+v, want nil", got)
 	}
 }
 

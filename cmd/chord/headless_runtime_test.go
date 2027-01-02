@@ -160,6 +160,34 @@ func TestRunHeadlessWithDepsEmitsReadyAndExitsOnStdinClose(t *testing.T) {
 	}
 }
 
+func TestRunHeadlessWithDepsPassesBindLaunchWorktree(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ac := &AppContext{Ctx: ctx, Cancel: cancel, SessionDir: filepath.Join(t.TempDir(), "session-bind")}
+	events := make(chan agent.AgentEvent)
+	close(events)
+	var got sessionStartupOptions
+	err := runHeadlessWithDeps(headlessRunDeps{
+		bindLaunchWorktree: true,
+		initApp: func(_ bool, _ string, opts sessionStartupOptions) (*AppContext, error) {
+			got = opts
+			return ac, nil
+		},
+		createRuntime: func(*AppContext) (headlessRuntime, error) {
+			return &fakeHeadlessRuntime{events: events, backend: &mockBackend{}}, nil
+		},
+		stdin:       strings.NewReader(""),
+		stdout:      io.Discard,
+		watchParent: false,
+	})
+	if err != nil {
+		t.Fatalf("runHeadlessWithDeps: %v", err)
+	}
+	if !got.BindLaunchWorktree {
+		t.Fatalf("BindLaunchWorktree = false, want true")
+	}
+}
+
 func TestRunHeadlessWithDepsDrainsEventsBeforeClosingOutput(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
