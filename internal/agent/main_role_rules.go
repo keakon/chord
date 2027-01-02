@@ -97,10 +97,10 @@ func (a *MainAgent) switchRole(roleName string) error {
 
 	if prepared != nil {
 		a.installPreparedMainModel(prepared)
+	} else {
+		// Keep a lazy rebuild fallback when the role has no explicit model list.
+		a.markMainModelPolicyDirty()
 	}
-
-	// Keep a lazy rebuild fallback when the role has no explicit model list.
-	a.mainModelPolicyDirty.Store(prepared == nil)
 
 	log.Infof("switched MainAgent role role=%v model_ref=%v", roleName, a.ProviderModelRef())
 	// Persist the active role immediately so a later resume/startup restore does

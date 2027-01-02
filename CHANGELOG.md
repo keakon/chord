@@ -27,6 +27,7 @@ This project follows Semantic Versioning-style releases. Before 1.0, releases ma
 
 ### Fixes
 
+- Changing the service tier with `/tier` during startup now keeps the selected tier after model prewarming completes.
 - gopls now starts when an inherited or configured temporary directory (`TMPDIR`, `TMP`, `TEMP`, or `GOTMPDIR`) no longer exists or cannot be used. Chord sets that variable only for the gopls process to a working directory under its state directory, or to a usable system temporary directory when the state directory is unavailable, instead of failing language-server initialization. Other language servers keep their inherited environment.
 - The interface no longer looks washed out or grayish in terminals that remap the extended 256-color palette, such as Rex with "Use extended theme palette" enabled, when the terminal is detected as supporting 24-bit color (for example through `COLORTERM=truecolor`). The dark theme now uses 24-bit color instead of 256-color indices. Terminals detected as 256-color, such as SSH sessions without `COLORTERM`, still receive indexed colors; see the troubleshooting guide for how to enable 24-bit color or turn off the palette option.
 - Clicking a tool card that shows an image, such as `view_image`, opens the image only when the click lands on the image. Clicking or double-clicking the tool name or its arguments now selects text instead of opening the image, and the clickable area no longer extends one column left of the image.

@@ -851,6 +851,8 @@ type MainAgent struct {
 	// model policy immediately so the selected model-pool head, remaining pool order, and key stats
 	// stay aligned with the new role.
 	mainModelPolicyDirty atomic.Bool
+	// mainModelPolicyEpoch is protected by modelUpdateMu and invalidates stale builds.
+	mainModelPolicyEpoch uint64
 	mainModelPolicyMu    sync.Mutex
 	mainModelPolicyBuild chan struct{}
 	mainModelPolicyErr   error

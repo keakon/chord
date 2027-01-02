@@ -1689,14 +1689,13 @@ func (a *MainAgent) restoreMainRoleFromSession(roleName string) error {
 	a.rebuildRuleset()
 	a.refreshSystemPrompt()
 
-	appliedModel := false
 	if nextRef := a.defaultRoleModelRef(cfg); nextRef != "" {
 		if err := a.ApplyInitialModel(nextRef); err != nil {
 			return fmt.Errorf("apply restored role %q model %q: %w", roleName, nextRef, err)
 		}
-		appliedModel = true
+	} else {
+		a.markMainModelPolicyDirty()
 	}
-	a.mainModelPolicyDirty.Store(!appliedModel)
 	return nil
 }
 

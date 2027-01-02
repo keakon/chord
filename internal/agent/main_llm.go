@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -314,42 +315,111 @@ func (a *MainAgent) ensureMainModelPolicy() error {
 		a.mainModelPolicyMu.Lock()
 		err := a.mainModelPolicyErr
 		a.mainModelPolicyMu.Unlock()
-		return err
+		if err != nil && a.mainModelPolicyDirty.Load() {
+			return err
+		}
+		return nil
 	}
 	waitCh := make(chan struct{})
 	a.mainModelPolicyBuild = waitCh
 	a.mainModelPolicyMu.Unlock()
 
-	err := a.buildMainModelPolicy()
+	err := a.runMainModelPolicyBuild()
 
 	a.mainModelPolicyMu.Lock()
 	a.mainModelPolicyBuild = nil
 	a.mainModelPolicyErr = err
 	close(waitCh)
 	a.mainModelPolicyMu.Unlock()
-	return err
+	if err != nil && a.mainModelPolicyDirty.Load() {
+		return err
+	}
+	return nil
 }
 
-func (a *MainAgent) buildMainModelPolicy() error {
-	if a.modelSwitchFactory == nil {
-		return nil
+func (a *MainAgent) runMainModelPolicyBuild() error {
+	for {
+		retry, err := a.buildMainModelPolicy()
+		if err != nil {
+			return err
+		}
+		if !retry || !a.mainModelPolicyDirty.Load() {
+			return nil
+		}
 	}
+}
 
+func (a *MainAgent) buildMainModelPolicy() (bool, error) {
+	a.modelUpdateMu.Lock()
+	if !a.mainModelPolicyDirty.Load() {
+		a.modelUpdateMu.Unlock()
+		return false, nil
+	}
+	epoch := a.mainModelPolicyEpoch
+	factory := a.modelSwitchFactory
 	a.llmMu.RLock()
 	selectedRef := a.providerModelRef
 	a.llmMu.RUnlock()
+	activeCfg := a.currentActiveConfig()
+	poolRefs, poolVariant := a.roleModelPoolSource(activeCfg)
+	expectedPoolRefs := slices.Clone(poolRefs)
+	a.modelUpdateMu.Unlock()
+
+	if factory == nil {
+		return false, nil
+	}
 	if strings.TrimSpace(selectedRef) == "" {
-		return nil
+		return false, nil
 	}
 
-	poolRefs, poolVariant := a.roleModelPoolSource(a.currentActiveConfig())
-	client, modelName, ctxLimit, err := a.modelSwitchFactory(selectedRef, poolRefs, poolVariant)
+	client, modelName, ctxLimit, err := factory(selectedRef, poolRefs, poolVariant)
 	if err != nil {
-		return fmt.Errorf("prepare main-agent model policy for %q: %w", selectedRef, err)
+		a.modelUpdateMu.Lock()
+		retry := a.mainModelPolicyEpoch != epoch && a.mainModelPolicyDirty.Load()
+		a.modelUpdateMu.Unlock()
+		if retry {
+			return true, nil
+		}
+		return false, fmt.Errorf("prepare main-agent model policy for %q: %w", selectedRef, err)
 	}
-	a.swapLLMClientWithRef(client, modelName, ctxLimit, selectedRef)
+	if !a.installMainModelPolicyIfCurrent(epoch, selectedRef, activeCfg, expectedPoolRefs, poolVariant, client, modelName, ctxLimit) && client != nil {
+		client.Close()
+	}
+	return true, nil
+}
+
+func (a *MainAgent) markMainModelPolicyDirty() {
+	a.modelUpdateMu.Lock()
+	a.mainModelPolicyEpoch++
+	a.mainModelPolicyDirty.Store(true)
+	a.modelUpdateMu.Unlock()
+}
+
+func (a *MainAgent) installMainModelPolicyIfCurrent(epoch uint64, selectedRef string, activeCfg *config.AgentConfig, poolRefs []string, poolVariant string, client *llm.Client, modelName string, ctxLimit int) bool {
+	a.modelUpdateMu.Lock()
+	defer a.modelUpdateMu.Unlock()
+
+	if a.mainModelPolicyEpoch != epoch || !a.mainModelPolicyDirty.Load() {
+		return false
+	}
+	cfg := a.currentActiveConfig()
+	if cfg != activeCfg {
+		return false
+	}
+	a.llmMu.RLock()
+	currentRef := a.providerModelRef
+	a.llmMu.RUnlock()
+	if currentRef != selectedRef {
+		return false
+	}
+	currentPoolRefs, currentPoolVariant := a.roleModelPoolSource(cfg)
+	if currentPoolVariant != poolVariant || !slices.Equal(currentPoolRefs, poolRefs) {
+		return false
+	}
+	a.applyServiceTierToClient(client)
+	a.swapLLMClientWithRefLocked(client, modelName, ctxLimit, selectedRef)
 	a.mainModelPolicyDirty.Store(false)
-	return nil
+	return true
 }
 
 // PrewarmModelPolicy prepares the current main-agent model policy in the

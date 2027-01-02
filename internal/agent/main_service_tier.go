@@ -81,17 +81,19 @@ func serviceTierUsage(tiers []config.ServiceTier) string {
 
 func (a *MainAgent) handleTierCommand(content string, busy bool) {
 	arg := strings.TrimSpace(strings.TrimPrefix(content, "/tier"))
+	a.modelUpdateMu.Lock()
 	client, _, _, _ := a.llmSnapshot()
 	if client == nil {
+		a.modelUpdateMu.Unlock()
 		a.emitToTUI(ToastEvent{Message: "Service tier unavailable: no LLM client", Level: "error"})
 		if !busy {
 			a.setIdleAndDrainPending()
 		}
 		return
 	}
-	usage := serviceTierUsage(a.SupportedServiceTiers())
-
 	if arg == "" {
+		usage := serviceTierUsage(a.SupportedServiceTiers())
+		a.modelUpdateMu.Unlock()
 		a.emitToTUI(ToastEvent{Message: usage, Level: "info"})
 		if !busy {
 			a.setIdleAndDrainPending()
@@ -101,6 +103,7 @@ func (a *MainAgent) handleTierCommand(content string, busy bool) {
 
 	tier := config.NormalizeServiceTier(arg)
 	client.SetServiceTier(tier)
+	a.modelUpdateMu.Unlock()
 	a.syncSubAgentServiceTier(tier)
 
 	a.emitToTUI(ToastEvent{Message: fmt.Sprintf("Tier %s", tier), Level: "info"})

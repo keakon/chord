@@ -181,6 +181,459 @@ func TestEnsureMainModelPolicyWaitsForConcurrentBuild(t *testing.T) {
 	}
 }
 
+func TestPrewarmModelPolicyDiscardsStaleBuildAfterRoleSwitch(t *testing.T) {
+	t.Parallel()
+	projectRoot := t.TempDir()
+	a := newTestMainAgent(t, projectRoot)
+	builderCfg := &config.AgentConfig{Name: "builder", Mode: config.AgentModeMain, Models: map[string][]string{"default": {"alpha/model-one"}}}
+	execCfg := &config.AgentConfig{Name: "executor", Mode: config.AgentModeMain, Models: map[string][]string{"default": {"beta/model-two"}}}
+	a.SetAgentConfigs(map[string]*config.AgentConfig{"builder": builderCfg, "executor": execCfg})
+	installRolePoolClient(t, a, "alpha/model-one", []string{"alpha/model-one"})
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	a.SetModelSwitchFactory(func(providerModel string, poolRefs []string, poolVariant string) (*llm.Client, string, int, error) {
+		if providerModel == "alpha/model-one" {
+			started <- struct{}{}
+			<-release
+		}
+		return newRolePoolTestClient(t, providerModel, poolRefs, poolVariant), "model", 8192, nil
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	<-started
+
+	if err := a.SwitchRole("executor"); err != nil {
+		t.Fatalf("SwitchRole: %v", err)
+	}
+	close(release)
+	if err := <-prewarmDone; err != nil {
+		t.Fatalf("PrewarmModelPolicy: %v", err)
+	}
+
+	client, _, ref, _ := a.llmSnapshot()
+	if ref != "beta/model-two" {
+		t.Fatalf("ProviderModelRef = %q, want beta/model-two after stale prewarm", ref)
+	}
+	if a.mainModelPolicyDirty.Load() {
+		t.Fatal("mainModelPolicyDirty = true after executor install")
+	}
+	ids, _, _ := poolModelIDs(t, client)
+	if len(ids) != 1 || ids[0] != "beta/model-two" {
+		t.Fatalf("final model pool = %#v, want executor chain", ids)
+	}
+}
+
+func TestPrewarmModelPolicyDiscardsStaleBuildAfterModelSwitch(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.SetProviderModelRef("alpha/model-one")
+	installRolePoolClient(t, a, "alpha/model-one", []string{"alpha/model-one"})
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	a.SetModelSwitchFactory(func(providerModel string, poolRefs []string, poolVariant string) (*llm.Client, string, int, error) {
+		if providerModel == "alpha/model-one" {
+			started <- struct{}{}
+			<-release
+		}
+		return newRolePoolTestClient(t, providerModel, poolRefs, poolVariant), "model", 8192, nil
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	<-started
+
+	if err := a.SwitchModel("beta/model-two"); err != nil {
+		t.Fatalf("SwitchModel: %v", err)
+	}
+	close(release)
+	if err := <-prewarmDone; err != nil {
+		t.Fatalf("PrewarmModelPolicy: %v", err)
+	}
+
+	client, _, ref, _ := a.llmSnapshot()
+	if ref != "beta/model-two" {
+		t.Fatalf("ProviderModelRef = %q, want beta/model-two after stale prewarm", ref)
+	}
+	if a.mainModelPolicyDirty.Load() {
+		t.Fatal("mainModelPolicyDirty = true after model switch")
+	}
+	if ids, _, _ := poolModelIDs(t, client); len(ids) != 1 || ids[0] != "beta/model-two" {
+		t.Fatalf("final model pool = %#v, want beta/model-two", ids)
+	}
+}
+
+func TestPrewarmModelPolicyDiscardsStaleBuildAfterSameRefSwitch(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.SetProviderModelRef("sample/model")
+	installRolePoolClient(t, a, "sample/model", []string{"sample/model"})
+
+	staleClient := newRolePoolTestClient(t, "sample/model", []string{"sample/model"}, "")
+	switchedClient := newRolePoolTestClient(t, "sample/model", []string{"sample/model"}, "")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	var builds atomic.Int32
+	a.SetModelSwitchFactory(func(providerModel string, poolRefs []string, poolVariant string) (*llm.Client, string, int, error) {
+		switch builds.Add(1) {
+		case 1:
+			started <- struct{}{}
+			<-release
+			return staleClient, "stale-model", 8192, nil
+		case 2:
+			return switchedClient, "switched-model", 8192, nil
+		default:
+			return nil, "", 0, fmt.Errorf("unexpected model factory call")
+		}
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not reach the blocked factory")
+	}
+
+	if err := a.SwitchModel("sample/model"); err != nil {
+		t.Fatalf("SwitchModel: %v", err)
+	}
+	close(release)
+	released = true
+	select {
+	case err := <-prewarmDone:
+		if err != nil {
+			t.Fatalf("PrewarmModelPolicy: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not finish after releasing the factory")
+	}
+
+	client, _, _, _ := a.llmSnapshot()
+	if client != switchedClient {
+		t.Fatal("stale prewarm replaced the client installed by the same-ref switch")
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("modelSwitchFactory called %d times, want 2", got)
+	}
+}
+
+func TestPrewarmModelPolicyDiscardsStaleBuildAfterRoleABA(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	builderCfg := &config.AgentConfig{Name: "builder", Mode: config.AgentModeMain, Models: map[string][]string{"default": {"alpha/model-one"}}}
+	plainCfg := &config.AgentConfig{Name: "plain", Mode: config.AgentModeMain}
+	a.SetAgentConfigs(map[string]*config.AgentConfig{"builder": builderCfg, "plain": plainCfg})
+	installRolePoolClient(t, a, "alpha/model-one", []string{"alpha/model-one"})
+
+	staleClient := newRolePoolTestClient(t, "alpha/model-one", []string{"alpha/model-one"}, "")
+	builderClient := newRolePoolTestClient(t, "alpha/model-one", []string{"alpha/model-one"}, "")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	var builds atomic.Int32
+	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
+		switch builds.Add(1) {
+		case 1:
+			started <- struct{}{}
+			<-release
+			return staleClient, "stale-model", 8192, nil
+		case 2:
+			return builderClient, "builder-model", 8192, nil
+		default:
+			return nil, "", 0, fmt.Errorf("unexpected model factory call")
+		}
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not reach the blocked factory")
+	}
+
+	if err := a.SwitchRole("plain"); err != nil {
+		t.Fatalf("SwitchRole(plain): %v", err)
+	}
+	if err := a.SwitchRole("builder"); err != nil {
+		t.Fatalf("SwitchRole(builder): %v", err)
+	}
+	close(release)
+	released = true
+	select {
+	case err := <-prewarmDone:
+		if err != nil {
+			t.Fatalf("PrewarmModelPolicy: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not finish after releasing the factory")
+	}
+
+	client, _, ref, _ := a.llmSnapshot()
+	if client != builderClient || ref != "alpha/model-one" {
+		t.Fatalf("final model = (%p, %q), want builder client %p at alpha/model-one", client, ref, builderClient)
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("modelSwitchFactory called %d times, want 2", got)
+	}
+}
+
+func TestPrewarmModelPolicyRetriesStaleFactoryErrorAfterRoleSwitch(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	builderCfg := &config.AgentConfig{Name: "builder", Mode: config.AgentModeMain, Models: map[string][]string{"default": {"alpha/model-one"}}}
+	plainCfg := &config.AgentConfig{Name: "plain", Mode: config.AgentModeMain}
+	a.SetAgentConfigs(map[string]*config.AgentConfig{"builder": builderCfg, "plain": plainCfg})
+	installRolePoolClient(t, a, "alpha/model-one", []string{"alpha/model-one"})
+
+	replacement := newRolePoolTestClient(t, "alpha/model-one", nil, "")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	var builds atomic.Int32
+	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
+		switch builds.Add(1) {
+		case 1:
+			started <- struct{}{}
+			<-release
+			return nil, "", 0, fmt.Errorf("stale role factory failure")
+		case 2:
+			return replacement, "plain-model", 8192, nil
+		default:
+			return nil, "", 0, fmt.Errorf("unexpected model factory call")
+		}
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not reach the blocked factory")
+	}
+
+	waiterDone := make(chan error, 1)
+	go func() {
+		waiterDone <- a.ensureMainModelPolicy()
+	}()
+	if err := a.SwitchRole("plain"); err != nil {
+		t.Fatalf("SwitchRole(plain): %v", err)
+	}
+	close(release)
+	released = true
+	select {
+	case err := <-prewarmDone:
+		if err != nil {
+			t.Fatalf("PrewarmModelPolicy returned stale factory error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not finish after releasing the factory")
+	}
+	select {
+	case err := <-waiterDone:
+		if err != nil {
+			t.Fatalf("concurrent ensureMainModelPolicy returned stale factory error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("concurrent ensureMainModelPolicy did not finish after prewarm")
+	}
+
+	client, _, _, _ := a.llmSnapshot()
+	if client != replacement {
+		t.Fatal("prewarm did not install a client built for the current role")
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("modelSwitchFactory called %d times, want 2", got)
+	}
+	if a.mainModelPolicyDirty.Load() {
+		t.Fatal("mainModelPolicyDirty = true after current-role rebuild")
+	}
+}
+
+func TestPrewarmModelPolicyPreservesServiceTierChangedDuringBuild(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.SetProviderModelRef("sample/model")
+	installRolePoolClient(t, a, "sample/model", []string{"sample/model"})
+
+	replacement := newRolePoolTestClient(t, "sample/model", []string{"sample/model"}, "")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
+		started <- struct{}{}
+		<-release
+		return replacement, "model", 8192, nil
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not reach the blocked factory")
+	}
+
+	a.handleTierCommand("/tier fast", true)
+	close(release)
+	released = true
+	select {
+	case err := <-prewarmDone:
+		if err != nil {
+			t.Fatalf("PrewarmModelPolicy: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prewarm did not finish after releasing the factory")
+	}
+
+	if got := a.ServiceTier(); got != config.ServiceTierFast {
+		t.Fatalf("ServiceTier() = %q, want %q after prewarm", got, config.ServiceTierFast)
+	}
+}
+
+func TestPreparedModelSwitchPreservesServiceTierChangedDuringBuild(t *testing.T) {
+	t.Parallel()
+	a := newTestMainAgent(t, t.TempDir())
+	a.SetProviderModelRef("sample/model")
+	installRolePoolClient(t, a, "sample/model", []string{"sample/model"})
+
+	replacement := newRolePoolTestClient(t, "sample/model", []string{"sample/model"}, "")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	a.SetModelSwitchFactory(func(string, []string, string) (*llm.Client, string, int, error) {
+		started <- struct{}{}
+		<-release
+		return replacement, "model", 8192, nil
+	})
+
+	switchDone := make(chan error, 1)
+	go func() {
+		switchDone <- a.SwitchModel("sample/model")
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("model switch did not reach the blocked factory")
+	}
+
+	a.handleTierCommand("/tier fast", true)
+	close(release)
+	released = true
+	select {
+	case err := <-switchDone:
+		if err != nil {
+			t.Fatalf("SwitchModel: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("model switch did not finish after releasing the factory")
+	}
+
+	client, _, _, _ := a.llmSnapshot()
+	if client != replacement {
+		t.Fatal("model switch did not install the prepared client")
+	}
+	if got := a.ServiceTier(); got != config.ServiceTierFast {
+		t.Fatalf("ServiceTier() = %q, want %q after model switch", got, config.ServiceTierFast)
+	}
+}
+
+func TestPrewarmModelPolicyRebuildsForRoleWithoutExplicitModel(t *testing.T) {
+	t.Parallel()
+	projectRoot := t.TempDir()
+	a := newTestMainAgent(t, projectRoot)
+	builderCfg := &config.AgentConfig{Name: "builder", Mode: config.AgentModeMain, Models: map[string][]string{"default": {"alpha/model-one", "alpha/model-two"}}}
+	plainCfg := &config.AgentConfig{Name: "plain", Mode: config.AgentModeMain}
+	a.SetAgentConfigs(map[string]*config.AgentConfig{"builder": builderCfg, "plain": plainCfg})
+	installRolePoolClient(t, a, "alpha/model-one", []string{"alpha/model-one", "alpha/model-two"})
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var secondPool atomic.Value
+	var builds atomic.Int32
+	a.SetModelSwitchFactory(func(providerModel string, poolRefs []string, poolVariant string) (*llm.Client, string, int, error) {
+		call := builds.Add(1)
+		if call == 1 {
+			started <- struct{}{}
+			<-release
+		} else {
+			secondPool.Store(append([]string(nil), poolRefs...))
+		}
+		return newRolePoolTestClient(t, providerModel, poolRefs, poolVariant), "model", 8192, nil
+	})
+
+	prewarmDone := make(chan error, 1)
+	go func() {
+		prewarmDone <- a.PrewarmModelPolicy()
+	}()
+	<-started
+
+	if err := a.SwitchRole("plain"); err != nil {
+		t.Fatalf("SwitchRole: %v", err)
+	}
+	close(release)
+	if err := <-prewarmDone; err != nil {
+		t.Fatalf("PrewarmModelPolicy: %v", err)
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("factory calls = %d, want 2 (stale build retried for new role)", got)
+	}
+	if got, _ := secondPool.Load().([]string); len(got) != 0 {
+		t.Fatalf("rebuilt role pool = %#v, want empty for role without explicit models", got)
+	}
+	client, _, ref, _ := a.llmSnapshot()
+	if ref != "alpha/model-one" {
+		t.Fatalf("ProviderModelRef = %q, want alpha/model-one", ref)
+	}
+	if a.mainModelPolicyDirty.Load() {
+		t.Fatal("mainModelPolicyDirty = true after rebuild")
+	}
+	if ids, _, _ := poolModelIDs(t, client); len(ids) != 1 || ids[0] != "alpha/model-one" {
+		t.Fatalf("final model pool = %#v, want single primary without old role fallbacks", ids)
+	}
+}
+
 func TestCurrentRateLimitSnapshotHidesNonCodexProvider(t *testing.T) {
 	projectRoot := t.TempDir()
 	a := newTestMainAgent(t, projectRoot)

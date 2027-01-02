@@ -294,6 +294,7 @@ func (a *MainAgent) SetProviderModelRef(ref string) {
 	a.llmMu.Lock()
 	defer a.llmMu.Unlock()
 	a.providerModelRef = ref
+	a.mainModelPolicyEpoch++
 	// Initialize the committed identity before the first LLM round.
 	// Otherwise runningModelRef can stay as a bare model id (without provider).
 	a.runningModelRef = ref
@@ -307,7 +308,10 @@ func (a *MainAgent) SetProviderModelRef(ref string) {
 // from whichever role happens to be active at call time. The factory returns
 // (client, displayModelName, contextLimit, error).
 func (a *MainAgent) SetModelSwitchFactory(fn func(providerModel string, poolRefs []string, poolVariant string) (*llm.Client, string, int, error)) {
+	a.modelUpdateMu.Lock()
+	defer a.modelUpdateMu.Unlock()
 	a.modelSwitchFactory = fn
+	a.mainModelPolicyEpoch++
 	a.mainModelPolicyDirty.Store(true)
 }
 
@@ -349,6 +353,7 @@ func (a *MainAgent) swapLLMClientWithRef(newClient *llm.Client, modelName string
 }
 
 func (a *MainAgent) swapLLMClientWithRefLocked(newClient *llm.Client, modelName string, contextLimit int, providerModelRef string) {
+	a.mainModelPolicyEpoch++
 	a.llmMu.Lock()
 	oldClient := a.llmClient
 	oldRunningRef := a.runningModelRef
@@ -487,7 +492,6 @@ func (a *MainAgent) prepareMainModelWithPool(providerModel string, poolRefs []st
 	if err != nil {
 		return nil, fmt.Errorf("create LLM client for %q: %w", providerModel, err)
 	}
-	a.applyServiceTierToClient(client)
 
 	selectedRef := strings.TrimSpace(client.NextRequestModelRef())
 	if selectedRef == "" {
@@ -518,6 +522,7 @@ func (a *MainAgent) installPreparedMainModel(prepared *preparedMainModel) {
 	}
 	a.modelUpdateMu.Lock()
 	defer a.modelUpdateMu.Unlock()
+	a.applyServiceTierToClient(prepared.client)
 	a.swapLLMClientWithRefLocked(prepared.client, prepared.modelName, prepared.contextLimit, prepared.selectedRef)
 	a.mainModelPolicyDirty.Store(false)
 	if a.modelPoolPolicy != nil {
@@ -735,7 +740,7 @@ func (a *MainAgent) switchMainModelForPoolIfNeeded(cfg *config.AgentConfig, pool
 	if modelRefInPool(current, refs, cfg) {
 		if a.modelSwitchFactory == nil {
 			a.modelPoolPolicy.SetLastPicked(cfg.Name, pool, current)
-			a.mainModelPolicyDirty.Store(true)
+			a.markMainModelPolicyDirty()
 			return nil
 		}
 		return a.switchModel(current, false)
