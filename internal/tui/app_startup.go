@@ -35,9 +35,19 @@ func (m *Model) runtimeStartupBlocked() bool {
 
 func (m *Model) notifyRuntimeStartupBlocked() tea.Cmd {
 	if m.runtimeStartup.failed {
-		return m.enqueueToast(fmt.Sprintf("Runtime startup failed: %s; no request was sent", m.runtimeStartup.err), "error")
+		return m.enqueueToast(fmt.Sprintf("Runtime startup failed: %s; the requested action was not applied", m.runtimeStartup.err), "error")
 	}
 	return m.enqueueToast("Chord is still starting; try again when ready.", "info")
+}
+
+func (m *Model) restoreSelectorWithStartupBlockedToast(prevMode Mode) tea.Cmd {
+	cmd := m.restoreModeWithIME(prevMode)
+	m.recalcViewportSize()
+	cmds := []tea.Cmd{cmd, m.notifyRuntimeStartupBlocked()}
+	if prevMode == ModeInsert {
+		cmds = append(cmds, m.input.Focus())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) handleRuntimeStartupResult(msg RuntimeStartupResultMsg) tea.Cmd {

@@ -95,6 +95,9 @@ func (m *Model) switchModelPoolNow(target agent.ModelPoolSelectorTarget, pool st
 	if m == nil || m.agent == nil {
 		return nil
 	}
+	if m.runtimeStartupBlocked() {
+		return m.notifyRuntimeStartupBlocked()
+	}
 	ag := m.agent
 	key := modelPoolSwitchKey(target)
 	currentPool := ""
@@ -264,6 +267,9 @@ func (m *Model) openModelSelect() tea.Cmd {
 }
 
 func (m *Model) openModelSelectFor(target agent.ModelPoolSelectorTarget) tea.Cmd {
+	if m.runtimeStartupBlocked() {
+		return m.notifyRuntimeStartupBlocked()
+	}
 	if m.agent == nil {
 		return nil
 	}
@@ -421,6 +427,9 @@ func (m *Model) handleModelSelectKey(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (m *Model) selectPoolAtCursor() tea.Cmd {
+	if m.runtimeStartupBlocked() {
+		return m.restoreSelectorWithStartupBlockedToast(m.modelSelect.prevMode)
+	}
 	var pool string
 	if m.modelSelect.selector.list != nil {
 		item, ok := m.modelSelect.selector.list.SelectedItem()

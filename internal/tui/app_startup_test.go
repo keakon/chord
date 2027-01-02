@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	tea "github.com/keakon/bubbletea/v2"
+
+	"github.com/keakon/chord/internal/agent"
 )
 
 func TestRuntimeStartupDefersSubmitUntilReady(t *testing.T) {
@@ -135,7 +137,7 @@ func TestRuntimeStartupBlocksServiceTierShortcut(t *testing.T) {
 				// shortcut feedback is queued behind it instead of returning a cmd.
 				found := false
 				for _, toast := range m.toastQueue {
-					if strings.Contains(toast.Message, "no request was sent") {
+					if strings.Contains(toast.Message, "the requested action was not applied") {
 						found = true
 						break
 					}
@@ -147,6 +149,119 @@ func TestRuntimeStartupBlocksServiceTierShortcut(t *testing.T) {
 				t.Fatal("service tier shortcut did not return the startup-blocked toast command")
 			}
 		})
+	}
+}
+
+func TestRuntimeStartupBlocksRoleSwitchShortcut(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{
+		{name: "pending"},
+		{name: "failed", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &sessionControlAgent{availableRoles: []string{"builder", "planner"}, currentRole: "builder"}
+			m := NewModelWithSize(backend, 80, 24)
+			m.SetRuntimeStartupPending()
+			if tc.fail {
+				m.Update(RuntimeStartupResultMsg{Err: errors.New("startup failed")})
+			}
+
+			cmd := m.handleSwitchRole()
+			if backend.currentRole != "builder" {
+				t.Fatalf("currentRole = %q, want builder", backend.currentRole)
+			}
+			if tc.fail {
+				found := false
+				for _, toast := range m.toastQueue {
+					if strings.Contains(toast.Message, "the requested action was not applied") {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("blocked role switch did not queue startup-failure feedback: %#v", m.toastQueue)
+				}
+			} else if cmd == nil {
+				t.Fatal("blocked role switch did not return the startup-blocked toast command")
+			}
+		})
+	}
+}
+
+func TestRuntimeStartupBlocksRoleSelectorOpenAndConfirm(t *testing.T) {
+	backend := &sessionControlAgent{availableRoles: []string{"builder", "planner"}, currentRole: "builder"}
+	m := NewModelWithSize(backend, 80, 24)
+	m.openRoleSelect()
+	if m.mode != ModeRoleSelect {
+		t.Fatalf("mode = %v, want ModeRoleSelect after open", m.mode)
+	}
+	m.SetRuntimeStartupPending()
+	m.roleSelect.cursor = 1
+
+	cmd := m.selectRoleAtCursor()
+	if cmd == nil {
+		t.Fatal("blocked role selection did not return the startup-blocked toast command")
+	}
+	if backend.currentRole != "builder" {
+		t.Fatalf("currentRole = %q, want builder", backend.currentRole)
+	}
+	if m.mode == ModeRoleSelect {
+		t.Fatal("role selector stayed open after startup-blocked confirm")
+	}
+
+	m2 := NewModelWithSize(backend, 80, 24)
+	m2.SetRuntimeStartupPending()
+	cmd = m2.openRoleSelect()
+	if cmd == nil {
+		t.Fatal("role selector open did not return the startup-blocked toast command")
+	}
+	if m2.mode == ModeRoleSelect {
+		t.Fatal("role selector opened while runtime startup was pending")
+	}
+}
+
+func TestRuntimeStartupBlocksModelSelection(t *testing.T) {
+	backend := &sessionControlAgent{mainModelPoolNames: []string{"default", "fast"}, mainModelPool: "default"}
+	m := NewModelWithSize(backend, 80, 24)
+	m.openModelSelect()
+	if m.mode != ModeModelSelect {
+		t.Fatalf("mode = %v, want ModeModelSelect after open", m.mode)
+	}
+	m.SetRuntimeStartupPending()
+	if m.modelSelect.selector.list != nil {
+		m.modelSelect.selector.list.SetCursor(1)
+	}
+	m.modelSelect.poolCursor = 1
+
+	cmd := m.selectPoolAtCursor()
+	if cmd == nil {
+		t.Fatal("blocked model selection did not return the startup-blocked toast command")
+	}
+	if len(m.pendingPoolSwitches) != 0 {
+		t.Fatalf("pending pool switches = %#v, want none", m.pendingPoolSwitches)
+	}
+	if m.mode == ModeModelSelect {
+		t.Fatal("model selector stayed open after startup-blocked confirm")
+	}
+
+	m2 := NewModelWithSize(backend, 80, 24)
+	m2.SetRuntimeStartupPending()
+	if cmd := m2.openModelSelect(); cmd == nil {
+		t.Fatal("model selector open did not return the startup-blocked toast command")
+	}
+	if m2.mode == ModeModelSelect {
+		t.Fatal("model selector opened while runtime startup was pending")
+	}
+
+	m3 := NewModelWithSize(backend, 80, 24)
+	m3.SetRuntimeStartupPending()
+	if cmd := m3.switchModelPoolNow(agent.ModelPoolSelectorTarget{Kind: agent.ModelPoolSelectorTargetMainRole}, "fast"); cmd == nil {
+		t.Fatal("model pool switch did not return the startup-blocked toast command")
+	}
+	if len(m3.pendingPoolSwitches) != 0 {
+		t.Fatalf("pending pool switches after direct switch = %#v, want none", m3.pendingPoolSwitches)
 	}
 }
 

@@ -327,6 +327,9 @@ func mergeFocusedToolBlockRuntimeState(dst, src *Block) {
 // persisted to the recovery snapshot right away — so an accidental press has
 // to be visible rather than only showing up as a changed sidebar label.
 func (m *Model) handleSwitchRole() tea.Cmd {
+	if m.runtimeStartupBlocked() {
+		return m.notifyRuntimeStartupBlocked()
+	}
 	if m.agent == nil {
 		return nil
 	}

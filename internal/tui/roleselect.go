@@ -30,14 +30,17 @@ type roleSelectState struct {
 // main-mode roles (builder first, planner second when configured, then custom
 // roles alphabetically) with the current one preselected — the dialog form of
 // TUI role-switch shortcut, opened by /role.
-func (m *Model) openRoleSelect() {
+func (m *Model) openRoleSelect() tea.Cmd {
+	if m.runtimeStartupBlocked() {
+		return m.notifyRuntimeStartupBlocked()
+	}
 	if m.agent == nil {
-		return
+		return nil
 	}
 	roles := m.agent.AvailableRoles()
 	if len(roles) == 0 {
 		_ = m.enqueueToast("No roles available", "warn")
-		return
+		return nil
 	}
 	current := m.agent.CurrentRole()
 	cursor := 0
@@ -67,6 +70,7 @@ func (m *Model) openRoleSelect() {
 	}
 	m.mode = ModeRoleSelect
 	m.recalcViewportSize()
+	return nil
 }
 
 func (m *Model) handleRoleSelectKey(msg tea.KeyMsg) tea.Cmd {
@@ -119,6 +123,9 @@ func (m *Model) handleRoleSelectKey(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (m *Model) selectRoleAtCursor() tea.Cmd {
+	if m.runtimeStartupBlocked() {
+		return m.restoreSelectorWithStartupBlockedToast(m.roleSelect.prevMode)
+	}
 	if len(m.roleSelect.roles) == 0 || m.roleSelect.cursor >= len(m.roleSelect.roles) {
 		prevMode := m.roleSelect.prevMode
 		cmd := m.restoreModeWithIME(prevMode)
