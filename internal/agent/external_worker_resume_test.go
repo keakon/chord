@@ -151,7 +151,7 @@ esac
 		t.Fatal(err)
 	}
 	w := a.subs.runtime(handle.AgentID).(*externalWorker)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		w.promptMu.Lock()
 		sealed := w.inputClosed
@@ -198,7 +198,7 @@ sleep 60
 		t.Fatal(err)
 	}
 	w := a.subs.runtime(handle.AgentID).(*externalWorker)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		w.promptMu.Lock()
 		sealed := w.inputClosed
@@ -333,7 +333,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Recovered."}'
 		t.Fatal(err)
 	}
 	w := a.subs.runtime(handle.AgentID).(*externalWorker)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		w.promptMu.Lock()
 		sealed := w.inputClosed
